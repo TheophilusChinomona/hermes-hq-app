@@ -1,5 +1,6 @@
 import { validDay } from '../../src/shared/clawAnalytics'
 import { record } from '../../src/shared/identity'
+import { cronWords, everyWords } from '../../src/shared/schedule'
 import {
   at,
   date,
@@ -85,6 +86,12 @@ export function scheduleText(source: unknown) {
     }
   }
   return text(s.expr)
+}
+export function scheduleWords(source: unknown) {
+  const s = record(source)
+  if (s.kind === 'at') return date(s.at) || text(s.at)
+  if (s.kind === 'every' && typeof s.everyMs === 'number') return everyWords(s.everyMs) ?? scheduleText(s)
+  return cronWords(text(s.expr)) ?? scheduleText(s)
 }
 export function schedule(v: Values, previous?: unknown): Data {
   // Match the examples in the phone editor. These use the gateway's clock.

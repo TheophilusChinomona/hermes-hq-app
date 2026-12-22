@@ -21,7 +21,7 @@ export const lines = (value: string) =>
     .filter(Boolean)
 export const date = (v: unknown) => {
   const n = typeof v === 'number' ? (v < 1e11 ? v * 1000 : v) : Date.parse(string(v))
-  return Number.isFinite(n) && n > 0 ? new Date(n).toLocaleString() : ''
+  return Number.isFinite(n) && n > 0 ? new Date(n).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
 }
 // OpenClaw selectors must identify an agent without truncation or Unicode folding.
 export const validAgentId = (id: unknown): id is string =>

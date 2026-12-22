@@ -91,7 +91,7 @@ struct ProofClawCompatibilityTests {
         card.respondInOpenClaw = true
         card.offeredChoices = []
         #expect(PromptLayout.approvalTitle(card) == "Respond in OpenClaw")
-        #expect(PromptLayout.buttons(card).isEmpty)
+        #expect(PromptLayout.buttons(card) == [.openClaw])
         let version = OpenClawSessionVersion(["sessionId": "one", "lifecycleRevision": "r7", "markedUnreadAt": 123])
         let read = version.applying(to: ["unread": false])
         #expect(read["expectedSessionId"] == "one")

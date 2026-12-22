@@ -115,3 +115,60 @@ test('discovery uses the same HTTPS destination and browser provider as sign-in'
   assert.equal(mixed.password, true)
   assert.equal(directoryReads, 1)
 })
+
+for (const [address, prefix, path] of [
+  ['https://work.example.invalid', '__Host-', '/'],
+  [base, '__Secure-', '/secure'],
+  ['http://127.0.0.1:9119', '', '/'],
+]) {
+  test(`basic Webapp sign-in keeps the ${prefix || 'unprefixed'} binding through verification and restore`, async t => {
+    const suffix = '_0123456789abcdef'
+    const binding = prefix + 'hermes_webapp_signin' + suffix
+    const access = prefix + 'hermes_session_at' + suffix
+    const attrs = '; HttpOnly; SameSite=Lax; Path=' + path + (prefix ? '; Secure' : '')
+    const first = 'a'.repeat(64)
+    const next = 'b'.repeat(64)
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const route = url.slice(address.length)
+      if (route === '/api/status') return Response.json({auth_required: true, auth_providers: ['basic']})
+      if (route === '/api/auth/providers') return Response.json({providers: [{name: 'basic', supports_password: true}]})
+      if (route === '/auth/password-login') {
+        const headers = new Headers()
+        headers.append('set-cookie', access + '=session' + attrs)
+        headers.append('set-cookie', binding + '=' + first + attrs)
+        headers.append('set-cookie', binding + '=wrong' + attrs + '; Domain=other.example.invalid')
+        headers.append('set-cookie', binding + '=wrong; Secure; Path=/another')
+        headers.append('set-cookie', binding + '=wrong; Path=' + path + (prefix ? '' : '; Secure'))
+        if (prefix === '__Host-') headers.append('set-cookie', binding + '=wrong; Secure')
+        headers.append('set-cookie', 'hermes_webapp_other=ignored' + attrs)
+        return Response.json({ok: true}, {headers})
+      }
+      const verifying = route === '/api/auth/me'
+      const sent = new Headers(init.headers).get('cookie')
+      if (sent !== access + '=session; ' + binding + '=' + (verifying ? first : next))
+        return Response.json({reason: 'signed_out'}, {status: 401})
+      return Response.json({provider: 'basic'}, {headers: {'set-cookie': binding + '=' + next + attrs}})
+    })
+    const creds = await signInRemote(address + '/api/status/', browser, signal(), {...input, access: undefined})
+    assert.deepEqual(creds.cookies, {[access]: 'session', [binding]: next})
+    const restored = createRemoteSession(creds, async () => {})
+    assert.equal((await restored.authenticatedFetch('/api/accounts')).status, 200)
+  })
+}
+
+test('a refused basic session check gives recovery without suggesting Nous or retrying', async t => {
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = url.slice(base.length)
+    calls.push(path)
+    if (path === '/api/status') return Response.json({auth_required: true, auth_providers: ['basic']})
+    if (path === '/api/auth/providers') return Response.json({providers: [{name: 'basic', supports_password: true}]})
+    if (path === '/auth/password-login')
+      return Response.json({ok: true}, {headers: {'set-cookie': 'hermes_session_at=session; Secure; Path=/'}})
+    return Response.json({reason: 'signed_out'}, {status: 401})
+  })
+  await assert.rejects(signInRemote(base, browser, signal(), input), {
+    message: 'The gateway did not accept this sign-in. Sign in again.',
+  })
+  assert.deepEqual(calls, ['/api/status', '/api/auth/providers', '/auth/password-login', '/api/auth/me'])
+})

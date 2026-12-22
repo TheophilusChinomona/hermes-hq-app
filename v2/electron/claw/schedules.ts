@@ -12,6 +12,7 @@ import {
   jobTitle,
   scheduleFields,
   scheduleText,
+  scheduleWords,
   taskFields,
   timing,
   turnedOff,
@@ -35,7 +36,7 @@ import { body, row, screen, type Page } from './page'
 const title = (job: Data) => parts(jobTitle(job), job.enabled === false ? 'Paused' : 'Enabled')
 function timingSummary(j: Data) {
   return parts(
-    scheduleText(j.schedule),
+    scheduleWords(j.schedule),
     at(j, 'schedule', 'tz'),
     j.deleteAfterRun === true ? 'Remove after running' : '',
   )
@@ -231,6 +232,12 @@ function detail(agentId: string, id: string) {
           'Protected values and custom schedules cannot be replaced here.',
         ),
     ])
+    p.group('Advanced', [
+      scheduleWords(job.schedule) !== scheduleText(job.schedule) &&
+        row('Schedule code', parts(scheduleText(job.schedule), at(job, 'schedule', 'tz'))),
+      !!text(payload.kind) && row('Action type', text(payload.kind)),
+      row('Job ID', id),
+    ])
     p.group('Actions', [
       p.can('cron.run', 'admin') &&
         row(
@@ -255,7 +262,7 @@ function detail(agentId: string, id: string) {
       p.can('cron.remove', 'admin') &&
         row(
           'Remove schedule',
-          id,
+          'Stops this job for good.',
           p.edit(
             'Delete job',
             'cron.remove',

@@ -28,6 +28,7 @@ native/appearance-reset.patch -text whitespace=-blank-at-eol
 native/onboarding.patch -text whitespace=-blank-at-eol
 native/openclaw-hq.patch -text whitespace=-blank-at-eol
 native/openclaw-compatibility.patch -text whitespace=-blank-at-eol
+native/openclaw-polish.patch -text whitespace=-blank-at-eol
 native/question-context.patch -text whitespace=-blank-at-eol
 native/queue-cancellation.patch -text whitespace=-blank-at-eol
 native/voice-memo-text.patch -text whitespace=-blank-at-eol

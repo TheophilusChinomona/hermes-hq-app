@@ -8,6 +8,7 @@ import {
   type ClawTool,
 } from '../../src/shared/clawTools'
 import { label, readFields, rows, safe, selected, type Values } from './fields'
+import { controlUi } from './frames'
 import { expired, Page, screen, type Screen, type HostOps, type ClawWire, type Edit } from './page'
 
 type Route = Screen & { parent?: Route }
@@ -151,6 +152,12 @@ export class ClawService {
     const q = structuredClone(input)
     const { profile } = q
     this.prune()
+    if (q.action === 'controlUi') {
+      const wire = this.wire(profile)
+      if (!this.host.gateway || !wire.valid()) throw Error(expired)
+      await this.host.open(controlUi(this.host.gateway(), wire.controlUi))
+      return {}
+    }
     if (q.action === 'botModel') return this.draw(profile, screen('Default model', botModel), 0)
     if (q.action === 'page') {
       if (!isClawTool(q.section)) throw Error('Choose an OpenClaw section.')

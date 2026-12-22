@@ -6,6 +6,7 @@ export type Grant = 'read' | 'write' | 'admin' | 'approvals' | 'questions' | 'ta
 export type ClawWire = {
   epoch: string
   scopes?: string[]
+  controlUi?: string
   recentEvents?: () => {name:string; at:number}[]
   session?: string
   sideChats?: import('../clawSide').ClawSideChats
@@ -83,6 +84,8 @@ export const body = (title: string, content: string, ...actions: Choice[]): Claw
 })
 export const expired =
   'The gateway, account or selection changed. Refresh this view and review the action again.'
+// Stop, Reject and Take over stay in view. These remove something for good.
+const destructive = /^(?!Delete without)(Delete|Remove|Revoke|Uninstall|Destroy|Forget|Clear|Log out|Disconnect)\b/
 const forbidden = (method: string, params: Data) =>
   method === 'gateway.stop.request' ||
   method.startsWith('gateway.suspend.') ||
@@ -220,7 +223,8 @@ export class Page {
       id,
       hint: safe(hint),
       edit: op.kind === 'edit',
-      danger: op.kind === 'edit' && op.danger,
+      danger: op.kind === 'edit' && op.danger && !/^Enable\b/.test(label),
+      tucked: op.kind === 'edit' && op.danger && destructive.test(label),
     }
     this.controls.set(id, { view, op })
     return view

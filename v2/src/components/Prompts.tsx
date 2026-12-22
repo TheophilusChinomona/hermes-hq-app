@@ -337,6 +337,12 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                   claw ? 'Respond in OpenClaw.' : 'No decisions are available for this request.'}
               </small>
             )}
+            {approval && claw && !choices.length && !q.approvalSent && (
+              <button className="secondary" type="button"
+                onClick={() => void window.hq.call('clawTool', { profile: t.profile, action: 'controlUi' }).catch(toast)}>
+                {uiText("Open in OpenClaw")}
+              </button>
+            )}
             {q.multi && <small>{uiText("Choose all that apply")}</small>}
             {choices.map((choice) =>
               q.multi ? (

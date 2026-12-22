@@ -2,6 +2,23 @@ import { openClawAddress } from '../../src/shared/openClaw'
 import { text } from './fields'
 import type { Page } from './page'
 export const webBase = (base: string) => openClawAddress(base).replace(/^ws/, 'http')
+// The gateway's own web page. Follow the advertised address, unless it names a
+// loopback this computer cannot reach. Never carry a login, query or token.
+export function controlUi(base: string, advertised?: unknown) {
+  const local = (url: URL) => ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
+  const page = new URL(webBase(base))
+  const raw = text(advertised)
+  const given = raw && raw.length <= 2048 && !/[\x00-\x1f\x7f\\]/.test(raw) ? URL.parse(raw, page) : null
+  if (given && /^(https?|wss?):$/.test(given.protocol)) {
+    if (local(given) && !local(page)) page.pathname = given.pathname
+    // Plain HTTP stays on this computer.
+    else if (/^(https|wss):$/.test(given.protocol) || local(given)) {
+      page.href = given.href.replace(/^ws/, 'http')
+    }
+  }
+  page.username = page.password = page.search = page.hash = ''
+  return page.href
+}
 export function resolveFrame(base: string, value: unknown) {
   const raw = text(value)
   if (!raw || raw.length > 16384 || /[\x00-\x1f\x7f\\]/.test(raw)) return

@@ -270,9 +270,10 @@ test('OpenClaw pairs in HQ, streams into the selected chat and keeps each gatewa
     await dialog.getByLabel('Gateway name (optional)').fill('Print shop')
     await token.fill('fictional-token')
     await token.press('Enter')
-    await expect(dialog.getByRole('alert')).toContainText('pair-301')
-    await expect(token).toHaveValue('fictional-token')
-    await button(page, 'Try again').click()
+    await expect(dialog.getByText('openclaw devices approve pair-301')).toBeVisible()
+    await expect(dialog.getByRole('status')).toContainText('Waiting for approval')
+    await page.screenshot({ path: info.outputPath('pairing.png'), scale: 'css' })
+    // Nothing to press: HQ checks again and connects once the owner approves.
     await expect(dialog).toBeHidden()
     await expect.poll(() => app.windows().length).toBe(2)
     const remote = app.windows().find((w) => w !== page)!
@@ -496,7 +497,7 @@ test.describe('OpenClaw in a fresh HQ window', () => {
       await expect(section).toHaveValue('providers')
       await panel.getByRole('button', { name: 'OpenClaw tools' }).click()
       await expect(panel.getByText(/Healthy/)).toBeVisible()
-      await panel.getByLabel('OpenClaw section').selectOption('files')
+      await panel.getByLabel('OpenClaw section').selectOption('agentFiles')
       await panel.getByRole('button', { name: /SOUL.md/ }).click()
       await expect(panel.getByText('Fictional notes for main')).toBeVisible()
       await panel.getByRole('button', { name: 'General', exact: true }).click()

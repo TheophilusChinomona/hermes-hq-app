@@ -200,6 +200,28 @@ export class Hermes {
       }
     }
   }
+  private legacyProjectTree = new WeakMap<GatewayClient, number | undefined>()
+  private async projectTree(profile: string, params: Record<string, unknown>) {
+    const client = this.client(profile)
+    if (params.include_discovered !== false) return client.request('projects.tree', params)
+    const connection = this.connections.get(client)
+    const { include_discovered, ...legacy } = params
+    if (this.legacyProjectTree.has(client) && this.legacyProjectTree.get(client) === connection)
+      return client.request('projects.tree', legacy)
+    const current = this.currentConnection(profile, client)
+    try {
+      return await client.request('projects.tree', params)
+    } catch (error) {
+      // Older gateways validate the tree schema strictly. Only retry a parameter refusal.
+      const rpc = error instanceof JsonRpcGatewayError ? error : undefined
+      const data = record(rpc?.data)
+      if (!current() || !(rpc?.code === 4000 || rpc?.code === -32602 ||
+          data.reason === 'invalid_params' || data.error_code === 'invalid_params')) throw error
+      const result = await client.request('projects.tree', legacy)
+      if (current()) this.legacyProjectTree.set(client, connection)
+      return result
+    }
+  }
   private modelOptionsSupport = new WeakMap<GatewayClient, {
     connection: number | undefined
     supported?: boolean
@@ -1028,8 +1050,11 @@ export class Hermes {
     }
     const cachePolicy = CACHED_RPC_TTL[method]
     if (cachePolicy) {
-      return this.readCache.get(cachePolicy.domain, profile, JSON.stringify([method, params]), cachePolicy.ttl, () =>
-        method === 'model.options' ? this.modelOptions(profile, params) : this.client(profile).request(method, params))
+      return this.readCache.get(cachePolicy.domain, profile, JSON.stringify([method, params]), cachePolicy.ttl, () => {
+        if (method === 'model.options') return this.modelOptions(profile, params)
+        if (method === 'projects.tree') return this.projectTree(profile, params)
+        return this.client(profile).request(method, params)
+      })
     }
     if (PROJECT_WRITES.has(method)) {
       try { return await this.client(profile).request(method, params) }

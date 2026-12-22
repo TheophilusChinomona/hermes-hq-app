@@ -13,6 +13,8 @@ import {
   clawSections,
   relatedClawTools,
   clawCategories,
+  clawGroups,
+  coveredView,
   type ClawSection,
 } from '../../shared/clawSections'
 import { Feedback, Row, Section, Select, useResource } from '../ui'
@@ -20,10 +22,12 @@ export function ClawSections({
   profile,
   initial,
   protect,
+  go,
 }: {
   profile: string
   initial?: string
   protect: FeatureProps['protect']
+  go: FeatureProps['go']
 }) {
   const host = useHQ((s) => s.host)
   const available = (key: string) => canOpenAgent(host, 'system', key)
@@ -43,11 +47,22 @@ export function ClawSections({
   const [section, pick] = useState<ClawSection>(initialSection)
   const [text, type] = useState('')
   const [query, search] = useState<string>()
+  // Settings owns the open page, so its title, sidebar and Back button follow the View list.
+  const [shown, show] = useState(initial)
+  if (shown !== initial) {
+    show(initial)
+    if (initialSection !== section) lock(false)
+    type('')
+    search(undefined)
+    target(initialSection === 'sessionWorkspace' ? requestedKey : undefined)
+    pick(initialSection)
+  }
   const allowedSection = available(section)
   const activeSection = allowedSection ? section : fallback
   const activeTargetKey = allowedSection && activeSection === 'sessionWorkspace' ? targetKey : undefined
   const activeQuery = allowedSection ? query : undefined
   const memory = activeSection === 'memory'
+  const listed = (key: ClawSection) => available(key) && !coveredView(key, available)
   useEffect(() => {
     if (allowedSection && allowed.length) return
     type('')
@@ -77,6 +92,7 @@ export function ClawSections({
     search(undefined)
     target(undefined)
     pick(s)
+    go('system', s)
   }
   const selector = (
     <Row
@@ -84,7 +100,7 @@ export function ClawSections({
         <Select
           label={uiText("OpenClaw section")}
           value={activeSection}
-          options={Object.entries(clawSections).filter(([key]) => available(key))}
+          options={Object.entries(clawSections).filter(([key]) => listed(key as ClawSection) || key === activeSection)}
           group={(id) => clawCategories[id as ClawSection]}
           disabled={editing}
           change={(v) => choose(v as ClawSection)}
@@ -105,12 +121,6 @@ export function ClawSections({
       <>
         <Section title={'OpenClaw · @' + profile}>
           {selector}
-          {activeSection === 'status' &&
-            relatedClawTools.status?.filter(available).map((key) => (
-              <Row key={key} action={() => choose(key)}>
-                {clawSections[key]}
-              </Row>
-            ))}
         </Section>
         {activeSection === 'usageReport' ? (
           <ClawUsageReport profile={profile} />
@@ -121,8 +131,28 @@ export function ClawSections({
             section={activeSection}
             sessionKey={activeTargetKey}
             lock={lock}
+            go={(next) => available(next) && choose(next)}
             protect={protect}
           />
+        )}
+        {activeSection === 'status' && (
+          <fieldset className="claw-directory" disabled={editing} aria-label={uiText('All pages')}>
+            {clawGroups
+              .map((group) => ({
+                group,
+                keys: allowed.filter((key) => key !== 'status' && clawCategories[key] === group && listed(key)),
+              }))
+              .filter(({ keys }) => keys.length)
+              .map(({ group, keys }) => (
+                <Section key={group} title={group}>
+                  {keys.map((key) => (
+                    <Row key={key} action={() => choose(key)}>
+                      {clawSections[key]}
+                    </Row>
+                  ))}
+                </Section>
+              ))}
+          </fieldset>
         )}
       </>
     )

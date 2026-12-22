@@ -98,7 +98,7 @@ export async function diagnostics(p: Page) {
           'Last health check',
           pretty(health),
           p.operation(
-            'Probe channels',
+            'Check channels',
             'health',
             [],
             'Check the gateway’s channel connections. This may contact connected services.',

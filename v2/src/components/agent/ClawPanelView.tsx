@@ -5,7 +5,7 @@ import { windowHidden } from '../../windowVisibility'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ChevronLeft, RefreshCw, Search } from 'lucide-react'
+import { ChevronLeft, Ellipsis, ExternalLink, RefreshCw, Search } from 'lucide-react'
 import { useHQ } from '../../store'
 import { errorText } from '../../shared/identity'
 import {
@@ -19,7 +19,7 @@ import {
   type ClawField,
 } from '../../shared/clawTools'
 import type { FeatureProps } from './AgentHub'
-import { copy, Button, Row, Section, Select, Spinner, Toggle } from '../ui'
+import { anchor, copy, Button, Menu, Row, Section, Select, Spinner, Toggle, type MenuPoint } from '../ui'
 import { ClawBoard } from './ClawBoard'
 import { ReportChart, ReportTable } from './ClawReport'
 import './clawPanel.css'
@@ -292,6 +292,49 @@ function Field({
     </Row>
   )
 }
+const tones = { good: 'Working', idle: 'Offline', wait: 'Needs you', bad: 'Problem' }
+const Tone = ({ tone }: { tone: NonNullable<ClawRow['tone']> }) => (
+  <i className="claw-tone" data-tone={tone} role="img" aria-label={uiText(tones[tone])} />
+)
+// Deleting stays one step away, behind the row's More button.
+function Tucked({ title, actions, begin }: { title: string; actions: ClawAction[]; begin: (a: ClawAction) => void }) {
+  const [at, show] = useState<MenuPoint>()
+  return (
+    <>
+      <Button
+        plain
+        icon={Ellipsis}
+        label={uiText('More for') + ' ' + title}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        onClick={(e) => show(at ? undefined : anchor(e, false, true))}
+      />
+      {at && (
+        <Menu
+          at={at}
+          close={() => show(undefined)}
+          items={actions.map((a) => ({ label: a.label, danger: a.danger, action: () => begin(a) }))}
+        />
+      )}
+    </>
+  )
+}
+export function ControlUiButton({ profile, failed }: { profile: string; failed: (message: string) => void }) {
+  return (
+    <button
+      type="button"
+      className="secondary"
+      onClick={() =>
+        void window.hq
+          .call('clawTool', { profile, action: 'controlUi' })
+          .catch((e) => failed(errorText(e)))
+      }
+    >
+      <ExternalLink size={14} />
+      {uiText('Open in OpenClaw')}
+    </button>
+  )
+}
 const defaults = (control: ClawAction) =>
   Object.fromEntries(control.fields.map((field) => [field.key, field.initial || '']))
 type Props = {
@@ -299,9 +342,11 @@ type Props = {
   sessionKey?: string
   profile: string
   lock: (state: boolean) => void
+  // Open another section of this gateway.
+  go?: (section: ClawTool) => void
   protect: FeatureProps['protect']
 }
-export function ClawPanelView({ section, profile, sessionKey, lock, protect }: Props) {
+export function ClawPanelView({ section, profile, sessionKey, lock, protect, go }: Props) {
   const mac = useHQ((s) => s.host?.platform === 'darwin')
   const [panel, display] = useState<ClawPanel>()
   const [busy, wait] = useState(true)
@@ -516,9 +561,12 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
     fail('')
   }
   function item(entry: ClawRow, i: number) {
-    const actions = entry.actions || []
+    const tucked = (entry.actions || []).filter((a) => a.tucked)
+    const actions = (entry.actions || []).filter((a) => !a.tucked)
+    const target = go && entry.open
     const primary =
       actions.length === 1 &&
+      !tucked.length &&
       !entry.diagnostics &&
       !entry.body &&
       !entry.bars &&
@@ -527,8 +575,21 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
         ? actions[0]
         : undefined
     return (
-      <div key={i} className="claw-item">
-        <Row detail={entry.detail} action={entry.diagnostics ? () => void copy(entry.diagnostics!) : primary ? () => begin(primary) : undefined}>
+      <div key={i} className={'claw-item' + (entry.ask ? ' claw-ask' : '')}>
+        <Row
+          leading={entry.tone && <Tone tone={entry.tone} />}
+          right={tucked.length ? <Tucked title={entry.title} actions={tucked} begin={begin} /> : undefined}
+          detail={entry.detail}
+          action={
+            entry.diagnostics
+              ? () => void copy(entry.diagnostics!)
+              : target
+                ? () => go(target)
+                : primary
+                  ? () => begin(primary)
+                  : undefined
+          }
+        >
           {entry.title}
         </Row>
         {entry.diff && entry.body ? (
@@ -548,13 +609,14 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
         {entry.audio && (
           <audio aria-label={uiText("Speech preview")} controls src={'data:audio/mpeg;base64,' + entry.audio} />
         )}
-        {!primary && actions.length > 0 && (
+        {((!primary && actions.length > 0) || entry.controlUi) && (
           <div className="claw-actions">
-            {actions.map((a) => (
+            {entry.controlUi && <ControlUiButton profile={profile} failed={fail} />}
+            {!primary && actions.map((a) => (
               <button
                 key={a.id}
                 title={a.hint}
-                className={'secondary' + (a.danger ? ' danger' : '')}
+                className={a.main ? 'primary' : 'secondary' + (a.danger ? ' danger' : '')}
                 onClick={() => begin(a)}
               >
                 {a.label}

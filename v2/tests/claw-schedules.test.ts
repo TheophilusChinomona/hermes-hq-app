@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { workbench } from './support/claw-tools'
 import { jobList, schedule, scheduleText, delivery, turnedOff } from '../electron/claw/cron'
+import { date } from '../electron/claw/fields'
 
 test('Schedule parsing distinguishes intervals, zoned dates and cron expressions and rejects ambiguous delivery', () => {
   for (const [input, ms] of [
@@ -221,7 +222,7 @@ test('a job the gateway turned off says when and why in the list and on its page
   const atMs = Date.UTC(2028, 5, 4, 9)
   const off = { reason: 'consecutive-failures', atMs, consecutiveErrors: 10 }
   Object.assign(job, { enabled: false, state: { lastRunAtMs: 1, autoDisabled: off } })
-  const words = 'Turned off by the gateway on ' + new Date(atMs).toLocaleString() + ' after 10 failed runs'
+  const words = 'Turned off by the gateway on ' + date(atMs) + ' after 10 failed runs'
   for (const panel of [await a.open('schedules'), await detail()])
     assert.ok(JSON.stringify(panel).includes(words))
   const state = (reason: string, consecutiveErrors?: number) =>

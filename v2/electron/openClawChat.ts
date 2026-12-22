@@ -483,12 +483,13 @@ export class OpenClawChat {
     if (wire !== this.wire || !wire.ready) throw Object.assign(Error(changed), { code: 'CONNECTION_LOST' })
     return Array.isArray(data)?{items:data}:record(data)
   }
+  private controlUi?:string
   tools(profile:string):import('./claw/page').ClawWire{
     this.bot(profile)
     const epoch=this.epoch
     const valid=()=>this.epoch===epoch&&!!this.wire?.ready&&this.bots.has(profile)
     const progress=(detail:string)=>{if(valid())this.emit({kind:'clawProgress',profile,detail})}
-    return {epoch,valid,scopes:this.granted && [...this.granted],
+    return {epoch,valid,controlUi:this.controlUi,scopes:this.granted && [...this.granted],
       recentEvents:()=>valid() ? this.recentEvents.slice().reverse() : [],session:this.bots.get(profile)?.session,progress,
       sideChats:this.sideChats,
       changedAgent:()=>{if(valid()){this.summaries=undefined;this.emit({kind:'refresh',profile})}},
@@ -624,6 +625,7 @@ export class OpenClawChat {
     const hello = await wire.connect()
     if (wire !== this.wire || version !== this.rosterVersion) throw Error(changed)
     this.policy = record(hello.policy)
+    this.controlUi = string(hello.controlUi) || undefined
     this.methods = new Set(list(record(hello.features).methods).map(string))
     const scopes = record(hello.auth).scopes
     this.granted=Array.isArray(scopes)?new Set(scopes.map(string)):undefined

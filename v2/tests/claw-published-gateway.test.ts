@@ -90,7 +90,7 @@ test('only a live standing grant can be revoked', async () => {
       return { outcome: 'revoked' }
     },
   })
-  const section = (p: Awaited<ReturnType<typeof a.open>>) => p.groups.find((g) => g.title === 'Standing grants')!.rows
+  const section = (p: Awaited<ReturnType<typeof a.open>>) => p.groups.find((g) => g.title === 'Allowed without asking')!.rows
   const view = await a.open('decisions')
   assert.deepEqual(section(view).map((r) => r.actions?.length), [1, 0])
   assert.match(section(view)[1].detail!, /Expired/)

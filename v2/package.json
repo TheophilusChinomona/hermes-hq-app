@@ -23,6 +23,8 @@
     "test:e2e": "playwright test",
     "check:performance": "npm run build && node scripts/check-performance.mjs",
     "test:live": "tsx scripts/live.ts",
+    "test:live-chat": "tsx scripts/live-chat.ts",
+    "test:live-guard": "playwright test tests/live-guard.spec.ts tests/live-command.spec.ts",
     "test:openclaw": "tsx scripts/check-openclaw.ts",
     "test:isolated": "tsx scripts/isolated.ts",
     "test:isolated:plugins": "bash scripts/check-hermes-plugins.sh",

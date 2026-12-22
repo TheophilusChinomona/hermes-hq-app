@@ -45,6 +45,8 @@ extension SessionsViewController {
     private weak var store: SessionStore?
     private weak var host: UIViewController?
     private var projects: SessionsOrganizer?
+    /// The model and thinking chosen in this draft, kept when only its project changes.
+    private var picked: [String: JSONValue] = [:]
 
     init(app: AppModel, store: SessionStore) {
         self.app = app
@@ -106,9 +108,35 @@ extension SessionsViewController {
     private func chat(_ bot: Bot, folder: String?, start: [String: JSONValue]) -> ChatViewController? {
         guard let app, let model = app.startChat(for: bot, folder: folder, start: start),
               let screen = app.makeChatScreen(model) as? ChatViewController else { return nil }
+        // Show what the chat will start with, not the Bot's default.
+        if let live = model as? LiveChatSession { Self.show(start, on: live) }
         host = screen
         screen.sessionDraft = self
         return screen
+    }
+
+    static func show(_ start: [String: JSONValue], on live: LiveChatSession) {
+        var state = live.menus.modelState
+        if let model = start["model"]?.nonEmptyString {
+            state.model = model
+            state.provider = start["provider"]?.string ?? ""
+        }
+        if let effort = start["reasoning_effort"]?.nonEmptyString { state.reasoningEffort = effort }
+        if state != live.menus.modelState { live.modelState = state }
+    }
+
+    /// A change made in the draft gave it a chat on the gateway, whose settings are the ones to keep.
+    static func choices(on live: LiveChatSession, earlier: [String: JSONValue]) -> [String: JSONValue] {
+        guard live.storedSessionId != nil else { return earlier }
+        let state = live.menus.modelState
+        return ProjectNewChat(provider: state.provider, model: state.model, reasoning: state.reasoningEffort).createParams
+    }
+
+    /// The person's own choice wins over the project's. A provider never outlives its model.
+    static func merge(_ picked: [String: JSONValue], into start: [String: JSONValue]) -> [String: JSONValue] {
+        var out = start
+        if picked["model"] != nil { out["provider"] = nil }
+        return out.merging(picked) { _, choice in choice }
     }
 
     func botMenu(from button: SessionBotButton?) -> UIMenu? {
@@ -140,7 +168,11 @@ extension SessionsViewController {
         picker.selectDraftProject(profile: chat.session.profile) { [weak self] profile, folder, start in
             guard let self, let app = self.current, let store = self.store,
                   let bot = MainChatBot.choices(in: app).first(where: { $0.id == profile }) else { return }
-            self.replace(SessionDraft(app: app, store: store).chat(bot, folder: folder, start: start))
+            let next = SessionDraft(app: app, store: store)
+            if let live = (self.host as? ChatViewController)?.session as? LiveChatSession, live.profile == profile {
+                next.picked = Self.choices(on: live, earlier: self.picked)
+            }
+            self.replace(next.chat(bot, folder: folder, start: Self.merge(next.picked, into: start)))
         }
     }
 

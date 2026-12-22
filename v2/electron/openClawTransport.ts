@@ -9,7 +9,7 @@ import {
 import WebSocket from 'ws'
 import { pluginChallenge } from './claw/consent'
 import pkg from '../package.json' with { type: 'json' }
-import { record } from '../src/shared/identity'
+import { record, string } from '../src/shared/identity'
 import { proxiedTlsConnection } from './networkProxy'
 import { pinnedConnection } from './openClawTrust'
 import { certificatePin, OpenClawError, openClawAddress } from '../src/shared/openClaw'
@@ -31,6 +31,7 @@ type Hello = {
   type: 'hello-ok'
   protocol: 4
   server: Record<string, unknown>
+  controlUi?: string
   features: Record<string, unknown>
   policy: Record<string, unknown>
   auth: { role: 'operator'; scopes?: string[] }
@@ -220,12 +221,13 @@ function gatewayError(rawError: unknown, connecting: boolean) {
     const id = detail?.requestId ?? detail?.pairingRequestId
     const safe =
       typeof id === 'string' && /^[a-z0-9][a-z0-9_-]{0,127}$/i.test(id) && id.toLowerCase() !== 'latest'
-    return terminalError(
+    const pairing = terminalError(
       'PAIRING_REQUIRED',
       'Review and approve this device' +
         (safe ? ' (request ' + id + ')' : '') +
         ' in OpenClaw, then try again.',
     )
+    return safe ? Object.assign(pairing, { requestId: id }) : pairing
   }
   if (code === 'AUTH_RATE_LIMITED' || error?.code === 'RATE_LIMITED')
     return terminalError('RATE_LIMITED', 'OpenClaw is limiting requests. Wait a moment and try again.')
@@ -629,6 +631,7 @@ export class OpenClawTransport {
     }
     return {
       server: record(payload.server),
+      controlUi: string(payload.controlUiUrl) || string(record(payload.server).controlUiUrl) || undefined,
       features: record(payload.features),
       policy: record(payload.policy),
       auth: { role: 'operator', scopes },

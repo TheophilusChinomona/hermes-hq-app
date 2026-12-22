@@ -101,6 +101,17 @@ function pending(p: Page, kind: 'device' | 'node', items: Data[]) {
         d.nodeId ?? d.deviceId,
         date(d.ts),
       )
+      // The row stays readable. The review repeats every permission and the whole ID.
+      const id = text(d.nodeId ?? d.deviceId)
+      const access = [...new Set(strings(d.scopes).map((s) => s.replace(/^operator\./, '')))]
+      const summary = parts(
+        d.isRepair ? 'Repair' : '',
+        d.platform,
+        d.remoteIp,
+        access.length ? 'Wants access to: ' + access.join(', ') : roles(d).join(', '),
+        id.length > 12 ? 'ID ' + id.slice(0, 8) + '…' : id,
+        date(d.ts),
+      )
       const decision = (yes: boolean) => {
         const method = kind + '.pair.' + (yes ? 'approve' : 'reject')
         const title = yes ? 'Approve' : 'Reject'
@@ -120,7 +131,11 @@ function pending(p: Page, kind: 'device' | 'node', items: Data[]) {
           { grant: 'pairing', danger: !yes, sensitive: true },
         )
       }
-      return row(name(d) || requestId, info, decision(true), decision(false))
+      const approve = decision(true)
+      return {
+        ...row(name(d) || requestId, summary, approve && { ...approve, main: true }, decision(false)),
+        tone: 'wait' as const,
+      }
     }),
   )
 }
@@ -389,8 +404,8 @@ export async function pairing(p: Page) {
   const entries = (connected: boolean) =>
     list
       .filter((e) => e.connected === connected)
-      .map((e) =>
-        row(
+      .map((e) => ({
+        ...row(
           e.title,
           parts(
             e.id === self ? 'This Mac' : '',
@@ -402,7 +417,8 @@ export async function pairing(p: Page) {
           ),
           p.link('View ' + e.title, deviceDetails(e)),
         ),
-      )
+        tone: connected ? ('good' as const) : ('idle' as const),
+      }))
   p.group('Connected', entries(true))
   p.group('Offline', entries(false))
 }

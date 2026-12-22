@@ -176,6 +176,14 @@ export const relatedClawTools: Partial<Record<ClawSection, ClawSection[]>> = {
   jobs: ['schedules'],
   usage: ['usageReport', 'activity'],
 }
+// The order a person looks for things: what is happening, then how it is set up.
+export const clawGroups = ['Work', 'Agents', 'Memory', 'Integrations', 'Workspace', 'Gateway', 'Account', 'Quick views']
+// A quick view repeats a page that can also change things. List it only when
+// that page is unavailable. Search, pins and links still open it directly.
+export const coveredView = (section: ClawSection, available: (key: ClawSection) => boolean) => {
+  const page = clawCategories[section] === 'Quick views' && relatedClawTools[section]?.[0]
+  return !!page && available(page)
+}
 const aliases: Partial<Record<ClawSection, string>> = {
   externalSessions: 'External runner sessions import continue archive terminal Codex Claude',
   usageReport: 'Usage analytics tokens daily costs estimates model tools',

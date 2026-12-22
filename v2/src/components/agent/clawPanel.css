@@ -193,3 +193,39 @@
 .claw-patch [data-change='@'] {
   color: var(--accent-ink);
 }
+
+.claw-tone {
+  flex: none;
+  align-self: flex-start;
+  width: 8px;
+  height: 8px;
+  margin: 6px 2px 0;
+  border-radius: var(--radius-pill);
+  background: var(--quiet);
+}
+.claw-tone[data-tone='good'] {
+  background: var(--positive);
+}
+.claw-tone[data-tone='wait'] {
+  background: var(--blue);
+}
+.claw-tone[data-tone='bad'] {
+  background: var(--danger);
+}
+.claw-ask .row-body > span {
+  font-size: var(--type-panel-title);
+  font-weight: 600;
+}
+.claw-directory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  align-items: start;
+  gap: 20px var(--inset-panel);
+  min-width: 0;
+  margin: 20px 0 0;
+  padding: 0;
+  border: 0;
+}
+.claw-directory .section {
+  margin: 0;
+}

@@ -140,6 +140,11 @@ function questionFields(d: Data) {
   }
   return { fields, build }
 }
+const sameQuestion = (a: Data, b: Data) =>
+  isDeepStrictEqual(a.questions, b.questions) &&
+  a.sessionKey === b.sessionKey &&
+  a.agentId === b.agentId &&
+  a.presentation === b.presentation
 function detail(id: string) {
   return screen('Waiting for your answer', async (p) => {
     const d = await current(p, id)
@@ -150,12 +155,7 @@ function detail(id: string) {
     const target = parts(d.agentId, d.sessionKey, d.expiresAtMs ? 'Expires ' + date(d.expiresAtMs) : '')
     const submit = async (params: Data) => {
       const latest = await current(p, id)
-      if (
-        !isDeepStrictEqual(d.questions, latest.questions) ||
-        d.sessionKey !== latest.sessionKey ||
-        d.agentId !== latest.agentId ||
-        d.presentation !== latest.presentation
-      )
+      if (!sameQuestion(d, latest))
         throw Error('This question changed. Refresh and review it again.')
       await p.call(resolve, { id, ...params }, grant, 25000)
       return { notice: params.cancel ? 'Question dismissed.' : 'Answer submitted.', next: 'back' as const }
@@ -210,6 +210,40 @@ function detail(id: string) {
     ])
   })
 }
+// One question with a few listed answers can be answered where it is shown. The
+// review names the question, and a question that changed is refused.
+function quickAnswers(p: Page, d: Data) {
+  const [q, ...others] = rows(d.questions)
+  const choices = rows(q.options).filter((o) => text(o.label))
+  const id = text(q.questionId)
+  if (
+    others.length ||
+    privateInput(q) ||
+    q.multiSelect ||
+    q.url ||
+    !choices.length ||
+    choices.length > 4 ||
+    !validKey(id) ||
+    !text(q.question)
+  )
+    return []
+  return choices.map((o) => {
+    const answer = string(o.value) || text(o.label)
+    return p.edit(
+      text(o.label),
+      resolve,
+      [],
+      'Answer “' + text(q.question) + '” with ' + text(o.label) + '.',
+      async () => {
+        const latest = await current(p, text(d.id))
+        if (!sameQuestion(d, latest)) throw Error('This question changed. Refresh and review it again.')
+        await p.call(resolve, { id: d.id, answers: { answers: { [id]: [answer] } } }, grant, 25000)
+        return 'Answer submitted.'
+      },
+      { grant, hint: text(o.description) },
+    )
+  })
+}
 export async function questions(p: Page) {
   if (!p.can('question.list', grant)) return
   p.refreshAfter = 5000
@@ -219,17 +253,21 @@ export async function questions(p: Page) {
     list.length
       ? list.map((d) => {
           const qs = rows(d.questions)
-          return row(
-            label(qs[0], 'question', 'header'),
-            parts(
-              d.agentId,
-              d.sessionKey,
-              qs.length > 1 ? qs.length + ' questions' : '',
-              qs.some(privateInput) ? 'Private answer' : '',
-              date(d.createdAtMs),
+          return {
+            ...row(
+              label(qs[0], 'question', 'header'),
+              parts(
+                d.agentId && '@' + text(d.agentId),
+                qs.length > 1 ? qs.length + ' questions' : '',
+                qs.some(privateInput) ? 'Private answer' : '',
+                date(d.createdAtMs),
+              ),
+              ...quickAnswers(p, d),
+              p.link('Open question', detail(text(d.id))),
             ),
-            p.link('Open question', detail(text(d.id))),
-          )
+            tone: 'wait' as const,
+            ask: true,
+          }
         })
       : [row('No questions waiting')],
   )

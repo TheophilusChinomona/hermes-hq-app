@@ -65,26 +65,40 @@ async function policy(p: Page, nodeId = '') {
     pick(
       key,
       title,
-      [['inherit', 'Inherit' + (resolved[key] != null ? ' · ' + text(resolved[key]) : '')], ...options],
+      [['inherit', 'Inherit' + (resolved[key] != null ? ' · ' + say(resolved[key]) : '')], ...options.map((v): [string, string] => [v, say(v)])],
       text(defaults[key]) || 'inherit',
     )
+  // Say what each choice does. The gateway keeps its own values.
+  const words: Record<string, string> = {
+    deny: 'Nothing',
+    allowlist: 'Allowed list only',
+    full: 'Any command',
+    off: 'Never',
+    'on-miss': 'When not on the list',
+    always: 'Always',
+  }
+  const say = (v: unknown) => words[text(v)] ?? text(v)
   const security = ['deny', 'allowlist', 'full']
   const rules = [
-    choice('security', 'Access', security),
+    choice('security', 'Commands allowed', security),
     choice('ask', 'Ask before running', ['off', 'on-miss', 'always']),
-    choice('askFallback', 'When approvals are unavailable', security),
+    choice('askFallback', 'If nobody can answer', security),
     pick(
       'autoAllowSkills',
-      'Automatically allow skills',
-      ['inherit', 'on', 'off'],
+      'Allow skill tools without asking',
+      [['inherit', 'Inherit'], ['on', 'On'], ['off', 'Off']],
       defaults.autoAllowSkills == null ? 'inherit' : defaults.autoAllowSkills ? 'on' : 'off',
     ),
   ]
   p.group(nodeId ? 'Node defaults' : 'Gateway defaults', [
     row(
-      'Execution policy',
+      'Commands',
       mutable
-        ? parts(resolved.security, resolved.ask, resolved.askFallback)
+        ? parts(
+            resolved.security != null && say(resolved.security),
+            resolved.ask != null && 'Asks: ' + say(resolved.ask),
+            resolved.askFallback != null && 'If nobody can answer: ' + say(resolved.askFallback),
+          )
         : 'No current revision. Refresh to edit these rules.',
       mutable &&
         p.edit(
@@ -100,7 +114,7 @@ async function policy(p: Page, nodeId = '') {
     ),
     row(
       'Allowed commands · @' + agent,
-      parts(allowlist.length + ' entries', entry.security, entry.ask),
+      parts(allowlist.length + ' entries', entry.security && say(entry.security), entry.ask && 'Asks: ' + say(entry.ask)),
       mutable &&
         p.edit(
           'Add command rule',
@@ -148,10 +162,10 @@ export async function approvals(p: Page) {
     .map((n): [string, string] => [text(n.nodeId), label(n, 'displayName', 'nodeId')])
   const bound = text(at(base?.value, 'tools', 'exec', 'node'))
   if (bound && !options.some(([id]) => id === bound)) options.push([bound, bound])
-  p.group('Execution nodes', [
+  p.group('Where commands run', [
     base &&
       row(
-        'Default node',
+        'Default device',
         bound || 'Automatic',
         patch(
           p,
@@ -197,11 +211,19 @@ function history(cursor = '') {
     ])
   })
 }
+const waitingTitle: Record<string, string> = {
+  exec: 'Commands waiting',
+  plugin: 'Plugin requests waiting',
+  'system-agent': 'System agent requests waiting',
+}
 async function approvalQueue(p: Page, onlyKind?: string) {
   const grant = 'approvals'
+  let empty = 0
+  let families = 0
   for (const kind of approvalFamilies) {
     const method = prefix(kind) + '.approval.list'
     if ((onlyKind && onlyKind !== kind) || !p.can(method, grant)) continue
+    families++
     p.watch(...['requested', 'resolved', 'removed'].map((s) => prefix(kind) + '.approval.' + s))
     await p.part('Pending ' + kind, async () => {
       const read = async () => {
@@ -209,19 +231,27 @@ async function approvalQueue(p: Page, onlyKind?: string) {
         return decisionRows(r) ?? []
       }
       const items = await read()
+      if (!items.length) {
+        empty++
+        return
+      }
       p.group(
-        'Pending · ' + kind,
-        items.length
-          ? items.map((current) => {
+        waitingTitle[kind],
+        items.map((current) => {
               const info = decisionInfo(current, kind)
               const desc = [info.detail, parts(info.sid, date(info.expiresAt))].filter(Boolean).join('\n')
               const status = info.invalid || info.expired ? 'Unavailable or expired.' : 'Respond in OpenClaw.'
-              return body(info.title, [desc, status].filter(Boolean).join('\n'))
-            })
-          : [row('Nothing awaiting approval')],
+              return {
+                ...body(info.title, [desc, status].filter(Boolean).join('\n')),
+                tone: 'wait' as const,
+                controlUi: !info.invalid && !info.expired,
+              }
+            }),
       )
     })
   }
+  // A family that could not be read shows its own problem instead.
+  if (families && empty === families) p.group('Waiting for you', [row('Nothing awaiting approval')])
 }
 export const custodianApprovals = (p: Page) => approvalQueue(p, 'system-agent')
 export async function decisions(p: Page) {
@@ -231,7 +261,7 @@ export async function decisions(p: Page) {
     const grants = await p.optional('exec.approval.grants.list', { limit: 100 }, grant)
     if (!grants) return
     p.group(
-      'Standing grants',
+      'Allowed without asking',
       rows(grants.grants).map((g) => {
         // The gateway keeps revoked and expired grants as history.
         const revoked = !!g.revokedAtMs

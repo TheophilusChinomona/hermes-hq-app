@@ -1,0 +1,73 @@
+diff --git a/HermesKit/Chat/LiveChatSession+Menus.swift b/HermesKit/Chat/LiveChatSession+Menus.swift
+index 8503e61..06c43d9 100644
+--- a/HermesKit/Chat/LiveChatSession+Menus.swift
++++ b/HermesKit/Chat/LiveChatSession+Menus.swift
+@@ -95,6 +95,20 @@ extension LiveChatSession: ChatModelControlling {
+         }
+     }
+ 
++    /// Model, thinking and Fast are saved on the gateway's chat, so choosing one makes the chat now. It stays an unsent
++    /// draft here (`opensOnFirstSend`), with its Bot and project choices, and the first message still opens it.
++    func makeForSettings() async throws {
++        do { try await resumeNow() } catch {
++            // Only the change failed. Keep the draft on screen, and try again with the next change or message.
++            let reason = openError
++            if createRefusal == nil { openError = nil }
++            changes.markState()
++            scheduleFlush()
++            if storedSessionId == nil, createRefusal == nil, let reason { throw MenusError(reason) }
++            throw error
++        }
++    }
++
+     private func modelStateChanged() {
+         if !menus.modelState.model.isEmpty { modelName = ModelNames.displayModelName(menus.modelState.model, provider: menus.modelState.provider) }
+         changes.markState()
+diff --git a/HermesKit/Chat/LiveChatSession+Talk.swift b/HermesKit/Chat/LiveChatSession+Talk.swift
+index d93b778..a735150 100644
+--- a/HermesKit/Chat/LiveChatSession+Talk.swift
++++ b/HermesKit/Chat/LiveChatSession+Talk.swift
+@@ -510,7 +510,7 @@ extension LiveChatSession: ChatVoiceTurns {
+     /// Never export cached paint while resume could still redirect this chat to a different lineage.
+     var voiceHistoryAuthorized: Bool {
+         guard allowsTalk, isLive, openError == nil, !firstPageOwed else { return false }
+-        if opensOnFirstSend && readSessionId == nil { return messages.isEmpty }
++        if opensOnFirstSend && (readSessionId == nil || (startsNew && !started)) { return messages.isEmpty }
+         guard openSettled else { return false }
+         return pageSessionId == nil || pageSessionId == readSessionId
+     }
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index 58ca687..56af7fc 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -889,7 +889,7 @@ final class LiveChatSession: ChatSessionModel {
+         onObservingChange?(true)
+         // [questions] Back on a settled chat a reconnect runs below; it replays the approvals once the runtime is confirmed.
+         promptsObserving(true, replay: !(started && !failedOpen && openSettled && !firstPageOwed))
+-        if !started, opensOnFirstSend, storedSessionId == nil {
++        if !started, opensOnFirstSend, storedSessionId == nil || startsNew {   // made early by `makeForSettings`: still unsent
+             AppLog.trace("chat", "open \(logIds): waits for the first message (a task's chat not made yet)")
+             warmDeferredModel()
+             changes.markState(); scheduleFlush()
+diff --git a/HermesKit/Chat/ModelSwitcher.swift b/HermesKit/Chat/ModelSwitcher.swift
+index 8739ed3..856433e 100644
+--- a/HermesKit/Chat/ModelSwitcher.swift
++++ b/HermesKit/Chat/ModelSwitcher.swift
+@@ -54,6 +54,17 @@ final class ModelSwitcher {
+         guard chat.runtimeSessionId == nil, !context.offline else { return try assertWritable() }
+         AppLog.trace("menus", "model change waits for the chat to finish opening")
+         ui?.switchNotice("Waiting for the chat to load…", duration: nil, spinner: true)
++        // A chat that waits for its first message is not opening: nothing would ever make it writable.
++        if let draft = chat as? LiveChatSession, draft.opensOnFirstSend {
++            defer { ui?.hideSwitchNotice() }
++            let before = context.key
++            try await draft.makeForSettings()
++            // The menus read the models before the chat had an id. Keep them for the chat it became.
++            if let options = context.cache.raw(before), context.cache.raw(context.key) == nil {
++                context.cache.store(options, for: context.key)
++            }
++            return try assertWritable()
++        }
+         let until = ContinuousClock.now + openingWait
+         while chat.runtimeSessionId == nil, !context.offline, ContinuousClock.now < until {
+             try await Task.sleep(for: .milliseconds(100))

@@ -2,6 +2,8 @@ export class OpenClawError extends Error {
   readonly retryable?: boolean
   readonly retryAfterMs?: number
   readonly reason?: string
+  // The pairing request a person approves on the gateway.
+  requestId?: string
   constructor(
     readonly code: string,
     message: string,

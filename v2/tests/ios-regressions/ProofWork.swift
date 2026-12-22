@@ -777,6 +777,8 @@ extension ProofWorkTests {
     private func bubble(_ text: String, _ context: MediaContext) -> BubbleRow {
         var b = BubbleRow(mine: false, text: text, markdown: true, partIndex: 0, joinsAbove: false, joinsBelow: false,
                           tail: true, time: nil, pending: false, streaming: false)
+        // This fixture skips ChatRow's eligibility check for a completed assistant reply.
+        b.allowsInlinePage = true
         b.mediaContext = context
         return b
     }
@@ -838,6 +840,9 @@ extension ProofWorkTests {
     @Test func onlySettledBotPagesGetAPlayer() throws {
         let context = MediaContext(accountId: "local", profile: "ivy", storedSessionId: "s1")
         var page = bubble("::preview{file=\"/work/stars.html\"}", context)
+        var blocked = page
+        blocked.allowsInlinePage = false
+        #expect(try layout(blocked).inlinePage == nil)
         let closed = try layout(page)
         #expect(closed.inlinePage == .file(path: "/work/stars.html", name: "stars.html", context: context))
         #expect(closed.playerHeight == InlinePageSource.bar)

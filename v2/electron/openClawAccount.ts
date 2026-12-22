@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { GatewayAccounts } from './accounts'
 import type { DesktopEvent, Ops } from '../src/shared/types'
 import type { OpenClawLogin } from '../src/shared/gateways'
@@ -35,8 +36,16 @@ export function openClawClient(
 // A cancelled or failed attempt never creates a saved gateway.
 export class OpenClawSignIn {
   private pending?: { base: string; key: string }
+  private approved?: string
   clear() {
     this.pending = undefined
+    this.approved = undefined
+  }
+  // The person approved management on this computer for this one waiting
+  // request. Checking it again must not ask for their fingerprint each time.
+  confirmed({ address, gateway, method, secret }: OpenClawLogin) {
+    const request = createHash('sha256').update(JSON.stringify([address, gateway, method, secret])).digest('hex')
+    return { already: this.approved === request, keep: () => { this.approved = request } }
   }
   async connect(accounts: GatewayAccounts, input: OpenClawLogin, signal: AbortSignal) {
     const { gateway, method, secret, name } = input

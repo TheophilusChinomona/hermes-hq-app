@@ -1,0 +1,1527 @@
+diff --git a/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift b/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift
+index bfadc04..6caa3fb 100644
+--- a/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift
++++ b/App/OpenClaw/Channels/OpenClawChannelDetailSheet.swift
+@@ -185,12 +185,12 @@ struct OpenClawChannelDetailSheet: View {
+                 if model.busyId == "probe:\(channel.id)" {
+                     ProgressView().controlSize(.small)
+                 } else {
+-                    Label("Probe", systemImage: "arrow.clockwise")
++                    Label("Check", systemImage: "arrow.clockwise")
+                 }
+             }
+             .ocButton()
+             .disabled(model.busyId != nil)
+-            .accessibilityLabel("Probe")
++            .accessibilityLabel("Check")
+ 
+             if model.isAdmin {
+                 Button("Run setup") {
+@@ -273,7 +273,7 @@ struct OpenClawChannelDetailSheet: View {
+         if let bot = acct.botUsername { lines.append("Bot: @\(bot)") }
+         if let mode = acct.mode ?? acct.dmPolicy { lines.append("Mode / DM policy: \(mode)") }
+         var last: [String] = []
+-        if let probe = acct.probeSummary { last.append("Probe: \(probe)") }
++        if let probe = acct.probeSummary { last.append("Last check: \(probe)") }
+         if let inbound = acct.lastInboundAt {
+             let date = Date(timeIntervalSince1970: Double(inbound) / 1000.0)
+             last.append("Last inbound \(date.formatted(.relative(presentation: .named)))")
+diff --git a/App/OpenClaw/Config/OpenClawExecApprovalsView.swift b/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
+index 43b92f4..21816a0 100644
+--- a/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
++++ b/App/OpenClaw/Config/OpenClawExecApprovalsView.swift
+@@ -31,7 +31,7 @@ final class OpenClawExecApprovalsModel {
+         case pending = "Pending"
+         case policy = "Security Policy"
+         /// Standing grants and the approval history, one under the other (the web's whole Approvals page).
+-        case approvals = "Approvals"
++        case approvals = "History"
+         var id: String { rawValue }
+     }
+ 
+@@ -554,7 +554,7 @@ final class OpenClawExecApprovalsModel {
+                 baseHash: configBaseHash
+             )
+             execNodeBinding = nodeId
+-            noticeMessage = nodeId.isEmpty ? "Cleared default exec node binding." : "Bound default exec node to \(nodeId)."
++            noticeMessage = nodeId.isEmpty ? "Commands run on the gateway by default." : "Commands run on \(nodeId) by default."
+             await loadNodesAndAgents()
+         } catch {
+             errorMessage = OpenClawErrors.message(for: error)
+@@ -638,7 +638,7 @@ final class OpenClawExecApprovalsModel {
+ 
+     static func kindWord(_ kind: String) -> String {
+         switch kind {
+-        case "exec": "Exec"
++        case "exec": "Command"
+         case "plugin": "Plugin"
+         case "system-agent": "System agent"
+         default: kind.capitalized
+@@ -834,10 +834,10 @@ private struct ApprovalsPendingTab: View {
+         } else if wide {
+             LazyVGrid(columns: [GridItem(.flexible(), spacing: dp(12), alignment: .top), GridItem(.flexible(), alignment: .top)],
+                       alignment: .leading, spacing: dp(12)) {
+-                ForEach(model.pendingItems) { item in ApprovalsPendingCard(item: item) }
++                ForEach(model.pendingItems) { item in ApprovalsPendingCard(item: item, client: model.client) }
+             }
+         } else {
+-            ForEach(model.pendingItems) { item in ApprovalsPendingCard(item: item) }
++            ForEach(model.pendingItems) { item in ApprovalsPendingCard(item: item, client: model.client) }
+         }
+         Text("New requests show up here as they arrive.")
+             .font(Font.hq(.caption))
+@@ -849,6 +849,7 @@ private struct ApprovalsPendingTab: View {
+ /// One waiting request, as the web's approval card: what kind, how long is left, the command and who asked.
+ private struct ApprovalsPendingCard: View {
+     var item: OpenClawExecApprovalsModel.PendingItem
++    var client: any GatewayClient
+ 
+     private var eyebrow: String { "\(OpenClawExecApprovalsModel.kindWord(item.kind)) approval needed" }
+ 
+@@ -893,8 +894,9 @@ private struct ApprovalsPendingCard: View {
+                     .foregroundStyle(Color.hqLabel)
+                     .fixedSize(horizontal: false, vertical: true)
+             }
+-            OCHint("Respond in OpenClaw")
++            OCHint("HQ can show this request but not answer it.")
+                 .accessibilityIdentifier("openclaw.approvals.readonly")
++            OpenClawControlButton(client: client, fullWidth: true)
+         }
+         .padding(.horizontal, dp(16))
+         .padding(.vertical, dp(14))
+@@ -935,6 +937,18 @@ private struct ApprovalsPolicyTab: View {
+ }
+ 
+ /// The values in effect (a wide pane only: on a phone each menu's "Inherit (value)" says the same).
++private enum ApprovalWords {
++    static func commands(_ value: String) -> String {
++        switch value { case "deny": "None"; case "allowlist": "Allowed list only"; case "full": "Any"; default: value }
++    }
++    static func ask(_ value: String) -> String {
++        switch value { case "off": "Never"; case "on-miss": "If not listed"; case "always": "Always"; default: value }
++    }
++    static func fallback(_ value: String) -> String {
++        switch value { case "deny": "Don’t run"; case "allowlist": "Use the list"; case "full": "Run it"; default: value }
++    }
++}
++
+ private struct ApprovalsPolicyTiles: View {
+     var model: OpenClawExecApprovalsModel
+ 
+@@ -949,11 +963,11 @@ private struct ApprovalsPolicyTiles: View {
+ 
+     var body: some View {
+         HStack(alignment: .top, spacing: dp(12)) {
+-            OCStat("Effective exec policy", value: inEffect(model.securityChoice, model.resolvedSecurity))
+-            OCStat("Prompt", value: inEffect(model.askChoice, model.resolvedAsk))
+-            OCStat("Unattended", value: inEffect(model.askFallbackChoice, model.resolvedAskFallback))
+-            OCStat("Skill binaries", value: skillsOn ? "auto-allow" : "ask", tone: skillsOn ? .ok : .neutral)
+-            OCStat("Allowlist rules", value: model.currentAgentAllowlist.count.formatted())
++            OCStat("Commands", value: ApprovalWords.commands(inEffect(model.securityChoice, model.resolvedSecurity)))
++            OCStat("Asks you", value: ApprovalWords.ask(inEffect(model.askChoice, model.resolvedAsk)))
++            OCStat("If nobody answers", value: ApprovalWords.fallback(inEffect(model.askFallbackChoice, model.resolvedAskFallback)))
++            OCStat("Skill tools", value: skillsOn ? "Allowed" : "Asks first", tone: skillsOn ? .ok : .neutral)
++            OCStat("Allowed commands", value: model.currentAgentAllowlist.count.formatted())
+         }
+     }
+ }
+@@ -987,15 +1001,15 @@ private struct ApprovalsSecuritySection: View {
+     }
+ 
+     private var securityOptions: [(title: String, value: String)] {
+-        [("Inherit (\(model.resolvedSecurity))", inherit), ("Deny", "deny"), ("Allowlist", "allowlist"), ("Full", "full")]
++        [("Inherit (\(ApprovalWords.commands(model.resolvedSecurity)))", inherit), ("None", "deny"), ("Allowed list only", "allowlist"), ("Any", "full")]
+     }
+ 
+     private var askOptions: [(title: String, value: String)] {
+-        [("Inherit (\(model.resolvedAsk))", inherit), ("Off", "off"), ("On miss", "on-miss"), ("Always", "always")]
++        [("Inherit (\(ApprovalWords.ask(model.resolvedAsk)))", inherit), ("Never", "off"), ("If not listed", "on-miss"), ("Always", "always")]
+     }
+ 
+     private var fallbackOptions: [(title: String, value: String)] {
+-        [("Inherit (\(model.resolvedAskFallback))", inherit), ("Deny", "deny"), ("Allowlist", "allowlist"), ("Full", "full")]
++        [("Inherit (\(ApprovalWords.fallback(model.resolvedAskFallback)))", inherit), ("Don’t run", "deny"), ("Use the list", "allowlist"), ("Run it", "full")]
+     }
+ 
+     private var skillOptions: [(title: String, value: String)] {
+@@ -1009,7 +1023,7 @@ private struct ApprovalsSecuritySection: View {
+     var body: some View {
+         ApprovalsSectionHead(title: "Security", hint: nil) {
+             HStack(spacing: dp(8)) {
+-                OCHint("Policy target")
++                OCHint("Applies to")
+                 ApprovalsMenu(label: "Policy target", options: targets, selection: $model.selectedNodeId)
+                     .accessibilityIdentifier("openclaw.approvals.target")
+             }
+@@ -1025,17 +1039,17 @@ private struct ApprovalsSecuritySection: View {
+             }
+         } else {
+             OCRows {
+-                ApprovalsPolicyRow(title: "Exec policy", note: "Which commands an agent may run on this host.",
++                ApprovalsPolicyRow(title: "Commands", note: "Which commands a bot may run on this computer.",
+                                    options: securityOptions, selection: $model.securityChoice, wide: wide)
+-                ApprovalsPolicyRow(title: "Prompt mode", note: "When to ask you before a command runs.",
++                ApprovalsPolicyRow(title: "Ask me", note: "When to ask you before a command runs.",
+                                    options: askOptions, selection: $model.askChoice, wide: wide)
+-                ApprovalsPolicyRow(title: "Fallback when unattended", note: "What happens if nobody answers in time.",
++                ApprovalsPolicyRow(title: "If nobody answers", note: "What happens if nobody answers in time.",
+                                    options: fallbackOptions, selection: $model.askFallbackChoice, wide: wide)
+-                ApprovalsPolicyRow(title: "Auto-allow skill binaries", note: "Let installed skills run their own tools without asking.",
++                ApprovalsPolicyRow(title: "Allow skill tools", note: "Let installed skills run their own tools without asking.",
+                                    options: skillOptions, selection: $model.autoAllowSkillsChoice, wide: wide)
+             }
+             .disabled(!model.isAdmin)
+-            OCHint("Fields set to \"Inherit\" stay unset in the policy file so they keep tracking gateway defaults.")
++            OCHint("“Inherit” follows the gateway’s own setting.")
+                 .padding(.horizontal, dp(OCLook.on ? 2 : 16))
+             saveRow
+         }
+@@ -1107,7 +1121,7 @@ private struct ApprovalsAllowlistSection: View {
+     }
+ 
+     var body: some View {
+-        ApprovalsSectionHead(title: "Per-agent allowlist", hint: nil) {
++        ApprovalsSectionHead(title: "Allowed commands", hint: nil) {
+             HStack(spacing: dp(8)) {
+                 OCHint("Agent")
+                 if model.policyAgentIds.count > 1 {
+@@ -1213,7 +1227,7 @@ private struct ApprovalsNodeBindingSection: View {
+     @Bindable var model: OpenClawExecApprovalsModel
+ 
+     private var nodes: [(title: String, value: String)] {
+-        [(title: "Unbound (Gateway)", value: "")] + model.nodeChoices.filter { !$0.id.isEmpty }.map { (title: $0.label, value: $0.id) }
++        [(title: "Gateway", value: "")] + model.nodeChoices.filter { !$0.id.isEmpty }.map { (title: $0.label, value: $0.id) }
+     }
+ 
+     private var binding: Binding<String> {
+@@ -1224,10 +1238,10 @@ private struct ApprovalsNodeBindingSection: View {
+     }
+ 
+     var body: some View {
+-        OCSection("Exec node binding") {
++        OCSection("Where commands run") {
+             OCRows {
+-                OCRow("Default exec node", subtitle: "tools.exec.node", trailing: {
+-                    ApprovalsMenu(label: "Default exec node", options: nodes, selection: binding)
++                OCRow("Default device", subtitle: "Used when a bot doesn’t pick one", trailing: {
++                    ApprovalsMenu(label: "Default device", options: nodes, selection: binding)
+                         .disabled(model.saving || !model.isAdmin)
+                         .accessibilityIdentifier("openclaw.approvals.execnode")
+                 })
+@@ -1243,7 +1257,7 @@ private struct ApprovalsLedgerTab: View {
+     var wide: Bool
+ 
+     private static let kinds: [(title: String, value: String)] = [
+-        ("All", "all"), ("Exec", "exec"), ("Plugin", "plugin"), ("System agent", "system-agent"),
++        ("All", "all"), ("Commands", "exec"), ("Plugin", "plugin"), ("System agent", "system-agent"),
+     ]
+ 
+     private var kindPicker: some View {
+diff --git a/App/OpenClaw/Gateway/OpenClawAboutView.swift b/App/OpenClaw/Gateway/OpenClawAboutView.swift
+index e40cb2e..4df96f7 100644
+--- a/App/OpenClaw/Gateway/OpenClawAboutView.swift
++++ b/App/OpenClaw/Gateway/OpenClawAboutView.swift
+@@ -8,14 +8,14 @@ import UIKit
+ 
+ @MainActor
+ enum OpenClawAboutScreen {
+-    static func make(client: any GatewayClient, account: GatewayAccount) -> UIViewController {
++    static func make(client: any GatewayClient, account: GatewayAccount, updates: Bool = false) -> UIViewController {
+         let model = OpenClawAboutModel(client: client, account: account)
+         // The Updates tab runs on the Devices & Status model, opened on its Updates view.
+         let control = OpenClawGatewayControlModel(client: client, account: account, initialTab: .updates)
+         let page = MorePageController(
+             title: OpenClawPageTitle.about,
+             identifier: "openclaw.about.page",
+-            OpenClawAboutView(model: model, control: control)
++            OpenClawAboutView(model: model, control: control, tab: updates ? .updates : .about)
+         )
+         control.host = page
+         page.retained = [model, control]
+@@ -102,7 +102,7 @@ struct OpenClawAboutView: View {
+     @Environment(\.horizontalSizeClass) private var sizeClass
+ 
+     enum Tab: String, CaseIterable { case about = "About", updates = "Updates" }
+-    @State private var tab: Tab = .about
++    @State var tab: Tab = .about
+ 
+     private var wide: Bool { sizeClass == .regular }
+ 
+diff --git a/App/OpenClaw/Gateway/OpenClawDevicesTab.swift b/App/OpenClaw/Gateway/OpenClawDevicesTab.swift
+index 5007885..30c77ec 100644
+--- a/App/OpenClaw/Gateway/OpenClawDevicesTab.swift
++++ b/App/OpenClaw/Gateway/OpenClawDevicesTab.swift
+@@ -240,8 +240,8 @@ struct OpenClawDevicesTab: View {
+                 model.openApprovals()
+             } label: {
+                 OCRow(
+-                    "Exec approvals and node binding",
+-                    subtitle: "Allowlist and approval policy for exec host=gateway/node. HQ edits these on its Approvals page.",
++                    "Command approvals",
++                    subtitle: "Which commands bots may run, and on which computer.",
+                     value: wide ? "Open Approvals" : nil,
+                     chevron: true
+                 )
+diff --git a/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift b/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift
+index 1fa2505..b5290fe 100644
+--- a/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift
++++ b/App/OpenClaw/Gateway/OpenClawGatewayStatusTab.swift
+@@ -115,7 +115,7 @@ struct OpenClawGatewayStatusTab: View {
+                 tone: model.healthOk ? .ok : .warn,
+                 dot: true
+             )
+-            Button("Probe") {
++            Button("Check") {
+                 Task { await model.loadAll(probeHealth: true) }
+             }
+             .ocButton()
+diff --git a/App/OpenClaw/Gateway/OpenClawOverview.swift b/App/OpenClaw/Gateway/OpenClawOverview.swift
+new file mode 100644
+index 0000000..6a0c0b0
+--- /dev/null
++++ b/App/OpenClaw/Gateway/OpenClawOverview.swift
+@@ -0,0 +1,152 @@
++import SwiftUI
++
++/// The iPad's right pane beside More with nothing open: how the gateway is, what needs you, what runs next and how
++/// much of each plan is left.
++struct OpenClawOverview: View {
++    let app: AppModel
++    /// Opens a page beside the list, as More's own rows do.
++    var open: (String) -> Void
++    @State private var model = Model()
++    private var attention: OpenClawAttentionCenter { .shared }
++
++    @MainActor @Observable final class Model {
++        struct Job: Identifiable { var id: String; var name: String; var bot: String; var at: Date }
++        struct Limit: Identifiable { var id: String; var provider: String; var window: String; var left: Double; var reset: Date? }
++        var healthy: Bool?
++        var version = ""
++        var jobs: [Job]?
++        var limits: [Limit] = []
++
++        func load(_ client: any GatewayClient) async {
++            version = client.openClawHandshakeInfo?.serverVersion ?? ""
++            async let health = try? client.openClawNativeRequest("health", params: .object([:]), timeout: .seconds(15))
++            async let rows = try? client.openClawCronJobs(timeout: .seconds(20))
++            async let usage = try? client.openClawNativeRequest("usage.status", params: .object([:]), timeout: .seconds(20))
++            let (h, r, u) = await (health, rows, usage)
++            guard !Task.isCancelled else { return }
++            healthy = h?["ok"]?.bool ?? false
++            jobs = Self.next(r ?? [], now: Date())
++            limits = Self.limits(u)
++        }
++
++        static func next(_ rows: [JSONValue], now: Date) -> [Job] {
++            rows.compactMap { row -> Job? in
++                guard row["enabled"]?.bool != false, let id = RosterText.trimmed(row["id"]) ?? RosterText.trimmed(row["jobId"]),
++                      let ms = row["state"]?["nextRunAtMs"]?.double ?? row["nextRunAtMs"]?.double else { return nil }
++                let at = Date(timeIntervalSince1970: ms / 1000)
++                guard at > now else { return nil }
++                return Job(id: id, name: RosterText.trimmed(row["displayName"]) ?? RosterText.trimmed(row["name"]) ?? id,
++                           bot: RosterText.trimmed(row["effectiveAgentId"]) ?? RosterText.trimmed(row["agentId"]) ?? "", at: at)
++            }
++            .sorted { $0.at < $1.at }.prefix(4).map { $0 }
++        }
++
++        static func limits(_ usage: JSONValue?) -> [Limit] {
++            (usage?["providers"]?.array ?? []).flatMap { row -> [Limit] in
++                let id = RosterText.trimmed(row["provider"]) ?? ""
++                let name = RosterText.trimmed(row["displayName"]) ?? id
++                return (row["windows"]?.array ?? []).compactMap { window in
++                    guard let used = window["usedPercent"]?.double, let label = RosterText.trimmed(window["label"]) else { return nil }
++                    return Limit(id: id + label, provider: name, window: label, left: max(0, min(1, 1 - used / 100)),
++                                 reset: window["resetAt"]?.double.map { Date(timeIntervalSince1970: $0 / 1000) })
++                }
++            }
++        }
++    }
++
++    var body: some View {
++        OCPage(maxWidth: 720) {
++            head
++            needs
++            jobs
++            limits
++        }
++        .modifier(OCPaneLayout())
++        .accessibilityIdentifier("openclaw.overview")
++        .task(id: app.client.map { ObjectIdentifier($0) }) {
++            guard let client = app.client else { return }
++            await model.load(client)
++        }
++        .refreshable {
++            attention.refresh()
++            if let client = app.client { await model.load(client) }
++        }
++    }
++
++    private var head: some View {
++        OCRows {
++            Button { open("openclaw:status") } label: {
++                OCRow(app.account?.label ?? "OpenClaw", subtitle: model.version.isEmpty ? nil : "OpenClaw \(model.version)", chevron: true,
++                      leading: { OCRowIcon(systemName: "server.rack") }, trailing: {
++                    switch model.healthy {
++                    case true?: OCChip("Healthy", tone: .ok, dot: true)
++                    case false?: OCChip("Not answering", tone: .warn, dot: true)
++                    case nil: OCChip("Checking…")
++                    }
++                })
++            }
++            .ocPress()
++            .accessibilityIdentifier("openclaw.overview.health")
++        }
++    }
++
++    private var needs: some View {
++        OCSection("Needs you") {
++            OCRows {
++                if attention.items.isEmpty {
++                    OCRow("Nothing needs you", subtitle: "Questions, approvals and problems show up here.",
++                          leading: { OCRowIcon(systemName: "checkmark.circle", tone: .ok) })
++                }
++                ForEach(attention.items) { item in
++                    Button { open(item.page) } label: {
++                        OCRow(item.title, subtitle: item.detail, value: item.count > 1 ? item.count.formatted() : nil, chevron: true,
++                              leading: { OCRowIcon(systemName: item.symbol, tone: item.isFault ? .bad : .warn) })
++                    }
++                    .ocPress()
++                    .accessibilityIdentifier("openclaw.overview.needs.\(item.id)")
++                }
++            }
++        }
++    }
++
++    @ViewBuilder private var jobs: some View {
++        if let rows = model.jobs, !rows.isEmpty {
++            OCSection("Next jobs") {
++                TimelineView(.everyMinute) { context in
++                    OCRows {
++                        ForEach(rows) { job in
++                            Button { open("jobs") } label: {
++                                OCRow(job.name, value: JobWords.relativeDateTime(job.at, now: context.date), chevron: true, leading: {
++                                    HeadImage(raw: nil, profile: job.bot, size: dp(24)).clipShape(Circle()).accessibilityHidden(true)
++                                })
++                            }
++                            .ocPress()
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    @ViewBuilder private var limits: some View {
++        if !model.limits.isEmpty {
++            OCSection("Plan limits") {
++                OCCard(spacing: 14) {
++                    ForEach(model.limits) { limit in
++                        VStack(alignment: .leading, spacing: dp(6)) {
++                            HStack(alignment: .firstTextBaseline) {
++                                Text("\(limit.provider) · \(limit.window)").font(OCLook.rowTitle).foregroundStyle(Color.hqLabel)
++                                Spacer(minLength: dp(8))
++                                Text("\(limit.left.formatted(.percent.precision(.fractionLength(0)))) left")
++                                    .font(OCLook.rowNote).foregroundStyle(Color.hqLabel2).monospacedDigit()
++                            }
++                            UsageBar(left: limit.left, height: dp(6))
++                                .accessibilityHidden(true)
++                        }
++                        .accessibilityElement(children: .combine)
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/App/OpenClaw/MCP/OpenClawMCPView.swift b/App/OpenClaw/MCP/OpenClawMCPView.swift
+index 4259799..97ae986 100644
+--- a/App/OpenClaw/MCP/OpenClawMCPView.swift
++++ b/App/OpenClaw/MCP/OpenClawMCPView.swift
+@@ -889,10 +889,10 @@ private struct OCMCPServerWideRow: View {
+                     .ocButton()
+                     .disabled(model.busy)
+                     .accessibilityLabel("\(server.enabled ? "Disable" : "Enable") \(server.id)")
+-                Button { model.removeCandidate = server } label: { Image(systemName: "trash") }
+-                    .ocButton(.danger, iconOnly: true)
+-                    .disabled(model.busy)
+-                    .accessibilityLabel("Remove \(server.id)")
++                OCMoreMenu("More for \(server.id)", identifier: "openclaw.mcp.more") {
++                    Button("Remove…", systemImage: "trash", role: .destructive) { model.removeCandidate = server }
++                }
++                .disabled(model.busy)
+             }
+         }
+         .accessibilityIdentifier("openclaw.mcp.server.\(server.id)")
+@@ -922,7 +922,6 @@ private struct OCMCPServerStack: View {
+             }
+             if model.isAdmin {
+                 HStack(spacing: dp(8)) {
+-                    // The words stay in the label colour in both looks, so only the bin reads as a warm, risky button.
+                     if server.isOperatorOAuth {
+                         Button { model.openOAuthSignIn(server) } label: { Text("Sign in").foregroundStyle(Color.hqLabel) }
+                             .ocButton(.secondary, fullWidth: true)
+@@ -932,10 +931,10 @@ private struct OCMCPServerStack: View {
+                         .ocButton(.secondary, fullWidth: true)
+                         .disabled(model.busy)
+                         .accessibilityLabel("Edit \(server.id)")
+-                    Button { model.removeCandidate = server } label: { Image(systemName: "trash") }
+-                        .ocButton(.danger, iconOnly: true)
+-                        .disabled(model.busy)
+-                        .accessibilityLabel("Remove \(server.id)")
++                    OCMoreMenu("More for \(server.id)", identifier: "openclaw.mcp.more") {
++                        Button("Remove…", systemImage: "trash", role: .destructive) { model.removeCandidate = server }
++                    }
++                    .disabled(model.busy)
+                 }
+             }
+         }
+diff --git a/App/OpenClaw/Memory/OpenClawMemoryOverviewCards.swift b/App/OpenClaw/Memory/OpenClawMemoryOverviewCards.swift
+index 76e9a59..739a160 100644
+--- a/App/OpenClaw/Memory/OpenClawMemoryOverviewCards.swift
++++ b/App/OpenClaw/Memory/OpenClawMemoryOverviewCards.swift
+@@ -318,7 +318,7 @@ struct OpenClawMemoryOverviewCards: View {
+                 case .noSearchRuntime(_, let error):
+                     OCRow("Status", subtitle: error, value: "No search runtime")
+                 case .probeError(_, let message):
+-                    OCRow("Status", subtitle: message, value: "Probe error")
++                    OCRow("Status", subtitle: message, value: "Check failed")
+                 case nil:
+                     OCRow(model.loading ? "Checking…" : "Not loaded yet")
+                 }
+diff --git a/App/OpenClaw/OpenClawActivityDashboardsLabsView.swift b/App/OpenClaw/OpenClawActivityDashboardsLabsView.swift
+index 7cb24cf..a7bf3ac 100644
+--- a/App/OpenClaw/OpenClawActivityDashboardsLabsView.swift
++++ b/App/OpenClaw/OpenClawActivityDashboardsLabsView.swift
+@@ -976,6 +976,8 @@ private struct OpenClawActivitySessionsTab: View {
+     @Bindable var model: OpenClawActivityModel
+     var wide: Bool
+     @State private var openAutomationDays: Set<String> = []
++    @State private var searching = false
++    @FocusState private var searchFocused: Bool
+ 
+     var body: some View {
+         controls
+@@ -1067,12 +1069,23 @@ private struct OpenClawActivitySessionsTab: View {
+                     peopleMenu
+                 }
+             } else {
+-                OCSearchField("Search session titles…", text: $model.feedQuery)
++                // One row on a phone, so the sessions start higher; the field opens under it.
+                 HStack(spacing: dp(8)) {
+                     rangePills(long: false)
+                     Spacer(minLength: 0)
++                    Button {
++                        searching.toggle()
++                        if searching { searchFocused = true } else { model.feedQuery = "" }
++                    } label: { Image(systemName: searching ? "xmark" : "magnifyingglass") }
++                        .ocButton(.secondary, iconOnly: true)
++                        .accessibilityLabel(searching ? "Close search" : "Search sessions")
++                        .accessibilityIdentifier("openclaw.activity.search")
+                     peopleMenu
+                 }
++                if searching || !model.feedQuery.isEmpty {
++                    OCSearchField("Search session titles…", text: $model.feedQuery)
++                        .focused($searchFocused)
++                }
+             }
+         }
+         .onChange(of: model.feedQuery) { _, _ in model.feedFilterChanged(debounce: true) }
+diff --git a/App/OpenClaw/OpenClawChannelsView.swift b/App/OpenClaw/OpenClawChannelsView.swift
+index c73d6e9..f7d9744 100644
+--- a/App/OpenClaw/OpenClawChannelsView.swift
++++ b/App/OpenClaw/OpenClawChannelsView.swift
+@@ -298,7 +298,7 @@ final class OpenClawChannelsModel {
+             } else {
+                 parseStatus(status)
+             }
+-            noticeMessage = "Probed \(channelId.capitalized)."
++            noticeMessage = "Checked \(channelId.capitalized)."
+         } catch {
+             errorMessage = OpenClawErrors.message(for: error)
+         }
+@@ -1038,7 +1038,7 @@ struct OpenClawChannelsView: View {
+     }
+ 
+     private var partialLine: String {
+-        let headline = model.partialSnapshot ? ["Some channel checks timed out. Probe again for the latest status."] : []
++        let headline = model.partialSnapshot ? ["Some channel checks timed out. Check again for the latest status."] : []
+         return (headline + model.statusWarnings.prefix(3)).joined(separator: "\n")
+     }
+ 
+@@ -1100,13 +1100,13 @@ struct OpenClawChannelsView: View {
+             if model.probing {
+                 ProgressView().controlSize(.small)
+             } else {
+-                Text("Probe")
++                Text("Check")
+             }
+         }
+         .ocButton()
+         .accessibilityHint("Check the connection to each service")
+         .disabled(model.loading)
+-        .accessibilityLabel("Probe channels")
++        .accessibilityLabel("Check channels")
+         .accessibilityIdentifier("openclaw.channels.probe")
+     }
+ 
+@@ -1219,7 +1219,7 @@ struct OpenClawChannelsView: View {
+         Button {
+             Task { await model.probeSingleChannel(ch.id) }
+         } label: {
+-            Label("Probe", systemImage: "arrow.clockwise")
++            Label("Check", systemImage: "arrow.clockwise")
+         }
+         .disabled(model.busyId != nil)
+         if model.isAdmin {
+diff --git a/App/OpenClaw/OpenClawCustodianMediaView.swift b/App/OpenClaw/OpenClawCustodianMediaView.swift
+index d399cd3..e6582ee 100644
+--- a/App/OpenClaw/OpenClawCustodianMediaView.swift
++++ b/App/OpenClaw/OpenClawCustodianMediaView.swift
+@@ -848,7 +848,7 @@ private struct CustodianPending: View {
+                 CustodianStepCard(model: model, step: step)
+             }
+             ForEach(model.pendingApprovals) { approval in
+-                CustodianApprovalCard(approval: approval)
++                CustodianApprovalCard(approval: approval, client: model.client)
+             }
+             if let handoff = model.handoffBanner {
+                 OCNotice(handoff, tone: .accent, systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+@@ -1123,6 +1123,7 @@ private struct CustodianStepCard: View {
+ 
+ private struct CustodianApprovalCard: View {
+     var approval: OpenClawCustodianModel.SystemApproval
++    var client: any GatewayClient
+ 
+     var body: some View {
+         OCCard {
+@@ -1138,7 +1139,7 @@ private struct CustodianApprovalCard: View {
+                 .foregroundStyle(Color.hqLabel)
+                 .fixedSize(horizontal: false, vertical: true)
+             if !approval.description.isEmpty { OCHint(approval.description) }
+-            OCHint("Respond in OpenClaw")
++            OpenClawControlButton(client: client)
+         }
+         .overlay {
+             RoundedRectangle(cornerRadius: OCLook.radius(.card), style: .continuous)
+diff --git a/App/OpenClaw/OpenClawDreamingView.swift b/App/OpenClaw/OpenClawDreamingView.swift
+index e4fbcca..32c7324 100644
+--- a/App/OpenClaw/OpenClawDreamingView.swift
++++ b/App/OpenClaw/OpenClawDreamingView.swift
+@@ -202,7 +202,7 @@ final class OpenClawDreamingModel {
+     /// The schedule and its timezone, under the Next dream sweep row's name.
+     var nextSweepNote: String {
+         let zone = dreaming?.timezone ?? "Gateway local timezone"
+-        if let cron = dreaming?.sharedCron, !cron.isEmpty { return "\(cron) · \(zone)" }
++        if let cron = dreaming?.sharedCron, !cron.isEmpty { return "\(JobWords.describeCron(cron) ?? cron) · \(zone)" }
+         return zone
+     }
+ 
+@@ -223,7 +223,7 @@ final class OpenClawDreamingModel {
+             }
+         case .builtIn(let b):
+             if b.hasEmbeddingFailure {
+-                return ("Memory needs attention. " + (b.embeddingError ?? "Embedding readiness probe failed."), .warn)
++                return ("Memory needs attention. " + (b.embeddingError ?? "The embedding check failed."), .warn)
+             }
+             if let storeErr = b.dreaming?.storeError { return ("Dream store warning. \(storeErr)", .warn) }
+             if let phaseErr = b.dreaming?.phaseSignalError { return (phaseErr, .warn) }
+@@ -1737,7 +1737,7 @@ private struct OpenClawDreamingSettingsSheet: View {
+             OCRows {
+                 DreamSettingRow(
+                     title: "Dreaming frequency",
+-                    help: "Cron cadence for the full dreaming sweep (light, REM, then deep). Leave empty for the plugin default."
++                    help: "When the full sweep runs (light, REM, then deep), as a cron schedule such as 0 3 * * *. Leave empty for the default."
+                 ) {
+                     TextField("0 3 * * *", text: $model.draftFrequency)
+                         .autocorrectionDisabled()
+@@ -1745,7 +1745,7 @@ private struct OpenClawDreamingSettingsSheet: View {
+                         .ocField(mono: true)
+                         .accessibilityLabel("Dreaming frequency")
+                 }
+-                DreamSettingRow(title: "Timezone", help: "IANA timezone used to interpret the cron cadence.") {
++                DreamSettingRow(title: "Timezone", help: "The timezone the schedule uses.") {
+                     TextField("Gateway local timezone", text: $model.draftTimezone)
+                         .autocorrectionDisabled()
+                         .textInputAutocapitalization(.never)
+diff --git a/App/OpenClaw/OpenClawGatewayControlView.swift b/App/OpenClaw/OpenClawGatewayControlView.swift
+index a76cee7..19153de 100644
+--- a/App/OpenClaw/OpenClawGatewayControlView.swift
++++ b/App/OpenClaw/OpenClawGatewayControlView.swift
+@@ -32,6 +32,9 @@ final class OpenClawGatewayControlModel {
+         var id: String { rawValue }
+         /// The tab's name on the page (the health view is "Gateway", as on OpenClaw's own page).
+         var title: String { self == .status ? "Gateway" : rawValue }
++        /// Updates live on About & Updates and logs on Debug & Logs, so this page doesn't list them a second time.
++        /// One that is already open (an old link) keeps its tab.
++        static func shown(with open: Tab) -> [Tab] { allCases.filter { ($0 != .updates && $0 != .logs) || $0 == open } }
+     }
+ 
+     struct PendingDevice: Identifiable, Hashable {
+@@ -1484,7 +1487,7 @@ struct OpenClawGatewayControlView: View {
+         OCPage(maxWidth: model.tab == .logs ? 1200 : 980) {
+             OpenClawGatewayBanners(notice: model.noticeMessage, error: model.errorMessage)
+             head
+-            OCTabs(Tab.allCases, selection: $model.tab, identifier: "openclaw.status.tabs") { $0.title }
++            OCTabs(Tab.shown(with: model.tab), selection: $model.tab, identifier: "openclaw.status.tabs") { $0.title }
+             tabContent
+         }
+         .refreshable { await model.refresh() }
+@@ -1562,7 +1565,7 @@ struct OpenClawGatewayControlView: View {
+             }
+         case .devices:
+             OCPageHead(
+-                subtitle: "Paired devices, pairing approvals, and exec bindings.",
++                subtitle: "Paired devices and requests to connect.",
+                 learnMore: URL(string: "https://docs.openclaw.ai/nodes")
+             ) { refreshButton }
+         case .updates:
+diff --git a/App/OpenClaw/OpenClawSystemsWorktreesView.swift b/App/OpenClaw/OpenClawSystemsWorktreesView.swift
+index 2b35e0b..51479a1 100644
+--- a/App/OpenClaw/OpenClawSystemsWorktreesView.swift
++++ b/App/OpenClaw/OpenClawSystemsWorktreesView.swift
+@@ -655,7 +655,7 @@ final class OpenClawSystemsWorktreesModel {
+             let msg = RosterText.trimmed(res["message"])
+             let summary = [state.uppercased(), free.map { "\($0) free" }, msg].compactMap { $0 }.joined(separator: " · ")
+             probeResults[name] = summary
+-            noticeMessage = "Probed storage \"\(name)\": \(state)."
++            noticeMessage = "Checked storage \"\(name)\": \(state)."
+         } catch {
+             errorMessage = OpenClawErrors.message(for: error)
+         }
+diff --git a/App/OpenClaw/OpenClawWorktreesPageView.swift b/App/OpenClaw/OpenClawWorktreesPageView.swift
+index dbc940f..8cb2aaa 100644
+--- a/App/OpenClaw/OpenClawWorktreesPageView.swift
++++ b/App/OpenClaw/OpenClawWorktreesPageView.swift
+@@ -259,10 +259,10 @@ private struct OCWorktreeRow: View {
+                 .disabled(!model.isAdmin || model.busy)
+                 .accessibilityLabel("Restore \(record.name)")
+         } else {
+-            Button("Delete") { model.confirmRemoveWorktree = record }
+-                .ocButton(.danger)
+-                .disabled(!model.isAdmin || model.busy)
+-                .accessibilityLabel("Delete \(record.name)")
++            OCMoreMenu("More for \(record.name)", identifier: "openclaw.worktrees.more") {
++                Button("Delete…", systemImage: "trash", role: .destructive) { model.confirmRemoveWorktree = record }
++            }
++            .disabled(!model.isAdmin || model.busy)
+         }
+     }
+ 
+@@ -333,10 +333,10 @@ private struct OCWorktreesProjects: View {
+                 ForEach(model.projects) { project in
+                     row(project.displayName, subtitle: facts(project)) {
+                         if model.isAdmin {
+-                            Button("Remove") { model.confirmRemoveProject = project }
+-                                .ocButton(.danger)
+-                                .disabled(model.busy)
+-                                .accessibilityLabel("Remove \(project.displayName)")
++                            OCMoreMenu("More for \(project.displayName)", identifier: "openclaw.projects.more") {
++                                Button("Remove…", systemImage: "trash", role: .destructive) { model.confirmRemoveProject = project }
++                            }
++                            .disabled(model.busy)
+                         }
+                     }
+                     .contextMenu {
+diff --git a/App/OpenClaw/Shared/OpenClawAttentionCenter.swift b/App/OpenClaw/Shared/OpenClawAttentionCenter.swift
+new file mode 100644
+index 0000000..6da1936
+--- /dev/null
++++ b/App/OpenClaw/Shared/OpenClawAttentionCenter.swift
+@@ -0,0 +1,114 @@
++import Observation
++import SwiftUI
++import UIKit
++
++/// What waits for a person on the current OpenClaw gateway: read once per connection, again when the gateway says
++/// something changed. More's "Needs You" group and the iPad's overview show the same list.
++@MainActor @Observable
++final class OpenClawAttentionCenter {
++    static let shared = OpenClawAttentionCenter()
++    /// Posted when `items` change (More is UIKit).
++    static let didChange = Notification.Name("hq.openclaw.attention")
++
++    private(set) var items: [OpenClawAttentionItem] = []
++    @ObservationIgnored private weak var client: (any GatewayClient)?
++    @ObservationIgnored private var handshake: OpenClawHandshakeInfo?
++    @ObservationIgnored private var events: Task<Void, Never>?
++    @ObservationIgnored private var reading: Task<Void, Never>?
++
++    private static let eventNames: Set<String> = [
++        "question.requested", "question.resolved", "exec.approval.requested", "exec.approval.resolved",
++        "plugin.approval.requested", "plugin.approval.resolved", "openclaw.approval.requested", "openclaw.approval.resolved",
++        "device.pair.requested", "device.pair.resolved", "device.pair.changed", "node.pair.requested", "node.pair.resolved",
++        "channels.changed",
++    ]
++
++    /// Watches `app`'s gateway while it is a connected OpenClaw one; anything else empties the list.
++    func follow(_ app: AppModel?) {
++        guard let app, app.connection == .ready, app.account?.isOpenClaw == true, let client = app.client,
++              let info = client.openClawHandshakeInfo else { return stop() }
++        guard self.client !== client || handshake != info else { return }
++        let same = self.client === client
++        events?.cancel()
++        self.client = client
++        handshake = info
++        if !same { show([]) }
++        events = Task { [weak self, weak client] in
++            guard let native = client as? any OpenClawNativeRPC else { return }
++            for await _ in native.openClawEvents(matching: Self.eventNames) {
++                guard let self, !Task.isCancelled else { return }
++                refresh()
++            }
++        }
++        refresh()
++    }
++
++    private func stop() {
++        guard client != nil || !items.isEmpty else { return }
++        events?.cancel()
++        reading?.cancel()
++        client = nil
++        handshake = nil
++        show([])
++    }
++
++    /// A burst of events is one read.
++    func refresh() {
++        guard let client, let info = handshake else { return }
++        reading?.cancel()
++        reading = Task { [weak self] in
++            try? await Task.sleep(for: .milliseconds(150))
++            guard !Task.isCancelled else { return }
++            func read(_ method: String, _ scope: String) async -> JSONValue? {
++                guard info.supportsMethod(method), info.hasScope(scope, method: method) else { return nil }
++                return try? await client.openClawNativeRequest(method, params: .object([:]), timeout: .seconds(15))
++            }
++            async let questions = read("question.list", "operator.questions")
++            async let exec = read("exec.approval.list", "operator.approvals")
++            async let plugin = read("plugin.approval.list", "operator.approvals")
++            async let system = read("openclaw.approval.list", "operator.approvals")
++            async let devices = read("device.pair.list", "operator.pairing")
++            async let nodes = read("node.pair.list", "operator.pairing")
++            async let channels = read("channels.status", "operator.read")
++            async let backups = read("backup.status", "operator.admin")
++            let reads = await OpenClawAttention.Reads(questions: questions, approvals: [exec, plugin, system].compactMap { $0 },
++                                                      devices: devices, nodes: nodes, channels: channels, backups: backups)
++            guard !Task.isCancelled, let self, self.client === client else { return }
++            show(OpenClawAttention.items(reads, now: Date()))
++        }
++    }
++
++    private func show(_ next: [OpenClawAttentionItem]) {
++        guard next != items else { return }
++        items = next
++        NotificationCenter.default.post(name: Self.didChange, object: nil)
++    }
++}
++
++/// Opens the gateway's own web page over HQ. HQ never adds a token to the address: the page asks for its own sign-in.
++@MainActor
++enum OpenClawControlPage {
++    private static let browser = OpenClawAuthBrowser()
++
++    static func url(_ client: any GatewayClient) -> URL? {
++        OpenClawControlUI.url(advertised: client.openClawHandshakeInfo?.controlUiUrl, baseURL: client.account.baseURL)
++    }
++
++    static func open(_ client: any GatewayClient) {
++        guard let url = url(client) else { return }
++        browser.open(url)
++    }
++}
++
++/// "Open in OpenClaw" on a request HQ can show but not answer.
++struct OpenClawControlButton: View {
++    var client: any GatewayClient
++    var fullWidth = false
++
++    var body: some View {
++        Button { OpenClawControlPage.open(client) } label: { Label("Open in OpenClaw", systemImage: "arrow.up.forward.app") }
++            .ocButton(.primary, fullWidth: fullWidth)
++            .disabled(OpenClawControlPage.url(client) == nil)
++            .accessibilityIdentifier("openclaw.open-control-ui")
++    }
++}
+diff --git a/App/OpenClaw/Shared/OpenClawLookKit.swift b/App/OpenClaw/Shared/OpenClawLookKit.swift
+index afc7201..b99c4cc 100644
+--- a/App/OpenClaw/Shared/OpenClawLookKit.swift
++++ b/App/OpenClaw/Shared/OpenClawLookKit.swift
+@@ -61,8 +61,8 @@ import UIKit
+ 
+     /// The page behind the cards.
+     static var page: Color { OCLook.on ? Color.hqPage : Color.hqGroupedPage }
+-    /// A card on the page.
+-    static var card: Color { Color.hqGroupedCard }
++    /// A card on the page. With the look off it is the card Settings draws (white in light), not the grouped grey.
++    static var card: Color { OCLook.on ? Color.hqGroupedCard : Color(uiColor: HQPalette.card) }
+     /// A tile, field or code block inside a card (a step lighter than the card).
+     static var inset: Color { OCLook.on ? themed(\.elevated) : themed(\.fill3) }
+     /// A field or search box on the page.
+@@ -75,6 +75,10 @@ import UIKit
+     /// The chosen segment's pill on the look's segment track.
+     static var chosenSegment: Color { Color.hqLabel.opacity(HQAlpha.border) }
+     static var pressed: Color { themed(\.cellPressed) }
++    /// The chosen tab's thumb with the look off, as iOS's segments draw it.
++    static let segmentThumb = Color(uiColor: UIColor { @Sendable traits in
++        traits.userInterfaceStyle == .dark ? UIColor(white: 0.39, alpha: 1) : .white
++    })
+     /// [openclaw-look] The mockups' `--glass` (#ffffff0d) and `--glass-bd` (#ffffff14): a capsule's fill and its 1 pt
+     /// ring on the page (chats.html `.sw`, `.pill`, `.tp`); black at the same weights on a light page.
+     static let glass = Color(uiColor: UIColor { @Sendable traits in
+@@ -598,6 +602,29 @@ extension View {
+     func ocPress() -> some View { buttonStyle(HQPressStyle.dims(0.55)) }
+ }
+ 
++/// A row's quiet "…" button. Deleting lives in here, so a list of rows isn't a column of red buttons.
++struct OCMoreMenu<Items: View>: View {
++    var label: String
++    var identifier: String
++    @ViewBuilder var items: Items
++
++    init(_ label: String, identifier: String, @ViewBuilder items: () -> Items) {
++        self.label = label
++        self.identifier = identifier
++        self.items = items()
++    }
++
++    var body: some View {
++        Menu { items } label: { Image(systemName: "ellipsis") }
++            .menuIndicator(.hidden)
++            .menuStyle(.button)
++            .ocButton(.secondary, iconOnly: true)
++            .fixedSize()
++            .accessibilityLabel(label)
++            .accessibilityIdentifier(identifier)
++    }
++}
++
+ // MARK: - Tabs
+ 
+ /// A page's tabs: an underline strip in the look; iOS's segments with it off, or a row of capsules when there are more
+@@ -695,11 +722,15 @@ struct OCTabs<Tab: Hashable>: View {
+     }
+ 
+     private func row(_ step: Step, look: Bool) -> some View {
+-        HStack(spacing: look ? 0 : dp(step == .regular ? 6 : 4)) {
++        HStack(spacing: 0) {
+             ForEach(tabs, id: \.self) { tab in button(tab, step: step, look: look) }
+         }
+-        .fixedSize(horizontal: true, vertical: false)
++        .frame(maxWidth: look ? nil : .infinity)
+         .frame(maxWidth: .infinity, alignment: .leading)
++        // With the look off, many tabs stand on the same track as a page's two or three do (iOS's segments).
++        .background {
++            if !look { Capsule().fill(OCColor.inset).padding(.vertical, DeviceWord.isMac ? 0 : dp(6)) }
++        }
+     }
+ 
+     private func button(_ tab: Tab, step: Step, look: Bool) -> some View {
+@@ -742,10 +773,10 @@ struct OCTabs<Tab: Hashable>: View {
+                 .contentShape(Rectangle())
+         } else {
+             words
+-                .foregroundStyle(chosen ? Color.hqOnTint : Color.hqLabel)
++                .foregroundStyle(Color.hqLabel)
+                 .padding(.horizontal, dp(step.capsulePadding))
+-                .frame(minHeight: dp(DeviceWord.isMac ? 26 : 32))
+-                .background(chosen ? OCColor.accent : OCColor.inset, in: Capsule())
++                .frame(maxWidth: .infinity, minHeight: dp(DeviceWord.isMac ? 24 : 28))
++                .background { if chosen { Capsule().fill(OCColor.segmentThumb).shadow(color: .black.opacity(0.12), radius: 3, y: 1) } }
+                 .contentShape(Capsule())
+                 .padding(.vertical, DeviceWord.isMac ? 0 : dp(6))   // drawn 32 pt, touched over 44 pt
+                 .contentShape(Rectangle())
+@@ -756,7 +787,7 @@ struct OCTabs<Tab: Hashable>: View {
+         HStack(spacing: dp(6)) {
+             Text(title(tab))
+             if let number = count?(tab) {
+-                Text(number.formatted()).monospacedDigit().foregroundStyle(chosen && !look ? Color.hqOnTint.opacity(0.8) : Color.hqLabel3)
++                Text(number.formatted()).monospacedDigit().foregroundStyle(chosen && !look ? Color.hqLabel2 : Color.hqLabel3)
+             }
+         }
+         .fontWeight(chosen ? .semibold : .regular)
+diff --git a/App/Pages/Jobs/JobDetail+OpenClaw.swift b/App/Pages/Jobs/JobDetail+OpenClaw.swift
+index 2701f4f..0b61397 100644
+--- a/App/Pages/Jobs/JobDetail+OpenClaw.swift
++++ b/App/Pages/Jobs/JobDetail+OpenClaw.swift
+@@ -364,8 +364,9 @@ struct OpenClawJobPage: View {
+         }
+         OCSection("Schedule") {
+             OCRows {
+-                OCRow("Repeat", value: repeatWord)
+-                OCRow("Expression", subtitle: JobWords.scheduleWords(job), value: JobWords.scheduleExpr(job), monoValue: true)
++                OCRow("Repeats", value: repeatWord)
++                OCRow("When", value: scheduleWords)
++                    .accessibilityIdentifier("job.openclaw.when")
+                 if let target = job.ocSessionTarget, !target.isEmpty {
+                     OCRow("Runs in", subtitle: "Main posts into the agent’s timeline. Isolated runs a dedicated agent turn.",
+                           value: target.lowercased() == "main" ? "Main session" : "Isolated session")
+@@ -407,13 +408,19 @@ struct OpenClawJobPage: View {
+ 
+     private var repeatWord: String {
+         switch (job.ocScheduleKind ?? "").lowercased() {
+-        case "every", "interval": "Interval"
++        case "every", "interval": "At a set interval"
+         case "at", "once": "Once"
+-        case "cron": "Cron"
+-        default: (job.ocScheduleKind ?? "").isEmpty ? "Cron" : (job.ocScheduleKind ?? "").capitalized
++        case "cron", "": "On a schedule"
++        default: (job.ocScheduleKind ?? "").capitalized
+         }
+     }
+ 
++    /// The schedule in words. One HQ can't read is shown as written; the raw text is under Advanced either way.
++    private var scheduleWords: String {
++        let words = JobWords.scheduleWords(job)
++        return words.isEmpty ? JobWords.scheduleExpr(job) : words
++    }
++
+     private func deliveryModeWord(_ mode: String) -> String {
+         switch mode.lowercased() {
+         case "announce": "Announce summary"
+@@ -519,37 +526,73 @@ struct OpenClawJobExecution: View {
+     let model: JobDetailModel
+     let job: CronJob
+     @State private var schedulerSummary: String?
++    @State private var advancedOpen = false
+ 
+     var body: some View {
+         VStack(alignment: .leading, spacing: dp(16)) {
+-            if !facts.isEmpty {
+-                OCSection("OpenClaw execution") {
+-                    OCCard { OpenClawJobFacts(facts: facts) }
+-                }
++            if !problems.isEmpty {
++                OCCard { OpenClawJobFacts(facts: problems) }
+             }
+             actionRows
++            if !facts.isEmpty { advanced }
+         }
+         .task(id: job.id) { schedulerSummary = await model.openClawSchedulerSummary() }
+     }
+ 
++    /// The gateway's own names and raw values, folded away: everything above says the same in words.
++    private var advanced: some View {
++        OCRows {
++            VStack(alignment: .leading, spacing: 0) {
++                Button {
++                    if HQMotion.reduced { advancedOpen.toggle() }
++                    else { withAnimation(.easeOut(duration: HQMotion.fade)) { advancedOpen.toggle() } }
++                } label: {
++                    OCRow("Advanced", subtitle: "The values OpenClaw stores for this job", leading: {
++                        Image(systemName: "arrowtriangle.right.fill")
++                            .font(Font.hq(.caption2))
++                            .foregroundStyle(Color.hqLabel2)
++                            .rotationEffect(.degrees(advancedOpen ? 90 : 0))
++                            .accessibilityHidden(true)
++                    })
++                }
++                .ocPress()
++                .accessibilityValue(advancedOpen ? "Open" : "Closed")
++                .accessibilityIdentifier("job.openclaw.advanced")
++                if advancedOpen {
++                    OpenClawJobFacts(facts: facts)
++                        .padding(.horizontal, dp(16))
++                        .padding(.bottom, dp(14))
++                }
++            }
++        }
++    }
++
++    /// What is wrong with the job stays in the open.
++    private var problems: [OpenClawJobFacts.Fact] {
++        var rows: [OpenClawJobFacts.Fact] = []
++        if let errs = job.ocConsecutiveErrors, errs > 0 {
++            rows.append(.init(name: "Failed in a row", value: "\(errs)", tone: .bad))
++        }
++        if let reason = job.ocAutoDisabledReason, !reason.isEmpty {
++            rows.append(.init(name: "Turned off", value: reason, tone: .warn))
++        }
++        return rows
++    }
++
+     private var facts: [OpenClawJobFacts.Fact] {
+         var rows: [OpenClawJobFacts.Fact] = []
+-        if let target = job.ocSessionTarget { rows.append(.init(name: "Session Target", value: target)) }
+-        if let kind = job.ocPayloadKind { rows.append(.init(name: "Payload Kind", value: kind)) }
+-        if let wake = job.ocWakeMode { rows.append(.init(name: "Wake Mode", value: wake)) }
++        let expr = JobWords.scheduleExpr(job)
++        if !expr.isEmpty { rows.append(.init(name: "Schedule", value: expr)) }
++        if let target = job.ocSessionTarget { rows.append(.init(name: "Session target", value: target)) }
++        if let kind = job.ocPayloadKind { rows.append(.init(name: "Payload kind", value: kind)) }
++        if let wake = job.ocWakeMode { rows.append(.init(name: "Wake mode", value: wake)) }
+         if let tz = job.ocScheduleTz { rows.append(.init(name: "Timezone", value: tz)) }
+         if let thinking = job.ocThinking { rows.append(.init(name: "Thinking", value: thinking)) }
+         if let timeout = job.ocTimeoutSeconds { rows.append(.init(name: "Timeout", value: "\(timeout)s")) }
+-        if let to = job.ocDeliveryTo, !to.isEmpty { rows.append(.init(name: "Delivery Target", value: to)) }
++        if let to = job.ocDeliveryTo, !to.isEmpty { rows.append(.init(name: "Delivery target", value: to)) }
+         if let thread = job.ocDeliveryThreadId, !thread.isEmpty { rows.append(.init(name: "Thread ID", value: thread)) }
+-        if job.ocDeleteAfterRun == true { rows.append(.init(name: "One-Shot", value: "Deletes after run")) }
+-        if let errs = job.ocConsecutiveErrors, errs > 0 {
+-            rows.append(.init(name: "Consecutive Errors", value: "\(errs)", tone: .bad))
+-        }
+-        if let reason = job.ocAutoDisabledReason, !reason.isEmpty {
+-            rows.append(.init(name: "Auto-Disabled", value: reason, tone: .warn))
+-        }
+-        if let rev = job.ocConfigRevision, !rev.isEmpty { rows.append(.init(name: "Config Revision", value: rev)) }
++        if job.ocDeleteAfterRun == true { rows.append(.init(name: "One time", value: "Deletes after it runs")) }
++        if let rev = job.ocConfigRevision, !rev.isEmpty { rows.append(.init(name: "Config revision", value: rev)) }
+         return rows
+     }
+ 
+diff --git a/App/Pages/Jobs/JobDetailViewController.swift b/App/Pages/Jobs/JobDetailViewController.swift
+index 575e056..9424c41 100644
+--- a/App/Pages/Jobs/JobDetailViewController.swift
++++ b/App/Pages/Jobs/JobDetailViewController.swift
+@@ -405,6 +405,7 @@ struct JobDetailView: View {
+                 // [openclaw-look] An OpenClaw gateway's job is the web's job page (jobs-2), drawn once for both looks.
+                 if model.isOpenClaw {
+                     OpenClawJobPage(model: model, job: job, titleUnderBar: titleUnderBar)
++                        .modifier(OCPaneLayout())   // a narrow iPad pane stacks the two columns
+                 } else {
+                     content(job)
+                 }
+diff --git a/App/Pages/Jobs/JobEditorView.swift b/App/Pages/Jobs/JobEditorView.swift
+index cfaf0a1..7d72bcb 100644
+--- a/App/Pages/Jobs/JobEditorView.swift
++++ b/App/Pages/Jobs/JobEditorView.swift
+@@ -80,19 +80,19 @@ struct JobEditorView: View {
+     @ViewBuilder private var openClawOptionsSection: some View {
+         if model.isOpenClawReadOnly {
+             Section {
+-                Label("Admin scope (`operator.admin`) is required to save OpenClaw cron changes.", systemImage: "lock.shield")
++                Label("This phone can’t change jobs on this gateway. It needs admin access.", systemImage: "lock.shield")
+                     .font(Font.hq(.footnote))
+                     .foregroundStyle(Color.hqOrange)
+             }
+             .jobCard(cardGutter)
+         }
+         Section {
+-            Picker("Session Target", selection: $model.form.ocSessionTarget) {
++            Picker("Runs In", selection: $model.form.ocSessionTarget) {
+                 Text("Isolated").tag("isolated")
+                 Text("Main Session").tag("main")
+                 Text("Current").tag("current")
+             }
+-            Picker("Wake Mode", selection: $model.form.ocWakeMode) {
++            Picker("Wakes the Bot", selection: $model.form.ocWakeMode) {
+                 Text("Now").tag("now")
+                 Text("Next Heartbeat").tag("next-heartbeat")
+             }
+diff --git a/App/Pages/MoreViewController.swift b/App/Pages/MoreViewController.swift
+index 4995c92..e44ed5d 100644
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -258,7 +258,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+             }
+         }
+         if !DeviceWord.isMac {
+-            content.imageProperties.tintColor = (HQNavigation.page(row.id) ?? .more).moreTint
++            content.imageProperties.tintColor = row.tint.map(HQNavigation.featureTint) ?? (HQNavigation.page(row.id) ?? .more).moreTint
+         }
+         if let status {
+             content.secondaryText = status.text
+@@ -300,6 +300,9 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+         notificationTokens.append(NotificationCenter.default.addObserver(forName: ServerIssues.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.reload() }
+         })
++        notificationTokens.append(NotificationCenter.default.addObserver(forName: OpenClawAttentionCenter.didChange, object: nil, queue: .main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.reload() }
++        })
+         notificationTokens.append(NotificationCenter.default.addObserver(forName: AddOnReminder.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.reload() }   // [addon-reminder] Settings' badge
+         })
+@@ -386,6 +389,8 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+         super.viewWillAppear(animated)
+         providerUsageToolbar?.show(on: self)
+         updates.setVisible(true)
++        OpenClawAttentionCenter.shared.follow((tabBarController as? MainTabController)?.services as? AppModel)
++        OpenClawAttentionCenter.shared.refresh()   // something may have been settled on the page just left
+         searchUI?.restore()   // [morepages] a typed query comes back with its results
+         reload()
+         DesktopListOutliner.attach(to: collectionView)      // [desktoplook2] only while the look is on
+@@ -424,12 +429,13 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+     func reload() {
+         guard isViewLoaded else { return }
+         let main = tabBarController as? MainTabController
++        if !DeviceWord.isMac, viewIfLoaded?.window != nil { OpenClawAttentionCenter.shared.follow(main?.services as? AppModel) }
+         let source = DeviceWord.isMac ? sections() : main?.pages?.moreSections(includingPinned: true) ?? sections()
+         current = source.map { ($0, $0.rows()) }.filter { !$0.rows.isEmpty }
+         // Give work the first rows, preserving account ordering within the other groups.
+-        if !DeviceWord.isMac, !MoreLauncher.phone, let index = current.firstIndex(where: { $0.section.id == "workspace" }) {
++        if !DeviceWord.isMac, !MoreLauncher.phone || (main?.services as? AppModel)?.account?.isOpenClaw == true, let index = current.firstIndex(where: { $0.section.id == "workspace" }) {
+             var workspace = current.remove(at: index)
+-            let priority = ["tasks", "kanban", "jobs", "artifacts", "pinned"]
++            let priority = ["tasks", "openclaw-questions", "kanban", "jobs", "artifacts", "pinned"]
+             workspace.rows.sort { (priority.firstIndex(of: $0.id) ?? priority.count) < (priority.firstIndex(of: $1.id) ?? priority.count) }
+             current.insert(workspace, at: 0)
+         }
+@@ -458,7 +464,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+             }
+         }
+         details = phone ? MoreTileDetails.snapshot(pages: main?.pages) : [:]
+-        if phone {
++        if phone, (main?.services as? AppModel)?.account?.isOpenClaw != true {
+             // Only combine work tools for display. Search and Edit Tabs use the original registry.
+             let toolGroups = ["workspace", "files"]
+             let groups = current.filter { toolGroups.contains($0.section.id) }
+@@ -469,16 +475,22 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+                 current.insert((MoreSection(id: "launcher", header: title, rows: { rows }), rows), at: 0)
+             }
+         }
++        // On OpenClaw what you do comes before what you can add: its marketplaces follow the work.
++        let claw = !DeviceWord.isMac && ((main?.services as? AppModel)?.account?.isOpenClaw == true)
+         if !marketplaces.isEmpty {
+             let installed = marketplaces.allSatisfy(\.installedOnly)
+             let section = MoreSection(id: installed ? "installed" : "marketplace",
+                                       header: installed ? "Installed" : "Marketplace") { marketplaces }
+-            current.insert((section, marketplaces), at: 0)
++            current.insert((section, marketplaces), at: claw ? min(2, current.count) : 0)
+         }
+         let pending = updates.rows(in: self)
+         if !pending.isEmpty {
+             current.insert((MoreSection(id: "updates", header: "Updates available") { pending }, pending), at: 0)
+         }
++        let needs = claw ? needsYou(main?.services as? AppModel) : []
++        if !needs.isEmpty {
++            current.insert((MoreSection(id: "needs-you", header: "Needs you") { needs }, needs), at: 0)
++        }
+         var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+         for (section, rows) in current {
+             snapshot.appendSections([section.id])
+@@ -491,6 +503,27 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
+         if paneKeepsSelection { markOnShow(onShow, keepsSelection: true) }   // [m9/ipad]
+     }
+ 
++    /// What waits for you on this OpenClaw gateway, first on More. Each row opens the page that settles it.
++    private func needsYou(_ app: AppModel?) -> [MoreRow] {
++        OpenClawAttentionCenter.shared.items.map { item in
++            var row = MoreRow(id: "needs-" + item.id, title: item.title, symbol: item.symbol, image: nil, tile: .systemOrange) { [weak app] in
++                app.flatMap { SettingsNavigator.openClawPage(item.page, app: $0) }
++            }
++            row.tint = item.isFault ? .systemRed : .systemOrange
++            row.status = { MoreRowStatus(text: item.count > 1 ? "\(item.count)" : "", isIssue: false,
++                                         spoken: item.count > 1 ? "\(item.count) waiting. \(item.detail)" : item.detail) }
++            return row
++        }
++    }
++
++    /// The iPad overview's rows: a page by its route, beside this list as its own rows open.
++    func openFromOverview(_ page: String) {
++        if page == "jobs" { _ = open(rowId: "jobs"); return }
++        guard let app = (tabBarController as? MainTabController)?.services as? AppModel,
++              let screen = SettingsNavigator.openClawPage(page, app: app) else { return }
++        navigationController?.pushViewController(screen, animated: true)
++    }
++
+     private func row(_ id: String) -> MoreRow? {
+         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
+         guard parts.count == 2 else { return nil }
+diff --git a/App/Pages/PagesTabs.swift b/App/Pages/PagesTabs.swift
+index 5344ec4..8c1da66 100644
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -27,6 +27,8 @@ struct MoreRow {
+     var badge: (@MainActor () -> (count: Int, spoken: String)?)? = nil
+     /// [mac-audit] A page this gateway's Hermes doesn't have (the Mac lists it greyed, `MorePages.row`).
+     var dimmed = false
++    /// The glyph's own colour (what needs you); nil: the page's.
++    var tint: UIColor? = nil
+ }
+ 
+ /// [capabilities] What a More row says at its trailing edge; `spoken` follows the title for VoiceOver.
+diff --git a/App/Questions/ApprovalDockCard.swift b/App/Questions/ApprovalDockCard.swift
+index 0153d5a..6c0f395 100644
+--- a/App/Questions/ApprovalDockCard.swift
++++ b/App/Questions/ApprovalDockCard.swift
+@@ -318,7 +318,7 @@ final class ApprovalDockCard: UIView {
+         }
+         ApprovalTapGuard.shown(key)
+         let ready = ApprovalTapGuard.ready(key)
+-        for button in buttons.values { button.isEnabled = ready && !a.readOnly && a.answering == nil && !a.leaving }
++        for (kind, button) in buttons { button.isEnabled = ready && (!a.readOnly || kind == .openClaw) && a.answering == nil && !a.leaving }
+         if !ready {
+             approvalSafetyTask?.cancel()
+             approvalSafetyTask = Task { [weak self] in
+@@ -454,7 +454,7 @@ final class ApprovalDockCard: UIView {
+     private func config(_ kind: ApprovalButton, approvalKind: ApprovalKind, font: UIFont, answering: Bool) -> UIButton.Configuration {
+         var c = UIButton.Configuration.filled()
+         switch kind {
+-        case .run:
++        case .run, .openClaw:
+             c.baseBackgroundColor = ChatPalette.tintFill
+             c.baseForegroundColor = ChatPalette.onTintFill
+         case .more, .session, .always, .reject, .dismiss:
+diff --git a/App/Questions/ChatPromptCell.swift b/App/Questions/ChatPromptCell.swift
+index e65f526..344de29 100644
+--- a/App/Questions/ChatPromptCell.swift
++++ b/App/Questions/ChatPromptCell.swift
+@@ -577,7 +577,7 @@ final class ChatPromptCell: ChatBaseCell {
+     private func config(_ kind: ApprovalButton, approvalKind: ApprovalKind, font: UIFont, answering: Bool) -> UIButton.Configuration {
+         var c: UIButton.Configuration
+         switch kind {
+-        case .run:
++        case .run, .openClaw:
+             c = .filled()
+             c.baseBackgroundColor = ChatPalette.tintFill
+             c.baseForegroundColor = ChatPalette.onTintFill   // [paper-ink]
+@@ -824,7 +824,7 @@ final class ChatPromptCell: ChatBaseCell {
+         }
+         ApprovalTapGuard.shown(key)
+         let ready = ApprovalTapGuard.ready(key)
+-        for button in buttons.values { button.isEnabled = ready && !a.readOnly && a.answering == nil && !a.leaving }
++        for (kind, button) in buttons { button.isEnabled = ready && (!a.readOnly || kind == .openClaw) && a.answering == nil && !a.leaving }
+         if !ready {
+             approvalSafetyTask?.cancel()
+             approvalSafetyTask = Task { [weak self] in
+diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromptsController.swift
+index 5eb1bbf..bd2c261 100644
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -340,6 +340,10 @@ import UIKit
+     }
+ 
+     func cardTapped(_ row: ApprovalCardRow, _ button: ApprovalButton) {
++        if button == .openClaw {
++            if let client = (prompting as? LiveChatSession)?.client ?? M2Wiring.model?.gateway { OpenClawControlPage.open(client) }
++            return
++        }
+         guard !row.readOnly else { return }
+         let id = row.id
+         let target = row.target
+@@ -358,7 +362,7 @@ import UIKit
+         case .session: answer(id, .session, expectedDigest: digest, expectedTarget: target, source: row.interactionSource)
+         case .always: confirmAlways(id, source: row.interactionSource)
+         case .dismiss: prompting.dismissExpiredApproval(id)
+-        case .more: break
++        case .more, .openClaw: break
+         }
+     }
+ 
+diff --git a/App/Questions/PromptRows.swift b/App/Questions/PromptRows.swift
+index 6100fd8..afdc071 100644
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -360,7 +360,7 @@ nonisolated enum PromptRows {
+ 
+ // MARK: - Layout
+ 
+-nonisolated enum ApprovalButton: Sendable, Hashable { case reject, dismiss, more, session, always, run }
++nonisolated enum ApprovalButton: Sendable, Hashable { case reject, dismiss, more, session, always, run, openClaw }
+ 
+ nonisolated struct PromptPlacedText: @unchecked Sendable {
+     var text: TextKitLayout
+@@ -674,6 +674,7 @@ nonisolated enum PromptLayout {
+         case .session: "Allow for This Chat"
+         case .always: "Always Allow…"
+         case .run: approvalKind == .command ? "Run" : "Allow"
++        case .openClaw: "Open in OpenClaw"
+         }
+     }
+ 
+@@ -685,6 +686,8 @@ nonisolated enum PromptLayout {
+     }
+ 
+     static func buttons(_ a: ApprovalCardRow) -> [ApprovalButton] {
++        // HQ can show an OpenClaw request but not answer it: the gateway doesn't tie an answer to the exact request.
++        if a.respondInOpenClaw && !a.expired { return [.openClaw] }
+         if a.readOnly { return [] }
+         if a.expired { return [.dismiss] }
+         let offered = a.offeredChoices ?? a.target?.offeredChoices
+diff --git a/App/Root/DetailPlaceholderViewController.swift b/App/Root/DetailPlaceholderViewController.swift
+index 60757a8..fcead85 100644
+--- a/App/Root/DetailPlaceholderViewController.swift
++++ b/App/Root/DetailPlaceholderViewController.swift
+@@ -4,6 +4,7 @@
+ // list beside it (grouped for More, the page elsewhere). The pane only suggests choosing an item
+ // when the list has items. A list posts `listStateChanged` when its empty state changes (the roster loads, the store answers), so the words keep up.
+ 
++import SwiftUI
+ import UIKit
+ 
+ /// UX study #89: a list whose empty state is not its `contentUnavailableConfiguration` (Sessions' list background,
+@@ -32,6 +33,7 @@ final class DetailPlaceholderViewController: UIViewController {
+         takeColour(of: list)
+         listIsEmpty = (list as? PaneListEmptiness)?.paneListIsEmpty ?? (list?.contentUnavailableConfiguration != nil)
+         if DeviceWord.isMac { return followOnMac(list) }
++        showOverview(beside: list as? MoreViewController)
+         let words = Self.projectWords(for: list) ?? (title: "Nothing Selected", detail: "Choose an item from the list.")
+         HQEmptyState.styleSymbol(symbol, symbol: symbolName)
+         heading.text = words.title
+@@ -40,6 +42,35 @@ final class DetailPlaceholderViewController: UIViewController {
+         stack.accessibilityLabel = listIsEmpty ? words.title : words.title + ". " + words.detail
+     }
+ 
++    /// Beside More on an OpenClaw gateway the empty pane is the gateway at a glance. The words stay under it.
++    private var overview: UIViewController?
++    private weak var overviewClient: AnyObject?
++
++    private func showOverview(beside more: MoreViewController?) {
++        let app = (more?.tabBarController as? MainTabController)?.services as? AppModel
++        guard let more, let app, app.account?.isOpenClaw == true, app.connection == .ready, let client = app.client else {
++            overview?.willMove(toParent: nil)
++            overview?.view.removeFromSuperview()
++            overview?.removeFromParent()
++            overview = nil
++            stack.isHidden = false
++            return
++        }
++        stack.isHidden = true
++        guard overview == nil || overviewClient !== client else { return }
++        overview?.willMove(toParent: nil)
++        overview?.view.removeFromSuperview()
++        overview?.removeFromParent()
++        let page = UIHostingController(rootView: HQScaledRoot(OpenClawOverview(app: app) { [weak more] in more?.openFromOverview($0) }))
++        addChild(page)
++        page.view.frame = view.bounds
++        page.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        view.addSubview(page.view)
++        page.didMove(toParent: self)
++        overview = page
++        overviewClient = client
++    }
++
+     /// [mac] Stress test 2026-10-28 #7, #67: the words name what the list beside it holds ("No Chat Open, Choose a bot
+     /// to open its chat"), not "an item". [mac] Round 2: the pane shows them beside an empty list too: a blank pane
+     /// (Jobs, Artifacts) read as broken. Other iPad lists keep their generic prompt.
+diff --git a/HermesKit/OpenClaw/OpenClawAttention.swift b/HermesKit/OpenClaw/OpenClawAttention.swift
+new file mode 100644
+index 0000000..a744ed6
+--- /dev/null
++++ b/HermesKit/OpenClaw/OpenClawAttention.swift
+@@ -0,0 +1,136 @@
++import Foundation
++
++/// One thing on an OpenClaw gateway that waits for a person, and the page that settles it.
++nonisolated struct OpenClawAttentionItem: Identifiable, Hashable, Sendable {
++    enum Kind: String, Sendable { case approvals, questions, devices, channel, backup }
++    var kind: Kind
++    var id: String
++    var title: String
++    /// What it is about: the first question, the device's name, the channel's fault.
++    var detail: String
++    /// How many wait; 1 for a fault, which draws no number.
++    var count: Int
++    /// `SettingsNavigator.openClawPage`'s route.
++    var page: String
++
++    var symbol: String {
++        switch kind {
++        case .approvals: "checkmark.shield"
++        case .questions: "questionmark.bubble"
++        case .devices: "iphone.badge.exclamationmark"
++        case .channel: "antenna.radiowaves.left.and.right.slash"
++        case .backup: "externaldrive.badge.exclamationmark"
++        }
++    }
++
++    var isFault: Bool { kind == .channel || kind == .backup }
++}
++
++nonisolated enum OpenClawAttention {
++    /// The gateway's answers. nil where the read isn't allowed or failed: it adds nothing rather than a guess.
++    struct Reads: Sendable {
++        var questions: JSONValue?
++        var approvals: [JSONValue] = []
++        var devices: JSONValue?
++        var nodes: JSONValue?
++        var channels: JSONValue?
++        var backups: JSONValue?
++    }
++
++    /// Requests somebody is waiting on first (they expire), then access, then faults.
++    static func items(_ reads: Reads, now: Date) -> [OpenClawAttentionItem] {
++        let nowMs = now.timeIntervalSince1970 * 1000
++        func open(_ row: JSONValue) -> Bool {
++            if let status = row["status"]?.string, status != "pending" { return false }
++            if let expires = row["expiresAtMs"]?.double, expires <= nowMs { return false }
++            return true
++        }
++        func rows(_ value: JSONValue?, _ keys: String...) -> [JSONValue] {
++            if let list = value?.array { return list }
++            for key in keys { if let list = value?[key]?.array { return list } }
++            return []
++        }
++        var out: [OpenClawAttentionItem] = []
++
++        let approvals = reads.approvals.flatMap { rows($0, "items", "approvals") }.filter(open)
++        if let first = approvals.first {
++            let request = first["request"]
++            let words = RosterText.trimmed(request?["command"]) ?? RosterText.trimmed(first["command"])
++                ?? RosterText.trimmed(request?["title"]) ?? RosterText.trimmed(first["title"]) ?? "A bot is waiting"
++            out.append(.init(kind: .approvals, id: "approvals", title: approvals.count == 1 ? "Approval request" : "Approval requests",
++                             detail: words, count: approvals.count, page: "openclaw:approvals"))
++        }
++
++        let questions = rows(reads.questions, "questions").filter(open)
++        if let first = questions.first {
++            let words = RosterText.trimmed(first["title"]) ?? RosterText.trimmed(first["questions"]?.array?.first?["question"])
++                ?? RosterText.trimmed(first["question"]) ?? "A bot is waiting for an answer"
++            out.append(.init(kind: .questions, id: "questions", title: questions.count == 1 ? "Question to answer" : "Questions to answer",
++                             detail: words, count: questions.count, page: "openclaw:questions"))
++        }
++
++        // One new phone asks twice, as a device and as a node: it counts once.
++        var asking: [String] = []
++        var seen = Set<String>()
++        for row in rows(reads.devices?["pending"]) + rows(reads.nodes?["pending"]) {
++            guard let id = RosterText.trimmed(row["requestId"]) ?? RosterText.trimmed(row["id"]) else { continue }
++            let name = RosterText.trimmed(row["displayName"])
++            let key = name.flatMap { name in RosterText.trimmed(row["remoteIp"]).map { name + "|" + $0 } } ?? id
++            if seen.insert(key).inserted { asking.append(name ?? "New device") }
++        }
++        if let first = asking.first {
++            out.append(.init(kind: .devices, id: "devices", title: asking.count == 1 ? "Device wants access" : "Devices want access",
++                             detail: asking.count == 1 ? first : asking.joined(separator: ", "), count: asking.count, page: "openclaw:devices"))
++        }
++
++        // Only what the gateway itself calls an issue: a channel nobody set up is not a fault.
++        var faulty = Set<String>()
++        for issue in rows(reads.channels?["statusIssues"]) {
++            guard let channel = RosterText.trimmed(issue["channel"]), let message = RosterText.trimmed(issue["message"]),
++                  faulty.insert(channel).inserted else { continue }
++            let name = RosterText.trimmed(reads.channels?["channelLabels"]?[channel]) ?? channel.capitalized
++            out.append(.init(kind: .channel, id: "channel:" + channel, title: "\(name) isn’t working", detail: message,
++                             count: 1, page: "openclaw:channels"))
++        }
++
++        let failed = OpenClawSystemsSupport.parseBackupStatus(reads.backups ?? .null).targets.filter {
++            $0.pushFailed || ["failed", "error"].contains($0.status.lowercased())
++        }
++        if let first = failed.first {
++            out.append(.init(kind: .backup, id: "backup", title: failed.count == 1 ? "Backup failed" : "Backups failed",
++                             detail: first.error ?? first.target, count: failed.count, page: "openclaw:systems"))
++        }
++        return out
++    }
++}
++
++/// The gateway's own web page, for what HQ can't settle safely itself.
++nonisolated enum OpenClawControlUI {
++    /// The address to open. The gateway's advertised one is used unless it names a machine this device can't reach
++    /// (its own loopback): then the account's host with the advertised path. Never a login, query or token.
++    static func url(advertised: String?, baseURL: URL) -> URL? {
++        guard let base = web(baseURL) else { return nil }
++        guard let raw = advertised?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
++              let given = URL(string: raw, relativeTo: base.url)?.absoluteURL, let page = web(given) else { return base.url }
++        if LinkTargets.isLoopback(host: page.host ?? ""), !LinkTargets.isLoopback(host: base.host ?? "") {
++            var reachable = base
++            reachable.path = page.path
++            return reachable.url
++        }
++        return page.url
++    }
++
++    private static func web(_ url: URL) -> URLComponents? {
++        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true), parts.host?.isEmpty == false else { return nil }
++        switch parts.scheme?.lowercased() {
++        case "http", "ws": parts.scheme = "http"
++        case "https", "wss": parts.scheme = "https"
++        default: return nil
++        }
++        parts.user = nil
++        parts.password = nil
++        parts.query = nil
++        parts.fragment = nil
++        return parts
++    }
++}

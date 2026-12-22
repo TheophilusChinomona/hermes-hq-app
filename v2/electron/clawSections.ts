@@ -1,4 +1,4 @@
-import { jobList, scheduleText, turnedOff } from './claw/cron'
+import { jobList, scheduleWords, turnedOff } from './claw/cron'
 import { millis, record, string } from '../src/shared/identity'
 import type { ProviderLimits } from '../src/shared/usageLimits'
 import { maskSecrets } from '../src/shared/maskSecrets'
@@ -166,7 +166,7 @@ export async function clawSection(
           j.agentId,
           flag(j.enabled, 'Enabled', 'Paused'),
           turnedOff(j),
-          scheduleText(j.schedule),
+          scheduleWords(j.schedule),
           record(j.state).lastStatus,
         ),
       )

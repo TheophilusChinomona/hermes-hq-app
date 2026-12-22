@@ -696,7 +696,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
    ()=>group?group.map(h=>pairKey(h.profile,h.item.id)).join('|'):'',
    [group],
  )
- const workingProjects=useWorkingProjects(bots,signature,projects,threads,needs,visible&&!selected&&!!projects.size)
+ const {working:workingProjects,reload:reloadOwners}=useWorkingProjects(bots,signature,projects,threads,needs,visible&&!selected&&!!projects.size)
  const defaultBot=string(record(p.projectBots)[key])
  const term = q.trim().toLowerCase()
  const {starred,others,filtered}=useMemo(()=>{
@@ -946,7 +946,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
   <Feedback {...list}/>
   {key&&list.value&&!selected&&!list.pending&&<p className="session-index-note" role="status">{uiText("Project unavailable. Choose another project or refresh the list.")}</p>}
   {!!list.value?.failures.length&&<p className="session-index-note">Couldn’t load projects for {list.value.failures.map(v=>'@'+v).join(', ')}.</p>}
-  {!selected?<><Query q={q} change={write} hint={uiText("Search projects")} refresh={list.reload}/>
+  {!selected?<><Query q={q} change={write} hint={uiText("Search projects")} refresh={()=>{list.reload();reloadOwners()}}/>
    <div className="directory-list" ref={directory}>
     {starred.length > 0 && <Section className="project-directory" title={uiText("Favorites")} action={createProject}>
       {starred.map(projectRow)}

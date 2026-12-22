@@ -9,6 +9,7 @@ import { DirectoryReader } from '../electron/gatewayDirectory'
 import { collect } from '../src/sessionReads'
 import type { DesktopEvent } from '../src/shared/types'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
 import { deferred } from './support/perf-fixture'
 
 type Params = Record<string, unknown>
@@ -113,6 +114,33 @@ function installRaf(t: TestContext) {
     return callbacks.length
   }
 }
+
+test('sidebar discovery opt-out falls back once per legacy connection and leaves full trees alone', async t => {
+  const params = { preview_limit: 1, include_discovered: false }
+  let legacy = true
+  const { service, latestClient } = createService(t, (profile, method, args) => {
+    assert.equal(method, 'projects.tree')
+    if (profile === 'otto') throw new JsonRpcGatewayError('busy', { code: -32603 })
+    if (profile === 'jasper' && legacy && 'include_discovered' in args)
+      throw new JsonRpcGatewayError('invalid_params', { code: 4000 })
+    return { projects: [{ id: 'book' }] }
+  })
+  const read = (profile: string) => service.rpc(profile, 'projects.tree', params)
+  const requests = (profile: string) => latestClient(profile).calls.map(c => c.params)
+  await Promise.all([read('jasper'), read('jasper')])
+  await read('jasper')
+  assert.deepEqual(requests('jasper'), [params, { preview_limit: 1 }, { preview_limit: 1 }])
+  await read('atlas')
+  await service.rpc('atlas', 'projects.tree', {})
+  assert.deepEqual(requests('atlas'), [params, {}])
+  await assert.rejects(read('otto'), /busy/)
+  assert.deepEqual(requests('otto'), [params])
+  legacy = false
+  latestClient('jasper').emit('event', { type: 'gateway.reconnecting', payload: {} })
+  latestClient('jasper').emit('event', { type: 'gateway.ready', payload: {} })
+  await read('jasper')
+  assert.deepEqual(requests('jasper').at(-1), params)
+})
 
 test('main-process singleflight coalesces concurrent sessions, projects, preview and directory reads', async (t) => {
   const gate = deferred()

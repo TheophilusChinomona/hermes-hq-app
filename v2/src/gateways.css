@@ -466,3 +466,29 @@
   padding-inline: 0;
   flex-wrap: wrap;
 }
+
+.pairing-wait h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+}
+.pairing-wait > p:first-of-type {
+  color: var(--muted);
+  margin: var(--gap-compact) 0 var(--inset-panel);
+}
+.pairing-command {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  margin: 6px 0 var(--inset-panel);
+  padding: 4px 6px 4px 12px;
+  background: var(--soft);
+  border-radius: var(--radius-field);
+}
+.pairing-command code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--type-control) var(--mono);
+  user-select: text;
+}

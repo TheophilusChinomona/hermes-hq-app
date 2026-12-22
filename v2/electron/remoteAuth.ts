@@ -24,7 +24,9 @@ export interface RemoteCredentials {
 }
 
 const invalidAddress = 'Enter the HTTPS address of your Hermes gateway, including its port.'
-const rejected = 'The gateway did not accept this sign-in. Sign in with the Nous account used to set it up.'
+const rejected = (provider?: string) => provider === 'nous'
+  ? 'The gateway did not accept this sign-in. Sign in with the Nous account used to set it up.'
+  : 'The gateway did not accept this sign-in. Sign in again.'
 const invalidResponse = 'The gateway returned an invalid sign-in response.'
 const cancelled = 'Sign-in cancelled.'
 const now = () => Date.now() / 1000
@@ -103,7 +105,9 @@ export function accessHeaders(access?:AccessToken):Record<string,string> {
   return {'CF-Access-Client-Id':access.client,'CF-Access-Client-Secret':access.secret}
 }
 const providerName=(value:unknown):value is string=>typeof value==='string' && /^[a-zA-Z0-9._-]{1,128}$/.test(value)
-const allowedCookie=/^(?:__Host-|__Secure-)?hermes_session_(?:at|rt|provider)(?:_[\w-]+)?$/
+// The gateway Webapp binds its session to a separate sign-in cookie. The
+// standalone dashboard issues only the session cookies.
+const allowedCookie=/^(?:__Host-|__Secure-)?hermes_(?:session_(?:at|rt|provider)(?:_[\w-]+)?|webapp_signin(?:_[a-f0-9]{16})?)$/
 function validCookies(cookies:Record<string,string>){
   const keys=Object.keys(cookies)
   return keys.length<=9 && keys.some(k=>/hermes_session_at(?:_|$)/.test(k)) &&
@@ -129,6 +133,9 @@ function rotatedCookies(response:Response,base:string,previous:Record<string,str
     const eq=pair.indexOf('=')
     const name=pair.slice(0,eq)
     if(eq<1 || !allowedCookie.test(name)) continue
+    const secure=attributes.some(a=>/^secure$/i.test(a))
+    if(secure && baseUrl.protocol!=='https:') continue
+    if(name.startsWith('__') && !secure) continue
     const domainAttrs=attributes.filter(a=>/^domain=/i.test(a))
     if(domainAttrs.length>1) continue
     if(domainAttrs.length===1){
@@ -138,7 +145,7 @@ function rotatedCookies(response:Response,base:string,previous:Record<string,str
     const pathAttr=attributes.find(a=>/^path=/i.test(a))
     const path=pathAttr ? pathAttr.slice(5).trim() : '/'
     if(!path.startsWith('/')) continue
-    if(name.startsWith('__Host-') && path!=='/') continue
+    if(name.startsWith('__Host-') && (!pathAttr || path!=='/')) continue
     const normPath=path.replace(/\/+$/,'') || '/'
     if(normPath!=='/' && normPrefix!==normPath && !normPrefix.startsWith(normPath+'/')) continue
     const value=pair.slice(eq+1)
@@ -309,11 +316,11 @@ async function object(response: Response): Promise<Record<string, unknown>> {
   throw new Error(invalidResponse)
 }
 
-function checkStatus(response: Response) {
+function checkStatus(response: Response, provider?: string) {
   if (response.ok) return
   void response.body?.cancel().catch(() => {})
   if (response.status === 429) throw new Error('Too many sign-in attempts. Wait a minute and try again.')
-  if ([400, 401, 403].includes(response.status)) throw new GatewayConfigurationError(rejected)
+  if ([400, 401, 403].includes(response.status)) throw new GatewayConfigurationError(rejected(provider))
   throw new Error('The gateway couldn’t complete sign-in. Check the gateway address and try again.')
 }
 
@@ -340,7 +347,7 @@ async function exchange(
       return exchange(base, grant, signal, false,provider,access)
     }
   }
-  checkStatus(response)
+  checkStatus(response, provider)
   const body = await object(response)
   const credentials = {
     base,
@@ -588,7 +595,7 @@ export async function signInRemote(
   let credentials = await exchange(base,{ code, code_verifier: verifier },signal,true,provider,access)
   const session = createRemoteSession(credentials, async (updated) => { credentials = updated })
   const check = await session.authenticatedFetch('/api/auth/me', { signal: AbortSignal.any([signal, AbortSignal.timeout(standardTime)]) })
-  checkStatus(check)
+  checkStatus(check, provider)
   const me=await object(check)
   if(me.user_id!=null && String(me.user_id)!==credentials.userId)throw Error(invalidResponse)
   if (signal.aborted) throw new Error(cancelled)
@@ -615,7 +622,7 @@ export function createRemoteSession(
     rotation = (async () => {
       const provider=sent.provider??'nous'
       const next = await exchange(sent.base,{provider,refresh_token:sent.refreshToken},lifetime,true,provider,sent.access)
-      if (next.userId !== sent.userId) throw new GatewayConfigurationError(rejected)
+      if (next.userId !== sent.userId) throw new GatewayConfigurationError(rejected(provider))
       try {
         await onRotate({ ...next })
         current = next

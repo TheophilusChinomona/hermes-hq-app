@@ -70,9 +70,20 @@ export type ClawAction = {
   hint?: string
   edit: boolean
   danger?: boolean
+  // Kept in the row's More menu: deleting is never the first thing to press.
+  tucked?: boolean
+  // The usual answer to this row.
+  main?: boolean
 }
 export type ClawRow = {
   allowanceLeft?: number
+  // Another section of this gateway that settles the row.
+  open?: ClawTool
+  tone?: 'good' | 'idle' | 'wait' | 'bad'
+  // Offer the gateway's own web page, for what HQ cannot settle safely.
+  controlUi?: boolean
+  // A person must answer: draw the text as the headline.
+  ask?: boolean
   diagnostics?: string
   title: string
   detail?: string
@@ -114,6 +125,7 @@ export type ClawReview = {
 export type ClawResult = { panel?: ClawPanel; review?: ClawReview; notice?: string }
 export type ClawInput = { profile: string } & (
   | { action: 'botModel' }
+  | { action: 'controlUi' }
   | { action: 'page'; section: ClawTool; sessionKey?: string }
   | { action: 'back' | 'refresh' | 'close' | 'stop'; page: string }
   | { action: 'visit' | 'review'; page: string; id: string; values: Record<string, string> }

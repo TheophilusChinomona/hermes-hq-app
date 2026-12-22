@@ -166,7 +166,7 @@ function account(p: Page, channel: string, d: Data, id = '') {
       d.botUsername ?? at(d, 'probe', 'bot', 'username'),
       d.dmPolicy,
       d.mode,
-      probe.ok === true ? 'Probe passed' : probe.ok === false ? 'Probe failed' : '',
+      probe.ok === true ? 'Connected' : probe.ok === false ? 'Check failed' : '',
       probe.status,
       probe.error,
       probe.message,
@@ -213,7 +213,7 @@ function account(p: Page, channel: string, d: Data, id = '') {
 }
 const probes = (p: Page, channel?: string) =>
   p.operation(
-    channel ? 'Probe channel' : 'Probe all channels',
+    channel ? 'Check channel' : 'Check all channels',
     'channels.status',
     [],
     'Contact ' + (channel || 'all configured channel providers') + ' to check connectivity.',
@@ -223,7 +223,7 @@ const probes = (p: Page, channel?: string) =>
       timeout: 45000,
       done: (res) => ({
         notice: 'Channel check finished.',
-        next: screen('Probe results', (page) => {
+        next: screen('Check results', (page) => {
           page.group(
             'Connection checks',
             ids(res).map((id) =>

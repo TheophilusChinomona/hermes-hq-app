@@ -412,16 +412,7 @@ function boardRow(p: Page, d: Data) {
   )
 }
 export async function workboard(p: Page) {
-  if (p.can('plugins.list'))
-    p.group('Setup', [
-      row(
-        'Workboard plugin',
-        'Enable or manage Workboard on this gateway.',
-        p.link('Workboard plugin', installedPlugin('workboard', 'Workboard')),
-      ),
-    ])
-  if (!p.can(cardList)) return
-  await p.part('Workboard', async () => {
+  if (p.can(cardList)) await p.part('Workboard', async () => {
     const data = await work(p)
     const names = data.boards.filter((d) => !boardArchived(d))
     const archived = data.boards.filter(boardArchived)
@@ -449,4 +440,12 @@ export async function workboard(p: Page) {
         ),
     ])
   })
+  if (p.can('plugins.list'))
+    p.group('Setup', [
+      row(
+        'Workboard plugin',
+        'Enable or manage Workboard on this gateway.',
+        p.link('Workboard plugin', installedPlugin('workboard', 'Workboard')),
+      ),
+    ])
 }

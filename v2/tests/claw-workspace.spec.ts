@@ -87,7 +87,11 @@ test('OpenClaw agent editing, live systems, worktree recovery and private portal
     await expect(page.locator('.claw-panel')).toContainText('press')
     await expect(page.locator('.claw-panel')).not.toContainText('desk')
     await view('worktrees')
-    await apply('Delete worktree')
+    await expect(page.getByRole('button', { name: 'Delete worktree' })).toHaveCount(0)
+    await page.getByRole('button', { name: /^More for / }).first().click()
+    await page.getByRole('menuitem', { name: 'Delete worktree' }).click()
+    await page.getByRole('button', { name: 'Cancel', exact: true }).waitFor()
+    await click('Delete worktree')
     await expect(page.locator('.claw-panel')).toContainText('Disk full')
     await expect(page.getByRole('button', { name: 'Delete without snapshot' })).toBeVisible()
     expect(studio.calls.filter((c) => c.method === 'worktrees.remove').map((c) => c.params)).toEqual([

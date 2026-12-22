@@ -447,12 +447,12 @@ async function projectSessions(gwScope: string, profile: string, signal: AbortSi
 
 // The overview includes IDs beyond the previews, even for projects without
 // a folder. Never fetch a page of conversations for every project.
-async function projectOwners(profile: string) {
-  const tree = await window.hq.rpc(profile, 'projects.tree', { preview_limit: 1 })
+async function projectOwners(profile: string, ids: ReadonlySet<string>) {
+  const tree = await window.hq.rpc(profile, 'projects.tree', { preview_limit: 1, include_discovered: false })
   const owners = new Map<string, string>()
   for (const project of tree.projects) {
     if (project.isAuto || project.isNoProject) continue
-    for (const id of project.sessionIds ?? []) owners.set(id, project.id)
+    for (const id of project.sessionIds ?? []) if (ids.has(id)) owners.set(id, project.id)
   }
   return owners
 }
@@ -529,50 +529,86 @@ export function useWorkingProjects(
     }
     return result
   }, [page.value, cards])
-  // Publish path matches immediately, even if an older gateway doesn't
-  // support the overview. Only ask for membership on Bots with active work.
-  const active = useMemo(() => [...running.keys()], [running])
-  const sessionIds = useMemo(
-    () => JSON.stringify([...running].map(([id, rows]) => [id, rows.map(([sid]) => sid)])),
-    [running],
-  )
-  const owners = useProfileResults(
-    active,
-    (profile) => projectOwners(profile),
-    [signature],
-    [sessionIds, version],
-    enabled && !!active.length,
-    { id: 'working.owners', domain: 'projects', ttlMs: PROJECTS_TTL_MS },
-  )
-  const pendingSet = useMemo(() => new Set(pending.map((p) => pairKey(p.profile, p.sid))), [pending])
   const projectIndex = useMemo(() => {
     const roots = [...projects.keys()]
     const byId = new Map<string, string>()
+    const registered = new Set<string>()
     for (const [root, holders] of projects) {
-      for (const { profile, item } of holders) byId.set(pairKey(profile, item.id), root)
-    }
-    return { roots, byId }
-  }, [projects])
-  const prevRef = useRef<ReadonlySet<string>>(EMPTY_SET)
-  return useMemo(() => {
-    if (!enabled) return EMPTY_SET
-    const working = new Set<string>()
-    const { roots, byId } = projectIndex
-    const marksCache = new Map<string, ReturnType<typeof sessionListMarks>>()
-    const getMarks = (profile: string) => {
-      let cached = marksCache.get(profile)
-      if (!cached) {
-        cached = sessionListMarks(profile)
-        marksCache.set(profile, cached)
+      for (const { profile, item } of holders) {
+        byId.set(pairKey(profile, item.id), root)
+        registered.add(profile)
       }
-      return cached
     }
-    function mark(profile: string, sid: string, key: string, row?: SessionRow) {
+    return { roots, byId, registered }
+  }, [projects])
+  const pendingSet = useMemo(() => new Set(pending.map((p) => pairKey(p.profile, p.sid))), [pending])
+  const { candidates, unresolved } = useMemo(() => {
+    const candidates: { profile: string; sid: string; key: string; row?: SessionRow }[] = []
+    const unresolved = new Map<string, string[]>()
+    const listed = new Set<string>()
+    const marksCache = new Map<string, ReturnType<typeof sessionListMarks>>()
+    function add(profile: string, sid: string, key: string, row?: SessionRow) {
       const thread = threads[key]
       if (thread?.prompts.length || needs.has(key) || thread?.archived || thread?.branch ||
           (thread && !ordinaryChat(chatOrigin(thread)))) return
-      const saved = getMarks(profile)[sid]
+      let marks = marksCache.get(profile)
+      if (!marks) {
+        marks = sessionListMarks(profile)
+        marksCache.set(profile, marks)
+      }
+      const saved = marks[sid]
       if (saved?.archived || !ordinaryChat(saved ?? {}) || pendingSet.has(pairKey(profile, sid))) return
+      candidates.push({ profile, sid, key, row })
+      // A Bot without a project can still match a shared folder by path.
+      if (thread?.projectId || !projectIndex.registered.has(profile) || !running.has(profile)) return
+      const ids = unresolved.get(profile) ?? []
+      ids.push(sid)
+      if (row && row.id !== sid) ids.push(row.id)
+      unresolved.set(profile, ids)
+    }
+    if (enabled) {
+      for (const bot of bots) {
+        const profile = bot.id
+        for (const [sid, row] of running.get(profile) ?? []) {
+          const main = primaryChat(row, bot.session, threads[keyFor(profile)]?.sid)
+          const key = keyFor(profile, main ? undefined : sid)
+          listed.add(key)
+          add(profile, sid, key, row)
+        }
+      }
+      for (const [key, thread] of Object.entries(threads)) {
+        if (thread.sid && (thread.running || cardRunning(cards, thread.sid, undefined, thread)) &&
+            profileSet.has(thread.profile) && !listed.has(key))
+          add(thread.profile, thread.sid, key)
+      }
+      for (const ids of unresolved.values()) ids.sort()
+    }
+    return { candidates, unresolved }
+  }, [enabled, projectIndex, threads, needs, pendingSet, bots, running, cards, profileSet])
+  const owners = useProfileResults(
+    [...unresolved.keys()],
+    (profile, _signal, force) => {
+      // Profiles stream in separately. Reuse a Bot's lookup while other
+      // Bots arrive, but refresh when its own active sessions change.
+      const ids = unresolved.get(profile)!
+      return fetchShared(
+        gwScope,
+        JSON.stringify(['working.owners', profile, ids, version]),
+        () => projectOwners(profile, new Set(ids)),
+        { profile, domain: 'projects', ttlMs: PROJECTS_TTL_MS, force },
+      )
+    },
+    [signature],
+    [[...unresolved], version],
+    enabled && !!unresolved.size,
+  )
+  const prevRef = useRef<ReadonlySet<string>>(EMPTY_SET)
+  const working = useMemo(() => {
+    if (!enabled) return EMPTY_SET
+    const working = new Set<string>()
+    const { roots, byId } = projectIndex
+    for (const { profile, sid, key, row } of candidates) {
+      const thread = threads[key]
       const ids = owners.value?.results.get(profile)
       const projectId = thread?.projectId || ids?.get(sid) || (row && ids?.get(row.id))
       const cwd = thread?.cwd || row?.cwd || row?.workspace
@@ -580,24 +616,10 @@ export function useWorkingProjects(
         owningFolder(cwd || undefined, roots) || (!cwd && membership?.[JSON.stringify([profile, sid])])
       if (root) working.add(root)
     }
-    const listed = new Set<string>()
-    for (const bot of bots) {
-      const profile = bot.id
-      for (const [sid, row] of running.get(profile) ?? []) {
-        const main = primaryChat(row, bot.session, threads[keyFor(profile)]?.sid)
-        const key = keyFor(profile, main ? undefined : sid)
-        listed.add(key)
-        mark(profile, sid, key, row)
-      }
-    }
-    for (const [key, thread] of Object.entries(threads)) {
-      if (thread.sid && (thread.running || cardRunning(cards, thread.sid, undefined, thread)) &&
-          profileSet.has(thread.profile) && !listed.has(key))
-        mark(thread.profile, thread.sid, key)
-    }
     const prev = prevRef.current
     if (prev.size === working.size && [...working].every((id) => prev.has(id))) return prev
     prevRef.current = working
     return working
-  }, [enabled, projectIndex, threads, needs, pendingSet, owners.value, bots, running, cards, profileSet, membership])
+  }, [enabled, projectIndex, threads, candidates, owners.value, membership])
+  return { working, reload: owners.reload }
 }

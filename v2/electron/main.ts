@@ -1836,14 +1836,17 @@ function desktop(id: string) {
       const flight = beginAttempt('other', 'Finish or cancel the sign-in in progress.')
       const { attempt } = flight
       try {
-        if(input.management===true)await approveDevice('management')
+        const consent = pairing.confirmed(input)
+        if(input.management===true && !consent.already)await approveDevice('management')
         attempt.signal.throwIfAborted()
         const gateway = await pairing.connect(accounts,input,attempt.signal)
         gatewayTabs.accountsChanged()
         if (!attempt.signal.aborted && win && !win.isDestroyed()) openDesktop(gateway, true, linking)
       } catch (error) {
-        if (error instanceof OpenClawError && error.code === 'PAIRING_REQUIRED')
-          return { pairing: error.message }
+        if (error instanceof OpenClawError && error.code === 'PAIRING_REQUIRED') {
+          if (flight.isCurrent() && input.management === true) pairing.confirmed(input).keep()
+          return { pairing: error.message, request: error.requestId }
+        }
         // Retrying this address after a network failure must reuse the device
         // the user just approved. Cancel and closing the dialog clear its key.
         if (flight.isCurrent() && !(error instanceof OpenClawError &&

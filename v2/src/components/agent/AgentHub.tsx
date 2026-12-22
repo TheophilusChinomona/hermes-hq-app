@@ -31,7 +31,7 @@ import {
   type SettingsTab,
 } from '../../store'
 import { desktopGroups as nativeGroups } from '../../shared/clawSections'
-import { clawPlaces } from '../../shared/clawSections'
+import { clawPlaces, clawSections, type ClawSection } from '../../shared/clawSections'
 import { pinIcon } from '../NavigationIcon'
 import { configurationIcon, preferenceIcons } from '../SettingsIcons'
 import { SettingsFinder, type Destination } from './SettingsFinder'
@@ -220,6 +220,8 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
       ? (current?.name ?? route.tab)
       : route.page === 'system' && route.query === 'gateway-usage' ? 'Usage'
       : route.page === 'system' && route.query?.startsWith('sessionWorkspace/') ? 'Session workspace'
+      : isOpenClaw(host) && route.page === 'system' && route.query && Object.hasOwn(clawSections, route.query)
+        && !(current && same(current.route, route)) ? clawSections[route.query as ClawSection]
       : remote && route.page === 'system' && route.query?.startsWith('schema/') ? 'Gateway settings'
       : route.page === 'extensions' && route.query === 'hq-updates' ? 'HQ add-on updates'
       : route.page === 'extensions' && route.query === 'updates'
@@ -605,10 +607,11 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
                 <SettingsContent {...props} tab={route.tab} focus={route.focus} />
               ) : route.page === 'system' && isOpenClaw(host) ? (
                 <ClawSections
-                  key={bot.id + ':' + route.query}
+                  key={bot.id}
                   profile={bot.id}
                   initial={route.query}
                   protect={protect}
+                  go={go}
                 />
               ) : route.page === 'console' ? (
                 <Console {...props} key={route.query} />

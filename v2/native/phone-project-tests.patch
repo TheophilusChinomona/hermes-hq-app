@@ -1,0 +1,104 @@
+diff --git a/UITests/sessions/SessionsTests+CodingReview.swift b/UITests/sessions/SessionsTests+CodingReview.swift
+index c70676d..52b044d 100644
+--- a/UITests/sessions/SessionsTests+CodingReview.swift
++++ b/UITests/sessions/SessionsTests+CodingReview.swift
+@@ -7,17 +7,37 @@ import XCTest
+ extension SessionsTests {
+     // MARK: Helpers
+ 
+-    /// The Projects side, then the App project's page.
+-    @MainActor func openAppProjectPage(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+-        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'sessions.chip.project.' AND label BEGINSWITH 'App project'")).firstMatch
+-        if !project.waitForExistence(timeout: 3) {     // on the Chats side (a project's page shows its pills already)
+-            let toProjects = app.buttons["sessions.pills.projects"]
+-            XCTAssertTrue(toProjects.waitForExistence(timeout: 15), "the Projects side", file: file, line: line)
+-            tapSide(app, toProjects)
++    /// The list of projects. HQ 2 has a Chats | Projects switch over the list, and a project's page covers it until Back;
++    /// a layout that still draws the pill rail uses its Projects side.
++    @MainActor func showProjectsSide(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
++        let views = app.segmentedControls["sessions.views"], pill = app.buttons["sessions.pills.projects"]
++        let back = app.buttons["sessions.projectPage.back"].firstMatch
++        XCTAssertTrue(waitUntil(15) { views.exists || pill.exists || back.exists }, "the Projects side", file: file, line: line)
++        if !views.exists, !pill.exists { back.tap() }
++        XCTAssertTrue(waitUntil(8) { views.exists || pill.exists }, "Back shows the list", file: file, line: line)
++        if views.exists {
++            let side = views.buttons["Projects"]
++            if !side.isSelected { side.tap() }
++            XCTAssertTrue(waitUntil(6) { side.isSelected }, "Projects is the side shown", file: file, line: line)
++        } else {
++            tapSide(app, pill)
+         }
+-        XCTAssertTrue(project.waitForExistence(timeout: 10), "App's pill", file: file, line: line)
+-        onScreen(app, project).tap()
+-        XCTAssertTrue(app.cells["sessions.projectPage"].waitForExistence(timeout: 10), "App's page", file: file, line: line)
++    }
++
++    /// The Projects side, then the page of the project whose row starts with `name`.
++    @MainActor func openProjectPage(_ app: XCUIApplication, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
++        showProjectsSide(app, file: file, line: line)
++        let project = header(app, name)
++        XCTAssertTrue(project.waitForExistence(timeout: 10), "\(name)'s row", file: file, line: line)
++        reveal(app, project)
++        project.tap()
++        let page = app.cells["sessions.projectPage"], title = page.buttons["sessions.projectPage.switch"]
++        XCTAssertTrue(page.waitForExistence(timeout: 10), "\(name)'s page", file: file, line: line)
++        XCTAssertTrue(waitUntil(6) { title.exists && title.label.hasPrefix(name) }, "\(name)'s page is the one shown", file: file, line: line)
++    }
++
++    @MainActor func openAppProjectPage(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
++        openProjectPage(app, "App", file: file, line: line)
+     }
+ 
+     /// Whether the page shown is a coding project's: its settings have the coding-only When the Pull Request Merges.
+@@ -108,7 +128,9 @@ extension SessionsTests {
+     /// coding project: only the states with a chat are drawn, and its guide lists every state.
+     @MainActor func test40s_HeaderGuideInSettings() throws {
+         fixture("/__fixture/mode", ["prStatus": [
+-            "default/s-garden": ["state": "open", "repo": "example/app", "branch": "garden", "number": 24],
++            // Ready needs a confirmed pass; an open pull request without checks is Active.
++            "default/s-garden": ["state": "open", "repo": "example/app", "branch": "garden", "number": 24,
++                                 "checks": ["state": "passed", "passed": 6, "failed": 0, "running": 0]],
+             "deploys/s-release": ["state": "merged", "repo": "example/app", "branch": "release", "number": 23]
+         ]])
+         let app = launch(projectPages: true)
+diff --git a/UITests/sessions/SessionsTests+Info.swift b/UITests/sessions/SessionsTests+Info.swift
+index 7c996b1..31cc8ac 100644
+--- a/UITests/sessions/SessionsTests+Info.swift
++++ b/UITests/sessions/SessionsTests+Info.swift
+@@ -134,11 +134,7 @@ extension SessionsTests {
+         ]])
+         let app = launch(projectPages: true)
+         XCTAssertTrue(row(app, "s-garden").waitForExistence(timeout: 15))
+-        tapSide(app, app.buttons["sessions.pills.projects"])
+-        let project = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'sessions.chip.project.' AND label BEGINSWITH 'App project'")).firstMatch
+-        XCTAssertTrue(project.waitForExistence(timeout: 10))
+-        project.tap()
+-        XCTAssertTrue(app.cells["sessions.projectPage"].waitForExistence(timeout: 10))
++        openAppProjectPage(app)
+         XCTAssertFalse(app.switches["sessions.projectPage.coding"].exists)
+         setPageCoding(app, false)      // [coding-pr-review] a zero count is not drawn: the settings say it
+         shot(app, "project-card-coding-off")
+diff --git a/UITests/sessions/SessionsTests+ProjectSettings.swift b/UITests/sessions/SessionsTests+ProjectSettings.swift
+index b672fbd..9c2ca60 100644
+--- a/UITests/sessions/SessionsTests+ProjectSettings.swift
++++ b/UITests/sessions/SessionsTests+ProjectSettings.swift
+@@ -154,18 +154,7 @@ extension SessionsTests {
+ 
+     /// Follow the directory row by name, independent of favorite order and unread activity.
+     @MainActor func openWebsitePage(_ app: XCUIApplication) {
+-        let toProjects = app.buttons["sessions.pills.projects"]
+-        XCTAssertTrue(toProjects.waitForExistence(timeout: 15))
+-        tapSide(app, toProjects)
+-        let website = header(app, "Website")
+-        XCTAssertTrue(website.waitForExistence(timeout: 6))
+-        reveal(app, website)
+-        website.tap()
+-        let page = app.cells["sessions.projectPage"]
+-        XCTAssertTrue(page.waitForExistence(timeout: 6))
+-        let title = page.buttons["sessions.projectPage.switch"]
+-        XCTAssertTrue(waitUntil(6) { title.exists && title.label.contains("Website") },
+-                      "Website's project page opens")
++        openProjectPage(app, "Website")
+     }
+ 
+     /// ⋯ › Project Settings… on the page shown.

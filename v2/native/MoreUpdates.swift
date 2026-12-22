@@ -81,7 +81,7 @@ import UIKit
             if gatewayUpdate {
                 add("update-openclaw", "Update OpenClaw", "arrow.down.circle") { app, _ in
                     guard app.client === client else { return nil }
-                    return OpenClawGatewayControlScreen.make(client: client, account: account, initialTab: .updates)
+                    return OpenClawAboutScreen.make(client: client, account: account, updates: true)
                 }
             }
             addPlugins(pluginCount) { app, host in

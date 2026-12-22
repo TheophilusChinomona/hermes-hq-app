@@ -44,7 +44,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'macAccess':return ['status','stop','privacy','clear','discard'].includes(String(q.action))
     case 'phone':return q.action==='history'||q.action==='recent'||q.action==='status'||q.action==='check'||q.action==='cancel'||q.action==='hangup'
     case 'clawTheme':return q.save===undefined
-    case 'clawTool':return q.action==='page'||q.action==='visit'||q.action==='back'||q.action==='refresh'||q.action==='close'||q.action==='cancel'||q.action==='stop'
+    case 'clawTool':return q.action==='page'||q.action==='controlUi'||q.action==='visit'||q.action==='back'||q.action==='refresh'||q.action==='close'||q.action==='cancel'||q.action==='stop'
     case 'clawSide':return q.action==='history'
     case 'composio':return q.action==='status'||q.action==='catalog'||q.action==='detail'||q.action==='cancel'
     case 'nous':return q.action==='list'||q.action==='impact'

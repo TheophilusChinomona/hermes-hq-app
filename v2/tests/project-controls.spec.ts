@@ -74,6 +74,44 @@ test('Projects shows active work on the folder before opening it and clears it w
   expect(server.calls.some(c => c.method === 'projects.project_sessions')).toBe(false)
 })
 
+test('Projects reuses membership for active chats and skips Bots without projects', async ({
+  hq: { page, server, resize },
+}) => {
+  server.projectLists.set('jasper', [{id:'proofs', slug:'proofs', name:'Proofs', created_at:100}])
+  for (const id of [sid, 'atlas-print']) {
+    server.threads.set(id, [{row_id:9,role:'assistant',text:'Print a sample.'}])
+    server.titles.set(id, 'Poster print')
+    server.active.set(id, 'printing')
+  }
+  const trees: string[] = []
+  let assigned = true
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method !== 'projects.tree') return answer(profile, method, params)
+    trees.push(profile)
+    return {projects:[{id:'proofs',sessionIds:assigned ? [sid] : []}]}
+  }
+  await jasper(page)
+  await resize(1060, 610)
+  const sessions = await workspace(page)
+  const projects = sessions.getByRole('button', { name: 'Projects', exact: true })
+  const working = sessions.locator('.project-directory .session-working')
+  await projects.click()
+  await expect(working).toBeVisible()
+  await sessions.getByRole('button', { name: 'Chats', exact: true }).click()
+  await expect(working).toBeHidden()
+  await projects.click()
+  await expect(working).toBeVisible()
+  expect(trees).toEqual(['jasper'])
+  expect(server.calls.find(c => c.method === 'projects.tree')?.params).toMatchObject({
+    preview_limit: 1, include_discovered: false,
+  })
+  assigned = false
+  await sessions.getByRole('button', { name: 'Refresh list' }).click()
+  await expect(working).toHaveCount(0)
+  expect(trees).toEqual(['jasper', 'jasper'])
+})
+
 test('a new chat in a project without a folder shows work until the local turn completes', async ({
   hq: { page, server, resize },
 }) => {
@@ -96,6 +134,7 @@ test('a new chat in a project without a folder shows work until the local turn c
   await open()
   await projects.press('Enter')
   await expect(folder.locator('.session-working')).toBeVisible()
+  expect(server.calls.filter(c => c.method === 'projects.tree')).toHaveLength(0)
   server.complete('jasper', 'Proof reviewed.', active)
   await expect(folder.locator('.session-working')).toHaveCount(0)
   await expect(folder).toBeVisible()

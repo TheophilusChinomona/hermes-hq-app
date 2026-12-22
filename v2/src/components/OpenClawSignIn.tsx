@@ -1,13 +1,25 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Laptop, LockKeyhole } from 'lucide-react'
+import { Copy, Laptop, LockKeyhole, ShieldCheck } from 'lucide-react'
 import { openClawAddress, openClawSetup } from '../shared/openClaw'
 import type { NearbyClaw, OpenClawLogin } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
 import { errorText } from '../shared/identity'
 import { useHQ } from '../store'
-import { Dialog, Spinner } from './ui'
+import { Button, copy, Dialog, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
+
+// A quick look right after the request, then a slower one: OpenClaw limits
+// sign-ins from one address.
+const pause = (checks: number) => [1000, 3000, 6000][checks] ?? 8000
+function Command({ text }: { text: string }) {
+  return (
+    <div className="pairing-command" dir="ltr">
+      <code>{text}</code>
+      <Button plain size={15} icon={Copy} label={uiText('Copy command')} onClick={() => void copy(text)} />
+    </div>
+  )
+}
 
 type Props = {
   stayInPicker?: boolean
@@ -29,6 +41,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   const [error, fail] = useState(initialError)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
   const [pending, wait] = useState(false)
+  const [approval, request] = useState<{ id?: string; checks: number; after: number }>()
   const [finding, look] = useState<'nearby' | 'certificate'>()
   const [nearby, results] = useState<NearbyClaw[]>()
   const [certificate, inspect] = useState<{ address: string; fingerprint: string; trusted: boolean }>()
@@ -109,8 +122,9 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   const local = 'ws://127.0.0.1:18789'
 
   useEffect(() => {
-    if (pending) stop.current?.focus()
-    else
+    if (pending || approval) {
+      if (!approval?.checks) stop.current?.focus()
+    } else
       body.current
         ?.querySelector<HTMLInputElement>(setup || gateway || address ? 'input[type=password]' : 'input')
         ?.focus()
@@ -132,6 +146,13 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   )
 
   function back() {
+    if (approval) {
+      attempt.current = undefined
+      wait(false)
+      request(undefined)
+      void window.hq.call('gatewayCancel', undefined).catch((e) => fail(errorText(e)))
+      return
+    }
     if (!pending) {
       attempt.current = undefined
       look(undefined)
@@ -163,11 +184,20 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
         ...(fingerprint ? { tlsFingerprint: fingerprint } : {}),
       })
       if (id !== attempt.current) return
-      if (result?.pairing) fail(result.pairing)
+      if (result?.pairing) {
+        const { request: id } = result
+        request((old) => ({ id: id ?? old?.id, checks: old ? old.checks + 1 : 0, after: Date.now() }))
+      }
       else close()
     } catch (e) {
       if (id !== attempt.current) return
       const message = errorText(e)
+      // The request is still waiting. Only slow down.
+      if (approval && /limiting requests|busy or reloading|still starting/i.test(message)) {
+        request({ ...approval, checks: approval.checks + 1, after: Date.now() + 30000 })
+        return
+      }
+      request(undefined)
       if (/refused this sign-in|setup code is invalid|sign-in details/i.test(message)) {
         setSecret('')
       }
@@ -180,6 +210,15 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
     }
   }
 
+  useEffect(() => {
+    if (!approval || pending) return
+    const timer = window.setTimeout(
+      () => void connect(),
+      Math.max(0, approval.after - Date.now()) + pause(approval.checks),
+    )
+    return () => window.clearTimeout(timer)
+  }, [approval, pending])
+
   return (
     <Dialog
       label={gateway ? 'Sign in to OpenClaw again' : uiText("Connect to OpenClaw")}
@@ -187,7 +226,16 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
       className="gateways-dialog gateway-login openclaw-login"
       onClose={back}
       footer={
-        pending ? (
+        approval ? (
+          <>
+            <button ref={stop} className="secondary" onClick={back}>
+              {uiText("Back")}
+            </button>
+            <button className="primary" disabled={pending} onClick={() => void connect()}>
+              {pending ? uiText('Checking…') : uiText('Check now')}
+            </button>
+          </>
+        ) : pending ? (
           <button ref={stop} className="secondary" onClick={back}>
             {uiText("Cancel sign-in")}
           </button>
@@ -204,7 +252,25 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
       }
     >
       <div className="dialog-body" ref={body}>
-        {pending ? (
+        {approval ? (
+          <div className="pairing-wait">
+            <h3>
+              <ShieldCheck size={18} />
+              {uiText('Approve this device in OpenClaw')}
+            </h3>
+            <p>
+              {uiText('The gateway has your sign-in. Its owner approves this device once, in one of these ways:')}
+            </p>
+            <span className="field-label">{uiText('In your OpenClaw chat')}</span>
+            <Command text={approval.id ? '/pair approve ' + approval.id : '/pair approve'} />
+            <span className="field-label">{uiText('Or in Terminal on the gateway')}</span>
+            <Command text={approval.id ? 'openclaw devices approve ' + approval.id : 'openclaw devices list'} />
+            <p role="status" className="hint">
+              <Spinner size={15} />
+              {uiText('Waiting for approval. HQ keeps checking and connects by itself.')}
+            </p>
+          </div>
+        ) : pending ? (
           <p role="status" className="gateway-wait">
             <Spinner size={19} />
             Connecting to OpenClaw…

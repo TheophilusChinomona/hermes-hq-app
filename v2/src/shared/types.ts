@@ -417,7 +417,8 @@ type RpcMap = Omit<W.RpcMethods, keyof W.CanonicalRpcMethods> & W.CanonicalRpcMe
 export type RpcName = Extract<(typeof allowedMethods)[number], keyof RpcMap>
 // The desktop host consumes the refresh hint before calling Hermes.
 export type RpcInput<M extends RpcName> = RpcMap[M]['params'] &
-  (M extends 'profiles.describe' ? { refresh?: boolean } : unknown)
+  (M extends 'profiles.describe' ? { refresh?: boolean } :
+    M extends 'projects.tree' ? { include_discovered?: false } : unknown)
 export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
 export type HostInfo = {
   /** Renderer-only, account-scoped positive GBrain status results. */
@@ -569,7 +570,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   gatewayAdd: [import('./gateways').GatewayLogin, void]
   openClawFind:[undefined,import('./gateways').NearbyClaw[]]
   openClawInspect:[{address:string},{address:string;fingerprint:string;trusted:boolean}]
-  openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string } | undefined]
+  openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string; request?: string } | undefined]
   gatewayCancel: [undefined, void]
   gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
   gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]

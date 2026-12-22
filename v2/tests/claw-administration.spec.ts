@@ -78,6 +78,12 @@ test('OpenClaw administration keeps secrets private, uses fresh pairing names, p
     await click('Rename device')
     await expect(page.locator('.claw-item').getByText('Ink studio', { exact: true })).toBeVisible()
     await view('profile')
+    // Settings follows the View list: its title changes and Back returns.
+    const title = page.locator('.agent-top h2')
+    await expect(title).toHaveText('Profile')
+    await page.locator('.agent-top').getByRole('button', { name: 'Go back', exact: true }).click()
+    await expect(title).toHaveText(/^Devices/)
+    await view('profile')
     await click('Edit instructions')
     const instructions = page.getByRole('textbox', { name: 'Instructions' })
     await instructions.fill('Keep this draft')
