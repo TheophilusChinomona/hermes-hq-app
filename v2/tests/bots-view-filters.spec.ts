@@ -1,0 +1,83 @@
+import { test, expect, jasper } from './support/fixture'
+import { AxeBuilder } from '@axe-core/playwright'
+
+// Exercise real roster and event transitions, not only the pure predicate.
+test('Show includes real group chats and Active now follows message events without leaving the draft', async ({ hq: { page, server } }) => {
+  await jasper(page)
+  const draft = page.locator('#composer')
+  await draft.fill('Keep the sample list')
+  const room_id = 'view-book-club'
+  server.rooms.push({ room_id, name: 'Book club', revision: 1, latest_seq: 0,
+    members: [{ profile: 'default', member_id: 'seat-a', handle: 'hermes', display_name: 'HQ' },
+      { profile: 'jasper', member_id: 'seat-b', handle: 'jasper', display_name: 'Jasper' }],
+    updated_at: Date.now() / 1000 })
+  server.roomLogs.set(room_id, [])
+  server.roomDrivers.set(room_id, { routing_modes: ['everyone'], working: false, blocked: false, pending_actions: [] })
+  server.send('default', '', 'groups.changed', { room_ids: [room_id] })
+  const room = page.locator('.bot-button[data-profile="room:view-book-club"]')
+  await expect(room).toBeVisible()
+  const option = async (menu: string, value: string) => {
+    await page.getByRole('button', { name: 'Filter and sort Bots', exact: true }).click()
+    await page.getByRole('menuitem', { name: menu, exact: true }).press('ArrowRight')
+    await page.getByRole('menuitemradio', { name: value, exact: true }).press('Enter')
+  }
+  await option('Show', 'Bots')
+  await expect(room).toHaveCount(0)
+  await option('Show', 'Group chats')
+  await expect(room).toBeVisible()
+  await expect(page.locator('.bot-button[data-profile="jasper"]')).toHaveCount(0)
+  await option('Show', 'All')
+  await option('Activity', 'Active now')
+  await expect(page.getByText('No Bots match these filters.', { exact: true })).toBeVisible()
+  server.send('jasper', 'jasper-main', 'message.start', {}, 'view-run')
+  await expect(page.locator('.bot-button[data-profile="jasper"]')).toBeVisible()
+  server.send('jasper', 'jasper-main', 'message.complete', { text: 'Sample summary', status: 'completed' }, 'view-run')
+  await expect(page.getByText('No Bots match these filters.', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Clear Bot filters' }).click()
+  await expect(room).toBeVisible()
+  await expect(draft).toHaveValue('Keep the sample list')
+  expect(server.calls.filter(c => c.method === 'prompt.submit')).toHaveLength(0)
+})
+
+test('enlarged-text compact view menus remain accessible and dismiss to their trigger', async ({ hq: { page, resize } }) => {
+  await jasper(page)
+  await resize(520, 500)
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce', contrast: 'more' })
+  await page.getByRole('button', { name: 'Show sidebar', exact: true }).click()
+  await page.addStyleTag({ content: ':root { --type-control: 18px; --type-body: 19px; --type-caption: 16px }' })
+  const trigger = page.getByRole('button', { name: 'Filter and sort Bots', exact: true })
+  await expect(trigger).toBeInViewport({ ratio: 1 })
+  await trigger.press('Enter')
+  await expect(page.getByRole('menu')).toBeInViewport({ ratio: 1 })
+  const { violations } = await new AxeBuilder({ page }).include('[role="menu"]')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).setLegacyMode().analyze()
+  expect(violations.filter(v => v.impact === 'critical' || v.impact === 'serious').map(v => v.id)).toEqual([])
+  await page.getByRole('menuitem', { name: 'Group by', exact: true }).press('ArrowRight')
+  await expect(page.getByRole('menuitemradio', { name: 'None', exact: true })).toBeInViewport({ ratio: 1 })
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+})
+
+test('moving filtered sections preserves an empty user section and its saved position', async ({ hq: { page } }) => {
+  await jasper(page)
+  await page.getByRole('button', { name: 'Create chat or group', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'New section', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: 'New section', exact: true })
+  await editor.getByRole('textbox', { name: 'Section name' }).fill('Archive')
+  await editor.getByRole('button', { name: 'Create', exact: true }).click()
+  const sections = page.locator('.side-scroll .group-title > button:first-child')
+  const titles = () => sections.allTextContents()
+  const original = await titles()
+  expect(original).toContain('Archive')
+  await page.getByRole('button', { name: 'Filter and sort Bots', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Show', exact: true }).press('ArrowRight')
+  await page.getByRole('menuitemradio', { name: 'Bots', exact: true }).press('Enter')
+  await expect(sections.filter({ hasText: 'Archive' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Work section actions', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Move down', exact: true }).click()
+  await page.getByRole('button', { name: 'Clear Bot filters', exact: true }).click()
+  await expect(sections.filter({ hasText: 'Archive' })).toBeVisible()
+  const moved = await titles()
+  expect(moved.indexOf('Archive')).toBe(original.indexOf('Archive'))
+  expect(moved.indexOf('Home')).toBeLessThan(moved.indexOf('Work'))
+})

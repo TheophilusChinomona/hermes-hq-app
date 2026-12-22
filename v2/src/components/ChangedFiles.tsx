@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useMemo,useState} from 'react'
 import {ChevronDown,ClipboardCopy,FileDiff,FolderOpen} from 'lucide-react'
 import {cardsFor,type Card} from '../shared/chatCards'
@@ -35,15 +36,15 @@ async function browse(key:string,changes:boolean,file?:string){
 
 export function folderActions(key:string):Action[]{
   return context(key)?[
-    {label:'Working folder…',icon:FolderOpen,action:()=>void browse(key,false)},
-    {label:'File changes…',icon:FileDiff,action:()=>void browse(key,true)},
+    {label:uiText("Working folder…"),icon:FolderOpen,action:()=>void browse(key,false)},
+    {label:uiText("File changes…"),icon:FileDiff,action:()=>void browse(key,true)},
   ]:[]
 }
 
 function Excerpt({body}:{body:string}){
   const {lines,more}=useMemo(()=>editLines(body),[body])
   if(!lines.length)return null
-  return <pre className="change-sample" aria-label="Edit preview" tabIndex={0}>{lines.map((line,i)=>
+  return <pre className="change-sample" aria-label={uiText("Edit preview")} tabIndex={0}>{lines.map((line,i)=>
     <span key={i} className={line.kind}>{line.text+'\n'}</span>)}{more&&'…'}</pre>
 }
 
@@ -66,12 +67,12 @@ function Change({card,local,chatKey}:{card:Card;local:boolean;chatKey:string}){
   return <div className="changed-path">
     <div className="change-line"><strong title={card.title}>{card.title}</strong>
       {(card.edits??0)>1&&<small>{card.edits} edits</small>}<Counts {...stats}/></div>
-    {card.body&&(full?<pre className="change-sample" tabIndex={0} aria-label="Full file changes">{card.body}</pre>:<Excerpt body={card.body}/>)}
+    {card.body&&(full?<pre className="change-sample" tabIndex={0} aria-label={uiText("Full file changes")}>{card.body}</pre>:<Excerpt body={card.body}/>)}
     {!card.body&&!!card.details.length&&<small>{card.details.join(' · ')}</small>}
     <div className="change-line">
-      {card.body&&<button className="link" aria-expanded={full} onClick={()=>show(!full)}>{full?'Show preview':'View changes'}</button>}
+      {card.body&&<button className="link" aria-expanded={full} onClick={()=>show(!full)}>{full?uiText("Show preview"):uiText("View changes")}</button>}
       {local&&card.title!=='Changes'&&<button className="link" aria-label={'Open current changes for '+card.title}
-        onClick={()=>void browse(chatKey,true,card.title)}>Open in Files…</button>}
+        onClick={()=>void browse(chatKey,true,card.title)}>{uiText("Open in Files…")}</button>}
       {card.body&&<Button label={'Copy changes for '+card.title} size={15} icon={ClipboardCopy} plain onClick={()=>void copy(card.body!)}/>}
     </div>
   </div>
@@ -87,15 +88,15 @@ export function ChangedFiles({cards,chatKey,source}:{cards:Card[];chatKey:string
     return {added:a.added+s.added,removed:a.removed+s.removed}
   },{added:0,removed:0}),[cards])
   return <div className="result-stack" data-mid={source.id}>
-    <article className="changed-files" aria-label="Changed files">
+    <article className="changed-files" aria-label={uiText("Changed files")}>
       <button className="changes-toggle" aria-expanded={open??expanded} onClick={()=>show(!(open??expanded))}>
         <FileDiff size={15}/>{cards.length===1?'1 file changed':cards.length+' files changed'}<Counts {...totals}/><ChevronDown size={14}/>
       </button>
       {(open??expanded)&&<>
         {(all?cards:cards.slice(0,5)).map((card,i)=><Change key={card.title+i} card={card} local={local} chatKey={chatKey}/>)}
         <div className="change-line">
-          {cards.length>5&&<button className="link" onClick={()=>reveal(!all)}>{all?'Show fewer files':'Show all '+cards.length+' files'}</button>}
-          {local&&<button className="secondary" onClick={()=>void browse(chatKey,true)}><FolderOpen size={14}/>All current changes…</button>}
+          {cards.length>5&&<button className="link" onClick={()=>reveal(!all)}>{all?uiText("Show fewer files"):'Show all '+cards.length+' files'}</button>}
+          {local&&<button className="secondary" onClick={()=>void browse(chatKey,true)}><FolderOpen size={14}/>{uiText("All current changes…")}</button>}
         </div>
       </>}
     </article>

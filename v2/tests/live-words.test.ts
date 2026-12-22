@@ -152,3 +152,17 @@ test('only a finishing dictation recovers full partials or early finals, never a
   await engine.run({ ...start, action: 'cancel' })
   assert.equal((await finish()).failed, true)
 })
+
+import { talkHold, talkTiming } from '../src/shared/talkEndpoint'
+
+test('Talk waits for unfinished English and Polish, respects a fixed pause and bounds gateway values', () => {
+  const defaults = talkTiming({})
+  for (const text of ['Tell me about the weather', 'Sprawdź mój kalendarz', 'All done.'])
+    assert.equal(talkHold(text, defaults, 'en'), 600)
+  for (const text of ['Tell me about the', 'Sprawdź mój kalendarz na', 'Czy mogę i', 'Wait…'])
+    assert.equal(talkHold(text, defaults, 'en'), 1400)
+  assert.equal(talkHold('', defaults, 'en'), 1250)
+  assert.equal(talkHold('Done!', talkTiming({ silence_duration: 0.9 }), 'en'), 900)
+  assert.equal(talkHold('Done!', talkTiming({ endpoint_ms: 90 }), 'en'), 100)
+  assert.equal(talkHold('Wait…', talkTiming({ endpoint_ms: 900, endpoint_max_ms: 700 }), 'en'), 900)
+})

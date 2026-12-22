@@ -1,3 +1,4 @@
+import { language, uiText } from './shared/localization'
 import { useWallpapers } from './wallpaper'
 import { useShallow } from 'zustand/react/shallow'
 import { isRemote } from './shared/availability'
@@ -93,10 +94,10 @@ class Boundary extends Component<{ children: ReactNode }, { error: boolean }> {
     if (this.state.error)
       return (
         <div className="splash">
-          <h2>HQ Bot couldn’t display this view</h2>
-          <p>Reopen the desktop window to reconnect to your conversations.</p>
+          <h2>{uiText("HQ Bot couldn’t display this view")}</h2>
+          <p>{uiText("Reopen the desktop window to reconnect to your conversations.")}</p>
           <button className="primary" onClick={() => location.reload()}>
-            Reload
+            {uiText("Reload")}
           </button>
         </div>
       )
@@ -164,7 +165,7 @@ function Resizer({ right = false, browser = false }: { right?: boolean; browser?
       tabIndex={0}
       role="separator"
       aria-orientation="vertical"
-      aria-label={browser ? 'Resize browser' : right ? 'Resize details' : 'Resize sidebar'}
+      aria-label={browser ? uiText("Resize browser") : right ? uiText("Resize details") : uiText("Resize sidebar")}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={width}
@@ -480,7 +481,7 @@ function App() {
             {!mac && !sessionsPage && <SidebarToggle narrow={narrow} expanded={narrow ? drawer : docked} />}
             {drawer && (
               <button
-                aria-label="Hide sidebar"
+                aria-label={uiText("Hide sidebar")}
                 className="drawer-backdrop"
                 tabIndex={-1}
                 onClick={() => set({ sidebarOpen: false })}
@@ -519,7 +520,7 @@ function App() {
                       {overlay ? (
                         <button
                           className="drawer-backdrop"
-                          aria-label="Dismiss browser"
+                          aria-label={uiText("Dismiss browser")}
                           onClick={closeBrowser}
                         />
                       ) : (
@@ -532,7 +533,7 @@ function App() {
                       {overlay ? (
                         <button
                           className="drawer-backdrop"
-                          aria-label="Dismiss thread"
+                          aria-label={uiText("Dismiss thread")}
                           onClick={closeReply}
                         />
                       ) : (
@@ -545,7 +546,7 @@ function App() {
                       <>
                         {overlay ? (
                           <button
-                            aria-label="Dismiss details"
+                            aria-label={uiText("Dismiss details")}
                             className="drawer-backdrop"
                             onClick={toggleInfo}
                           />
@@ -590,11 +591,11 @@ function App() {
               <div className="offline-actions">
                 <button className="offline-toast pill" disabled={reconnecting} onClick={() => void loadRoster('retry')}>
                   <CloudOff size={15} />
-                  {reconnecting ? 'Connecting…' : 'Offline · Reconnect'}
+                  {reconnecting ? uiText("Connecting…") : uiText("Offline · Reconnect")}
                 </button>
                 {offlineReauth && (
                   <button className="pill offline-reauth" onClick={() => set({ gatewayOpen: 'reauth' })}>
-                    Sign in again
+                    {uiText("Sign in again")}
                   </button>
                 )}
               </div>
@@ -622,6 +623,8 @@ function App() {
   )
 }
 bindWindowVisibility()
+document.documentElement.lang = language
+
 createRoot(document.getElementById('root')!).render(
   <Boundary>
     <App />

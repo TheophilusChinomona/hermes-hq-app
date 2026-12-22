@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { offVisibilityChange, onVisibilityChange, windowHidden } from '../windowVisibility'
 import { useEffect, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
@@ -18,8 +19,8 @@ export function showLinkedBots() {
   set({ gatewayOpen: 'bots' })
 }
 
-export function openLinkedBot(id: string, profile: string, directory = false) {
-  set({ linkedTarget: { id, profile, directory }, sidebarOpen: false })
+export function openLinkedBot(id: string, profile: string, directory = false, offer?: string, session?: string) {
+  set({ linkedTarget: { id, profile, directory, offer, session }, sidebarOpen: false })
   modal('linkedChat')
 }
 
@@ -41,7 +42,9 @@ export function useRefreshLinkedBots() {
       if (windowHidden()) return
       try {
         const { sources } = await window.hq.call('linkedBots', {})
-        if (live && JSON.stringify(sources) !== JSON.stringify(get().linkedBots)) set({ linkedBots: sources })
+        if (live && (sources.length || JSON.stringify(sources) !== JSON.stringify(get().linkedBots))) {
+          set({ linkedBots: sources })
+        }
       } catch {
         // Keep the last labels while the saved directory is locked.
       }
@@ -198,14 +201,14 @@ export function LinkedBotsDialog({
         title={label}
         action={
           source.state !== 'online' && (
-            <small>{source.state === 'connecting' ? 'Connecting…' : 'Offline'}</small>
+            <small>{source.state === 'connecting' ? uiText("Connecting…") : uiText("Offline")}</small>
           )
         }
       >
         {claw && (
           <Row
             className="gateway-description"
-            detail="Include future Bots. Turn off to return to your individual choices."
+            detail={uiText("Include future Bots. Turn off to return to your individual choices.")}
             right={
               <Toggle
                 label={'All Bots from ' + source.name}
@@ -215,7 +218,7 @@ export function LinkedBotsDialog({
               />
             }
           >
-            All Bots
+            {uiText("All Bots")}
           </Row>
         )}
         {matches.map((bot) => (
@@ -246,12 +249,12 @@ export function LinkedBotsDialog({
   return (
     <Dialog
       header
-      label="Add Bots from gateways"
+      label={uiText("Add Bots from gateways")}
       className="gateways-dialog"
       onClose={done}
       footer={
         <button className="primary" onClick={done} disabled={closing}>
-          Done
+          {uiText("Done")}
         </button>
       }
     >
@@ -262,8 +265,8 @@ export function LinkedBotsDialog({
           data-focus
           value={query}
           onChange={(e) => search(e.target.value)}
-          placeholder="Search Bots and gateways"
-          aria-label="Search Bots and gateways"
+          placeholder={uiText("Search Bots and gateways")}
+          aria-label={uiText("Search Bots and gateways")}
         />
         <p className="hint">
           Add Bots to {name} on this {mac ? 'Mac' : 'computer'}. You can chat here while each Bot stays on its original gateway.
@@ -272,13 +275,13 @@ export function LinkedBotsDialog({
             ' Your sidebar is filtered. Use Search or show all Bots to find linked Bots.'}
         </p>
         <div className="gateway-options">
-          <span role="status">{checking ? 'Checking gateways…' : 'Saved gateways'}</span>
+          <span role="status">{checking ? 'Checking gateways…' : uiText("Saved gateways")}</span>
           <button
             className="link"
             onClick={() => reload((n) => n + 1)}
             disabled={!!pending.length || closing}
           >
-            Refresh
+            {uiText("Refresh")}
           </button>
         </div>
         {error && <Feedback loading={false} error={error} reload={() => reload((n) => n + 1)} />}
@@ -286,17 +289,17 @@ export function LinkedBotsDialog({
         {directory && !checking && !sources?.some(Boolean) && (
           <p className="hint">
             {directory.length
-              ? 'No matching Bots or gateways.'
+              ? uiText("No matching Bots or gateways.")
               : 'Connect another gateway to choose its Bots.'}
           </p>
         )}
-        <Section title="Connect another gateway">
+        <Section title={uiText("Connect another gateway")}>
           <Row
             icon={Plus}
             className={closing ? 'muted' : undefined}
             action={closing ? undefined : () => signIn('openclaw')}
           >
-            Connect to OpenClaw
+            {uiText("Connect to OpenClaw")}
           </Row>
           <Row
             icon={Plus}

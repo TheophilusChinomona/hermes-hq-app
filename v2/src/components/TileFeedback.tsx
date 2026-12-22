@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { get, startDraft } from '../store'
@@ -53,12 +54,12 @@ export function TileFeedback({
       ))}
       {target && (
         <div className="tile-note">
-          <span>On {target}</span>
-          <Button plain label="Clear selection" size={14} icon={X} onClick={() => select('')} />
+          <span>{uiText("On")} {target}</span>
+          <Button plain label={uiText("Clear selection")} size={14} icon={X} onClick={() => select('')} />
         </div>
       )}
       <label className="field-label" htmlFor="tile-question">
-        Ask {bot} about this tile
+        {uiText("Ask")} {bot} about this tile
       </label>
       <textarea
         ref={box}
@@ -103,7 +104,7 @@ export function TileFeedback({
             }
           }}
         >
-          Review in chat
+          {uiText("Review in chat")}
         </button>
       </div>
     </div>

@@ -65,12 +65,21 @@ test('Terminal separates consent, keeps two tabs through a reconnect, reviews pa
  await connected()
  await expect(panel.locator('.xterm-rows').first()).toContainText('Studio')
  // Chat checks card support for Jasper. More and Terminal use the gateway's default profile.
- expect(requests.map(q=>[q.profile,q.method,q.path])).toEqual([
+ // Chat may also discover GBrain while the fixture switches from the default Bot to Jasper.
+ const brainStatus='/api/plugins/hermes-hq-gbrain/status'
+ const discovery=requests.filter(q=>q.path===brainStatus)
+ for(const call of discovery){
+   expect(call.method).toBe('GET')
+   expect(['default','jasper']).toContain(call.profile)
+ }
+ expect(new Set(discovery.map(q=>q.profile)).size).toBe(discovery.length)
+ const terminalRequests=requests.filter(q=>q.path!==brainStatus)
+ expect(terminalRequests.map(q=>[q.profile,q.method,q.path])).toEqual([
    ['jasper','GET','/api/plugins/hermes-hq-push/status'],
    ['default','GET','/api/hermes/update/check'],
    ['default','GET','/api/plugins/hermes-hq-push/status'],
  ])
- expect(requests[1].query.has('force')).toBe(false)
+ expect(terminalRequests[1].query.has('force')).toBe(false)
  await panel.screenshot({path:'test-results/terminal-dark.png',scale:'css'})
  const terminalCommand=async(label:string)=>app.evaluate(({Menu},command)=>{
    const item=Menu.getApplicationMenu()?.items.flatMap(m=>m.submenu?.items??[]).find(i=>i.label===command)

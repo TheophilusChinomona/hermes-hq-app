@@ -1,3 +1,5 @@
+import { uiText } from '../shared/localization'
+import { railAvailable } from '../shared/rail'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { flushSync } from 'react-dom'
 import { desktopAction } from '../desktopKeys'
@@ -219,7 +221,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
             icon:<Users size={21}/>, action:()=>modal('compareBots',active.id),
           })
       }
-      if (matchWords('Sessions other chats', q))
+      if (matchWords('Sessions other chats ' + uiText('Sessions'), q))
         hits.push({
           section: 'Workspace',
           name: destinations.sessions.label,
@@ -274,14 +276,14 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         })
       if (active && !workspace && !noChat) {
         for (const { label, icon: Icon, action } of viewingActions(active)) {
-          if (matchWords(label, q))
+          if (matchWords(label + ' ' + uiText(label), q))
             hits.push({ section: 'Actions', name: label, detail: active.name, icon: <Icon size={21} />, action })
         }
       }
-      if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations',q))hits.push({
+      if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations ' + uiText('Edit pins'),q))hits.push({
         section:'Workspace',name:'Edit pins',detail:'Show, hide or reorder destinations for this gateway',icon:<navigationIcons.pin size={20}/>,action:()=>modal('pins')
       })
-      if (!openClaw && matchWords('Usage gateway history tokens sessions cost analytics', q)) {
+      if (!openClaw && matchWords('Usage gateway history tokens sessions cost analytics ' + uiText('Usage'), q)) {
         const Icon = railItem('usage').icon
         hits.push({ section: 'Workspace', name: 'Usage', detail: 'Gateway usage history',
           icon: <Icon size={20}/>, action: () => openRail('usage') })
@@ -294,7 +296,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           : remote && id === 'files' ? 'Chat attachments' : destinations[id].detail
         // Specific OpenClaw queries such as “Scheduled jobs” still open their
         // named quick view. “Jobs” opens the shared workspace destination.
-        if (matchWords(openClaw ? 'OpenClaw Open Claw ' + label : 'Hermes ' + label + ' ' + detail, q))
+        if (matchWords(uiText(label) + ' ' + (openClaw ? 'OpenClaw Open Claw ' + label : 'Hermes ' + label + ' ' + detail), q))
           hits.push({
             section: 'Workspace',
             name: label,
@@ -308,7 +310,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         const { label, icon } = railItem(id)
         const section = clawPlaces[id]
         const aliases = section ? clawSearchText(section, host?.clawCatalogs?.skillSearch) : workspaceAliases[id]
-        if (!matchWords([label, 'Marketplace', heading, aliases].join(' '), q)) continue
+        if (!matchWords([label, uiText(label), 'Marketplace', heading, aliases].join(' '), q)) continue
         const Icon = pinIcon(id, icon)
         hits.push({
           section: heading,
@@ -321,7 +323,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       if (!openClaw) {
         for (const id of appProviders) {
           const { label } = railItem(id)
-          if (!matchWords([label, workspaceAliases[id]].join(' '), q)) continue
+          if (!matchWords([label, uiText(label), workspaceAliases[id]].join(' '), q)) continue
           const Icon = navigationIcons[id]
           hits.push({
             section: 'Connect Apps',
@@ -417,11 +419,12 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           (searchText(a.name).includes(q) || searchText(a.aliases ?? '').includes(q))),
       )
       if(!openClaw)for(const id of gatewayTools){
+        if (!railAvailable(id, host)) continue
         if (markets.some(item => item.id === id) || appProviders.some(provider => provider === id)) continue
         const {label,icon}=railItem(id)
         const name=id==='import-sessions'?'Import coding chats':label
         const Icon=pinIcon(id,icon)
-        if(matchWords([name,label,id,workspaceAliases[id]].join(' '),q))hits.push({
+        if(matchWords([name,label,uiText(label),id,workspaceAliases[id]].join(' '),q))hits.push({
           section:'Gateway tools',name,detail:'Open in this window',icon:<Icon size={20}/>,action:()=>openRail(id)})
       }
       for (const item of menuMatches(menu, q, {
@@ -430,7 +433,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         const name = item.label.replace(/…$/, '')
         const keys = keycap(item.accelerator)
         const existing = hits.find(hit => !hit.fieldKey && !['Bots', 'Linked Bots'].includes(hit.section)
-          && searchText(hit.name) === searchText(name))
+          && (searchText(hit.name) === searchText(name) || searchText(uiText(hit.name)) === searchText(name)))
         const run = () => {
           flushSync(() => modal())
           if (item.action.startsWith('desk.')) desktopAction(item.action)
@@ -449,9 +452,9 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       // “OpenClaw …” query can still select the identically named quick view.
       const pinHit = openClaw ? hits.findIndex(hit => !!hit.pinLabel && searchText(hit.pinLabel) === q) : -1
       let exact = pinHit >= 0 ? pinHit : hits.findIndex((hit) =>
-        q === 'settings'
+        q === 'settings' || q === uiText('Settings')
           ? hit.name === 'General' && hit.section !== 'Bots'
-          : searchText(hit.name) === q || searchText(hit.fieldKey ?? '') === q,
+          : searchText(hit.name) === q || (isInterfaceHit(hit) && searchText(uiText(hit.name)) === q) || searchText(hit.fieldKey ?? '') === q,
       )
       if (exact < 0 && openClaw) {
         const label = q.replace(/^open ?claw\s+/, '')
@@ -774,12 +777,12 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
   useEffect(() => {
     list.current?.querySelector('.highlighted')?.scrollIntoView({ block: 'nearest' })
   }, [selected, search])
-  const placeholder = profile ? 'Search chats with ' + profile.name : 'Search Bots, chats, settings...'
+  const placeholder = profile ? uiText('Search chats with %@').replace('%@', () => profile.name) : uiText('Search Bots, chats, settings...')
   return (
-    <Dialog label={profile ? 'Chat history' : 'Search'} className="search-dialog">
+    <Dialog label={profile ? uiText("Chat history") : uiText("Search")} className="search-dialog">
       <div className="search-top">
         {profile ? (
-          <Button plain icon={ArrowLeft} label={canReturnToSearch() ? 'Back to search' : 'Back to chat'}
+          <Button plain icon={ArrowLeft} label={canReturnToSearch() ? uiText("Back to search") : uiText("Back to chat")}
             onClick={() => canReturnToSearch() ? returnToSearch() : modal()} />
         ) : (
           <Magnifier size={24} />
@@ -810,10 +813,10 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
           }}
         />
         {busy && <Spinner />}
-        {query && <Button plain icon={X} label="Clear search" onClick={() => edit('')} />}
+        {query && <Button plain icon={X} label={uiText("Clear search")} onClick={() => edit('')} />}
       </div>
       <div className="search-body" ref={list}>
-        <div id="result-list" role="listbox" aria-label="Search results">
+        <div id="result-list" role="listbox" aria-label={uiText("Search results")}>
           {hits.map((hit, i) => (
             <SearchRow key={keys[i]} hit={hit} choose={choose} i={i} selected={selected === i} heading={hits[i - 1]?.section !== hit.section} />
           ))}
@@ -821,13 +824,13 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
         {!busy && !hits.length && !error && (
           <div className="search-empty">
             <Magnifier size={26} />
-            {query ? 'No results found' : 'No chats yet'}
+            {query ? 'No results found' : uiText("No chats yet")}
             {!profile && !openClaw && q.length > 1 && (
               <button className="secondary" onClick={() => {
                 const route = fieldRoute(query.trim(), get().host)
                 openSearchHit({ owner: search.owner, query, key: 'settings-search' }, () => openAgent(route.page, route.query))
               }}>
-                {remote ? 'Search gateway settings' : 'Search Hermes settings'}
+                {remote ? uiText("Search gateway settings") : uiText("Search Hermes settings")}
               </button>
             )}
           </div>
@@ -835,7 +838,7 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
         {error && <p className="error">{error}</p>}
         {cursor && (
           <button className="earlier" disabled={busy} onClick={() => void more()}>
-            Load more chats
+            {uiText("Load more chats")}
           </button>
         )}
       </div>
@@ -843,12 +846,16 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
   )
 }
 
+function isInterfaceHit(hit: Hit) {
+  return !['Bots', 'Linked Bots', 'Chats', 'Messages'].includes(hit.section) && !hit.fieldKey
+}
+
 const SearchRow = memo(function SearchRow({ hit, i, selected, heading, choose }: {
   hit: Hit; i: number; selected: boolean; heading: boolean; choose: (i: number) => void
 }) {
   return (
     <div role="presentation">
-      {heading && <div className="result-title">{hit.section}</div>}
+      {heading && <div className="result-title">{uiText(hit.section)}</div>}
       <button
         id={'hit-' + i}
         role="option"
@@ -859,8 +866,8 @@ const SearchRow = memo(function SearchRow({ hit, i, selected, heading, choose }:
       >
         {hit.icon}
         <span>
-          <strong className="ellipsis">{hit.name}</strong>
-          {hit.detail && <small className="ellipsis">{hit.detail}</small>}
+          <strong className="ellipsis">{isInterfaceHit(hit) ? uiText(hit.name) : hit.name}</strong>
+          {hit.detail && <small className="ellipsis">{hit.section === 'Workspace' || hit.section.startsWith('Settings · ') ? uiText(hit.detail) : hit.detail}</small>}
         </span>
         {hit.keys && <kbd>{hit.keys}</kbd>}
         {hit.unread && <span className="result-dot" />}

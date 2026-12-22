@@ -1,0 +1,68 @@
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -264,5 +264,5 @@
+         if row.limit?.account == true { return false }
+         if row.plan != nil || UsageLimitsModel.isClaude(row) { return false }
+-        if row.usage == nil, !UsageLimitsModel.canWarmUsage(row) { return false }
++        if !UsageLimitsModel.canWarmUsage(row) { return false }
+         if row.slug == "openrouter", let usage = row.usage, usage.windows.isEmpty, usage.accounts?.isEmpty != false { return false }
+         if row.usage?.isOnDemand == true || row.usage?.unavailable == true || row.usage?.lastKnown != nil {
+@@ -595,8 +595,8 @@
+                 await self.sleep(delay)
+                 guard !Task.isCancelled, self.generation == mine else { return }
+-                // Keep the later attempt if the early read fails transiently.
+-                let again = try? await fetch(targetProfile)
++                // A failed read is not evidence of a pending provider refresh.
++                guard let again = try? await fetch(targetProfile) else { break }
+                 guard !Task.isCancelled, self.generation == mine else { return }
+-                if let again { current = again }
++                current = again
+             }
+             self.heard(current, forProfile: targetKey, read: mine, settled: true)
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -452,5 +452,6 @@
+     /// inventory omits usage on an OAuth fetch error; that is not a pay-as-you-go login.
+     static func isClaude(_ row: ModelProviderRow) -> Bool {
+-        !row.isUserDefined && ["anthropic", "claude", "claude-code"].contains(row.slug.lowercased())
++        !row.isUserDefined && ["anthropic", "claude", "claude-code", "claude-subscription",
++            "claude-subscription-directsdk-experimental"].contains(row.slug.lowercased())
+     }
+ 
+@@ -458,8 +459,10 @@
+     /// the warm-up retry; the ordinary event-driven refresh cadence can recover it later.
+     static func canWarmUsage(_ row: ModelProviderRow) -> Bool {
+-        guard !isClaude(row) else { return false }
++        guard row.authenticated != false, !row.isUserDefined, !row.models.isEmpty,
++              row.usage?.isOnDemand != true, row.usage?.unavailable != true,
++              row.usage?.lastKnown == nil, row.limit?.account != true else { return false }
+         // A missing usage key on an arbitrary API provider is a complete catalog answer, not an endless
+         // pending quota. These subscription backends alone use inventory's omitted-usage warm-up contract.
+-        return row.usage != nil || ["nous", "nous-portal", "openai-codex", "codex"].contains(row.slug.lowercased())
++        return ["nous", "nous-portal", "openai-codex", "codex"].contains(row.slug.lowercased())
+     }
+ 
+--- a/App/Pages/MoreUsage.swift
++++ b/App/Pages/MoreUsage.swift
+@@ -708,6 +708,21 @@
+     }
+ }
+ 
++#if DEBUG
++// In-memory rendering seam for simulator evidence; never reads an account or gateway.
++@MainActor
++enum UsageAvailabilityFixture {
++    static func make(_ blocks: [UsageBlock]) -> UIViewController {
++        let accounts = UsageAccounts()
++        accounts.blocks = blocks
++        let content = UsageAccountsList(accounts: accounts, anchored: true, refresh: {}, choice: nil) { _ in }
++        let page = MorePageController(title: "Usage remaining", identifier: "more.usage.sheet", content)
++        page.view.backgroundColor = ChatPalette.elevated
++        return page
++    }
++}
++#endif
++
+ // Keep the compact panel attached to its ring on a portrait phone, too.
+ private final class UsagePopoverPolicy: NSObject, UIPopoverPresentationControllerDelegate {
+     func adaptivePresentationStyle(for controller: UIPresentationController) -> UIModalPresentationStyle { .none }

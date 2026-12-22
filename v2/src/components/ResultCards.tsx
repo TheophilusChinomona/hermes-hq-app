@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { offerAlternatives, type OfferOptions } from '../shared/taskActions'
 import { conversationFrame } from '../threadViews'
 import { composerMessage } from '../shared/backgroundText'
@@ -102,7 +103,7 @@ function OfferPhotos({ card }: { card: Card }) {
       }}
     >
       {photos.length > 1 && (
-        <Button plain icon={ChevronLeft} label="Previous photo" disabled={!index} onClick={() => step(-1)} />
+        <Button plain icon={ChevronLeft} label={uiText("Previous photo")} disabled={!index} onClick={() => step(-1)} />
       )}
       <button type="button" className="result-link" onClick={() => open(photo)}>
         View photo {photos.length > 1 && index + 1 + ' of ' + photos.length} · {new URL(photo).hostname}
@@ -112,7 +113,7 @@ function OfferPhotos({ card }: { card: Card }) {
         <Button
           plain
           icon={ChevronRight}
-          label="Next photo"
+          label={uiText("Next photo")}
           disabled={index === photos.length - 1}
           onClick={() => step(1)}
         />
@@ -310,7 +311,7 @@ function GoalResult(props: Context) {
     'Review this proposal in Tasks on the gateway that owns it.'
   return <>
     <Result {...props} card={{ ...card, readOnly: true, note }} />
-    {lookup.error && <button className="secondary" onClick={lookup.reload}>Retry</button>}
+    {lookup.error && <button className="secondary" onClick={lookup.reload}>{uiText("Retry")}</button>}
   </>
 }
 
@@ -333,7 +334,7 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
   const readOnly=useHQ(s=>s.host?.readOnly)
   const online=useHQ(s=>s.status==='online')
   const disabled = !!card.readOnly || !online || readOnly || busy || !!t.readonly || !!t.archived || !!t.error || !!t.cachedAt || t.loading || t.submitting
-  if (claw) return <small>Review this item on the gateway that owns Tasks.</small>
+  if (claw) return <small>{uiText("Review this item on the gateway that owns Tasks.")}</small>
   async function act(action: 'accept' | 'decline' | 'undo' | 'done' | 'keep' | 'open' | 'move' | 'leave', options: OfferOptions = {}) {
     if (disabled || !currentFrame(chatKey, t)) return
     wait(true)
@@ -445,19 +446,19 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
             {!state && data.state === 'new' && (
               <>
                 <button className="primary" disabled={disabled} onClick={() => void act('accept')}>
-                  Accept proposal
+                  {uiText("Accept proposal")}
                 </button>
                 {offerAlternatives(card.kind === 'offer' ? 'list' : word(data, 'kind'), !!card.details?.length)
                   .map(([label, options]) => <button key={label} className="secondary" disabled={disabled}
                     onClick={() => void act('accept', options)}>{label}</button>)}
                 <button disabled={disabled} className="secondary" onClick={() => void act('decline')}>
-                  Decline
+                  {uiText("Decline")}
                 </button>
               </>
             )}
             {accepted && movePending && <>
-              <button disabled={disabled} className="secondary" onClick={() => void act('move')}>Move existing tasks</button>
-              <button disabled={disabled} className="secondary" onClick={() => void act('leave')}>Leave in place</button>
+              <button disabled={disabled} className="secondary" onClick={() => void act('move')}>{uiText("Move existing tasks")}</button>
+              <button disabled={disabled} className="secondary" onClick={() => void act('leave')}>{uiText("Leave in place")}</button>
             </>}
             {accepted && (
               <button disabled={disabled} className="secondary" onClick={() => void act('undo')}>
@@ -467,7 +468,7 @@ function TaskActions({ card, chatKey, thread: t }: Context) {
           </>
         )}
         <button className="secondary" onClick={() => navigate('tasks', t.profile, task ? id : undefined)}>
-          Open Tasks
+          {uiText("Open Tasks")}
         </button>
       </div>
     </>
@@ -664,7 +665,7 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
                   'Could not open the approval page. Check the service before trying again.')
               } finally { opening.current = false; wait(false) }
             }}>Continue at {card.approval.target}</button>}
-        {opened && <span role="status">Check the service for the outcome. Opening the page does not confirm payment.</span>}
+        {opened && <span role="status">{uiText("Check the service for the outcome. Opening the page does not confirm payment.")}</span>}
         {error && <span role="alert">{error}</span>}
       </small>
     )
@@ -800,10 +801,10 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
             <p>{selected.text}</p>
           )}
           {error && <p role="alert">{error}</p>}
-          {blocked && <small>Wait for the current reply and queued messages before confirming.</small>}
+          {blocked && <small>{uiText("Wait for the current reply and queued messages before confirming.")}</small>}
           <div className="result-actions">
             <button type="button" disabled={sending || dismissing} className="secondary" onClick={back}>
-              Back
+              {uiText("Back")}
             </button>
             {dismissButton}
             <button
@@ -811,7 +812,7 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
               disabled={disabled || blocked || (multiple ? questions.some((_,i)=>!answers[i]?.trim()) : !!selected.input && !entry.trim())}
               className="primary"
             >
-              {sending ? 'Sending…' : selected.confirm}
+              {sending ? uiText("Sending…") : selected.confirm}
             </button>
           </div>
         </form>
@@ -843,16 +844,16 @@ function ChoiceControls({ chatKey, source, card, token, previous, previousId, id
         </div>
       )}
       {!online ? (
-        <small>Reconnect to answer.</small>
+        <small>{uiText("Reconnect to answer.")}</small>
       ) : readOnly || thread.readonly || thread.archived ? (
-        <small>This conversation is read-only.</small>
+        <small>{uiText("This conversation is read-only.")}</small>
       ) : null}
     </div>
   )
   return status === 'Earlier request' ? (
     <details className="result-more">
-      <summary>Earlier request</summary>
-      <small>Ask the Bot to confirm this is still current.</small>
+      <summary>{uiText("Earlier request")}</summary>
+      <small>{uiText("Ask the Bot to confirm this is still current.")}</small>
     </details>
   ) : (
     controls
@@ -879,9 +880,9 @@ function Result(props: Context) {
     const undo=legacy||deck.undo?.id===token&&deck.snapshot?.canUndo
     return (
       <div className="hidden-suggestion">
-        <small>Suggestion hidden</small>
+        <small>{uiText("Suggestion hidden")}</small>
         {undo&&!deck.readOnly&&<button className="secondary" onClick={() => legacy?pref({hiddenSuggestions:hidden.filter(key=>key!==hiddenKey)}):void deck.choose(token,'undo')}>
-          Undo
+          {uiText("Undo")}
         </button>}
       </div>
     )
@@ -903,7 +904,7 @@ function Result(props: Context) {
           plain
           icon={Copy}
           size={14}
-          label="Copy result"
+          label={uiText("Copy result")}
           onClick={() => void copy(detailsText(card))}
         />
       </header>
@@ -922,15 +923,15 @@ function Result(props: Context) {
       </div>
       <CardDetail card={card} />
       {card.kind==='order' && <OrderLinks card={card} history={cardReviews(t.rows).catalogBefore(source)}/>}
-      {card.kind==='proactive'&&deck.error&&<small>{deck.error} <button className="link" onClick={()=>void refreshDeck(t.profile,true)}>Refresh</button></small>}
+      {card.kind==='proactive'&&deck.error&&<small>{deck.error} <button className="link" onClick={()=>void refreshDeck(t.profile,true)}>{uiText("Refresh")}</button></small>}
       {card.link && (
         <button className="result-link" onClick={() => open(card.link!)}>
-          Open {new URL(card.link).hostname} <ArrowUpRight size={14} />
+          {uiText("Open")} {new URL(card.link).hostname} <ArrowUpRight size={14} />
         </button>
       )}
       {img && (
         <InlineAttachment key={chatKey} file={img} chatKey={chatKey}>
-          <button className="secondary" onClick={() => showFile(img,undefined,chatKey)}>Open image</button>
+          <button className="secondary" onClick={() => showFile(img,undefined,chatKey)}>{uiText("Open image")}</button>
         </InlineAttachment>
       )}
       {!claw && ['task', 'offer', 'goal'].includes(card.kind) && <TaskActions {...props} />}
@@ -987,10 +988,10 @@ function ReviewCards({ chatKey, source, cards, thread }: CardStack & { thread: R
     (comparison && queued.length) ? [] : words(cards[0]?.data.followUps).slice(0, 3)
   return (
     <div className="result-stack" data-mid={source.id}>
-      {duplicated && <small>Some offers share the same identifier. Ask for separate listings before selecting them.</small>}
+      {duplicated && <small>{uiText("Some offers share the same identifier. Ask for separate listings before selecting them.")}</small>}
       {cards.length>1&&comparison&&cards.every(c=>c.kind===cards[0].kind)&&
        <details className="result-card result-more">
-        <summary><ChevronDown size={14}/>Compare {cards.length} {cards[0].kind==='shopping'?'products':cards[0].kind==='flight'?'flights':'stays'}</summary>
+        <summary><ChevronDown size={14}/>{uiText("Compare")} {cards.length} {cards[0].kind==='shopping'?'products':cards[0].kind==='flight'?'flights':'stays'}</summary>
         {cards.map((c,index)=><div key={index}>
           <strong>{[c.title,c.overline,c.amount].filter(Boolean).join(' · ')}</strong>
           {[...c.details,...comparisonTerms(c),...extraDetails(c)].map((line,i)=><p key={i}>{line}</p>)}
@@ -1008,7 +1009,7 @@ function ReviewCards({ chatKey, source, cards, thread }: CardStack & { thread: R
           {card.after && <p className="step-note">{card.after}</p>}
         </Fragment>
       ))}
-      {source.role!=='tool' && <details className="result-more"><summary>Show original</summary>
+      {source.role!=='tool' && <details className="result-more"><summary>{uiText("Show original")}</summary>
         <p className="step-note">{source.text}</p>
       </details>}
       {followUps.length > 0 && (

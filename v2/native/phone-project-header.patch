@@ -1,0 +1,345 @@
+diff --git a/App/Sessions/ProjectPage.swift b/App/Sessions/ProjectPage.swift
+index 12a3b4b..7fcedf7 100644
+--- a/App/Sessions/ProjectPage.swift
++++ b/App/Sessions/ProjectPage.swift
+@@ -210,6 +210,11 @@ struct ProjectPageHeader: View {
+     private var phone: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+ 
+     private var controlHeight: CGFloat { DeviceWord.isMac ? dp(30) : 44 }
++
++    /// [compact-project-header] Owner 2026-12-21 (option A): a coding project's name, one line about its folder and one
++    /// row of stage filters. The path, linked repository, commit and Refresh are in Project Details, a tap on the line.
++    private var compact: Bool { coding && !DeviceWord.isMac && actions != nil && Self.workingFolder(folder) != nil }
++
+     private var projectTitle: some View {
+         Text(name)
+             .font(Font.hq(.title3, weight: .bold))
+@@ -239,10 +244,13 @@ struct ProjectPageHeader: View {
+             } else {
+                 tile.accessibilityIdentifier("sessions.projectPage.look")
+             }
+-            if let onSwitchProject, switcherProjects.contains(where: { !$0.archived && $0.key != folder }) {
+-                projectSwitcherMenu(onPick: onSwitchProject)
+-            } else {
+-                projectTitle
++            VStack(alignment: .leading, spacing: 0) {
++                if let onSwitchProject, switcherProjects.contains(where: { !$0.archived && $0.key != folder }) {
++                    projectSwitcherMenu(onPick: onSwitchProject)
++                } else {
++                    projectTitle.frame(minHeight: compact ? dp(28) : 0, alignment: .bottom)
++                }
++                if compact, !typeSize.isAccessibilitySize { checkoutLine }
+             }
+             Spacer(minLength: 0)
+             HStack(spacing: 0) {
+@@ -264,6 +272,14 @@ struct ProjectPageHeader: View {
+         }
+     }
+ 
++    @ViewBuilder private var checkoutLine: some View {
++        if let actions, let path = Self.workingFolder(folder) {
++            let own = path.split(separator: "/").last.map(String.init) ?? path
++            ProjectCheckoutLine(name: switcherProjects.first { $0.key == folder }?.pathSuffix ?? own, path: path,
++                                checkout: checkout, open: actions.onFolder)
++        }
++    }
++
+     private func location(_ actions: Actions) -> some View {
+         let home = folder == SessionProjects.homeKey
+         let short = Self.workingFolder(folder).map { Self.shortFolder($0) } ?? ""
+@@ -347,7 +363,7 @@ struct ProjectPageHeader: View {
+             }
+             .accessibilityIdentifier("sessions.projectPage.restore")
+         }
+-        if let linkedRepository {
++        if let linkedRepository, !compact {
+             Button(action: actions.onFolder) {
+                 Label("Linked repo · \(Self.shortFolder(linkedRepository))", systemImage: "arrow.triangle.branch")
+                     .font(Font.hq(.footnote))
+@@ -376,16 +392,15 @@ struct ProjectPageHeader: View {
+     }
+ 
+     var body: some View {
+-        VStack(alignment: .leading, spacing: dp(4)) {
++        VStack(alignment: .leading, spacing: compact ? 0 : dp(4)) {
+             identity
++            if compact, typeSize.isAccessibilitySize { checkoutLine }
+             if let actions {
+-                location(actions)
++                if !compact { location(actions) }
+                 commands(actions)
+                     .padding(.top, DeviceWord.isMac ? dp(4) : 0)
+             }
+-            if coding, let checkout {
+-                checkout.id([checkout.profile, checkout.folder])
+-            } else if coding, let branch, !branch.isEmpty {
++            if coding, !compact, let branch, !branch.isEmpty {
+                 Label(branch, systemImage: "arrow.triangle.branch")
+                     .font(Font.hq(.footnote))
+                     .foregroundStyle(Color.hqLabel2)
+@@ -397,7 +412,7 @@ struct ProjectPageHeader: View {
+                 codingPipelineBar
+                     .id(folder)
+                     .onAppear { onLoadReviews?() }
+-                    .padding(.top, carded ? dp(4) : dp(6))
++                    .padding(.top, compact ? dp(2) : (carded ? dp(4) : dp(6)))
+             }
+             if coding, let health = codingHealth {
+                 codingHealthBanner(health)
+@@ -457,8 +472,9 @@ struct ProjectPageHeader: View {
+                     .font(Font.hq(.caption2, weight: .semibold))
+                     .foregroundStyle(Color.hqLabel2)
+             }
+-            .frame(minHeight: controlHeight)
++            .frame(minHeight: compact ? dp(28) : controlHeight, alignment: compact ? .bottom : .center)
+             .contentShape(Rectangle())
++            .contentShape(.interaction, RaisedHitShape(above: compact ? dp(12) : 0))
+         }
+         .buttonStyle(.plain)
+         .accessibilityLabel("\(name), Switch Project")
+@@ -577,17 +593,20 @@ struct ProjectPageHeader: View {
+ 
+     /// The four coding stages share filters with the list below.
+     private var codingPipelineBar: some View {
+-        ViewThatFits(in: .horizontal) {
++        let track = RoundedRectangle(cornerRadius: HQShape.radius(11, .control), style: .continuous)
++        return ViewThatFits(in: .horizontal) {
+             pipelineRow
+             ScrollView(.horizontal, showsIndicators: false) {
+                 pipelineRow.fixedSize(horizontal: true, vertical: false)
+             }
+             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+         }
++        // One quiet track, 36 pt drawn inside the 44 pt touch.
++        .background { if compact { track.fill(chipFill.opacity(0.68)).padding(.vertical, dp(4)) } }
+     }
+ 
+     private var pipelineRow: some View {
+-        HStack(spacing: dp(4)) {
++        HStack(spacing: compact ? 0 : dp(4)) {
+             pipelineSegment(.ready, color: Color.hqGreen)
+             pipelineSegment(.needsYou, color: Color.hqOrange)
+             pipelineSegment(.inFlight, color: Color.hqLabel)
+@@ -605,20 +624,23 @@ struct ProjectPageHeader: View {
+         return Button { onBucketPick(bucket) } label: {
+             HStack(spacing: dp(4)) {
+                 Text("\(count)")
+-                    .font(Font.hq(.caption, weight: .semibold))
++                    .font(Font.hq(compact ? .footnote : .caption, weight: .semibold))
+                     .monospacedDigit()
+                     .foregroundStyle(dim ? Color.hqLabel3 : color)
+                 Text(bucket.label)
+-                    .font(Font.hq(.caption, weight: picked ? .semibold : .regular))
+-                    .foregroundStyle(picked ? Color.hqLabel : Color.hqLabel2)
++                    .font(Font.hq(compact ? .footnote : .caption, weight: picked ? .semibold : .regular))
++                    .foregroundStyle(picked ? Color.hqLabel : (compact && dim ? Color.hqLabel3 : Color.hqLabel2))
+             }
+             .lineLimit(1)
+             .padding(.horizontal, dp(4))
+             .frame(minWidth: controlHeight, minHeight: controlHeight)
+             .fixedSize(horizontal: true, vertical: false)
+             .frame(maxWidth: .infinity)
+-            .background(shape.fill(picked ? chipFill : Color.clear))
+-            .overlay(shape.strokeBorder(picked ? Color.hqLabel.opacity(0.24) : Color.clear, lineWidth: HQShape.hairline))
++            .background { shape.fill(picked ? chipFill : Color.clear).padding(compact ? dp(6) : 0) }
++            .overlay {
++                shape.strokeBorder(picked ? Color.hqLabel.opacity(0.24) : Color.clear, lineWidth: HQShape.hairline)
++                    .padding(compact ? dp(6) : 0)
++            }
+             .contentShape(Rectangle())
+         }
+         .buttonStyle(.plain)
+@@ -677,6 +699,7 @@ private struct ProjectFolderDetails: View {
+     var folder: String
+     var gateway: String
+     var linked: String?
++    var checkout: ProjectCheckout?
+     var defaultBot: String
+     var bots: [String]
+ 
+@@ -696,6 +719,7 @@ private struct ProjectFolderDetails: View {
+             } else {
+                 field("Working folder", ProjectPageHeader.workingFolder(folder) ?? "Unavailable")
+             }
++            if let checkout { ProjectCheckoutDetails(checkout: checkout) }
+             if let linked { field("Linked repository", linked) }
+             field("Default bot", defaultBot)
+             if !bots.isEmpty { field("Bots in this project", bots.joined(separator: ", ")) }
+@@ -822,10 +846,11 @@ extension SessionsViewController {
+         presentProjectSheet(sheet)
+     }
+ 
+-    func presentProjectDetails(_ key: String, name: String, linked: String?, usual: String?, bots: [String]) {
++    func presentProjectDetails(_ key: String, name: String, linked: String?, checkout: ProjectCheckout? = nil,
++                               usual: String?, bots: [String]) {
+         guard let store else { return }
+         let repository = linked ?? store.prRepo(forProject: key)?.path
+-        let details = ProjectFolderDetails(folder: key, gateway: store.account.label, linked: repository,
++        let details = ProjectFolderDetails(folder: key, gateway: store.account.label, linked: repository, checkout: checkout,
+                                            defaultBot: usual.map { projectBotName($0) } ?? "Ask Every Time", bots: bots)
+         let host = UIHostingController(rootView: HQScaledRoot(details))
+         presentProjectSheet(ChatSheet.wrap(host, title: name, detents: [.medium(), .large()]))
+diff --git a/App/Sessions/SessionsViewController.swift b/App/Sessions/SessionsViewController.swift
+index 7e63b89..1d8abd3 100644
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -135,6 +135,8 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+     var showArchived: Bool { store?.view.showArchived ?? false }
+     // [sessions-m9] The fixed header (chips, strip), and the Filter menu's end row as it was when the menu opened.
+     private let headerModel = SessionsHeaderModel()
++    /// [compact-project-header] The open coding project's Git facts, kept across the header cell's redraws.
++    private var projectCheckout: ProjectCheckout?
+     private var headerHost: UIHostingController<SessionsHeaderView>?
+     private var pageBackdrop: PageBackdrop?   // [backdrop]
+     private var headerTop: NSLayoutConstraint?
+@@ -1071,6 +1073,10 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             let place = ProjectPageHeader.place(key: key, linked: store.prRepo(forProject: key)?.path, branch: group.branch)
+             let linked = place.folder == key ? nil : place.folder
+             let filesProfile = self.projectFilesProfile(key: key, preferred: active, choices: choices.map(\.id))
++            let checkout = filesProfile.flatMap { profile in
++                online && key.hasPrefix("/") && key != "/" && store.isCodingProject(key)
++                    ? self.checkout(store: store, profile: profile, folder: key) : nil
++            }
+             let canEdit = !home && online && !store.readOnlyGateway && self.organizer != nil
+             let projectName = group.latestTitle ?? key
+             let actions = ProjectPageHeader.Actions(
+@@ -1096,7 +1102,8 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+                     self?.pickBot(nil)
+                 },
+                 onFolder: { [weak self] in
+-                    self?.presentProjectDetails(key, name: group.latestTitle ?? key, linked: linked, usual: usual, bots: bots)
++                    self?.presentProjectDetails(key, name: group.latestTitle ?? key, linked: linked, checkout: checkout,
++                                                usual: usual, bots: bots)
+                 },
+                 onFiles: filesProfile.map { profile in
+                     { [weak self] in self?.presentProjectFiles(key, profile: profile) }
+@@ -1171,12 +1178,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+                 switcherProjects: self.headerModel.projects + [SessionProjectPill(entry: homeEntry)],
+                 onSwitchProject: { [weak self] nextKey in self?.pickProject(nextKey) },
+                 linkedRepository: linked, verifiedEmpty: group.verifiedEmpty, actions: actions,
+-                checkout: filesProfile.flatMap { profile in
+-                    guard online, key.hasPrefix("/"), key != "/", store.isCodingProject(key) else { return nil }
+-                    return ProjectCheckout(client: store.client, profile: profile, folder: key) { [weak store] in
+-                        Task { await store?.refreshCodingProjectPRs(projectKey: key) }
+-                    }
+-                },
++                checkout: checkout,
+                 onLoadReviews: { [weak self, weak store] in
+                     // A phone can still have a focused chat behind this tab. Ask for
+                     // this visible project's rows using the store's normal cooldown.
+@@ -2779,6 +2781,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.finishPull(generation, timedOut: true) }
+             return
+         }
++        if isProjectPage, let projectCheckout { Task { await projectCheckout.load() } }
+         let archived = (showArchived || isProjectPage) && store != nil
+         let generation = pull.start(includingArchived: archived)
+         if archived, let store {
+@@ -2809,6 +2812,15 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+         }
+     }
+ 
++    private func checkout(store: SessionStore, profile: String, folder: String) -> ProjectCheckout {
++        if let open = projectCheckout, open.matches(client: store.client, profile: profile, folder: folder) { return open }
++        let next = ProjectCheckout(client: store.client, profile: profile, folder: folder) { [weak store] in
++            Task { await store?.refreshCodingProjectPRs(projectKey: folder) }
++        }
++        projectCheckout = next
++        return next
++    }
++
+     private func finishPull(_ generation: Int, timedOut: Bool = false) {
+         if pull.finish(generation, dragging: collectionView.isDragging, timedOut: timedOut) { endRefreshing() }
+     }
+diff --git a/UITests/sessions/SessionsTests+CompactHeader.swift b/UITests/sessions/SessionsTests+CompactHeader.swift
+new file mode 100644
+index 0000000..11fe246
+--- /dev/null
++++ b/UITests/sessions/SessionsTests+CompactHeader.swift
+@@ -0,0 +1,70 @@
++// [compact-project-header] A coding project's top: the name, one line about its folder, one row of stage filters.
++
++import XCTest
++
++extension SessionsTests {
++    @MainActor func testCompactCodingHeader() throws {
++        fixture("/__fixture/mode", ["prStatus": [
++            "default/s-garden": ["state": "open", "repo": "example/app", "branch": "garden", "number": 24],
++            "deploys/s-release": ["state": "merged", "repo": "example/app", "branch": "release", "number": 23]
++        ]])
++        let app = launch(projectPages: true)
++        XCTAssertTrue(row(app, "s-garden").waitForExistence(timeout: 15))
++        let views = app.segmentedControls["sessions.views"]
++        (views.exists ? views.buttons["Projects"] : app.buttons["sessions.pills.projects"]).tap()
++        let project = app.descendants(matching: .any).matching(
++            NSPredicate(format: "identifier == 'sessions.header' AND label BEGINSWITH 'App'")).firstMatch
++        XCTAssertTrue(project.waitForExistence(timeout: 10))
++        project.tap()
++        XCTAssertTrue(app.cells["sessions.projectPage"].waitForExistence(timeout: 10))
++        if !app.buttons["sessions.projectPage.pipeline.ready"].waitForExistence(timeout: 3) {
++            app.buttons["sessions.projectPage.more"].tap()
++            let coding = app.buttons["Coding Project"].firstMatch
++            XCTAssertTrue(coding.waitForExistence(timeout: 5))
++            coding.tap()
++            XCTAssertTrue(app.buttons["sessions.projectPage.pipeline.ready"].waitForExistence(timeout: 15))
++        }
++        let page = app.cells["sessions.projectPage"]
++        let line = page.buttons["sessions.projectPage.workingFolder"]
++        XCTAssertTrue(waitUntil(15) { line.label.contains("branch main, 12 changed files, 2 ahead") }, line.label)
++        let title = page.buttons["sessions.projectPage.switch"], ready = page.buttons["sessions.projectPage.pipeline.ready"]
++        let more = page.buttons["sessions.projectPage.more"]
++        Thread.sleep(forTimeInterval: 0.5)
++        shot(app, "compact-header")
++        XCTAssertEqual(line.frame.minX, title.frame.minX, accuracy: 1, "one left edge")
++        XCTAssertGreaterThanOrEqual(line.frame.minY, title.frame.maxY - 1)
++        XCTAssertLessThanOrEqual(line.frame.maxX, more.frame.minX + 1, "the line ends before the buttons")
++        XCTAssertLessThanOrEqual(page.frame.height, 125, "name, folder and filters only")
++        XCTAssertGreaterThanOrEqual(ready.frame.height, 44)
++        XCTAssertFalse(page.buttons["sessions.projectPage.refreshGit"].exists)
++        XCTAssertFalse(page.buttons["sessions.projectPage.linkedRepository"].exists)
++
++        // One tap on the line: the path, branch, commit and Refresh.
++        line.tap()
++        let refresh = app.buttons["sessions.projectPage.refreshGit"]
++        XCTAssertTrue(refresh.waitForExistence(timeout: 6))
++        let commit = app.buttons["sessions.projectPage.commit"]
++        XCTAssertTrue(commit.waitForExistence(timeout: 6))
++        XCTAssertEqual(commit.label, "Copy commit 4f9c2d7b")
++        Thread.sleep(forTimeInterval: 0.5)
++        shot(app, "compact-header-details")
++        // Refresh in the sheet updates the header behind it. A conflict outranks the count, a long branch is cut.
++        fixture("/__fixture/mode", ["gitStatus": ["branch": "feature/a-very-long-branch-name-for-the-new-garden-planner",
++                                                   "changed": 140, "conflicted": 2]])
++        refresh.tap()
++        app.buttons["sheet.close"].firstMatch.tap()
++        XCTAssertTrue(waitUntil(10) { line.exists && line.label.contains("2 conflicts, 140 changed files") }, line.label)
++        XCTAssertLessThanOrEqual(line.frame.maxX, more.frame.minX + 1)
++        Thread.sleep(forTimeInterval: 0.5)
++        shot(app, "compact-header-long")
++
++        // The filters still answer in one tap.
++        let done = page.buttons["sessions.projectPage.pipeline.shipped"]
++        done.tap()
++        XCTAssertTrue(waitUntil(8) { done.isSelected && !self.row(app, "s-garden").exists })
++        Thread.sleep(forTimeInterval: 0.4)
++        shot(app, "compact-header-picked")
++        done.tap()
++        XCTAssertTrue(waitUntil(8) { !done.isSelected && self.row(app, "s-garden").exists })
++    }
++}
+diff --git a/scripts/fixtures/sessions-gateway.py b/scripts/fixtures/sessions-gateway.py
+index 80d8320..6881124 100755
+--- a/scripts/fixtures/sessions-gateway.py
++++ b/scripts/fixtures/sessions-gateway.py
+@@ -959,6 +959,11 @@ def handler(gateway):
+                 if where not in tree: return 200, {'entries': [], 'error': 'not-found'}
+                 return 200, {'entries': [{'name': n.rstrip('/'), 'path': (where if where != '/' else '') + '/' + n.rstrip('/'),
+                                           'isDirectory': n.endswith('/')} for n in tree[where]]}
++            if path == '/api/git/status' and method == 'GET' and one('path').startswith('/'):   # [compact-project-header]
++                return 200, MODE.get('gitStatus') or {'branch': 'main', 'detached': False, 'changed': 12, 'conflicted': 0,
++                                                      'ahead': 2, 'behind': 0}
++            if path == '/api/git/review/rev-parse' and method == 'GET':
++                return 200, {'sha': '4f9c2d7b' * 5}
+             if path == '/api/files/mkdir' and method == 'POST':     # New Project with no folder typed: ~ is HOME
+                 made = str((body or {}).get('path') or '')
+                 if not made: return 400, {'detail': 'path is required'}

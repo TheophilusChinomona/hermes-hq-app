@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { dockIcons, type DockChoice, type DockLook, type DockStatus } from '../shared/dockIcon'
 import { pref, toast, useHQ } from '../store'
@@ -44,30 +45,30 @@ function IconPicker() {
     }
   }
   return (
-    <Section title="Dock icon">
+    <Section title={uiText("Dock icon")}>
       {failure || !selection ? (
         <Feedback loading={!failure} error={failure} reload={() => refresh((n) => n + 1)} />
       ) : (
         <>
           <Row
-            detail="Only the Dock changes. Finder keeps the installed app icon."
+            detail={uiText("Only the Dock changes. Finder keeps the installed app icon.")}
             right={
               <Select
-                label="Dock icon appearance"
+                label={uiText("Dock icon appearance")}
                 disabled={busy}
                 value={selection.look}
                 options={[
-                  ['automatic', 'Follow Mac'],
-                  ['light', 'Light'],
-                  ['dark', 'Dark'],
+                  ['automatic', uiText("Follow Mac")],
+                  ['light', uiText("Light")],
+                  ['dark', uiText("Dark")],
                 ]}
                 change={(look) => void choose({ icon: selection.icon, look: look as DockLook })}
               />
             }
           >
-            Icon appearance
+            {uiText("Icon appearance")}
           </Row>
-          <div className="dock-pictures" role="group" aria-label="Dock icons">
+          <div className="dock-pictures" role="group" aria-label={uiText("Dock icons")}>
             {(Object.keys(dockIcons) as DockChoice['icon'][]).map((icon) => (
               <button
                 type="button"
@@ -93,35 +94,35 @@ export function MacAppearance() {
   const drive = appearance['hqn.thinkingDrive']
   return (
     <>
-      <Section title="Activity">
+      <Section title={uiText("Activity")}>
         <Row
-          detail="Outline a Bot while it works."
+          detail={uiText("Outline a Bot while it works.")}
           right={
             <Toggle
-              label="Working Ring"
+              label={uiText("Working Ring")}
               on={appearance['hqn.workingRing'] === true}
               change={(on) => pref({ appearance: { ...appearance, 'hqn.workingRing': on } })}
             />
           }
         >
-          Working Ring
+          {uiText("Working Ring")}
         </Row>
         <Row
-          detail="Change the effect when you adjust reasoning effort. Reduce Motion keeps it still."
+          detail={uiText("Change the effect when you adjust reasoning effort. Reduce Motion keeps it still.")}
           right={
             <Select
-              label="Thinking Bar"
+              label={uiText("Thinking Bar")}
               value={drive === 'afterburner' || drive === 'calm' ? drive : 'lightspeed'}
               options={[
-                ['lightspeed', 'Lightspeed'],
-                ['afterburner', 'Afterburner'],
-                ['calm', 'Calm'],
+                ['lightspeed', uiText("Lightspeed")],
+                ['afterburner', uiText("Afterburner")],
+                ['calm', uiText("Calm")],
               ]}
               change={(value) => pref({ appearance: { ...appearance, 'hqn.thinkingDrive': value } })}
             />
           }
         >
-          Thinking Bar
+          {uiText("Thinking Bar")}
         </Row>
       </Section>
       <IconPicker />

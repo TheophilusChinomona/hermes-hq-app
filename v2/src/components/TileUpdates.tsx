@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {choiceFor,latestPin,tileJobs as jobs,tileSchedules,rememberTileModel} from '../tileSchedules'
@@ -174,11 +175,11 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                     </p>
                     <div className="tile-actions">
                       <button className="secondary" disabled={locked} onClick={() => confirm(undefined)}>
-                        Cancel
+                        {uiText("Cancel")}
                       </button>
                       <button className="primary" disabled={locked} onClick={submit}>
                         {request.action === 'run'
-                          ? 'Run now'
+                          ? uiText("Run now")
                           : request.action === 'pause'
                             ? 'Pause updates'
                             : 'Resume updates'}
@@ -192,7 +193,7 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                       <Button
                         plain
                         icon={RefreshCw}
-                        label="Refresh updates"
+                        label={uiText("Refresh updates")}
                         disabled={locked}
                         onClick={list.reload}
                       />
@@ -229,7 +230,7 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                           <strong>{job.name || job.job_id}</strong>
                           <small>
                             {bots.find((b) => b.id === p.profile)?.name} · {job.schedule} ·{' '}
-                            {job.state || (paused(job) ? 'Paused' : 'Active')}
+                            {job.state || (paused(job) ? uiText("Paused") : uiText("Active"))}
                             {job.model ? ' · ' + job.model : ''}
                           </small>
                           {job.last_run_at && (
@@ -257,11 +258,11 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                                   confirm({ action: paused(job) ? 'resume' : 'pause', rows: [row] })
                                 }
                               >
-                                {paused(job) ? 'Resume' : 'Pause'}
+                                {paused(job) ? uiText("Resume") : uiText("Pause")}
                               </button>
                             )}
                             {pin&&!job.no_agent&&!readOnly&&job.state!=='completed'&&
-                              <button className="secondary" disabled={locked} onClick={()=>edit('model')}>Model</button>}
+                              <button className="secondary" disabled={locked} onClick={()=>edit('model')}>{uiText("Model")}</button>}
                             {pin && job.state!=='completed' && (
                               <button className="secondary" disabled={locked} onClick={() => edit('edit')}>
                                 Edit schedule
@@ -269,7 +270,7 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                             )}
                             {(
                               <button className="secondary" onClick={() => show(history === key ? '' : key)}>
-                                {history === key ? 'Hide history' : 'Run history'}
+                                {history === key ? 'Hide history' : uiText("Run history")}
                               </button>
                             )}
                             {issue && (
@@ -305,11 +306,11 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                         </button>}
                         {!!list.value.options.length && (
                           <div className="tile-choice">
-                            <span>Existing job</span>
+                            <span>{uiText("Existing job")}</span>
                             <Select
-                              label="Existing job"
+                              label={uiText("Existing job")}
                               options={[
-                                ['', 'Choose a job'],
+                                ['', uiText("Choose a job")],
                                 ...list.value.options.map((j): [string, string] => [
                                   j.job_id,
                                   (j.name || j.job_id) + ' · ' + j.schedule,

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useRef, useState } from 'react'
 import { get, pref, useHQ } from '../store'
 import { patterns, wallpaper, type Place, type Wallpapers } from '../shared/wallpaper'
@@ -47,7 +48,7 @@ export function Background({ place }: { place: Place }) {
   }
   const preview = <span aria-hidden="true" className={'wall-preview wall-' + place} />
   return (
-    <Section title={<span id={place + '-background-title'}>{title}</span>}>
+    <Section title={<span id={place + '-background-title'}>{uiText(title)}</span>}>
       <div className="chat-backgrounds" role="radiogroup" aria-labelledby={place + '-background-title'}>
         {patterns.map(([id, label]) => (
           <label key={id}>
@@ -63,7 +64,7 @@ export function Background({ place }: { place: Place }) {
               onChange={() => select(id)}
             />
             <span aria-hidden="true" data-pattern={id} />
-            {label}
+            {uiText(label)}
           </label>
         ))}
       </div>
@@ -71,32 +72,32 @@ export function Background({ place }: { place: Place }) {
         <Row
           right={
             <Toggle
-              label="Use App Background"
+              label={uiText("Use App Background")}
               on={follow}
               disabled={busy}
               change={(follow) => change({ follow })}
             />
           }
         >
-          Use App Background
+          {uiText("Use App Background")}
         </Row>
       )}
       <Row
         leading={preview}
-        detail={follow ? 'Using the app background' : 'Only on this device'}
+        detail={follow ? uiText("Using the app background") : uiText("Only on this device")}
         right={
           <button
             className="secondary"
             disabled={busy}
             data-setting-focus={kind === 'photo' ? title : undefined}
-            aria-label={'Choose photo for ' + title.toLowerCase()}
+            aria-label={uiText(app ? 'Choose photo for app background' : 'Choose photo for chat background')}
             onClick={() => input.current?.click()}
           >
-            {busy ? 'Saving…' : 'Choose Photo'}
+            {busy ? uiText("Saving…") : uiText("Choose Photo")}
           </button>
         }
       >
-        {kind === 'photo' ? 'Photo' : patterns.find(([id]) => id === kind)?.[1]}
+        {kind === 'photo' ? uiText("Photo") : uiText(patterns.find(([id]) => id === kind)?.[1] ?? '')}
       </Row>
       <input
         hidden
@@ -137,7 +138,7 @@ export function Background({ place }: { place: Place }) {
                 <Toggle label={'Blur ' + title.toLowerCase()} on={blur} change={(blur) => adjust({ blur })} />
               }
             >
-              Blur
+              {uiText("Blur")}
             </Row>
           )}
           {app && (
@@ -149,19 +150,19 @@ export function Background({ place }: { place: Place }) {
               }
               right={
                 <Select
-                  label="Soft Cards"
+                  label={uiText("Soft Cards")}
                   value={cards}
                   change={(cards) => change({ cards })}
                   options={[
-                    ['off', 'Off'],
-                    ['tinted', 'Tinted'],
-                    ['glass', 'Glass'],
-                    ['solid', 'Solid'],
+                    ['off', uiText("Off")],
+                    ['tinted', uiText("Tinted")],
+                    ['glass', uiText("Glass")],
+                    ['solid', uiText("Solid")],
                   ]}
                 />
               }
             >
-              Soft Cards
+              {uiText("Soft Cards")}
             </Row>
           )}
           <Row label={'Remove ' + title.toLowerCase()} action={() => select('plain')}>

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useMemo, useState } from 'react'
 import type { Listing } from '../../electron/marketplace'
 import { pluginSource } from '../shared/checkins'
@@ -86,9 +87,9 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
       .every(word => ['HQ', item.name, item.identifier, item.category, item.description].join(' ').toLowerCase().includes(word)))
   const browsing = !query.trim() && !kind && !trust.length && !category.length && !tag.length && sort === 'Featured' && current === 1
   if (hq) return <Section title={hq.name + ' · HQ beta'}>
-    <Row action={() => { viewHQ(undefined); done(false) }}>Back to catalog</Row>
+    <Row action={() => { viewHQ(undefined); done(false) }}>{uiText("Back to catalog")}</Row>
     <p className="gateway-text">{hq.description}</p>
-    <Row detail={hq.identifier}>HQ source · Outside the Nous review program</Row>
+    <Row detail={hq.identifier}>{uiText("HQ source · Outside the Nous review program")}</Row>
     {installed ? <p role="status">Installed for @{profile}. Check whether Hermes needs a restart.</p> :
       !readonly && <InstallPlugin profile={profile} source={hq.identifier} done={() => done(true)} />}
   </Section>
@@ -101,16 +102,16 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
             done(false)
           }}
         >
-          Back to catalog
+          {uiText("Back to catalog")}
         </Row>
         <Row detail={tier(detail)}>{detail.identifier}</Row>
         <p className="gateway-text">{detail.description}</p>
-        <Row detail={detail.source}>Source</Row>
-        {!!detail.requirements.length && <Row detail={detail.requirements.join(', ')}>Requires</Row>}
+        <Row detail={detail.source}>{uiText("Source")}</Row>
+        {!!detail.requirements.length && <Row detail={detail.requirements.join(', ')}>{uiText("Requires")}</Row>}
         {!!detail.tags.length && (
-          <Row detail={detail.tags.join(', ')}>{detail.kind === 'Plugin' ? 'Tools' : 'Tags'}</Row>
+          <Row detail={detail.tags.join(', ')}>{detail.kind === 'Plugin' ? uiText("Tools") : uiText("Tags")}</Row>
         )}
-        {!!detail.updated && <Row detail={new Date(detail.updated).toLocaleDateString()}>Updated</Row>}
+        {!!detail.updated && <Row detail={new Date(detail.updated).toLocaleDateString()}>{uiText("Updated")}</Row>}
         {detail.kind === 'Skill' ? (
           <Row action={() => inspect(detail.identifier)}>Review skill for @{profile}</Row>
         ) : installed ? (
@@ -118,7 +119,7 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
             Plugin installed for @{profile}. Check Apps & extensions for settings and any required restart.
           </p>
         ) : readonly ? (
-          <p>Installation requires write access.</p>
+          <p>{uiText("Installation requires write access.")}</p>
         ) : (
           <InstallPlugin profile={profile} source={detail.identifier} catalogEntry done={() => done(true)} />
         )}
@@ -126,15 +127,15 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
     )
   return (
     <>
-      <AgentSearch label="Search skills, plugins and authors" value={query} change={choose(type)} />
+      <AgentSearch label={uiText("Search skills, plugins and authors")} value={query} change={choose(type)} />
       <div className="agent-actions left">
         <Select
-          label="Listing type"
+          label={uiText("Listing type")}
           value={kind}
           options={[
-            ['', 'All types'],
-            ['Plugin', 'Plugins'],
-            ['Skill', 'Skills'],
+            ['', uiText("All types")],
+            ['Plugin', uiText("Plugins")],
+            ['Skill', uiText("Skills")],
           ]}
           change={(v) => {
             choose(filter)(v)
@@ -142,28 +143,28 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
           }}
         />
         <Select
-          label="Catalog trust"
+          label={uiText("Catalog trust")}
           value=""
-          options={[['', 'All sources'], 'Official', 'Certified', 'Community']}
+          options={[['', uiText("All sources")], 'Official', 'Certified', 'Community']}
           change={v => toggle('trust', v)}
         />
         <Select
-          label="Sort catalog"
+          label={uiText("Sort catalog")}
           value={sort}
           options={['Featured', 'Stars', 'Newest', 'Updated', 'Name']}
           change={choose(order)}
         />
         <Select
-          label="Catalog category"
+          label={uiText("Catalog category")}
           value=""
-          options={[['', 'All categories'], ...categories]}
+          options={[['', uiText("All categories")], ...categories]}
           change={v => toggle('category', v)}
         />
         {!!tags.length && (
           <Select
-            label="Catalog tag"
+            label={uiText("Catalog tag")}
             value=""
-            options={[['', 'Tags and tools'], ...tags]}
+            options={[['', uiText("Tags and tools")], ...tags]}
             change={v => toggle('tag', v)}
           />
         )}
@@ -173,7 +174,7 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
           <button key={key + value} className="secondary" aria-label={'Remove ' + key + ' filter ' + value}
             onClick={() => toggle(key, value)}>{value} ×</button>))}
         {!!(trust.length || category.length || tag.length) &&
-          <button className="link" onClick={() => { refine({ trust: [], category: [], tag: [] }); go(1) }}>Clear filters</button>}
+          <button className="link" onClick={() => { refine({ trust: [], category: [], tag: [] }); go(1) }}>{uiText("Clear filters")}</button>}
       </div>
       <Feedback {...market} />
       {browsing && <>
@@ -186,9 +187,9 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
           </Section>
         })}
       </>}
-      {ours.length > 0 && <Section title="From HQ">
+      {ours.length > 0 && <Section title={uiText("From HQ")}>
         {ours.map(item => <Row key={item.identifier} detail={item.category + ' · Beta'} action={() => viewHQ(item)}>{item.name}</Row>)}
-        <p className="gateway-text">HQ publishes these plugins separately. Nous has not reviewed them.</p>
+        <p className="gateway-text">{uiText("HQ publishes these plugins separately. Nous has not reviewed them.")}</p>
       </Section>}
       {market.value?.unavailable.map((w) => (
         <p key={w} role="alert">
@@ -199,7 +200,7 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
         title={matches.length + ' results'}
         action={
           <button className="secondary" disabled={market.loading} onClick={() => reload((n) => n + 1)}>
-            Refresh catalog
+            {uiText("Refresh catalog")}
           </button>
         }
       >
@@ -213,9 +214,9 @@ export function MarketCatalog({ profile, inspect }: { profile: string; inspect: 
             detail={[tier(r), r.description.slice(0, 130)].filter(Boolean).join(' · ')}
           />
         ))}
-        {!matches.length && !ours.length && !market.loading && <Row>No matching skills or plugins.</Row>}
-        {current > 1 && <Row action={() => go(current - 1)}>Previous page</Row>}
-        {current * 20 < matches.length && <Row action={() => go(current + 1)}>Next page</Row>}
+        {!matches.length && !ours.length && !market.loading && <Row>{uiText("No matching skills or plugins.")}</Row>}
+        {current > 1 && <Row action={() => go(current - 1)}>{uiText("Previous page")}</Row>}
+        {current * 20 < matches.length && <Row action={() => go(current + 1)}>{uiText("Next page")}</Row>}
       </Section>
     </>
   )

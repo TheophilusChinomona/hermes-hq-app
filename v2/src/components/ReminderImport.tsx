@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import type { ReminderInput, ReminderPreview } from '../shared/macTasks'
 import { errorText } from '../shared/identity'
@@ -67,7 +68,7 @@ export function ReminderImport({
   return (
     <div className="task-form expanded reminder-import">
       <h3 tabIndex={-1} ref={summary}>
-        Import from Apple Reminders
+        {uiText("Import from Apple Reminders")}
       </h3>
       {!preview && (
         <p>
@@ -101,7 +102,7 @@ export function ReminderImport({
           {preview.items.length > 0 && (
             <>
               <fieldset disabled={busy}>
-                <legend className="sr-only">Choose reminders</legend>
+                <legend className="sr-only">{uiText("Choose reminders")}</legend>
                 <label>
                   <input
                     type="checkbox"
@@ -111,7 +112,7 @@ export function ReminderImport({
                     checked={keys.length === preview.items.length}
                     onChange={(e) => choose(e.target.checked ? preview.items.map((item) => item.key) : [])}
                   />
-                  Select all on this page
+                  {uiText("Select all on this page")}
                 </label>
                 {preview.items.map((r) => (
                   <label key={r.key}>
@@ -131,7 +132,7 @@ export function ReminderImport({
                       </small>
                       {r.notes && <small>{r.notes}</small>}
                       {r.shortened && (
-                        <small>Shortened to fit the task. The original stays in Reminders.</small>
+                        <small>{uiText("Shortened to fit the task. The original stays in Reminders.")}</small>
                       )}
                     </span>
                   </label>
@@ -145,16 +146,16 @@ export function ReminderImport({
           )}
           <div className="task-actions">
             <button className="secondary" disabled={busy} onClick={() => setPreview(undefined)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             {!!preview.offset && (
               <button className="secondary" disabled={busy} onClick={() => load(preview.offset - 50)}>
-                Previous page
+                {uiText("Previous page")}
               </button>
             )}
             {preview.more !== undefined && (
               <button className="secondary" disabled={busy} onClick={() => load(preview.more)}>
-                Next page
+                {uiText("Next page")}
               </button>
             )}
             {preview.items.length > 0 && (
@@ -163,7 +164,7 @@ export function ReminderImport({
                 disabled={busy || !keys.length}
                 onClick={() => void request({ action: 'import', ticket: preview.ticket, profile, keys })}
               >
-                Import selected
+                {uiText("Import selected")}
               </button>
             )}
           </div>
@@ -176,11 +177,11 @@ export function ReminderImport({
               disabled={busy}
               onClick={() => void request({ action: 'privacy', profile })}
             >
-              Reminders privacy settings
+              {uiText("Reminders privacy settings")}
             </button>
           )}
           <button className="primary" disabled={busy} onClick={() => load()}>
-            Review open reminders
+            {uiText("Review open reminders")}
           </button>
         </div>
       )}

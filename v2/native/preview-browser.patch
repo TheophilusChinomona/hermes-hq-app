@@ -88,9 +88,9 @@
  
      static func footnote(_ ways: SignInWays?) -> String {
          ways == .nous
--            ? "Nous handles the sign-in in a secure sheet; HQ never sees your Nous password. Your session stays in \(DeviceWord.system) Keychain to reconnect."
-+            ? "Nous handles sign-in. The browser option uses your default browser’s account. HQ saves your session in Keychain when available."
-             : "HQ keeps your session in \(DeviceWord.system) Keychain to reconnect. Your password is never stored."
+-            ? String(format: NSLocalizedString("Nous handles the sign-in in a secure sheet; HQ never sees your Nous password. Your session stays in %@ Keychain to reconnect.", comment: "Sign-in"), DeviceWord.system)
++            ? hqText("Nous handles sign-in. The browser option uses your default browser’s account. HQ saves your session in Keychain when available.")
+             : String(format: NSLocalizedString("HQ keeps your session in %@ Keychain to reconnect. Your password is never stored.", comment: "Sign-in"), DeviceWord.system)
      }
  }
 --- a/App/SignIn/SignInServiceDriver.swift

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { colors, ColorDot, ProjectLook } from './SessionMarks'
 import { projectKey } from '../shared/projectChats'
 import { sessionOrderKey } from '../shared/sessionVisibility'
@@ -60,8 +61,8 @@ function MoveProject({target,close}:{target:Target;close:()=>void}){
  const [busy,wait]=useState(false)
  const list=useResource(()=>window.hq.rpc(bot.id,'projects.list',{}),[bot.id])
  const projects=list.value?.projects.filter(p=>!p.archived&&p.primary_path)
- return <Dialog label="Move to project" header onClose={()=>{if(!busy)close()}}>
- <Section title={row.title||'Untitled chat'}>
+ return <Dialog label={uiText("Move to project")} header onClose={()=>{if(!busy)close()}}>
+ <Section title={row.title||uiText("Untitled chat")}>
  <Feedback {...list}/>
  {projects?.map(p=><Row key={p.id} leading={<ProjectLook id={projectKey(p, bot.id)} />} detail={p.primary_path} action={busy?undefined:()=>{
    wait(true)
@@ -154,40 +155,40 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
       canOpenAgent(host, 'system', 'sessionWorkspace/' + sid)
         ? [{
             divider: true,
-            label: 'Session workspace…',
+            label: uiText("Session workspace…"),
             disabled: !online,
             action: () => openAgent('system', 'sessionWorkspace/' + sid, bot.id),
           }]
         : []),
-      { divider: true, label: 'Copy chat ID', icon: Copy, action: () => void copy(sid) },
+      { divider: true, label: uiText("Copy chat ID"), icon: Copy, action: () => void copy(sid) },
     ]
     if (archived)
       return [
-        { label: 'Restore chat', icon: ArchiveRestore, disabled, action: run('restore') },
+        { label: uiText("Restore chat"), icon: ArchiveRestore, disabled, action: run('restore') },
         ...identifiers,
       ]
     const items: Action[] = [
       ...(project ? [project.done] : []),
       project?.pin ?? {
-        label: row.pinned ? 'Unpin chat' : 'Pin chat',
+        label: row.pinned ? uiText("Unpin chat") : uiText("Pin chat"),
         icon: row.pinned ? PinOff : Pin,
         disabled,
         action: run(row.pinned ? 'unpin' : 'pin'),
       },
       {
-        label: row.unread ? 'Mark as read' : 'Mark as unread',
+        label: row.unread ? uiText("Mark as read") : uiText("Mark as unread"),
         icon: row.unread ? MailOpen : Mail,
         disabled,
         action: run(row.unread ? 'read' : 'unread'),
       },
     ]
     items.push(...botMuteActions(bot, true))
-    items.push({ label: 'Rename chat', icon: Pencil, disabled, action: () => edit(target) })
+    items.push({ label: uiText("Rename chat"), icon: Pencil, disabled, action: () => edit(target) })
     if (host?.engine !== 'openclaw') {
       items.push(
-        { label: 'Branch chat', disabled, action: () => void branchListedChat(bot.id, row).catch(toast) },
+        { label: uiText("Branch chat"), disabled, action: () => void branchListedChat(bot.id, row).catch(toast) },
         {
-          label: 'Share or export chat…',
+          label: uiText("Share or export chat…"),
           disabled: !online || row.running || protectedChat(row),
           action: () => review(target),
         },
@@ -195,22 +196,22 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
     }
     items.push({ ...shortcut, divider: true })
     if (host?.engine !== 'openclaw') {
-      items.push({ label: 'Move to project…', disabled, action: () => chooseProject(target) })
+      items.push({ label: uiText("Move to project…"), disabled, action: () => chooseProject(target) })
       if (!isRemote(host))
         items.push({
-          label: 'Move to project folder…',
+          label: uiText("Move to project folder…"),
           disabled,
           action: () => void moveListedChat(bot.id, row).catch(toast),
         })
       if (row.git_branch)
-        identifiers.push({ label: 'Copy branch name', icon: Copy, action: () => void copy(row.git_branch!) })
+        identifiers.push({ label: uiText("Copy branch name"), icon: Copy, action: () => void copy(row.git_branch!) })
     }
     const index = order.indexOf(sessionOrderKey(bot.id, row.id))
     if (index >= 0 && order.length > 1) {
       for (const step of [-1, 1]) {
         const dest = index + step
         items.push({
-          label: step < 0 ? 'Move up' : 'Move down',
+          label: step < 0 ? uiText("Move up") : uiText("Move down"),
           disabled: dest < 0 || dest >= order.length,
           action: () => {
             const next = order.slice()
@@ -224,7 +225,7 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
     const colorKey = sessionColorKey(bot.id, row.id, host)
     const allowLegacy = isLegacyColorUnambiguous(host, get().bots.length)
     items.push({
-      label: 'Color',
+      label: uiText("Color"),
       sub: [...colors, 'No color'].map((label, i) => ({
         label,
         leading: <ColorDot value={i} />,
@@ -247,14 +248,14 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
     })
     items.push(...identifiers, {
       divider: true,
-      label: 'Archive chat',
+      label: uiText("Archive chat"),
       icon: Archive,
       disabled,
       action: run('archive'),
     })
     if (host?.engine !== 'openclaw')
       items.push({
-        label: 'Delete chat',
+        label: uiText("Delete chat"),
         icon: Trash2,
         disabled,
         danger: true,

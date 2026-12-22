@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { createContext, useContext, type ReactNode } from 'react'
 import { get, selectBot, set, toast, useHQ } from '../../store'
 import type { QuickAction } from '../../shared/quickActions'
@@ -136,7 +137,7 @@ export function Activity({ a }: { a: QuickAction }) {
     return (
       <>
         <strong>
-          {!online ? 'Offline' : !snapshot && loading ? 'Checking gateway…' : health.label}
+          {!online ? uiText("Offline") : !snapshot && loading ? 'Checking gateway…' : health.label}
           {!!health.outages.length && ' · ' + health.outages.length + ' down'}
         </strong>
         {warning && <small role="status">{warning}</small>}
@@ -147,7 +148,7 @@ export function Activity({ a }: { a: QuickAction }) {
           </small>
         ))}
         <button className="link" onClick={() => set({ gatewayOpen: true })}>
-          Gateways
+          {uiText("Gateways")}
         </button>
       </>
     )
@@ -159,12 +160,12 @@ export function Activity({ a }: { a: QuickAction }) {
           {t && (
             <>
               <button className="link" onClick={() => void selectBot(t.profile, t.sid)}>
-                Open {name(t.profile)}
+                {uiText("Open")} {name(t.profile)}
               </button>
               {t.prompts[0].type === 'approval' ? (
                 <Prompt key={key + t.prompts[0].id} q={t.prompts[0]} t={t} chatKey={key} />
               ) : (
-                <small>A reply is needed.</small>
+                <small>{uiText("A reply is needed.")}</small>
               )}
             </>
           )}

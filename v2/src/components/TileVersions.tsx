@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import {useHQ} from '../store'
 import { History, RefreshCw } from 'lucide-react'
@@ -54,7 +55,7 @@ export function TileVersions({ pin, close, refresh }: {
           <small>{pin.value}</small>
           <Button
             plain
-            label="Refresh versions"
+            label={uiText("Refresh versions")}
             icon={RefreshCw}
             disabled={action.busy || list.loading}
             onClick={() => {
@@ -69,7 +70,7 @@ export function TileVersions({ pin, close, refresh }: {
         {action.feedback}
         {result && (
           <>
-            {readOnly&&!result.versions.length&&<p className="hint">No saved versions</p>}
+            {readOnly&&!result.versions.length&&<p className="hint">{uiText("No saved versions")}</p>}
             {result.changed && !readOnly && (
               <div className="tile-meta">
                 <small>
@@ -97,9 +98,9 @@ export function TileVersions({ pin, close, refresh }: {
                   />}
                 </div>
                 <div className="tile-meta">
-                  <small>Version {preview.number} · Restoring will replace the tile’s data too.</small>
+                  <small>{uiText("Version")} {preview.number} · Restoring will replace the tile’s data too.</small>
                   <button className="secondary" disabled={action.busy} onClick={() => show(undefined)}>
-                    Hide preview
+                    {uiText("Hide preview")}
                   </button>
                   {!readOnly&&<button
                     className="primary"
@@ -114,7 +115,7 @@ export function TileVersions({ pin, close, refresh }: {
                       })
                     }
                   >
-                    Restore version…
+                    {uiText("Restore version…")}
                   </button>}
                 </div>
               </>
@@ -133,7 +134,7 @@ export function TileVersions({ pin, close, refresh }: {
                 >
                   <History size={16} />
                   <div>
-                    Version {v.number}
+                    {uiText("Version")} {v.number}
                     {v.number === result.current && !result.changed ? ' · Current' : ''}
                     <small>
                       {new Date(v.at * 1000).toLocaleString()}

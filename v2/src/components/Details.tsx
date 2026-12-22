@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {inspectListedChat,type SessionRow} from '../sessionActions'
 import {shareText} from '../store'
 import { dictationShortcut } from '../shared/dictationShortcut'
@@ -36,7 +37,7 @@ export function Share({ bot, row, close }: { bot: Bot; row?:SessionRow; close?:(
     const content=transcript(rows,bot.name,options,share)
     if(share)return shareText(content)
     const name=transcriptFilename(options.redact?'Conversation':bot.name+' conversation',options.format)
-    if(await window.hq.call('export',{name,content}))toast('Conversation exported')
+    if(await window.hq.call('export',{name,content}))toast(uiText("Conversation exported"))
   }
   const send=(share:boolean)=>{
     wait(true)
@@ -51,7 +52,7 @@ export function Share({ bot, row, close }: { bot: Bot; row?:SessionRow; close?:(
         null,
         2,
       )
-      if (await window.hq.call('export', { name: name + '.json', content })) toast('Bot card exported')
+      if (await window.hq.call('export', { name: name + '.json', content })) toast(uiText("Bot card exported"))
     } catch (e) {
       toast(e)
     } finally {
@@ -59,39 +60,39 @@ export function Share({ bot, row, close }: { bot: Bot; row?:SessionRow; close?:(
     }
   }
   return (
-    <Dialog label="Share" onClose={close} header className="share-dialog">
+    <Dialog label={uiText("Share")} onClose={close} header className="share-dialog">
       <div className="dialog-body">
         <div className="share-head">
           <GroupFace bot={bot} size={64} />
           <h2>{bot.name}</h2>
-          <p>Choose what to share or save on this device.</p>
+          <p>{uiText("Choose what to share or save on this device.")}</p>
         </div>
         {!row&&!bot.members && (
-          <Section title="Bot card">
+          <Section title={uiText("Bot card")}>
             <Row icon={Copy} action={() => void copy('@' + bot.id)}>
-              Copy bot handle
+              {uiText("Copy bot handle")}
             </Row>
             <Row
               icon={Download}
               action={busy ? undefined : () => void exportProfile()}
-              detail="Name, description and avatar style only"
+              detail={uiText("Name, description and avatar style only")}
             >
-              Export Bot card
+              {uiText("Export Bot card")}
             </Row>
           </Section>
         )}
         {(row||bot.id === active) && (
-          <Section title={row?row.title||'Saved chat':'Current chat'}>
-            <Row right={<Select label="File format" value={options.format}
+          <Section title={row?row.title||uiText("Saved chat"):uiText("Current chat")}>
+            <Row right={<Select label={uiText("File format")} value={options.format}
               options={Object.entries(transcriptFormats)}
-              change={value=>change({...options,format:value as TranscriptFormat})}/>}>File format</Row>
-            <Row detail="Hide likely keys, email addresses, phone numbers and filenames. Review the result before sharing."
-              right={<Toggle label="Redact sensitive details" disabled={busy} on={options.redact}
-                change={redact=>change({...options,redact})}/>}>Redact sensitive details</Row>
+              change={value=>change({...options,format:value as TranscriptFormat})}/>}>{uiText("File format")}</Row>
+            <Row detail={uiText("Hide likely keys, email addresses, phone numbers and filenames. Review the result before sharing.")}
+              right={<Toggle label={uiText("Redact sensitive details")} disabled={busy} on={options.redact}
+                change={redact=>change({...options,redact})}/>}>{uiText("Redact sensitive details")}</Row>
             <Row icon={FileText} detail={'Save all messages as '+transcriptFormats[options.format]}
-              action={busy?undefined:()=>send(false)} right={busy?<Spinner/>:undefined}>Export conversation</Row>
-            <Row icon={nativeShare?ShareIcon:Copy} detail="Readable text and attachment names only"
-              action={busy?undefined:()=>send(true)}>{nativeShare?'Share conversation…':'Copy conversation'}</Row>
+              action={busy?undefined:()=>send(false)} right={busy?<Spinner/>:undefined}>{uiText("Export conversation")}</Row>
+            <Row icon={nativeShare?ShareIcon:Copy} detail={uiText("Readable text and attachment names only")}
+              action={busy?undefined:()=>send(true)}>{nativeShare?uiText("Share conversation…"):uiText("Copy conversation")}</Row>
           </Section>
         )}
       </div>
@@ -118,16 +119,16 @@ export function Profile() {
   }
   return (
     <Dialog
-      label="Profile"
+      label={uiText("Profile")}
       header
       className="profile-editor"
       footer={
         <>
           <button className="secondary" onClick={() => modal()}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button className="primary" onClick={finish}>
-            Save
+            {uiText("Save")}
           </button>
         </>
       }
@@ -138,11 +139,11 @@ export function Profile() {
           <div>
             <button className="secondary" onClick={() => input.current?.click()}>
               <Photo size={15} />
-              Change photo
+              {uiText("Change photo")}
             </button>
             {avatar && (
               <button onClick={() => choose('')} className="link">
-                Remove
+                {uiText("Remove")}
               </button>
             )}
           </div>
@@ -155,7 +156,7 @@ export function Profile() {
           />
         </div>
         <label htmlFor="account-name" className="field-label">
-          Display name
+          {uiText("Display name")}
         </label>
         <input
           id="account-name"
@@ -169,7 +170,7 @@ export function Profile() {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) finish()
           }}
         />
-        <p className="hint">Your name and photo stay in HQ Bot on this Mac.</p>
+        <p className="hint">{uiText("Your name and photo stay in HQ Bot on this Mac.")}</p>
       </div>
     </Dialog>
   )
@@ -182,7 +183,7 @@ export function Shortcuts() {
   const dictationKey=dictationShortcut(useHQ(s=>s.prefs.dictationKey),mac)
   const botChat=useHQ(s=>s.prefs.newChatKey?.mode==='botChat')
   return (
-    <Dialog label="Keyboard shortcuts" header className="shortcut-dialog">
+    <Dialog label={uiText("Keyboard shortcuts")} header className="shortcut-dialog">
       <div className="dialog-body">
         {Object.entries({
           Navigate: [

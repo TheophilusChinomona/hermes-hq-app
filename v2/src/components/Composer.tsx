@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memoRecovery, memoScope } from '../memoRecovery'
 import { canSendMemo } from '../shared/voiceMemo'
 import { threadMeta } from '../threadViews'
@@ -157,6 +158,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const online=useHQ(s=>s.status==='online')
   const readOnly=useHQ(s=>s.host?.readOnly)
   const claw=useHQ(s=>s.host?.engine==='openclaw')
+  const brainInstalled=useHQ(s=>s.status==='online'&&s.host?.gbrainInstalled?.[t.profile]===true)
   const catalog=useClawCommands(t,key,claw&&!chatKey&&!bot.members,input,online)
   const restoring = useHQ(s => waitingForFiles(s, key))
   const blocked = readOnly || restoring || (!!t.requested && !t.sid) || (claw && t.running && !catalog.stop && !sideCommand(t.draft) && !typedSend(t,prefs.mode)) || !online || !!t.cachedAt || t.files.some(f=>f.missing) || t.loading || !!t.error || !!t.readonly || t.submitting || transcribing || listening
@@ -172,7 +174,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const draftReadOnly = !!(readOnly || t.readonly)
   const files: Action = {
     icon: Paperclip,
-    label: 'Add files',
+    label: uiText("Add files"),
     hint: '⌘ O',
     disabled: draftReadOnly,
     action: () => {
@@ -181,7 +183,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   }
   const link: Action = {
     icon: Link2,
-    label: 'Add link…',
+    label: uiText("Add link…"),
     disabled: draftReadOnly,
     action: () => {
       if (!get().host?.readOnly && !get().threads[key]?.readonly) showLink(key)
@@ -189,14 +191,14 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   }
   const prompts: Action = {
     icon: MessageSquareText,
-    label: 'Prompt library',
+    label: uiText("Prompt library"),
     action: () => modal('snippets'),
   }
   const attachments: Action[] = [files]
   if (local)
     attachments.push({
       icon: FolderOpen,
-      label: 'Add folder',
+      label: uiText("Add folder"),
       disabled: draftReadOnly,
       action: () => {
         if (!get().host?.readOnly && !get().threads[key]?.readonly) void chooseFiles(true, key)
@@ -207,24 +209,24 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const memoMic=!chatKey&&!bot.members&&prefs.micButtonMode==='memo'
   const memoAction: Action = {
     icon: Mic,
-    label: 'Voice memo',
+    label: uiText("Voice memo"),
     disabled: blocked || t.files.some((f) => !!f.memo),
     action: () => modal('voiceMemo'),
   }
   const voice: Action[] = []
   if (speech) {
     if (prefs.toolbarDictate === false || memoMic)
-      voice.push({ icon: Mic, label: 'Start voice input', disabled: blocked, action: () => void mic() })
+      voice.push({ icon: Mic, label: uiText("Start voice input"), disabled: blocked, action: () => void mic() })
     if (canSend || prefs.toolbarVoice === false)
       voice.push({
         icon: AudioLines,
-        label: 'Start voice chat',
+        label: uiText("Start voice chat"),
         disabled: blocked || t.running,
         action: () => modal('voice'),
       })
     voice.push(memoAction)
   }
-  if (!claw && t.sid) voice.push({ icon: Phone, label: 'Phone call', action: () => openPhone(key) })
+  if (!claw && t.sid) voice.push({ icon: Phone, label: uiText("Phone call"), action: () => openPhone(key) })
   const plus = menu ? (chatKey
     ? attachments
     : bot.members
@@ -232,14 +234,14 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           speech && t.appGroup ? [memoAction] : [], [prompts])
       : menuGroups(attachments, voice, [
           ...(claw && t.sid
-            ? [{ icon: MessageSquareText, label: 'Side Chat', hint: '/btw', disabled: !online, action: () => openSide(key) }]
+            ? [{ icon: MessageSquareText, label: uiText("Side Chat"), hint: '/btw', disabled: !online, action: () => openSide(key) }]
             : []),
-          { icon: Cpu, label: 'Model', action: () => modal('model') },
-          { icon: Brain, label: 'Quick thinking', action: () => modal('quickThinking') },
-          { icon: Terminal, label: 'Chat commands', hint: '/', action: commands },
-          ...(!claw && privateBrainChat(t)
+          { icon: Cpu, label: uiText("Model"), action: () => modal('model') },
+          { icon: Brain, label: uiText("Quick thinking"), action: () => modal('quickThinking') },
+          { icon: Terminal, label: uiText("Chat commands"), hint: '/', action: commands },
+          ...(!claw && brainInstalled && privateBrainChat(t)
             ? [{
-                icon: BookOpen, label: 'Ask GBrain', disabled: !online || listening || transcribing,
+                icon: BookOpen, label: uiText("Ask GBrain"), disabled: !online || listening || transcribing,
                 action: () => { input.current?.focus(); ask(key) },
               }]
             : []),
@@ -248,7 +250,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
             ? [
                 {
                   icon: MessageSquareText,
-                  label: 'Context & tokens',
+                  label: uiText("Context & tokens"),
                   action: () => openAgent('session', undefined, bot.id),
                 },
               ]
@@ -376,13 +378,13 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     if (!files.length || pictureOfText(e.clipboardData, files)) return
     e.preventDefault()
     if (get().host?.readOnly || get().threads[key]?.readonly) return
-    if (bot.members && !t.roomFiles) return toast('This group does not support attachments.')
+    if (bot.members && !t.roomFiles) return toast(uiText("This group does not support attachments."))
     if (t.files.length + files.length > maxChatFiles) return toast(chatFileLimitMessage)
     for (const file of files) {
       const limit = attachmentLimitError(file.size, get().host?.attachmentLimitMB)
       if (limit) return toast(limit)
     }
-    if (files.some((file) => file.size > 25 * 1024 * 1024)) return toast('Paste a file up to 25 MB.')
+    if (files.some((file) => file.size > 25 * 1024 * 1024)) return toast(uiText("Paste a file up to 25 MB."))
     try {
       const staged = await Promise.all(
         files.map(async (file) =>
@@ -406,8 +408,8 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const submit = (picked?:BusyMode) => {
     const side=claw&&sideCommand(t.draft)
     if(side){
-      if(!t.sid||chatKey)return toast('Start this OpenClaw chat before asking a side question.')
-      if(t.files.length||t.links?.length)return toast('Side Chat accepts text only. Keep the attachments for the main chat.')
+      if(!t.sid||chatKey)return toast(uiText("Start this OpenClaw chat before asking a side question."))
+      if(t.files.length||t.links?.length)return toast(uiText("Side Chat accepts text only. Keep the attachments for the main chat."))
       if(blocked)return
       openSide(key,t.quoted?.text,side[1])
       setDraft('',key)
@@ -463,15 +465,15 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   if (menu && plain && t.sid && t.modelSession) {
     const modes:BusyMode[]=t.autoGuidance?['auto','steer']:['steer']
     if(t.running)modes.push('queue')
-    if(modes.length>1)plus.push({label:'Send this message',icon:ArrowUp,divider:true,
-      sub:modes.map(m=>({label:m==='auto'?'Auto':m==='steer'?'Steer':'Queue',checked:m===mode,
+    if(modes.length>1)plus.push({label:uiText("Send this message"),icon:ArrowUp,divider:true,
+      sub:modes.map(m=>({label:m==='auto'?uiText("Auto"):m==='steer'?uiText("Steer"):uiText("Queue"),checked:m===mode,
         hint:t.running&&m===alternate?(prefs.commandSend?'⌥ ⌘ Return':'⌘ Return'):undefined,action:()=>submit(m)}))})
   }
   return (
     <div className="composer-container">
       {savedMemo && !chatKey && !readOnly && !t.readonly &&
         <button className="phone-chip" disabled={listening || transcribing}
-          onClick={()=>modal('voiceMemo')}><Mic size={14}/>Review unsent recording</button>}
+          onClick={()=>modal('voiceMemo')}><Mic size={14}/>{uiText("Review unsent recording")}</button>}
       {!claw&&!chatKey&&!bot.members&&t.sid&&<PhoneChip key={key+':'+t.sid} profile={t.profile} sid={t.sid}/>}
       {t.prompts.length > 0 && (
         <Prompt
@@ -491,12 +493,12 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       {bot.members&&<GroupDecisions t={t} bot={bot} chatKey={key}/>}
       <Queue t={t} chatKey={key} />
       {!claw&&!chatKey&&!bot.members&&!slash&&!readOnly&&<ThreadRoute chatKey={key} t={t} canSend={canSend&&!blocked}/>}
-      {readOnly && <div className="feedback">Read-only gateway
-        <button onClick={()=>set({gatewayOpen:true})}>Gateways</button></div>}
+      {readOnly && <div className="feedback">{uiText("Read-only gateway")}
+        <button onClick={()=>set({gatewayOpen:true})}>{uiText("Gateways")}</button></div>}
       {t.readonly && !readOnly && (
         <div className="feedback">
           {t.readonly}
-          <button onClick={() => void loadChat(key)}>Retry</button>
+          <button onClick={() => void loadChat(key)}>{uiText("Retry")}</button>
         </div>
       )}
       <div className={'composer'+(size.expanded?' expanded':'')}>
@@ -507,7 +509,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
             <Button
               plain
               icon={X}
-              label="Cancel reply"
+              label={uiText("Cancel reply")}
               disabled={draftReadOnly}
               onClick={() => {
                 if (canEditDraft(get().host, get().threads[key])) update(key, { quoted: undefined })
@@ -535,7 +537,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                   try {
                     const chosen=await window.hq.call('pick',{folder:f.mime==='inode/directory'})
                     if (!chosen.length) return
-                    if (chosen.length!==1) return toast('Choose one replacement file.')
+                    if (chosen.length!==1) return toast(uiText("Choose one replacement file."))
                     const now = get(), thread = now.threads[key]
                     if (
                       !thread ||
@@ -565,7 +567,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               plain
               icon={X}
               size={13}
-              label="Use profile model"
+              label={uiText("Use profile model")}
               disabled={draftReadOnly}
               onClick={() => {
                 if (canEditDraft(get().host, get().threads[key])) update(key, { modelOverride: undefined })
@@ -577,7 +579,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
         <div className="compose-bar">
           <Button
             icon={Plus}
-            label="Composer actions" aria-haspopup="menu"
+            label={uiText("Composer actions")} aria-haspopup="menu"
             size={20}
             onClick={(e) => openMenu(menu ? undefined : anchor(e, true))}
             aria-expanded={!!menu}
@@ -585,23 +587,23 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           {listening ? (
             <div className="listening" role="status">
               <span className="record-dot" />
-              <span className="ellipsis">{warning ? 'Under 10 seconds left' : partial||'Listening'}</span>
+              <span className="ellipsis">{warning ? 'Under 10 seconds left' : partial||uiText("Listening")}</span>
               <Waveform ref={meter} />
               {!chatKey && !claw && canSendMemo(t, online) && <Button plain icon={ArrowUp}
-                label="Finish and send dictation" onClick={() => {
+                label={uiText("Finish and send dictation")} onClick={() => {
                   if (capture.current) { direct.current = true; void mic() }
                 }} />}
-              <Button plain icon={X} label="Discard recording" onClick={discard} />
+              <Button plain icon={X} label={uiText("Discard recording")} onClick={discard} />
             </div>
           ) : (
             <textarea
               id={chatKey ? 'reply-composer' : 'composer'}
-              aria-label={chatKey ? 'Reply in thread' : 'Prompt'}
+              aria-label={chatKey ? uiText("Reply in thread") : uiText("Prompt")}
               {...(mentions.visible ? mentions.aria : claw ? catalog.aria : completions.aria)}
               rows={1}
               ref={input}
               placeholder={
-                transcribing ? 'Transcribing…' : chatKey ? 'Reply in thread' : starting ? 'What would you like to work on?' : 'Message ' + bot.name
+                transcribing ? uiText("Transcribing…") : chatKey ? uiText("Reply in thread") : starting ? uiText("What would you like to work on?") : uiText('Message %@').replace('%@', () => bot.name)
               }
               spellCheck={prefs.spellcheck}
               value={t.draft}
@@ -653,21 +655,21 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           {starting && !listening && !transcribing && <>
             {privateChat && !prefs.hideSessionProjects && <SessionProject thread={t} />}
             <span className="session-spacer" />
-            <button className="session-option session-model" aria-label={'Model selector · ' + modelLabel}
-              aria-haspopup="dialog" title={model ? model.id : 'Choose model'} onClick={() => modal('model')}>
+            <button className="session-option session-model" aria-label={uiText('Model selector') + ' · ' + modelLabel}
+              aria-haspopup="dialog" title={model ? model.id : uiText("Choose model")} onClick={() => modal('model')}>
               <span className="ellipsis">{modelLabel}</span>
               <ChevronDown size={14}/>
             </button>
           </>}
-          {size.offer && !listening && <Button plain label={size.expanded?'Collapse draft':'Expand draft'}
+          {size.offer && !listening && <Button plain label={size.expanded?uiText("Collapse draft"):uiText("Expand draft")}
             icon={size.expanded?Minimize2:Maximize2} size={15} onMouseDown={e=>e.preventDefault()}
             aria-expanded={size.expanded} aria-controls={chatKey?'reply-composer':'composer'} onClick={size.toggle}/>}
-          {!listening&&!transcribing&&prefs.toolbarFiles&&<Button plain icon={Paperclip} label="Attach files" disabled={!!t.readonly||readOnly} onClick={()=>void chooseFiles(false,key)}/>}
-          {!starting&&!listening&&!transcribing&&prefs.toolbarModel&&!bot.members&&!chatKey&&<Button plain icon={Cpu} label="Model selector" onClick={()=>modal('model')}/>}
+          {!listening&&!transcribing&&prefs.toolbarFiles&&<Button plain icon={Paperclip} label={uiText("Attach files")} disabled={!!t.readonly||readOnly} onClick={()=>void chooseFiles(false,key)}/>}
+          {!starting&&!listening&&!transcribing&&prefs.toolbarModel&&!bot.members&&!chatKey&&<Button plain icon={Cpu} label={uiText("Model selector")} onClick={()=>modal('model')}/>}
           {speech && (prefs.toolbarDictate!==false||listening||transcribing) &&
             !bot.members &&
             (memoMic&&!listening&&!transcribing ? (
-              <Button icon={Mic} label="Record voice memo" className="mic" size={16}
+              <Button icon={Mic} label={uiText("Record voice memo")} className="mic" size={16}
                 disabled={blocked||t.files.some(f=>!!f.memo)} onClick={()=>modal('voiceMemo')} />
             ) : transcribing ? (
               <Spinner />
@@ -675,7 +677,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               <Button
                 icon={listening ? Check : Mic}
                 aria-keyshortcuts={dictation?.aria}
-                label={listening ? 'Finish recording' : 'Start voice input'}
+                label={listening ? uiText("Finish recording") : uiText("Start voice input")}
                 className={listening ? 'primary-mic' : 'mic'}
                 disabled={!!t.readonly || readOnly}
                 size={16}
@@ -685,7 +687,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           {t.running && (
             <Button
               icon={Square}
-              label="Stop reply" disabled={readOnly || !online || !!t.readonly}
+              label={uiText("Stop reply")} disabled={readOnly || !online || !!t.readonly}
               className="stop"
               size={13}
               onClick={() => void interrupt(key)}
@@ -697,20 +699,20 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               className="send"
               label={
                 claw && sideCommand(t.draft) && !t.files.length && !t.links?.length
-                  ? 'Ask in Side Chat'
+                  ? uiText("Ask in Side Chat")
                   : catalog.stop
-                    ? 'Stop reply (/stop)'
+                    ? uiText("Stop reply (/stop)")
                     : catalog.actionLabel
                       ? catalog.actionLabel
                       : slash
-                        ? 'Review chat command'
+                        ? uiText("Review chat command")
                         : inThread
-                          ? 'Send in thread'
+                          ? uiText("Send in thread")
                           : steer
-                            ? 'Steer reply'
+                            ? uiText("Steer reply")
                             : t.running
-                              ? 'Queue message'
-                              : 'Send message'
+                              ? uiText("Queue message")
+                              : uiText("Send message")
               }
               disabled={blocked || !canSend}
               onClick={()=>submit()}
@@ -723,7 +725,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
             !bot.members && (
               <Button
                 icon={AudioLines}
-                label="Start voice chat"
+                label={uiText("Start voice chat")}
                 className="send"
                 disabled={listening || blocked}
                 size={19}

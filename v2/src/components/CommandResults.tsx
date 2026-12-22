@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { Copy, SquareTerminal } from 'lucide-react'
 import type { CommandEntry } from '../shared/hermesCommands'
@@ -47,10 +48,10 @@ export function CommandResults({ profile, sid }: { profile: string; sid: string 
       off()
     }
   }, [profile, sid])
-  if (error) return <p role="status">Unlock secure storage to see saved command results.</p>
+  if (error) return <p role="status">{uiText("Unlock secure storage to see saved command results.")}</p>
   if (!entries.length) return null
   return (
-    <section className="command-results" aria-label="Command results">
+    <section className="command-results" aria-label={uiText("Command results")}>
       {(expanded ? entries : entries.slice(0, 1)).map((entry, i) => (
         <details key={entry.id} open={i === 0}>
           <summary>
@@ -63,7 +64,7 @@ export function CommandResults({ profile, sid }: { profile: string; sid: string 
               plain
               icon={Copy}
               size={15}
-              label="Copy command result"
+              label={uiText("Copy command result")}
               onClick={() => void copy(entry.text)}
             />
             <div className="markdown" role={entry.state === 'failed' ? 'alert' : undefined}>

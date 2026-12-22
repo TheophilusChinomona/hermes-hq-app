@@ -93,6 +93,18 @@
 +                                        kind: .bubble(BubbleRow(mine: true, text: caption, markdown: true, partIndex: 1,
                                                                  joinsAbove: false, joinsBelow: false, tail: false, time: nil,
                                                                  pending: m.isPending, streaming: false, speaker: nil,
+--- a/App/Chat/Threads/ThreadRows.swift
++++ b/App/Chat/Threads/ThreadRows.swift
+@@ -179,5 +179,9 @@
+             if index == 0 {
+                 item.gapAbove = (preview?.height ?? 0) > 0 ? AttachmentBubbleLayout.captionGap : 2
++            } else if item.isBubble && thread.inner[index - 1].isBubble {
++                // A preview drops day headers and can prepend the opening memo. The next
++                // bubble can no longer rely on the removed header for its top padding.
++                item.gapAbove = max(item.gapAbove, ChatMetrics.runGap)
+             }
+             let made = TextLayout.layout(item, width: innerWidth, style: style, keep: keep)
+             inner.append(ThreadLayout.Inner(row: item, layout: made, frame: CGRect(x: indent, y: y, width: innerWidth, height: made.height)))
 --- a/HermesKit/Chat/ChatFind.swift
 +++ b/HermesKit/Chat/ChatFind.swift
 @@ -57,6 +57,11 @@

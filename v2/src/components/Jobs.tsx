@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { windowHidden } from '../windowVisibility'
 import { placeTone } from '../icons/catalog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -83,7 +84,7 @@ function BrowseBlueprints({ bot, choose }: { bot: Bot; choose: (blueprint: JobBl
     <ViewMenu
       as="span"
       label={bot.name}
-      title="Browse Blueprints"
+      title={uiText("Browse Blueprints")}
       items={blueprints.map((blueprint) => ({ label: blueprint.title, action: () => choose(blueprint) }))}
     />
   )
@@ -348,7 +349,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
       }}
     >
       <Plus size={16} />
-      {workspace ? 'New job' : 'Create a routine'}
+      {workspace ? uiText("New job") : uiText("Create a routine")}
     </button>
   )
   const form = editing && (
@@ -389,7 +390,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
           resetSelection()
         }}
       />
-      {query && <Button icon={X} label="Clear search" plain size={15} onClick={() => type('')} />}
+      {query && <Button icon={X} label={uiText("Clear search")} plain size={15} onClick={() => type('')} />}
     </label>
   )
   const feedback = (
@@ -434,13 +435,13 @@ function Jobs({ bot, workspace = false, protect }: Props) {
               {scheduleLabel(job.schedule) || '—'}
             </span>
             <span className="job-next" title={next ? job.next_run_at || undefined : undefined}>
-              <span className="sr-only">Next run </span>
+              <span className="sr-only">{uiText("Next run")} </span>
               {next || '—'}
             </span>
             <span className="job-status" data-state={state}>
               {state}
               {issue && state !== 'Error' && (
-                <span className="danger" aria-label="Needs attention">
+                <span className="danger" aria-label={uiText("Needs attention")}>
                   !
                 </span>
               )}
@@ -472,7 +473,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
             )}
             {issue && (
               <div className="job-template">
-                <small className="danger">{issue.startsWith('Overdue') ? issue : 'Needs attention'}</small>
+                <small className="danger">{issue.startsWith('Overdue') ? issue : uiText("Needs attention")}</small>
                 <button
                   className="secondary"
                   onClick={() => {
@@ -490,13 +491,13 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                     }
                   }}
                 >
-                  Dismiss issue
+                  {uiText("Dismiss issue")}
                 </button>
               </div>
             )}
             {job.model && (
               <small>
-                Model · {job.provider && job.provider + ' / '}
+                {uiText("Model ·")} {job.provider && job.provider + ' / '}
                 {job.model}
               </small>
             )}
@@ -512,7 +513,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                     }}
                   >
                     <Pencil size={15} />
-                    Edit
+                    {uiText("Edit")}
                   </button>
                   <button
                     className="secondary"
@@ -522,7 +523,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                       confirm('')
                     }}
                   >
-                    Run now
+                    {uiText("Run now")}
                   </button>
                 </>
               )}
@@ -534,7 +535,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                   onClick={() => showHistory(history === key ? '' : key)}
                 >
                   <History size={15} />
-                  History
+                  {uiText("History")}
                 </button>
               )}
               {state !== 'Completed' && (
@@ -544,7 +545,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                   onClick={() => void act(owner.id, { action: paused ? 'resume' : 'pause', name: id })}
                 >
                   {paused ? <Play size={15} /> : <Pause size={15} />}
-                  {paused ? 'Resume' : 'Pause'}
+                  {paused ? uiText("Resume") : uiText("Pause")}
                 </button>
               )}
               <button
@@ -555,25 +556,25 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                 }
               >
                 <Trash2 size={15} />
-                {remove === key ? 'Confirm removal' : 'Remove'}
+                {remove === key ? uiText("Confirm removal") : uiText("Remove")}
               </button>
             </div>
             {run === key && (
-              <div className="job-run" role="group" aria-label="Run job now">
+              <div className="job-run" role="group" aria-label={uiText("Run job now")}>
                 <p>
-                  Run {job.name || id} once on {owner.name}?{paused ? ' The schedule will stay paused.' : ''}{' '}
+                  {uiText("Run")} {job.name || id} once on {owner.name}?{paused ? ' The schedule will stay paused.' : ''}{' '}
                   Results go to {job.deliver || 'the configured destination'}.
                 </p>
                 <div className="job-actions">
                   <button className="secondary" disabled={busy} onClick={() => confirmRun('')}>
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                   <button
                     className="primary"
                     disabled={busy}
                     onClick={() => void act(owner.id, { action: 'run', name: id })}
                   >
-                    Confirm run
+                    {uiText("Confirm run")}
                   </button>
                 </div>
               </div>
@@ -587,7 +588,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
   if (!workspace) {
     return (
       <Dialog
-        label={editing ? (editing.id ? 'Edit routine' : 'Create a routine') : 'Routines'}
+        label={editing ? (editing.id ? uiText("Edit routine") : uiText("Create a routine")) : uiText("Routines")}
         header
         className="routine-dialog"
         footer={!editing && actions}
@@ -605,7 +606,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                   {jobs.length
                     ? bot.name + ' · ' + jobs.length + ' routines'
                     : query
-                      ? 'No matching routines'
+                      ? uiText("No matching routines")
                       : 'No routines for ' + bot.name + ' yet.'}
                 </p>
               )}
@@ -625,14 +626,14 @@ function Jobs({ bot, workspace = false, protect }: Props) {
         <>
           <div className="jobs-toolbar">
             <ViewMenu
-              label="Filter jobs"
-              title={filter === 'All' ? 'All jobs' : filter}
+              label={uiText("Filter jobs")}
+              title={filter === 'All' ? uiText("All jobs") : filter}
               items={states.flatMap((state) => {
                 const count = stateCounts[state]
                 if (!count && state !== 'All' && filter !== state) return []
                 return [
                   {
-                    label: state === 'All' ? 'All jobs' : state,
+                    label: state === 'All' ? uiText("All jobs") : state,
                     hint: String(count),
                     checked: state === filter,
                     action: () => {
@@ -645,7 +646,7 @@ function Jobs({ bot, workspace = false, protect }: Props) {
             />
             {searchBox}
             <button className="secondary" disabled={busy} onClick={() => navigate('inbox', bot.id)}
-              title={'Job deliveries for ' + bot.name}>Inbox{inbox.value ? ' (' + inbox.value + ')' : ''}</button>
+              title={'Job deliveries for ' + bot.name}>{uiText("Inbox")}{inbox.value ? ' (' + inbox.value + ')' : ''}</button>
             <button
               className="secondary"
               aria-pressed={combined}
@@ -656,10 +657,10 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                 select('All')
               }}
             >
-              All Bots
+              {uiText("All Bots")}
             </button>
             <Button
-              data-page-refresh label="Refresh jobs"
+              data-page-refresh label={uiText("Refresh jobs")}
               icon={RefreshCw}
               plain
               size={16}
@@ -673,18 +674,18 @@ function Jobs({ bot, workspace = false, protect }: Props) {
           </div>
           {created && <div className="agent-banner" role="status">
             Scheduled “{created.job.name}” for {bot.name}.
-            <button className="secondary" disabled={busy} onClick={() => void undoCreate()}>Undo</button>
-            <Button plain icon={X} label="Dismiss job notice" onClick={() => remember(undefined)} />
+            <button className="secondary" disabled={busy} onClick={() => void undoCreate()}>{uiText("Undo")}</button>
+            <Button plain icon={X} label={uiText("Dismiss job notice")} onClick={() => remember(undefined)} />
           </div>}
           {feedback}
           {failure}
           {!!jobs.length && (
             <div className="jobs-list box">
               <div className="jobs-heading" aria-hidden="true">
-                <span>Job</span>
-                <span>Schedule</span>
-                <span>Next run</span>
-                <span>Status</span>
+                <span>{uiText("Job")}</span>
+                <span>{uiText("Schedule")}</span>
+                <span>{uiText("Next run")}</span>
+                <span>{uiText("Status")}</span>
               </div>
               {rows}
             </div>
@@ -694,9 +695,9 @@ function Jobs({ bot, workspace = false, protect }: Props) {
               <CalendarClock size={28} data-hq-tone={placeTone('jobs')} />
               <h3>
                 {all.length
-                  ? 'No matching jobs'
+                  ? uiText("No matching jobs")
                   : combined
-                    ? 'No jobs yet'
+                    ? uiText("No jobs yet")
                     : 'No jobs for ' + bot.name + ' yet'}
               </h3>
               {all.length ? (
@@ -707,11 +708,11 @@ function Jobs({ bot, workspace = false, protect }: Props) {
                     select('All')
                   }}
                 >
-                  Clear filters
+                  {uiText("Clear filters")}
                 </button>
               ) : (
                 <>
-                  <p>Choose New job to schedule a recurring task.</p>
+                  <p>{uiText("Choose New job to schedule a recurring task.")}</p>
                   {!search && filter === 'All' && !resource.pending && !resource.value.failures.length && (
                     <BrowseBlueprints bot={bot} choose={(blueprint) => edit({ bot, blueprint })} />
                   )}

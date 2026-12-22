@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowUp,Mic,Square} from 'lucide-react'
 import {get,quickSend,selectBot,set,showInlineAsk,useHQ} from '../../store'
@@ -87,21 +88,21 @@ export function Ask({a,close}:{a:QuickAction;close?:()=>void}){
       <small>{answer.question}</small>
       <div role="status">{row?.text || (chat?.prompts.length?'Needs your answer':chat?.running?'Waiting for a reply…':'Open the chat to review the response.')}</div>
       <div className="qa-buttons">
-        <button className="link" onClick={()=>{close?.();void selectBot(profile,answer.sid)}}>Open chat</button>
-        <button className="link" onClick={()=>{const next={...get().quickReplies};delete next[a.id];set({quickReplies:next})}}>Clear result</button>
+        <button className="link" onClick={()=>{close?.();void selectBot(profile,answer.sid)}}>{uiText("Open chat")}</button>
+        <button className="link" onClick={()=>{const next={...get().quickReplies};delete next[a.id];set({quickReplies:next})}}>{uiText("Clear result")}</button>
       </div>
    </div>}
    <div className="qa-buttons">
-    <textarea aria-label={'Question for '+(owner?.name||profile)} data-focus value={text} onChange={e=>input(e.target.value)} placeholder="Ask a question" disabled={busy}
+    <textarea aria-label={'Question for '+(owner?.name||profile)} data-focus value={text} onChange={e=>input(e.target.value)} placeholder={uiText("Ask a question")} disabled={busy}
      onKeyDown={e=>{if(!e.nativeEvent.isComposing && e.key==='Enter' && !e.shiftKey){e.preventDefault();void submit()}}}/>
     {voice&&<Button icon={recording?Square:Mic} plain label={recording?'Finish dictation':'Dictate question'} disabled={busy || !available} onClick={()=>void mic()}/>}
-    <Button icon={ArrowUp} label="Ask Bot" disabled={busy||!text.trim()||recording||!available} onClick={()=>void submit()}/>
+    <Button icon={ArrowUp} label={uiText("Ask Bot")} disabled={busy||!text.trim()||recording||!available} onClick={()=>void submit()}/>
    </div>
    {close&&<label className="qa-toggle"><input type="checkbox" disabled={busy} checked={openChat}
-     onChange={e=>open(e.target.checked)}/>Open chat after sending</label>}
+     onChange={e=>open(e.target.checked)}/>{uiText("Open chat after sending")}</label>}
    {error&&<p role="alert" className="error">{error}</p>}
  </div>
- return close?<Dialog label="Quick Ask" className="qa-dialog" onClose={close} header>
+ return close?<Dialog label={uiText("Quick Ask")} className="qa-dialog" onClose={close} header>
    <div className="dialog-body">{content}</div>
  </Dialog>:content
 }

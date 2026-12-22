@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {
   useCallback,
   useEffect,
@@ -70,7 +71,7 @@ export function Button({
   )
 }
 export function Spinner({ size = 16 }: { size?: number }) {
-  return <LoaderCircle size={size} aria-label="Loading" className="spin" />
+  return <LoaderCircle size={size} aria-label={uiText("Loading")} className="spin" />
 }
 export function Toggle({
   on,
@@ -209,7 +210,7 @@ export function Select({
 export const copy = async (text: string) => {
   try {
     await navigator.clipboard.writeText(text)
-    toast('Copied to clipboard')
+    toast(uiText("Copied to clipboard"))
   } catch (e) {
     toast(e)
   }
@@ -268,7 +269,7 @@ export function Feedback({
     return (
       <div className="feedback" role="alert">
         {error}
-        {reload && <button onClick={reload}>Try again</button>}
+        {reload && <button onClick={reload}>{uiText("Try again")}</button>}
       </div>
     )
   return null
@@ -330,11 +331,11 @@ export function Dialog({
       {header ? (
         <div className="dialog-header">
           <h2>{label}</h2>
-          <Button icon={X} label="Close dialog" plain onClick={close} />
+          <Button icon={X} label={uiText("Close dialog")} plain onClick={close} />
         </div>
       ) : (
         !className.includes('search-dialog') && (
-          <Button className="dialog-close" icon={X} label="Close dialog" plain onClick={close} />
+          <Button className="dialog-close" icon={X} label={uiText("Close dialog")} plain onClick={close} />
         )
       )}
       {children}

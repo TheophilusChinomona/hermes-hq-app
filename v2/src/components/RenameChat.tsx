@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { maxChatTitleLength, type ReviewStamp } from '../shared/sessionReview'
 import { isOpenClaw } from '../shared/availability'
@@ -51,14 +52,14 @@ export function RenameChat({
     <Dialog
       onClose={close}
       header
-      label={draft && !t.draftTitle ? 'Name chat' : 'Rename chat'}
+      label={draft && !t.draftTitle ? 'Name chat' : uiText("Rename chat")}
       footer={
         <>
           <button className="secondary" disabled={busy} onClick={close}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button className="primary" disabled={!canSave} onClick={() => void save()}>
-            Save
+            {uiText("Save")}
           </button>
         </>
       }
@@ -66,7 +67,7 @@ export function RenameChat({
       <div className="dialog-body">
         <input
           data-focus
-          aria-label="Chat title"
+          aria-label={uiText("Chat title")}
           className="field"
           value={name}
           maxLength={claw ? 120 : maxChatTitleLength}

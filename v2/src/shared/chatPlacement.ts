@@ -1,5 +1,5 @@
 import {record,string} from './identity'
-export type SidebarChat={sid:string;name:string;time:number;attention:boolean;running:boolean;unread:boolean;pinned:boolean}
+export type SidebarChat={sid:string;task?:boolean;name:string;time:number;attention:boolean;running:boolean;unread:boolean;pinned:boolean}
 export const placements:[string,string][]=[
  ['off','Off'],['active','Active chats'],['pinned','Pinned only'],...[1,2,3,5].map(n=>['recent:'+n,'Pinned + '+n+' recent'] as [string,string])
 ]

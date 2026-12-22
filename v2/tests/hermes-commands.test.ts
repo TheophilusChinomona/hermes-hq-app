@@ -158,3 +158,14 @@ test('approval commands never use a plain message, including addressed and queue
   for (const value of ['What is /yolo?', 'I wrote /approvals', '/yolotest', '/approvals.md', '/notes /yolo'])
     assert.equal(approvalRequest(value), false, value)
 })
+
+test('undo and retry stay local even when generic slash execution is unavailable', () => {
+  for (const name of ['undo', 'retry']) {
+    const match = resolveCommand({ canon: { ['/' + name]: '/goal' } }, '/' + name)
+    assert.equal(match.kind, 'local')
+    assert.equal(match.name, name)
+    assert.equal(commandRefusal({}, match, ''), undefined)
+    for (const arg of ['0', '-1', '1.5', 'text', '01']) assert.ok(commandRefusal({}, match, arg))
+    assert.equal(!!commandRefusal({}, match, '2'), name === 'retry')
+  }
+})

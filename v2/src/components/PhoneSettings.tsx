@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronLeft, RefreshCw } from 'lucide-react'
 import { useHQ } from '../store'
@@ -63,11 +64,11 @@ function SetupFields({
     )
   return (
     <fieldset className="phone-fields" disabled={busy}>
-      <Section title="Caller and number">
+      <Section title={uiText("Caller and number")}>
         <Row
           right={
             <Select
-              label="Caller number"
+              label={uiText("Caller number")}
               value={choices.number}
               options={selectOptions(directory.numbers)}
               change={(number) => {
@@ -85,25 +86,25 @@ function SetupFields({
             />
           }
         >
-          Caller number
+          {uiText("Caller number")}
         </Row>
-        <Row detail="The assistant identifies itself as AI and says who it represents.">
+        <Row detail={uiText("The assistant identifies itself as AI and says who it represents.")}>
           <label>
-            Calling for
+            {uiText("Calling for")}
             <input
               className="field"
-              aria-label="Calling for"
+              aria-label={uiText("Calling for")}
               maxLength={80}
               value={choices.owner}
               onChange={(e) => update({ owner: e.target.value })}
-              placeholder="Your name (optional)"
+              placeholder={uiText("Your name (optional)")}
             />
           </label>
         </Row>
         <Row
           right={
             <Select
-              label="Voice connection"
+              label={uiText("Voice connection")}
               value={choices.connection}
               options={selectOptions(directory.connections, 'Create connection')}
               change={(id) =>
@@ -112,13 +113,13 @@ function SetupFields({
             />
           }
         >
-          Voice connection
+          {uiText("Voice connection")}
         </Row>
         {connection && (
           <Row
             right={
               <Toggle
-                label="Repair connection"
+                label={uiText("Repair connection")}
                 on={!!choices.repair}
                 change={(repair) => update({ repair })}
               />
@@ -129,7 +130,7 @@ function SetupFields({
                 : 'Change the outbound profile or event destination for all linked numbers.'
             }
           >
-            Repair connection
+            {uiText("Repair connection")}
           </Row>
         )}
         {editing && (
@@ -137,7 +138,7 @@ function SetupFields({
             <Row
               right={
                 <Select
-                  label="Outbound voice profile"
+                  label={uiText("Outbound voice profile")}
                   value={choices.outbound || 'new'}
                   options={selectOptions(
                     directory.outbound.filter((p) => p.enabled),
@@ -147,14 +148,14 @@ function SetupFields({
                 />
               }
             >
-              Outbound voice profile
+              {uiText("Outbound voice profile")}
             </Row>
             {choices.outbound === 'new' && (
-              <Row detail="Allow outgoing calls to one country. Use a two-letter country code.">
+              <Row detail={uiText("Allow outgoing calls to one country. Use a two-letter country code.")}>
                 <label>
-                  Destination country
+                  {uiText("Destination country")}
                   <input
-                    aria-label="Destination country"
+                    aria-label={uiText("Destination country")}
                     className="field"
                     placeholder="US"
                     value={choices.country}
@@ -164,11 +165,11 @@ function SetupFields({
                 </label>
               </Row>
             )}
-            <Row detail="Use a trusted HTTPS endpoint you control. It receives call events including phone numbers.">
+            <Row detail={uiText("Use a trusted HTTPS endpoint you control. It receives call events including phone numbers.")}>
               <label>
-                Call events webhook
+                {uiText("Call events webhook")}
                 <input
-                  aria-label="Call events webhook"
+                  aria-label={uiText("Call events webhook")}
                   type="password"
                   className="field"
                   autoComplete="off"
@@ -183,44 +184,44 @@ function SetupFields({
           </>
         )}
       </Section>
-      <Section title="Assistant">
+      <Section title={uiText("Assistant")}>
         <Row
           right={
             <Select
-              label="Phone assistant"
+              label={uiText("Phone assistant")}
               value={choices.assistant}
               options={selectOptions(directory.assistants, 'Create assistant')}
               change={(assistant) => update({ assistant, optimize: false })}
             />
           }
         >
-          Phone assistant
+          {uiText("Phone assistant")}
         </Row>
         {routed && !directory.connections.some(c => c.id === routed) && <Row>
           This number may use TeXML or SIP. Choose a Voice API connection for outbound calls. Changing it also changes incoming routing.
         </Row>}
         {choices.assistant !== 'new' && <Row
-          detail="Use Flux transcription, allow interruptions and tune pickup, silence and noise suppression everywhere this assistant is used."
-          right={<Toggle label="Optimize assistant" on={!!choices.optimize} change={optimize => update({ optimize })} />}>
-          Optimize assistant
+          detail={uiText("Use Flux transcription, allow interruptions and tune pickup, silence and noise suppression everywhere this assistant is used.")}
+          right={<Toggle label={uiText("Optimize assistant")} on={!!choices.optimize} change={optimize => update({ optimize })} />}>
+          {uiText("Optimize assistant")}
         </Row>}
         <Row
-          detail="Applies to this assistant in samplehost. Get permission to record. Transcripts are separate."
+          detail={uiText("Applies to this assistant in samplehost. Get permission to record. Transcripts are separate.")}
           right={
             <Toggle
-              label="Record calls"
+              label={uiText("Record calls")}
               on={choices.recording}
               change={(recording) => update({ recording })}
             />
           }
         >
-          Record calls
+          {uiText("Record calls")}
         </Row>
         <Row
-          detail="Let the assistant ask you questions during the call. You can always send live guidance."
+          detail={uiText("Let the assistant ask you questions during the call. You can always send live guidance.")}
           right={
             <Toggle
-              label="Ask during calls"
+              label={uiText("Ask during calls")}
               on={ask}
               change={(value) => {
                 allow(value)
@@ -229,17 +230,17 @@ function SetupFields({
             />
           }
         >
-          Ask during calls
+          {uiText("Ask during calls")}
         </Row>
         {ask && (
-          <Row detail="The question webhook receives each question. Only your answer in chat is sent back to the assistant.">
+          <Row detail={uiText("The question webhook receives each question. Only your answer in chat is sent back to the assistant.")}>
             <label>
-              Question webhook
+              {uiText("Question webhook")}
               <input
                 className="field"
                 type="password"
                 autoComplete="off"
-                aria-label="Question webhook"
+                aria-label={uiText("Question webhook")}
                 placeholder={setup?.questions ? 'Keep existing endpoint' : 'https://…'}
                 value={choices.questionURL || ''}
                 onChange={(e) => update({ questionURL: e.target.value || undefined })}
@@ -318,7 +319,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
           }}
         >
           <ChevronLeft size={14} />
-          Voice &amp; microphone
+          {uiText("Voice & microphone")}
         </button>
       )}
       {review && (
@@ -338,11 +339,11 @@ function AccountSettings({ profile, back }: SettingsProps) {
         />
       )}
       <div ref={form} hidden={!!review}>
-        <Section title="Phone calls">
+        <Section title={uiText("Phone calls")}>
           <Row
             icon={ArrowUpRight}
             action={readOnly ? undefined : () => void request.run({ profile, action: 'portal' })}
-            detail="Create a samplehost account, check rates, activate a number and get your API key."
+            detail={uiText("Create a samplehost account, check rates, activate a number and get your API key.")}
           >
             Open samplehost portal
           </Row>
@@ -361,22 +362,22 @@ function AccountSettings({ profile, back }: SettingsProps) {
                 }
               >
                 <label>
-                  samplehost API key
+                  {uiText("samplehost API key")}
                   <input
                     autoFocus={replacing}
                     disabled={busy}
                     className="field"
                     autoComplete="off"
                     type="password"
-                    aria-label="samplehost API key"
-                    placeholder="samplehost API key"
+                    aria-label={uiText("samplehost API key")}
+                    placeholder={uiText("samplehost API key")}
                     value={key}
                     onChange={(e) => enter(e.target.value)}
                   />
                 </label>
               </Row>
               <Row
-                detail="Phone setup is shared by Bots on this gateway. Call history stays with each chat."
+                detail={uiText("Phone setup is shared by Bots on this gateway. Call history stays with each chat.")}
                 right={
                   <>
                     {replacing && (
@@ -388,7 +389,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
                           enter('')
                         }}
                       >
-                        Cancel
+                        {uiText("Cancel")}
                       </button>
                     )}
                     <button
@@ -412,7 +413,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
                   </>
                 }
               >
-                {replacing ? 'Replace API key' : 'Sign in'}
+                {replacing ? uiText("Replace API key") : uiText("Sign in")}
               </Row>
             </>
           )}
@@ -428,22 +429,22 @@ function AccountSettings({ profile, back }: SettingsProps) {
                   !readOnly && (
                     <button className="secondary" disabled={busy} onClick={refresh}>
                       <RefreshCw size={14} />
-                      {directory ? 'Refresh' : 'Check setup'}
+                      {directory ? uiText("Refresh") : 'Check setup'}
                     </button>
                   )
                 }
               >
                 {setup?.from || 'samplehost connected'}
               </Row>
-              {directory && <Row right={directory.balance}>Balance</Row>}
+              {directory && <Row right={directory.balance}>{uiText("Balance")}</Row>}
               {data.checks && <Row detail={!setup || data.checks.some(check => !check.ok)
                 ? 'Review the items marked Check before placing a call.'
-                : 'The selected phone resources passed the checks.'}>Check my setup</Row>}
+                : 'The selected phone resources passed the checks.'}>{uiText("Check my setup")}</Row>}
               {data.checks?.map((check) => (
                 <Row
                   key={check.label}
                   right={
-                    <span className={check.ok ? 'muted' : 'danger'}>{check.ok ? 'Ready' : 'Check'}</span>
+                    <span className={check.ok ? 'muted' : 'danger'}>{check.ok ? uiText("Ready") : 'Check'}</span>
                   }
                 >
                   {check.label}
@@ -452,11 +453,11 @@ function AccountSettings({ profile, back }: SettingsProps) {
               {!readOnly && (
                 <>
                   {!data.active && !confirm && (
-                    <Row action={busy ? undefined : () => replace(true)}>Replace API key</Row>
+                    <Row action={busy ? undefined : () => replace(true)}>{uiText("Replace API key")}</Row>
                   )}
                   <Row
                     action={busy || data.active ? undefined : () => ask('disconnect')}
-                    detail="Remove the key and phone settings from this Mac. Numbers, subscriptions and local call history stay in place."
+                    detail={uiText("Remove the key and phone settings from this Mac. Numbers, subscriptions and local call history stay in place.")}
                   >
                     Disconnect samplehost
                   </Row>
@@ -465,17 +466,17 @@ function AccountSettings({ profile, back }: SettingsProps) {
             </>
           )}
           {data?.current && (
-            <Row action={() => void returnToCall(data.current!, data.current!.id)}>Return to active call</Row>
+            <Row action={() => void returnToCall(data.current!, data.current!.id)}>{uiText("Return to active call")}</Row>
           )}
           {data?.active && !data.current && (
-            <Row>A call belongs to a Bot that is unavailable. Check samplehost and reopen the original Bot.</Row>
+            <Row>{uiText("A call belongs to a Bot that is unavailable. Check samplehost and reopen the original Bot.")}</Row>
           )}
-          {readOnly && <Row>Phone setup is read-only.</Row>}
+          {readOnly && <Row>{uiText("Phone setup is read-only.")}</Row>}
         </Section>
         {confirm ? (
           <div className="phone-actions">
             <button className="secondary" onClick={() => ask(undefined)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="secondary danger"
@@ -522,7 +523,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
           <PhoneHistory calls={data.calls} choose={(call) => void returnToCall(call, call.id)} />
           {!readOnly && !data.active && (
             <Row
-              detail="Remove this Bot’s call details and transcripts on this Mac. samplehost keeps its own records."
+              detail={uiText("Remove this Bot’s call details and transcripts on this Mac. samplehost keeps its own records.")}
               action={() => ask('forget')}
             >
               Clear call history

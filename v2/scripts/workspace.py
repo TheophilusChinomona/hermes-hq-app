@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from localization import write_strings
+
 BASE = Path(__file__).resolve().parent.parent
 BUILD = BASE / 'release/workspace'
 REV = '96104dafcd1227c34a49a52be01d16fe55af7d4c'
@@ -194,6 +196,8 @@ def assemble(src, mobile, *, profile=False):
             BASE / 'native/phone-page-input-viewers.patch', BASE / 'native/phone-more-usage.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-marketplace.patch', BASE / 'native/plugin-badge.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-soft-edge.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-sheet-backdrop.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/SheetBackdrop.swift', src / 'App/Kit/SheetBackdrop.swift')
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-feature-colors.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-more-updates.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/MoreUpdates.swift', src / 'App/Pages/MoreUpdates.swift')
@@ -336,6 +340,28 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/completion-volume.patch',
             BASE / 'native/phone-task-chats.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1329-thread-activity.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1327-usage-availability.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1328-gbrain-installed.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1150-authority-rewind.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1226-talk-transcription.patch', cwd=BASE)
+    if not mobile:
+        # Share the phone's device-local engine lookup before adding gateway voice.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            '--include=' + str(src.relative_to(BASE) / 'App/Chat/Voice/TalkController.swift'),
+            '--include=' + str(src.relative_to(BASE) / 'App/Chat/Voice/TalkMenus.swift'),
+            BASE / 'native/phase2-media.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1227-gateway-live.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1295-sessions.patch', cwd=BASE)
+    # Apply after platform patches so both variants use the same UI vocabulary.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/localization.patch',
+        BASE / ('native/localization-ios.patch' if mobile else 'native/localization-mac.patch'), cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-project-header.patch', cwd=BASE)
+    shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
+    write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),
         'xcodegen', 'generate', '-q', cwd=src)
     project = src / 'HermesHQNative.xcodeproj'

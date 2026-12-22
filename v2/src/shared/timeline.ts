@@ -6,6 +6,7 @@ import type { Message } from './types'
 import { assistantText, displayText, hiddenBody, hiddenMessage, typedRequest } from './displayContent'
 import { mediaWords } from './mediaText'
 import { backgroundResult, deliveryTarget, processNotice } from './backgroundText'
+import { injectedBotRow } from './botExchanges'
 export { contentText } from './displayContent'
 export {reactionList} from './reactions'
 import {displayMetadata} from './reactions'
@@ -123,6 +124,8 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
     speaker = row.role
   const meta = displayMetadata(row.display_metadata)
   if (hiddenMessage(row)) return
+  const exchange = injectedBotRow({...row, display_metadata:meta}, raw)
+  if (exchange !== undefined) return exchange ?? undefined
   const label = safeLabel(meta.display_text)
   const notice = (text: string): Visible => ({ role: 'note', text, protectedTurn: true })
   const text = raw.replace(/\r\n/g, '\n').trim()
@@ -202,15 +205,6 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
     return cron.body
       ? { ...notice(cron.body), update: { kind: 'job', title: cron.title, question: cron.questions } }
       : undefined
-  const from = /^\[?Message from (?:agent '([^'\n]+)'|🤖\s*([^:\]\n]+))\]?:?\s*([\s\S]+)$/i.exec(ask)
-  // A text-only completion may echo a gateway wake-up on the assistant
-  // role. Only recognize the anchored envelope, never a quoted example.
-  if (from) {
-    const body = responseText(from[3]).trim()
-    return body
-      ? { role: 'assistant', text: body, author: (from[1] || from[2]).trim(), authorID: safeID(meta.sender_id) || (from[1] || from[2]).trim(), protectedTurn: true }
-      : undefined
-  }
   if (
     kind === 'async_delegation_complete' ||
     kind === 'internal_notification' ||

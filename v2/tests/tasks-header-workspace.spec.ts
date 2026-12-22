@@ -89,13 +89,12 @@ test('Tasks keeps Today, progress and waiting together across sizes and entry po
   await expect(waiting).toBeVisible()
 })
 
-test('large task searches survive replacement, keyboard selection, Back and unrelated editor typing', async ({
-  hq: { page, app },
+// The sidebar can cache the sample tasks before the first window is ready.
+const largeListTest = test.extend({ largeTaskList: true })
+largeListTest('large task searches survive replacement, keyboard selection, Back and unrelated editor typing', async ({
+  hq: { page },
 }) => {
   await jasper(page)
-  await app.evaluate(() => {
-    process.env.HQ_FIXTURE_LARGE_LIST = '1'
-  })
   await page
     .getByRole('navigation', { name: 'Workspace' })
     .getByRole('button', { name: 'More', exact: true })

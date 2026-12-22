@@ -788,6 +788,55 @@ test('throttled providers keep dated last_known readings visible until expiry', 
   await page.keyboard.press('Escape')
 })
 
+test('failed provider usage stays unavailable without warm retry bursts', async ({ hq: { page, server, resize } }, info) => {
+  test.setTimeout(60_000)
+  const answer = server.answer.bind(server)
+  let calls = 0
+  let usage: null | { windows: [] } | { unavailable: true } | undefined
+  server.answer = (profile, method, params) => {
+    if (method !== 'model.options' || profile !== 'jasper') return answer(profile, method, params)
+    calls++
+    return { provider: 'anthropic', providers: [
+      { slug: 'anthropic', name: 'Claude', authenticated: true, models: ['example-model'], usage },
+      { slug: 'openrouter', name: 'OpenRouter', authenticated: true, models: ['example-model'], usage: {
+        windows: [], details: ['Credits balance: $12.34'], accounts: [{ id: 'example-key', label: 'API key', state: 'unknown', windows: [] }],
+      } },
+    ] }
+  }
+  await jasper(page)
+  await resize(520, 500)
+  await page.locator('#composer').fill('Keep this draft')
+  const meter = page.locator('.limit-stack').getByRole('button', { name: /Claude/ })
+  await expect(meter).toHaveAccessibleName(/unavailable/i)
+  await expect(meter.locator('circle.limit-arc')).toHaveCount(0)
+  await meter.press('Enter')
+  const panel = page.getByRole('dialog', { name: 'Usage remaining' })
+  await expect(panel).toContainText('Limits unavailable')
+  await expect(panel).toContainText('Not reported')
+  await expect(panel.locator('.limit-arc')).toHaveCount(0)
+  const initial = calls
+  // Cover every old 1/3/6-second warm retry deadline, not just the first render.
+  await page.waitForTimeout(11_000)
+  expect(calls).toBe(initial)
+  let expectedCalls = initial
+  for (const missing of [null, { windows: [] } as const, { unavailable: true } as const]) {
+    usage = missing as typeof usage
+    expectedCalls++
+    await panel.getByRole('button', { name: 'Refresh usage limits' }).click()
+    await expect.poll(() => calls).toBe(expectedCalls)
+    await expect(meter).toHaveAccessibleName(/unavailable/i)
+    await page.waitForTimeout(5_000)
+    expect(calls).toBe(expectedCalls)
+  }
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+    await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
+    await page.screenshot({ path: info.outputPath('unavailable-' + colorScheme + '.png'), scale: 'css' })
+  }
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#composer')).toHaveValue('Keep this draft')
+})
+
 test('OpenClaw without usage.status does not guess quotas or try Hermes account operations', async ({ hq }) => {
   const studio = await gateway(false)
   try {

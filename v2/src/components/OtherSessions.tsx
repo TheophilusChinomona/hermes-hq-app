@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useBotTasks } from './useTaskChats'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { chatWorking } from '../shared/kanbanCards'
@@ -79,7 +80,7 @@ export function OtherSessions({bot,t}:{bot:Bot;t:Thread}){
   const owner = useGatewayScope()
   const [choice,pick]=useState('bot')
   const scope=choice==='projects'&&(claw||hidden)?'bot':choice
-  const heading=<div className="session-scope segment-strip" role="group" aria-label="Session list">
+  const heading=<div className="session-scope segment-strip" role="group" aria-label={uiText("Session list")}>
     {([['bot',bot.name],['all','All Bots'],['projects','Projects']] as const).filter(([id])=>(!claw&&!hidden)||id!=='projects').map(([id,label])=><button
       key={id} className="ellipsis" aria-pressed={scope===id} onClick={()=>pick(id)}>{label}</button>)}
   </div>
@@ -218,7 +219,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         const isMain = primaryChat(row, bot.session, threads[keyFor(bot.id)]?.sid)
         const threadKey = keyFor(bot.id, isMain ? undefined : sid)
         const thread = threads[threadKey]
-        const attention = !!thread?.prompts.length||needs.has(threadKey)
+        const attention = needs.has(threadKey)
         const draft = draftInList(threadKey, thread)
         const run = runKind(row)??runKind({id:sid,source:thread?.source||marks[sid]?.source})
         if(filter==='all'){
@@ -328,27 +329,27 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
           <input
             type="search"
             data-focus={window.matchMedia('(pointer: fine)').matches ? true : undefined}
-            aria-label="Search sessions"
-            placeholder="Search sessions"
+            aria-label={uiText("Search sessions")}
+            placeholder={uiText("Search sessions")}
             maxLength={200}
             value={query}
             onChange={(e) => type(e.target.value)}
           />
-          {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => type('')} />}
+          {query && <Button label={uiText("Clear search")} icon={X} plain size={15} onClick={() => type('')} />}
         </label>
-        <Button data-page-refresh label="Refresh sessions" icon={RefreshCw} size={16} plain disabled={busy} onClick={refresh} />
+        <Button data-page-refresh label={uiText("Refresh sessions")} icon={RefreshCw} size={16} plain disabled={busy} onClick={refresh} />
       </div>
       <div className="session-filters">
         {!readOnly && !count && filter === 'unread' && !q && eligible.length ? (
           <button className="secondary" disabled={busy || !!edits.length} onClick={() => void clearUnread()}>
-            Mark all read
+            {uiText("Mark all read")}
           </button>
         ) : (
-          <span>{archived ? 'Archive' : 'Other sessions'}</span>
+          <span>{archived ? uiText("Archive") : uiText("Other sessions")}</span>
         )}
         {control}
         <Select
-          label="Filter sessions"
+          label={uiText("Filter sessions")}
           value={filter}
           options={Object.entries(filters)}
           change={(value) => {
@@ -365,8 +366,8 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       {failure && <Feedback loading={false} error={failure} reload={refresh} />}
       {showDraft && (
         <Section>
-          <Row icon={MessageCircle} detail="Draft" action={() => startDraft(bot.id)}>
-            {listDraftTitle(unsent) || 'New chat'}
+          <Row icon={MessageCircle} detail={uiText("Draft")} action={() => startDraft(bot.id)}>
+            {listDraftTitle(unsent) || uiText("New chat")}
           </Row>
         </Section>
       )}
@@ -439,7 +440,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
                     <Button
                       icon={ArchiveRestore}
                       plain
-                      label="Restore chat"
+                      label={uiText("Restore chat")}
                       aria-describedby={label}
                       disabled={readOnly || !online || editing || row.running || protectedChat(row)}
                       onClick={() => void run(row, 'restore')}
@@ -448,7 +449,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
                     <Button
                       icon={Ellipsis}
                       plain
-                      label="Session actions"
+                      label={uiText("Session actions")}
                       aria-describedby={label}
                       aria-haspopup="menu"
                       disabled={readOnly || editing || row.running}
@@ -461,7 +462,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         </Section>
       ))}
       {includeArchive&&<Feedback {...extra}/>}
-      {includeArchive&&extra.value?.cursor&&<button className="earlier" onClick={()=>setArchiveLimit(n=>n+1)}>Load more archived chats</button>}
+      {includeArchive&&extra.value?.cursor&&<button className="earlier" onClick={()=>setArchiveLimit(n=>n+1)}>{uiText("Load more archived chats")}</button>}
       {live.error && (
         <Feedback loading={false} error={'Live sessions unavailable. ' + live.error} reload={live.reload} />
       )}
@@ -474,14 +475,14 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
         <div className="library-empty" role="status">
           <History size={28} data-hq-tone={placeTone('sessions')} />
           <h3>
-            {q ? 'No matching sessions' : filter === 'all' ? 'No other sessions' : 'No chats in this view'}
+            {q ? uiText("No matching sessions") : filter === 'all' ? uiText("No other sessions") : uiText("No chats in this view")}
           </h3>
           <p>
             {q
-              ? 'Try a different title or session ID.'
+              ? uiText("Try a different title or session ID.")
               : filter === 'all'
-                ? 'Choose + → New chat to start another conversation.'
-                : 'Choose All chats to see other sessions.'}
+                ? uiText("Choose + → New chat to start another conversation.")
+                : uiText("Choose All chats to see other sessions.")}
           </p>
         </div>
       )}
@@ -491,7 +492,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
           disabled={stored.loading}
           onClick={() => load({ query: q, filter, cursor, previous: [...page.previous, ...result.sessions] })}
         >
-          Load more sessions
+          {uiText("Load more sessions")}
         </button>
       )}
       {menu.view}

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {NousAccounts} from './NousAccounts'
 import {SkillProtection} from './agent/ServiceSettings'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -53,7 +54,7 @@ function SkillContent({id,name}:{id:string;name:string}){
  const [open,show]=useState(false)
  const data=useResource(async()=>open?window.hq.call('skillContent',{profile:id,name}):undefined,[id,name,open])
  return <>
-  <Row action={()=>show(!open)}>{open?'Hide skill instructions':'Review skill instructions'}</Row>
+  <Row action={()=>show(!open)}>{open?uiText("Hide skill instructions"):uiText("Review skill instructions")}</Row>
   {open&&<><SkillProtection profile={id} name={name}/><Feedback {...data}/><p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',userSelect:'text'}}>{data.value}</p></>}
  </>
 }
@@ -65,8 +66,8 @@ function Tools({ id, slug }: { id: string; slug: string }) {
       <Feedback {...tools} />
       {tools.value && (
         <Section title={'Available tools · ' + tools.value.tools.length}
-          action={<Button label="Refresh available tools" plain icon={RefreshCw} onClick={()=>refresh(v=>v+1)}/>}>
-          <Row detail={[tools.value.toolkit_version,tools.value.source].filter(Boolean).join(' · ')}>{tools.value.stale?'Tool list may be out of date':'Tool catalog'}</Row>
+          action={<Button label={uiText("Refresh available tools")} plain icon={RefreshCw} onClick={()=>refresh(v=>v+1)}/>}>
+          <Row detail={[tools.value.toolkit_version,tools.value.source].filter(Boolean).join(' · ')}>{tools.value.stale?uiText("Tool list may be out of date"):uiText("Tool catalog")}</Row>
           {tools.value.tools.map((tool) => (
             <Row key={tool.slug} detail={[tool.facet,tool.deprecated&&'Deprecated',tool.description].filter(Boolean).join(' · ')}>
               {tool.name}
@@ -202,7 +203,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
         if (closed || result.flow) return
         track(undefined)
         reloadAccounts()
-        toast('Connected')
+        toast(uiText("Connected"))
       } catch (e) {
         if (!closed) { track(undefined); fail(errorText(e)) }
       } finally { checking = false }
@@ -271,7 +272,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
       )
     if (pending === item.slug || operation?.slug === item.slug) return <Spinner />
     if (item.account?.enabled === false || item.account?.connection_status === 'pending')
-      return <span className="app-state">{item.account.enabled ? 'Pending' : 'Off'}</span>
+      return <span className="app-state">{item.account.enabled ? uiText("Pending") : uiText("Off")}</span>
     if (connected(item))
       return (
         <button
@@ -279,7 +280,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
           aria-label={'Manage ' + item.name + ' connected account'}
           onClick={() => choose(item)}
         >
-          <Check size={15} /> Manage
+          <Check size={15} /> {uiText("Manage")}
         </button>
       )
     return (
@@ -289,16 +290,16 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
         aria-label={(issue(item) ? 'Reconnect ' : 'Connect ') + item.name}
         onClick={() => void connect(item)}
       >
-        {issue(item) ? 'Reconnect' : 'Connect'}
+        {issue(item) ? uiText("Reconnect") : uiText("Connect")}
       </button>
     )
   }
   return (
     <Dialog label={title} className="apps-dialog">
       <div className="apps-header" ref={backRef}>
-        {selected && <Button plain icon={ArrowLeft} label="Back to apps" onClick={() => choose()} />}
+        {selected && <Button plain icon={ArrowLeft} label={uiText("Back to apps")} onClick={() => choose()} />}
         {!selected && connectorsOnly && (
-          <Button plain icon={ArrowLeft} label="Back to Connect Apps" onClick={() => modal('connect-apps', id)} />
+          <Button plain icon={ArrowLeft} label={uiText("Back to Connect Apps")} onClick={() => modal('connect-apps', id)} />
         )}
         <div className="apps-title">
           <h2 className="ellipsis">{selected?.name || title}</h2>
@@ -307,19 +308,19 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
           </small>
         </div>
         <span className="muted">{accounts.value?.available && count + ' connected'}</span>
-        <Button plain icon={RefreshCw} data-page-refresh label="Refresh connections" size={16} onClick={refresh} />
+        <Button plain icon={RefreshCw} data-page-refresh label={uiText("Refresh connections")} size={16} onClick={refresh} />
       </div>
       {operation && (
         <div className="agent-actions left">
           {operation.opened && <Spinner />}
           Sign in to {operation.slug} for @{id} at {operation.host}
-          <button className="primary" disabled={!!pending || locked} onClick={() => void openSignIn(false)}>Open browser</button>
-          <button className="secondary" disabled={!!pending || locked} onClick={() => void openSignIn(true)}>Private window</button>
+          <button className="primary" disabled={!!pending || locked} onClick={() => void openSignIn(false)}>{uiText("Open browser")}</button>
+          <button className="secondary" disabled={!!pending || locked} onClick={() => void openSignIn(true)}>{uiText("Private window")}</button>
           <button className="link" disabled={!!pending} onClick={() => {
             void window.hq.call('nous', { profile: id, slug: operation.slug, action: 'stop', ticket: operation.ticket }).catch(toast)
             track(undefined)
             accounts.reload()
-          }}>Dismiss</button>
+          }}>{uiText("Dismiss")}</button>
         </div>
       )}
       {error && (
@@ -336,17 +337,17 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
             {selected.skill ? null : connected(selected) ? (
               <span className="connected-text">
                 <Check size={15} />
-                Connected
+                {uiText("Connected")}
               </span>
             ) : (
               action(selected)
             )}
           </div>
           {selected.skill ? (
-            <Section title="Skill">
+            <Section title={uiText("Skill")}>
               <SkillContent key={selected.slug} id={id} name={selected.name}/>
               <Row right={action(selected)} detail={skillStatus(selected)}>
-                Use this skill
+                {uiText("Use this skill")}
               </Row>
               {selected.enabled && pending !== selected.slug && !installed.loading && (
                 <Row
@@ -358,13 +359,13 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
                     setDraft([threads[key]?.draft, text].filter(Boolean).join('\n'))
                   }}
                 >
-                  Start a message
+                  {uiText("Start a message")}
                 </Row>
               )}
             </Section>
           ) : (
             <>
-              <Section title="Account">
+              <Section title={uiText("Account")}>
                 <Row
                   detail={[status(selected), selected.account?.status_reason].filter(Boolean).join(' · ')}
                   right={
@@ -374,20 +375,20 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
                         disabled={!!locked || !!pending || !!operation || !accounts.value?.available}
                         onClick={() => void connect(selected)}
                       >
-                        Reconnect
+                        {uiText("Reconnect")}
                       </button>
                     ) : null
                   }
                 >
                   {selected.name}
                 </Row>
-                <Row action={() => tools(!showTools)}>{showTools ? 'Hide tools' : 'View tools'}</Row>
+                <Row action={() => tools(!showTools)}>{showTools ? uiText("Hide tools") : uiText("View tools")}</Row>
                 <Row
                   icon={ShieldCheck}
                   detail={bot.name}
                   action={() => settings('Tools & permissions', bot.id)}
                 >
-                  Bot permissions
+                  {uiText("Bot permissions")}
                 </Row>
               </Section>
               <Section>
@@ -411,13 +412,13 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
                   onChange={(e) => type(e.target.value)}
                   placeholder={searchLabel}
                 />
-                {query && <Button icon={X} label="Clear search" plain onClick={() => type('')} />}
+                {query && <Button icon={X} label={uiText("Clear search")} plain onClick={() => type('')} />}
               </label>
               {categories.length > 0 && (
                 <Select
-                  label="App category"
+                  label={uiText("App category")}
                   value={filters.includes(category) ? 'All' : category}
-                  options={[['All', 'Categories'], ...categories]}
+                  options={[['All', uiText("Categories")], ...categories]}
                   change={pick}
                 />
               )}
@@ -441,7 +442,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
                 <Feedback {...catalog} />
                 {(accounts.error || (accounts.loading && !catalog.loading)) && <Feedback {...accounts} />}
                 {accounts.value?.available === false && (
-                  <p className="hint">Connectors need to be set up in Hermes before linking accounts.</p>
+                  <p className="hint">{uiText("Connectors need to be set up in Hermes before linking accounts.")}</p>
                 )}
               </>
             )}
@@ -455,10 +456,10 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
                   {query.trim()
                     ? 'No matches in ' + category
                     : category === 'Connected'
-                      ? 'No connected apps'
+                      ? uiText("No connected apps")
                       : category === 'Needs attention'
-                        ? 'No connections need attention'
-                        : connectorsOnly ? 'No matching connectors' : 'No matching apps or skills'}
+                        ? uiText("No connections need attention")
+                        : connectorsOnly ? 'No matching connectors' : uiText("No matching apps or skills")}
                   <button
                     className="link"
                     onClick={() => {
@@ -466,7 +467,7 @@ export function Apps({ bot, skills = false, connectorsOnly = false }: {
                       pick('All')
                     }}
                   >
-                    {connectorsOnly ? 'Show all connectors' : 'Show all apps and skills'}
+                    {connectorsOnly ? 'Show all connectors' : uiText("Show all apps and skills")}
                   </button>
                 </div>
               )}

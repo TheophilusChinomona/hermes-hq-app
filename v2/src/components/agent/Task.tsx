@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { cardMove } from '../../shared/workCapture'
 import { FieldDictation } from '../FieldDictation'
 import { useEffect, useState, useRef } from 'react'
@@ -86,7 +87,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
       <>
         <button className="secondary" onClick={back}>
           <ArrowLeft size={14} />
-          Board
+          {uiText("Board")}
         </button>
         <Feedback {...data} />
       </>
@@ -139,15 +140,15 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
       <div className="agent-actions">
         <button className="secondary" disabled={action.busy} onClick={() => (change ? open() : back())}>
           <ArrowLeft size={14} />
-          {change ? 'Cancel edit' : 'Board'}
+          {change ? uiText("Cancel edit") : uiText("Board")}
         </button>
         <span className="spacer" />
         <code>{id}</code>
-        <Button icon={Copy} size={14} plain label="Copy task title" onClick={() => void copy(task.title)} />
-        <Button icon={Clipboard} size={14} plain label="Copy task ID" onClick={() => void copy(id)} />
+        <Button icon={Copy} size={14} plain label={uiText("Copy task title")} onClick={() => void copy(task.title)} />
+        <Button icon={Clipboard} size={14} plain label={uiText("Copy task ID")} onClick={() => void copy(id)} />
         {!change && (
           <Refresh
-            label="task"
+            label={uiText("task")}
             refresh={() => {
               set(undefined)
               data.reload()
@@ -159,7 +160,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
       {action.feedback}
       <h3 className="agent-heading">{task.title}</h3>
       <p className="agent-note">
-        {pretty(status)} · {assignee ? '@' + assignee : 'Unassigned'} · Priority {task.priority}
+        {pretty(status)} · {assignee ? '@' + assignee : uiText("Unassigned")} {uiText("· Priority")} {task.priority}
       </p>
       {(task.skills.length > 0 || task.goalMode) && (
         <p className="agent-note">
@@ -172,7 +173,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
           {change.action === 'attach' ? (
             <>
               <label>
-                File or image
+                {uiText("File or image")}
                 <input
                   type="file"
                   className="field"
@@ -187,28 +188,28 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                   }}
                 />
               </label>
-              <p>Up to 25 MB. Anyone with access to this board can read the file.</p>
+              <p>{uiText("Up to 25 MB. Anyone with access to this board can read the file.")}</p>
             </>
           ) : change.action === 'restore' ? (
             <RestoreDetails lane={change.lane} />
           ) : change.action === 'delete' ? (
-            <p>This permanently removes the archived card, its evidence, comments, links and run history.</p>
+            <p>{uiText("This permanently removes the archived card, its evidence, comments, links and run history.")}</p>
           ) : change.action === 'move' ? (
             <>
               <Select
-                label="Move to stage"
+                label={uiText("Move to stage")}
                 value={change.lane}
                 change={(v) => edit({ ...change, lane: v as typeof change.lane })}
                 options={lanes.map((l) => [l, pretty(l)])}
               />
               {['ready', 'review'].includes(change.lane) && (
-                <p>Hermes can dispatch this card immediately. Model and tool charges may apply.</p>
+                <p>{uiText("Hermes can dispatch this card immediately. Model and tool charges may apply.")}</p>
               )}
             </>
           ) : change.action === 'edit' ? (
             <>
               <label>
-                Title
+                {uiText("Title")}
                 <input
                   className="field"
                   value={change.title}
@@ -218,7 +219,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                 />
               </label>
               <label>
-                Description
+                {uiText("Description")}
                 <textarea
                   className="field"
                   value={change.body}
@@ -228,7 +229,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                 />
               </label>
               <label>
-                Priority
+                {uiText("Priority")}
                 <input
                   type="number"
                   step="1"
@@ -242,7 +243,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
             <>
               <Select
                 value={change.assignee}
-                label="Task assignee"
+                label={uiText("Task assignee")}
                 options={botsList}
                 change={(assignee) => edit({ ...change, assignee })}
               />
@@ -254,7 +255,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
             </>
           ) : 'text' in change ? (
             <label>
-              {change.action === 'comment' ? 'Comment' : change.action === 'complete' ? 'Result' : 'Reason'}
+              {change.action === 'comment' ? uiText("Comment") : change.action === 'complete' ? uiText("Result") : uiText("Reason")}
               <textarea
                 className="field"
                 value={change.text}
@@ -287,10 +288,10 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
               apply.
             </p>
           )}
-          {change.action === 'complete' && <p>Completing this task can make dependent work ready to run.</p>}
+          {change.action === 'complete' && <p>{uiText("Completing this task can make dependent work ready to run.")}</p>}
           <div className="agent-actions">
             <button className="secondary" disabled={action.busy} onClick={() => open()}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" disabled={action.busy || disabled} onClick={save}>
               {action.busy ? <Spinner /> : labels[change.action]}
@@ -302,11 +303,11 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
           {task.body && <p className="task-text">{task.body}</p>}
           {task.result && (
             <div className="agent-form">
-              <h3>Result</h3>
+              <h3>{uiText("Result")}</h3>
               <p>{task.result}</p>
             </div>
           )}
-          {!task.writable && <p className="agent-note">This board is read only.</p>}
+          {!task.writable && <p className="agent-note">{uiText("This board is read only.")}</p>}
           {task.writable && archived && (
             <div className="agent-actions left">
               {task.restoreLane && (
@@ -319,7 +320,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                 </button>
               )}
               <button className="secondary danger" onClick={() => open({ action: 'delete', revision })}>
-                Delete task
+                {uiText("Delete task")}
               </button>
             </div>
           )}
@@ -327,7 +328,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
             <div className="agent-actions left">
               <button className="secondary" onClick={() => open({ action: 'comment', revision, text: '' })}>
                 <MessageCirclePlus size={14} />
-                Comment
+                {uiText("Comment")}
               </button>
               {!active && task.editable && (
                 <button
@@ -343,7 +344,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                   }
                 >
                   <PenLine size={14} />
-                  Edit task
+                  {uiText("Edit task")}
                 </button>
               )}
               {!active && !done && (
@@ -352,19 +353,19 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                   onClick={() => open({ action: 'assign', revision, assignee: assignee || '' })}
                 >
                   <UserPlus size={14} />
-                  Assign
+                  {uiText("Assign")}
                 </button>
               )}
               {['blocked', 'scheduled'].includes(status) && (
                 <button className="secondary" onClick={() => open({ action: 'unblock', revision })}>
                   <Play size={14} />
-                  Unblock
+                  {uiText("Unblock")}
                 </button>
               )}
               {ready && (
                 <button className="secondary" onClick={() => open({ action: 'block', revision, text: '' })}>
                   <Square size={14} />
-                  Block
+                  {uiText("Block")}
                 </button>
               )}
               {['blocked', 'ready', 'review'].includes(status) && (
@@ -373,24 +374,24 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                   onClick={() => open({ action: 'complete', revision, text: '' })}
                 >
                   <Check size={14} />
-                  Complete
+                  {uiText("Complete")}
                 </button>
               )}
               {['done', 'blocked', 'scheduled', 'review', 'ready', 'triage', 'todo'].includes(status) && (
                 <button className="secondary" onClick={() => open({ action: 'archive', revision, from: status })}>
                   <Archive size={14} />
-                  Archive
+                  {uiText("Archive")}
                 </button>
               )}
               <button
                 className="secondary"
                 onClick={() => open({ action: 'attach', revision, name: '', data: '' })}
               >
-                Attach evidence
+                {uiText("Attach evidence")}
               </button>
               {active ? (
                 <button className="secondary" onClick={() => open({ action: 'reclaim', revision, text: '' })}>
-                  Reclaim
+                  {uiText("Reclaim")}
                 </button>
               ) : (
                 <>
@@ -399,7 +400,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                       className="secondary"
                       onClick={() => open({ action: 'move', revision, lane: lanes[0] })}
                     >
-                      Move
+                      {uiText("Move")}
                     </button>
                   )}
                   {!ready && lanes.includes('ready') && (
@@ -407,7 +408,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                       className="secondary"
                       onClick={() => open({ action: 'requeue', revision, text: '' })}
                     >
-                      Requeue with comment
+                      {uiText("Requeue with comment")}
                     </button>
                   )}
                 </>
@@ -423,19 +424,19 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
             />
           )}
           <CardEvidence scope={scope} task={task} follow={follow} />
-          <Section title="Comments">
-            {!task.comments.length && <Row>No comments yet.</Row>}
+          <Section title={uiText("Comments")}>
+            {!task.comments.length && <Row>{uiText("No comments yet.")}</Row>}
             {task.comments
               .slice()
               .reverse()
               .map((c) => (
                 <Row key={c.id} detail={c.body}>
-                  {['desktop', 'user'].includes(c.author) ? 'You' : c.author} · {date(c.at)}
+                  {['desktop', 'user'].includes(c.author) ? uiText("You") : c.author} · {date(c.at)}
                 </Row>
               ))}
           </Section>
-          <Section title="Run history">
-            {!task.runs.length && <Row>No runs yet.</Row>}
+          <Section title={uiText("Run history")}>
+            {!task.runs.length && <Row>{uiText("No runs yet.")}</Row>}
             {task.runs
               .slice()
               .reverse()

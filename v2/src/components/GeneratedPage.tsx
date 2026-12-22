@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {ChevronDown,ChevronUp,History,MessageCircle,RefreshCw,Search,X} from 'lucide-react'
 import type {Tile,VersionRequest,VersionResult} from '../shared/tiles'
@@ -114,44 +115,44 @@ export function GeneratedPage({source,file,profile,pin,enabled,versions,sourceId
   return <div className="generated-view">
     <div className="file-tools">
       <button className="secondary" onClick={()=>{view(!sourceView);find(false)}}>
-        {sourceView?'Preview':'Source'}</button>
+        {sourceView?uiText("Preview"):uiText("Source")}</button>
       {enabled&&!sourceView&&<button className="secondary" aria-pressed={comment} onClick={()=>{
         if(comment)choose()
         pick(!comment);find(false)
-      }}><MessageCircle size={14}/>Comment</button>}
-      {!sourceView&&<Button label="Find on page" icon={Search} plain onClick={()=>find(!showFind)}/>}
-      <Button label="Reload page" plain icon={RefreshCw} disabled={busy||dirty} onClick={()=>{reset();show(undefined);history(undefined);reload()}}/>
+      }}><MessageCircle size={14}/>{uiText("Comment")}</button>}
+      {!sourceView&&<Button label={uiText("Find on page")} icon={Search} plain onClick={()=>find(!showFind)}/>}
+      <Button label={uiText("Reload page")} plain icon={RefreshCw} disabled={busy||dirty} onClick={()=>{reset();show(undefined);history(undefined);reload()}}/>
       {versions&&<button className="secondary" aria-expanded={!!list} disabled={busy} onClick={()=>list?history(undefined):void request({...ref,action:'list'})}>
-        <History size={14}/>Versions</button>}
+        <History size={14}/>{uiText("Versions")}</button>}
     </div>
     {list&&<div className="file-tools">
-      <Select label="Page version" value={number?String(number):''} disabled={busy||dirty}
-        options={[['','Current page'],...list.versions.slice().reverse().map(v=>[String(v.number),'Version '+v.number+(v.what?' · '+v.what.slice(0,50):'')] as [string,string])]}
+      <Select label={uiText("Page version")} value={number?String(number):''} disabled={busy||dirty}
+        options={[['',uiText("Current page")],...list.versions.slice().reverse().map(v=>[String(v.number),'Version '+v.number+(v.what?' · '+v.what.slice(0,50):'')] as [string,string])]}
         change={value=>{if(!value){show(undefined);reset()}else void request({...ref,action:'preview',number:Number(value),expected:list.revision})}}/>
-      {!readOnly&&earlier&&<button className="secondary" disabled={busy||dirty} onClick={()=>void request({...ref,action:'restore',expected:list.revision,number:earlier.number,digest:earlier.digest})}>Restore version…</button>}
-      {!readOnly&&!earlier&&list.changed&&<button className="secondary" disabled={busy} onClick={()=>void request({...ref,action:'save',expected:list.revision})}>Save version…</button>}
-      {!list.versions.length&&<span className="hint">No saved versions</span>}
+      {!readOnly&&earlier&&<button className="secondary" disabled={busy||dirty} onClick={()=>void request({...ref,action:'restore',expected:list.revision,number:earlier.number,digest:earlier.digest})}>{uiText("Restore version…")}</button>}
+      {!readOnly&&!earlier&&list.changed&&<button className="secondary" disabled={busy} onClick={()=>void request({...ref,action:'save',expected:list.revision})}>{uiText("Save version…")}</button>}
+      {!list.versions.length&&<span className="hint">{uiText("No saved versions")}</span>}
     </div>}
-    {dirty&&list&&<p className="hint">Add your question to the draft or clear it before changing versions.</p>}
+    {dirty&&list&&<p className="hint">{uiText("Add your question to the draft or clear it before changing versions.")}</p>}
     {error&&<span role="alert">{error}</span>}
     {showFind&&<div className="file-tools">
-      <input className="field" autoFocus type="search" value={query} placeholder="Find on page" aria-label="Find on page" onChange={e=>search(e.target.value)}
+      <input className="field" autoFocus type="search" value={query} placeholder={uiText("Find on page")} aria-label={uiText("Find on page")} onChange={e=>search(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter')next(e.shiftKey?-1:1);if(e.key==='Escape'){e.preventDefault();e.stopPropagation();find(false)}}}/>
       <span role="status">{matches.length?offset+1:0} of {matches.length}</span>
-      <Button label="Previous match" icon={ChevronUp} plain onClick={()=>next(-1)}/>
-      <Button label="Next match" icon={ChevronDown} plain onClick={()=>next(1)}/>
-      <Button label="Close find" icon={X} plain onClick={()=>find(false)}/>
+      <Button label={uiText("Previous match")} icon={ChevronUp} plain onClick={()=>next(-1)}/>
+      <Button label={uiText("Next match")} icon={ChevronDown} plain onClick={()=>next(1)}/>
+      <Button label={uiText("Close find")} icon={X} plain onClick={()=>find(false)}/>
     </div>}
     {comment&&!sourceView&&<div className="file-tools">
-      <Select label="Page element" value={String(selected?elements.indexOf(selected):-1)}
-        options={[['-1','Choose an element or click the page'],...elements.map((el,i)=>[String(i),el.localName+' · '+(label(el)||el.id||'Element '+(i+1)).slice(0,80)] as [string,string])]}
+      <Select label={uiText("Page element")} value={String(selected?elements.indexOf(selected):-1)}
+        options={[['-1',uiText("Choose an element or click the page")],...elements.map((el,i)=>[String(i),el.localName+' · '+(label(el)||el.id||'Element '+(i+1)).slice(0,80)] as [string,string])]}
         change={value=>choose(elements[Number(value)])}/>
-      {point?.selector&&<Button label="Clear selection" icon={X} plain onClick={()=>choose()}/>}
+      {point?.selector&&<Button label={uiText("Clear selection")} icon={X} plain onClick={()=>choose()}/>}
     </div>}
     {number&&<strong>Viewing version {number}</strong>}
     {sourceView&&<pre>{html}</pre>}
     <iframe hidden={sourceView} key={number??'current'} srcDoc={safe.text} ref={frame} title={'Preview of '+file.name}
       sandbox="allow-same-origin" referrerPolicy="no-referrer" onLoad={ready}/>
-    {point?.selector&&<p role="status">Selected {point.text||point.selector}{point.position?' · '+point.position:''}</p>}
+    {point?.selector&&<p role="status">{uiText("Selected")} {point.text||point.selector}{point.position?' · '+point.position:''}</p>}
   </div>
 }

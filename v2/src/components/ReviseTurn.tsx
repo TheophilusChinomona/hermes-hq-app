@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { get, reviseTurn, useHQ } from '../store'
 import { errorText } from '../shared/identity'
@@ -56,14 +57,14 @@ export function ReviseTurn({
       footer={
         <>
           <button className="secondary" disabled={busy} onClick={close}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             className="primary"
             disabled={busy || !!blocked || (action === 'edit' && !text.trim())}
             onClick={() => void submit()}
           >
-            {busy ? 'Updating…' : labels[action]}
+            {busy ? uiText("Updating…") : labels[action]}
           </button>
         </>
       }
@@ -74,7 +75,7 @@ export function ReviseTurn({
             {action === 'edit' ? (
               <textarea
                 className="field"
-                aria-label="Edit message"
+                aria-label={uiText("Edit message")}
                 rows={5}
                 data-focus
                 value={text}
@@ -85,17 +86,17 @@ export function ReviseTurn({
               <p>{short(boundary.target.text || 'Message with attachments', 240)}</p>
             )}
             <p className="hint">
-              Hermes will permanently remove{' '}
+              {uiText("Hermes will permanently remove")}{' '}
               {boundary.count === 1
                 ? 'this request'
                 : 'this request and everything after it (' + boundary.count + ' messages)'}
               .
               {action === 'edit'
-                ? ' Your edited message will be sent in its place.'
+                ? " " + uiText("Your edited message will be sent in its place.")
                 : action === 'regenerate'
-                  ? ' The same request will be sent again.'
+                  ? " " + uiText("The same request will be sent again.")
                   : ''}{' '}
-              This won’t undo actions already taken by tools.
+              {uiText("This won’t undo actions already taken by tools.")}
             </p>
           </>
         )}

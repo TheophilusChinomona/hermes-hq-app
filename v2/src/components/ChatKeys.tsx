@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { localMainBot } from '../shared/mainBot'
 import { DefaultFolder } from './DefaultFolder'
 import {projectKey} from '../shared/projectChats'
@@ -24,14 +25,14 @@ export function newChatChoice(bots: Bot[], saved?: Choice): Choice {
 export function setMainBot(profile: string, gatewayId: string | undefined) {
   const { bots, prefs, host } = get()
   if (host?.gatewayId !== gatewayId || host?.readOnly) return
-  if (profile && !bots.some(bot => bot.id === profile && availableBot(bot))) return toast('Choose an available Bot.')
+  if (profile && !bots.some(bot => bot.id === profile && availableBot(bot))) return toast(uiText("Choose an available Bot."))
   pref({ mainBots: { ...prefs.mainBots, [gatewayId ?? 'local']: profile } })
 }
 
 export function setNewChatBot(profile: string) {
   const { bots, prefs } = get()
   if (prefs.newChatKey?.profile === profile) return
-  if (profile && !bots.some((bot) => bot.id === profile && availableBot(bot))) return toast('Choose an available Bot.')
+  if (profile && !bots.some((bot) => bot.id === profile && availableBot(bot))) return toast(uiText("Choose an available Bot."))
   // Projects belong to a single Bot. Never carry one into a different profile.
   pref({ newChatKey: { profile, mode: prefs.newChatKey?.mode ?? 'session' } })
 }
@@ -57,12 +58,12 @@ function ProjectRow({choice,change}:{choice:Choice;change:(c:Choice)=>void}){
  const stale=project&&!options.some(([id])=>id===project)
  if(!project&&!options.length&&!loading&&!error)return null
  return <>
-  <Row right={<Select label="Project for new chats" value={project??''}
-    options={[['','Home'],...options,...(stale?[[project,loading?'Checking…':'Choose a project'] as [string,string]]:[])]}
+  <Row right={<Select label={uiText("Project for new chats")} value={project??''}
+    options={[['',uiText("Home")],...options,...(stale?[[project,loading?'Checking…':'Choose a project'] as [string,string]]:[])]}
     change={id=>{
       const found=projects.find(p=>p.id===id)
       change({...choice,project:found?.id,projectKey:found&&projectKey(found,profile)})
-    }}/>}>Project</Row>
+    }}/>}>{uiText("Project")}</Row>
   {error&&<Feedback loading={false} error="Couldn’t load projects for this Bot." reload={reload}/>}
  </>
 }
@@ -71,9 +72,9 @@ function SystemKeys(){
  const state=useResource(()=>window.hq.call('systemChat',{}),[])
  const hidden=useHQ(s=>s.prefs.hideRecentDock)
  return <>
-    <Row right={<Toggle label="Recent chats in Dock" on={!hidden} change={v=>pref({hideRecentDock:!v})}/>}>Recent chats in Dock</Row>
-    <Row detail="Press ⌃⌥⌘N in any app to start a chat on this Mac." right={<Toggle label="System-wide New Chat"
-     disabled={state.loading} on={!!state.value} change={enabled=>void window.hq.call('systemChat',{enabled}).then(state.reloadWith).catch(toast)}/>}>System-wide New Chat</Row>
+    <Row right={<Toggle label={uiText("Recent chats in Dock")} on={!hidden} change={v=>pref({hideRecentDock:!v})}/>}>{uiText("Recent chats in Dock")}</Row>
+    <Row detail={uiText("Press ⌃⌥⌘N in any app to start a chat on this Mac.")} right={<Toggle label={uiText("System-wide New Chat")}
+     disabled={state.loading} on={!!state.value} change={enabled=>void window.hq.call('systemChat',{enabled}).then(state.reloadWith).catch(toast)}/>}>{uiText("System-wide New Chat")}</Row>
     {state.error&&<Feedback {...state}/>}
  </>
 }
@@ -90,17 +91,17 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
   const askProject = selected.mode === 'session' && prefs.askProjectOnShortcut
   return (
     <>
-      <Section title="New chats">
-        <Row detail="For this gateway on this device. The new chat shortcut has its own Bot." right={
-          <Select label="Main Bot" value={main} options={[['', 'Ask Every Time'], ...list]}
+      <Section title={uiText("New chats")}>
+        <Row detail={uiText("For this gateway on this device. The new chat shortcut has its own Bot.")} right={
+          <Select label={uiText("Main Bot")} value={main} options={[['', uiText("Ask Every Time")], ...list]}
             disabled={host?.readOnly} change={profile => setMainBot(profile, host?.gatewayId)} />
-        }>Main Bot</Row>
+        }>{uiText("Main Bot")}</Row>
         <Row
           right={
             <Select
-              label="New chat shortcut"
+              label={uiText("New chat shortcut")}
               value={selected.mode}
-              options={[['session', 'New Chat'], ['botChat', 'Bot Chat']]}
+              options={[['session', uiText("New Chat")], ['botChat', uiText("Bot Chat")]]}
               change={(mode) => change({ ...selected, mode: mode === 'botChat' ? 'botChat' : 'session' })}
             />
           }
@@ -110,54 +111,54 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
         <Row
           right={
             <Select
-              label="Bot for new chats"
-              options={[['', 'Ask Every Time'], ...list]}
+              label={uiText("Bot for new chats")}
+              options={[['', uiText("Ask Every Time")], ...list]}
               value={selected.profile}
               change={setNewChatBot}
             />
           }
         >
-          Bot for new chats
+          {uiText("Bot for new chats")}
         </Row>
         <Row
-          detail="Hide saved models until the current model list is ready."
+          detail={uiText("Hide saved models until the current model list is ready.")}
           right={
             <Toggle
-              label="Wait for models"
+              label={uiText("Wait for models")}
               on={prefs.appearance['hq.models.waitForCatalog'] === true}
               change={(on) => pref({ appearance: { ...prefs.appearance, 'hq.models.waitForCatalog': on } })}
             />
           }
         >
-          Wait for models
+          {uiText("Wait for models")}
         </Row>
       </Section>
       {host?.engine !== 'openclaw' && (
-        <Section title="Projects and files">
+        <Section title={uiText("Projects and files")}>
           <Row
-            detail="Choose a project when starting a chat from Sessions."
+            detail={uiText("Choose a project when starting a chat from Sessions.")}
             right={
               <Toggle
-                label="Ask in Sessions"
+                label={uiText("Ask in Sessions")}
                 on={prefs.askNewProject !== false}
                 change={(askNewProject) => pref({ askNewProject })}
               />
             }
           >
-            Ask in Sessions
+            {uiText("Ask in Sessions")}
           </Row>
           {selected.mode === 'session' && (
             <Row
               detail={mac ? 'When you press ⌘N on this Mac.' : 'When you press Ctrl+N on this computer.'}
               right={
                 <Toggle
-                  label="Ask for a project"
+                  label={uiText("Ask for a project")}
                   on={!!prefs.askProjectOnShortcut}
                   change={(askProjectOnShortcut) => pref({ askProjectOnShortcut })}
                 />
               }
             >
-              Ask for a project
+              {uiText("Ask for a project")}
             </Row>
           )}
           {selected.profile && !askProject && (
@@ -166,17 +167,17 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
           {!host?.readOnly && <DefaultFolder key={'folder:' + bot.id} bot={bot} />}
         </Section>
       )}
-      <Section title={mac ? 'Mac shortcuts' : 'Shortcuts'}>
-        <Row label="Keyboard shortcuts" action={showShortcuts}>Keyboard shortcuts</Row>
+      <Section title={mac ? uiText("Mac shortcuts") : uiText("Shortcuts")}>
+        <Row label={uiText("Keyboard shortcuts")} action={showShortcuts}>{uiText("Keyboard shortcuts")}</Row>
         {mac && (
           <>
             <SystemKeys />
             <Row
-              detail="Used when New Chat and voice shortcuts leave the Bot blank."
+              detail={uiText("Used when New Chat and voice shortcuts leave the Bot blank.")}
               right={
                 <Select
-                  label="Bot for Apple Shortcuts"
-                  options={[['', 'Ask Every Time'], ...list]}
+                  label={uiText("Bot for Apple Shortcuts")}
+                  options={[['', uiText("Ask Every Time")], ...list]}
                   value={list.find(([id]) => id === prefs.appearance['hqn.shortcutDefaultBot'])?.[0] ?? ''}
                   change={(profile) => {
                     const appearance = { ...prefs.appearance }
@@ -187,10 +188,10 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
                 />
               }
             >
-              Bot for Apple Shortcuts
+              {uiText("Bot for Apple Shortcuts")}
             </Row>
-            <Row label="Share Menu" action={() => void window.hq.call('shareMenuSettings', undefined).catch(toast)}>
-              Share Menu settings…
+            <Row label={uiText("Share Menu")} action={() => void window.hq.call('shareMenuSettings', undefined).catch(toast)}>
+              {uiText("Share Menu settings…")}
             </Row>
           </>
         )}
@@ -210,7 +211,7 @@ async function begin(choice:Choice,ask=false){
  const token=++request
  const state=get()
  const {profile,project,mode}=choice
- if(state.recording)return toast('Finish recording before switching chats.')
+ if(state.recording)return toast(uiText("Finish recording before switching chats."))
  if(mode==='session'&&state.host?.readOnly)return toast(readOnlyMessage)
  if(!state.bots.some(b=>b.id===profile&&!b.members))return modal(mode==='session'?'newChatWith':'newBotChatWith')
  if(state.workEdit)return guardWorkspace(()=>void begin(choice,ask).catch(toast))
@@ -229,7 +230,7 @@ async function begin(choice:Choice,ask=false){
    if(found)return startDraft(profile,'',{id:found.id,name:found.name,key:projectKey(found,profile)},sessions)
  }catch(e){if(!stillHere())return;throw e}
  modal('newChatWith',profile)
- toast('This project is unavailable. Choose where to start the chat.')
+ toast(uiText("This project is unavailable. Choose where to start the chat."))
 }
 
 export function ChatChoice({main}:{main:boolean}){
@@ -239,13 +240,13 @@ export function ChatChoice({main}:{main:boolean}){
  const [busy,wait]=useState(false)
  const title=main?'Open Bot Chat':'New Chat With…'
  return <Dialog header label={title} footer={<>
-   <button className="secondary" onClick={()=>{request++;modal()}}>Cancel</button>
+   <button className="secondary" onClick={()=>{request++;modal()}}>{uiText("Cancel")}</button>
    <button className="primary" disabled={busy||!available}
-    onClick={()=>{wait(true);void begin(choice).catch(toast).finally(()=>wait(false))}}>{main?'Open':'New Chat'}</button>
+    onClick={()=>{wait(true);void begin(choice).catch(toast).finally(()=>wait(false))}}>{main?uiText("Open"):uiText("New Chat")}</button>
  </>}>
  <div className="dialog-body">
   <Section>
-   <Row right={<Select label="Choose a Bot" value={available?choice.profile:''} options={available?list:[['','Choose a Bot'],...list]} change={profile=>{request++;change({profile,mode:choice.mode})}}/>}>Bot</Row>
+   <Row right={<Select label={uiText("Choose a Bot")} value={available?choice.profile:''} options={available?list:[['','Choose a Bot'],...list]} change={profile=>{request++;change({profile,mode:choice.mode})}}/>}>{uiText("Bot")}</Row>
    {!main&&available&&<ProjectRow key={choice.profile} choice={choice} change={next=>{request++;change(next)}}/>}
   </Section>
  </div>
@@ -276,14 +277,14 @@ export function RemoveChat({t,deleting}:{t:Thread;deleting:boolean}){
    }catch(e){toast(errorText(e))}finally{wait(false)}
  }
  return <Dialog header label={action+' chat?'} onClose={()=>{if(!busy)modal()}} footer={<>
-  <button className="secondary" data-focus disabled={busy} onClick={()=>modal()}>Cancel</button>
+  <button className="secondary" data-focus disabled={busy} onClick={()=>modal()}>{uiText("Cancel")}</button>
   <button className={deleting?'danger':'primary'} disabled={busy||!!blocked||!result.value} onClick={()=>void confirm()}>{action} chat</button>
  </>}>
   <div className="dialog-body">
     <Feedback {...result}/>
     {result.value&&<p>{[result.value.title||t.title||'Untitled chat',sessionCount(result.value,claw)].filter(Boolean).join(' · ')}</p>}
-    {blocked?<p role="alert">Finish pending work and check for unsent messages first.</p>:
-      <p>{deleting?'The chat will be deleted after eight seconds. You can undo during that time.':'You can restore this chat from Archived in Sessions.'}</p>}
+    {blocked?<p role="alert">{uiText("Finish pending work and check for unsent messages first.")}</p>:
+      <p>{deleting?uiText("The chat will be deleted after eight seconds. You can undo during that time."):uiText("You can restore this chat from Archived in Sessions.")}</p>}
   </div>
  </Dialog>
 }

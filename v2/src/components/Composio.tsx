@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { PageActionField } from './PageActionField'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react'
@@ -88,7 +89,7 @@ function Project({
     <>
       {!state.linked && (
         <div hidden={!!mode}>
-          {locked && <p className="agent-banner">This gateway is read-only. You can browse apps here.</p>}
+          {locked && <p className="agent-banner">{uiText("This gateway is read-only. You can browse apps here.")}</p>}
           <Catalog
             connect={
               locked
@@ -116,26 +117,26 @@ function Project({
                     : 'Connect this Mac to the existing gateway project to manage apps.'
                 }
               >
-                {state.label || (state.configured ? 'Existing gateway project' : 'Choose a project')}
+                {state.label || (state.configured ? 'Existing gateway project' : uiText("Choose a project"))}
               </Row>
               {state.linked && (
-                <Row action={browse} detail="Find apps and manage connected accounts">
+                <Row action={browse} detail={uiText("Find apps and manage connected accounts")}>
                   Browse Composio apps
                 </Row>
               )}
               {state.configured && (
                 <Row
                   action={() => show('access')}
-                  detail={state.all ? 'All current and future Bots' : copy || 'No Bots have access'}
+                  detail={state.all ? uiText("All current and future Bots") : copy || 'No Bots have access'}
                 >
-                  Bot access
+                  {uiText("Bot access")}
                 </Row>
               )}
               {!locked && (
                 <>
-                  {state.linked && <Row action={() => show('setup')}>Update project key</Row>}
-                  {state.linked && <Row action={() => show('forget')}>Forget key on this Mac</Row>}
-                  {state.configured && <Row action={() => show('unlink')}>Unlink gateway project</Row>}
+                  {state.linked && <Row action={() => show('setup')}>{uiText("Update project key")}</Row>}
+                  {state.linked && <Row action={() => show('forget')}>{uiText("Forget key on this Mac")}</Row>}
+                  {state.configured && <Row action={() => show('unlink')}>{uiText("Unlink gateway project")}</Row>}
                 </>
               )}
             </>
@@ -160,10 +161,10 @@ function Project({
                 <Row
                   right={
                     <Select
-                      label="Project key source"
+                      label={uiText("Project key source")}
                       value={source}
                       options={[
-                        ['', 'Paste key'],
+                        ['', uiText("Paste key")],
                         ...on.map((g): [string, string] => [g.profile, 'From @' + g.profile]),
                       ]}
                       change={(v) => {
@@ -219,7 +220,7 @@ function Project({
                 {review ? 'Verify and save project' : 'Review project'}
               </button>
               <button className="secondary" onClick={cancel}>
-                Cancel
+                {uiText("Cancel")}
               </button>
             </fieldset>
           )}
@@ -234,7 +235,7 @@ function Project({
               </p>
               <div className="agent-actions left">
                 <button className="secondary" disabled={action.busy} onClick={cancel}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   className="secondary danger"
@@ -259,7 +260,7 @@ function Project({
           Open Composio dashboard
         </Row>
       )}
-      {locked && state.linked && <p>This gateway is read-only.</p>}
+      {locked && state.linked && <p>{uiText("This gateway is read-only.")}</p>}
     </>
   )
 }
@@ -293,14 +294,14 @@ function Access({
       reload(result.message)
     })
   return (
-    <Section title="Bot access">
-      <Row action={action.busy ? undefined : close}>Back to project</Row>
+    <Section title={uiText("Bot access")}>
+      <Row action={action.busy ? undefined : close}>{uiText("Back to project")}</Row>
       {action.feedback}
       {!review && (
         <Row
           right={
             <Toggle
-              label="All current and future Bots"
+              label={uiText("All current and future Bots")}
               on={all}
               disabled={locked || (!canAll && !all)}
               change={(v) => {
@@ -310,7 +311,7 @@ function Access({
             />
           }
         >
-          All current and future Bots
+          {uiText("All current and future Bots")}
         </Row>
       )}
       {(review ? changed : grants).map((g) => {
@@ -355,12 +356,12 @@ function Access({
           them.
         </p>
       )}
-      {!all && state.all && <p>Future Bots will stop receiving automatic access.</p>}
+      {!all && state.all && <p>{uiText("Future Bots will stop receiving automatic access.")}</p>}
       {!locked && (
         <div className="agent-actions left">
           {review && (
             <button className="secondary" disabled={action.busy} onClick={() => confirm(false)}>
-              Keep editing
+              {uiText("Keep editing")}
             </button>
           )}
           <button
@@ -372,7 +373,7 @@ function Access({
           </button>
         </div>
       )}
-      {action.error && <Row action={() => reload()}>Reload grants</Row>}
+      {action.error && <Row action={() => reload()}>{uiText("Reload grants")}</Row>}
     </Section>
   )
 }
@@ -475,7 +476,7 @@ function Catalog({
         <div className="agent-filters">
           {state && (
             <Select
-              label="Filter apps"
+              label={uiText("Filter apps")}
               options={['All apps', 'Connected', 'Not connected', 'No sign-in']}
               value={scope}
               change={(v) => {
@@ -485,21 +486,21 @@ function Catalog({
             />
           )}
           <Select
-            label="First letter"
+            label={uiText("First letter")}
             value={letter}
-            options={[['', 'Any letter'], ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ#']}
+            options={[['', uiText("Any letter")], ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ#']}
             change={(v) => {
               setLetter(v)
               setPage(0)
             }}
           />
           <Select
-            label="Sort apps"
+            label={uiText("Sort apps")}
             value={order}
             options={[
-              ['', 'Popular'],
-              ['asc', 'Name A–Z'],
-              ['desc', 'Name Z–A'],
+              ['', uiText("Popular")],
+              ['asc', uiText("Name A–Z")],
+              ['desc', uiText("Name Z–A")],
             ]}
             change={(v) => {
               sort(v)
@@ -508,13 +509,13 @@ function Catalog({
           />
           {narrowed && (
             <button className="link" onClick={reset}>
-              Reset
+              {uiText("Reset")}
             </button>
           )}
           {!state && (
             <button
               className="link more-link"
-              title="Open the Composio directory in your browser"
+              title={uiText("Open the Composio directory in your browser")}
               onClick={() =>
                 void window.hq.call('external', { url: 'https://composio.dev/toolkits' }).catch(toast)
               }
@@ -534,7 +535,7 @@ function Catalog({
               <Button
                 plain
                 icon={ChevronLeft}
-                label="Previous apps"
+                label={uiText("Previous apps")}
                 disabled={!page}
                 onClick={() => setPage(page - 1)}
               />
@@ -546,7 +547,7 @@ function Catalog({
               <Button
                 plain
                 icon={ChevronRight}
-                label="Next apps"
+                label={uiText("Next apps")}
                 disabled={!more}
                 onClick={() => setPage(page + 1)}
               />
@@ -642,7 +643,7 @@ function Toolkit({
   if (!details)
     return (
       <>
-        <Row action={() => close()}>Back to apps</Row>
+        <Row action={() => close()}>{uiText("Back to apps")}</Row>
         <Feedback {...entry} />
       </>
     )
@@ -650,7 +651,7 @@ function Toolkit({
   const full = accounts.some((a) => a.status === 'ACTIVE')
   return (
     <>
-      <Row action={action.busy ? undefined : () => close(app)}>Back to apps</Row>
+      <Row action={action.busy ? undefined : () => close(app)}>{uiText("Back to apps")}</Row>
       {action.feedback}
       {message && <p role="status">{message}</p>}
       <Section title={app.name}>
@@ -668,7 +669,7 @@ function Toolkit({
               disabled={action.busy || locked}
               onClick={() => run({ action: 'open', revision, ...flow })}
             >
-              Open {flow.host}
+              {uiText("Open")} {flow.host}
             </button>
             <button
               className="secondary"
@@ -688,10 +689,10 @@ function Toolkit({
         ) : edit ? (
           <fieldset className="agent-form" disabled={action.busy || locked}>
             {edit.mode === 'disconnect' ? (
-              <p>Disconnect {edit.account.alias || app.name} for all Bots using this project?</p>
+              <p>{uiText("Disconnect")} {edit.account.alias || app.name} for all Bots using this project?</p>
             ) : (
               <label>
-                Account name
+                {uiText("Account name")}
                 <input
                   className="field"
                   value={alias}
@@ -707,7 +708,7 @@ function Toolkit({
                 type('')
               }}
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className={'secondary' + (edit.mode === 'disconnect' ? ' danger' : '')}
@@ -719,7 +720,7 @@ function Toolkit({
                 )
               }
             >
-              {edit.mode === 'disconnect' ? 'Disconnect account' : 'Save name'}
+              {edit.mode === 'disconnect' ? 'Disconnect account' : uiText("Save name")}
             </button>
           </fieldset>
         ) : (
@@ -743,28 +744,28 @@ function Toolkit({
                         type(a.alias)
                       }}
                     >
-                      Rename
+                      {uiText("Rename")}
                     </button>
                     <button className="secondary" onClick={() => choose({ mode: 'disconnect', account: a })}>
-                      Disconnect
+                      {uiText("Disconnect")}
                     </button>
                   </div>
                 )}
               </div>
             ))}
             {app.noAuth ? (
-              <p>No sign-in required.</p>
+              <p>{uiText("No sign-in required.")}</p>
             ) : (
               !locked &&
               (!full || state.multiple) && (
                 <>
                   {app.custom && (
-                    <p>This toolkit may require a developer app configured in the Composio dashboard.</p>
+                    <p>{uiText("This toolkit may require a developer app configured in the Composio dashboard.")}</p>
                   )}
                   <fieldset className="agent-form" disabled={action.busy}>
                     {state.multiple && (
                       <label>
-                        New account name{!full ? ' (optional)' : ''}
+                        New account name{!full ? " " + uiText("(optional)") : ''}
                         <input
                           className="field"
                           value={alias}

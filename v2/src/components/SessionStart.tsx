@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { ArrowUp, ChevronDown, Folder, FolderOpen, FolderPlus, MoreHorizontal, Pencil } from 'lucide-react'
 import { mainBotProfile } from '../shared/identity'
@@ -61,7 +62,7 @@ export function SessionHeading({ bot }: { bot?: Bot }) {
         >
           {!hide && <SessionArt bots={bot ? [bot] : available.slice(0, 3)} />}
           <span className="session-recipient">
-            {bot && !hide && 'Chat with '}
+            {bot && !hide && uiText("Chat with") + " "}
             <strong className="ellipsis">{name}</strong>
             <ChevronDown aria-hidden="true" />
           </span>
@@ -108,7 +109,7 @@ export function SessionOptions({ bot, thread }: { bot?: Bot; thread?: Thread }) 
   const key = useHQ((s) => s.key)
   const items: Action[] = [
     {
-      label: 'Show suggestions',
+      label: uiText("Show suggestions"),
       choice: 'checkbox',
       checked: !prefs.hideChatTips && !prefs.hideChatIntro,
       action: () =>
@@ -129,7 +130,7 @@ export function SessionOptions({ bot, thread }: { bot?: Bot; thread?: Thread }) 
       action: () => choose(fallback.id),
     })
   items.push({
-    label: 'Ask Every Time',
+    label: uiText("Ask Every Time"),
     checked: !main,
     choice: 'radio',
     disabled: locked,
@@ -137,7 +138,7 @@ export function SessionOptions({ bot, thread }: { bot?: Bot; thread?: Thread }) 
   })
   if (thread && nameable)
     items.push({
-      label: thread.draftTitle ? 'Rename chat' : 'Name chat',
+      label: thread.draftTitle ? uiText("Rename chat") : 'Name chat',
       icon: Pencil,
       divider: true,
       action: () => modal('renameChat'),
@@ -147,7 +148,7 @@ export function SessionOptions({ bot, thread }: { bot?: Bot; thread?: Thread }) 
       <Button
         plain
         icon={MoreHorizontal}
-        label="New chat options"
+        label={uiText("New chat options")}
         aria-haspopup="menu"
         aria-expanded={!!at}
         onClick={(e) => show(at ? undefined : anchor(e, false, true))}
@@ -169,7 +170,7 @@ export function ChooseSessionBot() {
     document.querySelector<HTMLButtonElement>('[data-session-bot]')?.click()
   }
   return (
-    <main className="chat session-start" aria-label="New chat">
+    <main className="chat session-start" aria-label={uiText("New chat")}>
       <header className="chat-header window-drag">
         <div className="head-right">
           <SessionOptions />
@@ -182,8 +183,8 @@ export function ChooseSessionBot() {
             <textarea
               id="composer"
               rows={2}
-              placeholder="What would you like to work on?"
-              aria-label="Prompt"
+              placeholder={uiText("What would you like to work on?")}
+              aria-label={uiText("Prompt")}
               spellCheck={spellcheck}
               disabled={locked}
               value={draft}
@@ -201,7 +202,7 @@ export function ChooseSessionBot() {
                 choose()
               }}
             />
-            <Button className="send" icon={ArrowUp} label="Choose a Bot to continue" disabled={locked} onClick={choose} />
+            <Button className="send" icon={ArrowUp} label={uiText("Choose a Bot to continue")} disabled={locked} onClick={choose} />
           </div>
         </div>
       </div>
@@ -226,7 +227,7 @@ export function SessionProject({ thread }: { thread: Thread }) {
         onClick={(e) => show(at ? undefined : anchor(e, true))}
       >
         {project ? <FolderOpen size={17} /> : <Folder size={17} />}
-        <span className="ellipsis">{project?.name || 'Project'}</span>
+        <span className="ellipsis">{project?.name || uiText("Project")}</span>
         <ChevronDown size={14} />
       </button>
       {at && <ProjectMenu thread={thread} at={at} close={() => show(undefined)} />}
@@ -240,7 +241,7 @@ function ProjectMenu({ thread, at, close }: { thread: Thread; at: MenuPoint; clo
   const { value, loading, error } = useResource(() => window.hq.rpc(profile, 'projects.list', {}), [profile])
   const items: Action[] = [
     {
-      label: 'No project',
+      label: uiText("No project"),
       icon: Folder,
       choice: 'radio',
       checked: !draftProject,
@@ -266,7 +267,7 @@ function ProjectMenu({ thread, at, close }: { thread: Thread; at: MenuPoint; clo
     })
   }
   items.push({
-    label: 'New project',
+    label: uiText("New project"),
     icon: FolderPlus,
     divider: true,
     action: () => openAgent('projects', 'new', profile),

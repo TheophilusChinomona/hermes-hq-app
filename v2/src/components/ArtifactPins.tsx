@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useState} from 'react'
 import {Link,Pin,PinOff} from 'lucide-react'
 import {artifactID} from '../shared/artifacts'
@@ -101,13 +102,13 @@ export function PinControl({file,profile,thread,sid,pin}:{file:Attachment;profil
       }
     }catch(e){fail(errorText(e));check(undefined);result.reload()}finally{save(false)}
   }
-  if(result.error)return <button className="secondary" title={result.error} onClick={result.reload}>Reload pins</button>
+  if(result.error)return <button className="secondary" title={result.error} onClick={result.reload}>{uiText("Reload pins")}</button>
   return <>
-    {review&&item?<><span>Remove from Tiles? The original stays in place.</span>
-      <button className="secondary" disabled={busy} onClick={()=>check(undefined)}>Cancel</button>
-      <button className="secondary danger" disabled={busy} onClick={()=>void apply()}>Unpin</button>
+    {review&&item?<><span>{uiText("Remove from Tiles? The original stays in place.")}</span>
+      <button className="secondary" disabled={busy} onClick={()=>check(undefined)}>{uiText("Cancel")}</button>
+      <button className="secondary danger" disabled={busy} onClick={()=>void apply()}>{uiText("Unpin")}</button>
     </>:<button className="secondary" disabled={!board||busy||!!pin&&!item} onClick={()=>item&&board?check(reviewUnpin(board,item)):void apply()}>
-      {item?<><PinOff size={15}/>Unpin from Tiles</>:<><Pin size={15}/>Pin to Tiles</>}
+      {item?<><PinOff size={15}/>{uiText("Unpin from Tiles")}</>:<><Pin size={15}/>{uiText("Pin to Tiles")}</>}
     </button>}
     {issue&&<span role="alert">{issue}</span>}
   </>
@@ -147,8 +148,8 @@ export function HideArtifact({source,dirty}:{source:NonNullable<ReturnType<typeo
     finally{setBusy(false)}
   }
   return <>
-    {check&&<><span>This also removes the shared tile for this Bot. The original file stays in place.</span>
-      <button className="secondary" disabled={busy} onClick={()=>confirm(undefined)}>Cancel</button></>}
+    {check&&<><span>{uiText("This also removes the shared tile for this Bot. The original file stays in place.")}</span>
+      <button className="secondary" disabled={busy} onClick={()=>confirm(undefined)}>{uiText("Cancel")}</button></>}
     <button className={check?'secondary danger':'secondary'} disabled={busy||dirty} onClick={()=>void change()}>
       {hidden?'Restore in Files':check?'Hide and unpin':'Hide from Files'}</button>
     {issue&&<span role="alert">{issue}</span>}
@@ -162,7 +163,7 @@ export function PinnedFiles({profile,query,type,kind}:{profile:string;query:stri
     (type==='all'||type===(pin.kind==='link'?'Links':kind(attachmentOf(pin.value)))) &&
     (!query||[pin.label,tileName(pin),pin.sessionTitle,pin.value].some(v=>v.toLocaleLowerCase().includes(query))))
   if(!pins?.length)return null
-  return <Section title="Pinned to Tiles" action={<button onClick={()=>navigate('tiles',profile)}>Show Tiles</button>}>
+  return <Section title={uiText("Pinned to Tiles")} action={<button onClick={()=>navigate('tiles',profile)}>{uiText("Show Tiles")}</button>}>
     {pins.map(pin=><Row key={pin.id} icon={pin.kind==='link'?Link:Pin}
       detail={<span className="ellipsis" title={pin.value}>{pin.value}</span>}
       action={()=>{

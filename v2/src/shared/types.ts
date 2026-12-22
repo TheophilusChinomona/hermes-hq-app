@@ -244,6 +244,8 @@ export interface Chat extends Page {
 }
 export type ReplyLink = { sid: string; cut?: string; created?:number; seeded?:boolean; unread?:boolean; pendingNote?:boolean; seen?:number }
 export interface Thread extends Chat {
+  /** Last accepted live event, never a successful history read. */
+  lastActivityAt?: number
   faceResult?:{state:'success'|'failure';until:number}
   unread?:boolean
   busyThread?:{key:string;at:number;optedOut?:boolean}
@@ -283,6 +285,7 @@ export interface Thread extends Chat {
 }
 export type DesktopEvent =
   | { kind: 'linkedBotsChanged' }
+  | { kind: 'gatewayDirectoryChanged'; view:string; sections:import('./gateways').BrowseSection[] }
   | { kind: 'openingHistory'; id: string; profile: string; sid: string; rows: Message[] }
   | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
   | import('./macShortcuts').ShortcutEvent
@@ -307,8 +310,12 @@ export type DesktopEvent =
   | { kind: 'serviceChanged'; profile: string; service: 'platforms.changed' | 'connection.update' }
   | { kind: 'usageChanged'; profile: string; accounts?: boolean }
   | { kind: 'gatewayRenamed'; name:string }
+  | { kind: 'combinedTasksChanged'; source: string }
+  | { kind: 'viewingRefresh' }
+  | { kind: 'remoteTasks'; available: boolean }
   | { kind: 'gatewaySwitching'; available: boolean }
   | { kind: 'gatewayRosterChanged' }
+  | { kind: 'gatewaySessionEdit'; edit: import('./gatewaySessions').SessionDispatch }
   | { kind: 'gatewayTabs'; snapshot: import('./gatewayTabs').GatewayTabSnapshot }
   | ({ kind: 'gatewayTabPage' } & import('./gatewayTabs').GatewaySelection)
   | { kind: 'attachmentLimit'; mb: number }
@@ -413,6 +420,9 @@ export type RpcInput<M extends RpcName> = RpcMap[M]['params'] &
   (M extends 'profiles.describe' ? { refresh?: boolean } : unknown)
 export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
 export type HostInfo = {
+  /** Renderer-only, account-scoped positive GBrain status results. */
+  gbrainProfile?: string
+  gbrainInstalled?: Record<string, boolean>
   appUpdate?: 'downloading' | 'ready'
   guideBookmark?: string
   readOnly?:boolean
@@ -436,6 +446,7 @@ export type HostInfo = {
   pluginAccountScope?: string
   gatewayName?: string
   canSwitchGateways?: boolean
+  remoteTasks?: boolean
   engine?: 'openclaw'
   clawCatalogs?: {
     tools?: string[]
@@ -500,6 +511,7 @@ export type Outgoing = ChatRef & {
   /** A user-typed chat message only. Automatic actions, replies and retries never redirect an execution. */
   mode?:import('./busyMode').BusyMode
   steerGeneration?:number
+  correctionOnly?:boolean
   model?: W.CanonicalModelOverride
   voice?: boolean
   voiceContext?:string
@@ -530,7 +542,8 @@ export type RemoteGatewayState = {
   active: string
   gateways: { id: string; name: string; base: string; engine?: 'openclaw'; transport?: 'ssh' | 'cloud' }[]
 }
-export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentOps & import('./macShortcuts').ShortcutOps & import('./macShare').ShareOps & import('./macTasks').MacTaskOps & import('./macAccess').MacAccessOps & import('./clawCommands').CommandOps & import('./clawTools').ClawToolOps & import('./clawSide').SideOps & import('./phone').PhoneOps & import('./liveVoice').LiveVoiceOps & import('./liveWords').WordsOps & import('../../electron/composio').ComposioOps & import('../../electron/nousAccounts').NousOps & import('../../electron/dashboard').DashboardOps & import('../../electron/connectorHealth').HealthOps & import('../../electron/marketplace').MarketOps & import('../../electron/mcpPolicies').PolicyOps & import('../../electron/mcpAccounts').McpAccountOps & import('../../electron/linkWallet').LinkOps & import('./vault').VaultOps & import('../../electron/browserPolicy').BrowserPolicyOps & import('./ssh').SSHOps & import('./agent').AgentOps & import('../../electron/serviceSettings').ServiceOps & {
+export type Viewing = { profile: string; session: string }
+export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon').DockOps & import('./tasks').TaskDocumentOps & import('./macShortcuts').ShortcutOps & import('./macShare').ShareOps & import('./macTasks').MacTaskOps & import('./macAccess').MacAccessOps & import('./clawCommands').CommandOps & import('./clawTools').ClawToolOps & import('./clawSide').SideOps & import('./phone').PhoneOps & import('./liveVoice').LiveVoiceOps & import('./liveWords').WordsOps & import('../../electron/composio').ComposioOps & import('../../electron/nousAccounts').NousOps & import('../../electron/dashboard').DashboardOps & import('../../electron/connectorHealth').HealthOps & import('../../electron/marketplace').MarketOps & import('../../electron/mcpPolicies').PolicyOps & import('../../electron/mcpAccounts').McpAccountOps & import('../../electron/linkWallet').LinkOps & import('./vault').VaultOps & import('../../electron/browserPolicy').BrowserPolicyOps & import('./ssh').SSHOps & import('./agent').AgentOps & import('../../electron/serviceSettings').ServiceOps & {
   recentChats: [undefined, import('./continuity').Shelf|undefined]
   keepChats: [import('./continuity').Shelf,void]
   clearChats: [undefined,void]
@@ -560,10 +573,11 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   gatewayCancel: [undefined, void]
   gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
   gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
-  gatewayViewing: [{profile:string; session:string} | undefined,void]
+  gatewayViewing: [Viewing[], void]
   gatewayPresence: [import('./gateways').GatewaySnapshot,void]
   gatewayBackground: [{enabled?:boolean},boolean]
   gatewayDirectory: [{refresh:boolean},import('./gateways').GatewaySection[]]
+  gatewayBrowse: [import('./gateways').BrowseRequest,import('./gateways').BrowseResult]
   linkedBots: [{
     refresh?: boolean; source?: string; change?: import('./linkedBots').LinkChange
     placement?: import('./linkedBots').LinkedPlacement
@@ -572,6 +586,8 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   }, {
     sources: import('./linkedBots').LinkedSource[]; directory: import('./gateways').GatewaySection[]
   }]
+  gatewaySessions: [import('./gatewaySessions').SessionRequest, import('./gatewaySessions').SessionList | undefined]
+  linkedSidebar: [{ id: string; choices: { profile: string; mode: string }[] }, import('./linkedBots').LinkedChildren[]]
   linkedChat: [import('./linkedBots').LinkedRequest, import('./linkedBots').LinkedView | undefined]
   gatewayRemove: [{ id: string }, RemoteGatewayState]
   hqImport: [import('./legacy').LegacyRequest,import('./legacy').LegacyResult]
@@ -686,7 +702,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
     { profile: string; sid: string; listed?: import('./sessionReview').ReviewStamp } & (
       | { action: 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unread' | 'prepareDelete' }
       | { action: 'delete'; revision: number; generation: number }
-      | { action: 'rewind'; row: number; revision: number; generation: number }
+      | { action: 'rewind'; row: number; replay?: { count: number; text: string }; revision: number; generation: number }
     ),
     { revision: number; generation: number },
   ]
@@ -857,6 +873,7 @@ export type Ops = import('./dockIcon').DockOps & import('./tasks').TaskDocumentO
   hardware: [{ enabled: boolean }, void]
   stageMemo:[{data:ArrayBuffer;wave:number[];transcript:string},Attachment]
   speechClip:[{profile:string;text:string},string]
+  talkTiming: [{profile:string}, import('./talkEndpoint').TalkTiming]
   speechStatus:[{profile:string},{mode:string;engines:{id:string;available:boolean}[]}]
   transcribe: [{ profile: string; data: ArrayBuffer; mime?:import('./recordingFormat').RecordingMime;relay?:boolean }, string]
 }

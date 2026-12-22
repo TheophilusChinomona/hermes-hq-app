@@ -13,8 +13,8 @@ import UIKit
     private(set) var failedToOpen = false
     private(set) var wasCancelled = false
     var failureMessage: String {
-        external ? "Workspace couldn’t open your default browser. Check your browser settings and try again."
-            : "Workspace couldn’t open the sign-in window. Try Sign In via Browser."
+        external ? NSLocalizedString("Workspace couldn’t open your default browser. Check your browser settings and try again.", comment: "Sign-in")
+            : NSLocalizedString("Workspace couldn’t open the sign-in window. Try Sign In via Browser.", comment: "Sign-in")
     }
     @ObservationIgnored private var cancelled: (@MainActor () -> Void)?
     @ObservationIgnored private let launch: Launch
@@ -108,8 +108,8 @@ struct PreviewBrowserControls: View {
         if let browser, browser.waiting {
             VStack(spacing: dp(4)) {
                 Text(browser.external
-                     ? "Finish signing in with your browser, then return to Workspace."
-                     : "If the sign-in window didn’t open, cancel and try your browser.")
+                     ? NSLocalizedString("Finish signing in with your browser, then return to Workspace.", comment: "Sign-in")
+                     : NSLocalizedString("If the sign-in window didn’t open, cancel and try your browser.", comment: "Sign-in"))
                     .font(Font.hq(.footnote))
                     .foregroundStyle(Color.hqLabel2)
                     .multilineTextAlignment(.center)

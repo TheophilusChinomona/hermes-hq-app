@@ -1,3 +1,4 @@
+import { uiText } from './shared/localization'
 import {categories as notificationCategories} from './shared/notifications'
 import { agentResults, categories, knownFields, fieldLabel, matchWords, pages, settingsPageLabels, words } from './shared/agent'
 import { canOpenAgent, canOpenPreference, canUseMicrophone, isOpenClaw, isRemote } from './shared/availability'
@@ -175,7 +176,7 @@ function settingsMatches(
   remote = false,
   openClaw = false,
 ) {
-  const term = words(query)
+  const term = words(query) === words(uiText('Settings')) ? '' : words(query)
     .replace(/\bsettings?\b/g, '')
     .trim()
   const matches: Match[] = []
@@ -190,14 +191,14 @@ function settingsMatches(
       // A category-only search should open its overview, not the first detail page.
       const checkTerm = term.replace(/\b(?:proactivity|check[ -]?ins?)\b/g,'').trim()
       for (const [name, focus, aliases] of checkIns)
-        if (checkTerm && matchWords([name, aliases].join(' '), checkTerm))
+        if (checkTerm && matchWords([name, uiText(name), aliases].join(' '), checkTerm))
           matches.push({ tab: 'Check-ins', name, focus, bot: true })
       for (const [name, aliases, open] of [
         ['Skills', 'installed skills', 'skills'],
         ['Tools', 'toolsets web search terminal', undefined],
         ['Connectors', 'mcp servers shop pay shopify stripe link', 'connectors'],
       ] as const)
-        if (matchWords([name, aliases, 'capabilities'].join(' '), term))
+        if (matchWords([name, uiText(name), aliases, 'capabilities'].join(' '), term))
           matches.push({ tab: 'Tools & permissions', name, bot: true, open, focus: open ? undefined : 'Search tools' })
     }
   }
@@ -208,7 +209,7 @@ function settingsMatches(
       if (term) {
         for (const [name, aliases] of controls ?? []) {
           if (openClaw && !['Read replies aloud', 'Memo playback speed'].includes(name)) continue
-          if (matchWords(name + ' ' + aliases, term)) matches.push({ tab, name, focus: name })
+          if (matchWords(name + ' ' + uiText(name) + ' ' + aliases, term)) matches.push({ tab, name, focus: name })
         }
       }
       if (
@@ -224,10 +225,10 @@ function settingsMatches(
       continue
     }
     if (remote && tab === 'Vault & keys') {
-      if (!term || matchWords('Vault passwords', term)) matches.push({ tab, name: 'Vault', bot })
+      if (!term || matchWords('Vault passwords ' + uiText('Vault'), term)) matches.push({ tab, name: 'Vault', bot })
       continue
     }
-    if (!term || words(tab) === term) {
+    if (!term || words(tab) === term || words(uiText(tab)) === term) {
       matches.push({
         tab,
         name: tab,
@@ -238,7 +239,7 @@ function settingsMatches(
     }
     const fields = controls?.filter(([label, other]) =>
       matchWords(
-        label + ' ' + (openClaw && label === 'Open at launch' ? 'startup destination last chat sessions' : other),
+        label + ' ' + uiText(label) + ' ' + (openClaw && label === 'Open at launch' ? 'startup destination last chat sessions' : other),
         term,
       ),
     )
@@ -284,13 +285,13 @@ function settingsMatches(
           focus = 'Desktop notifications'
         matches.push({ tab, name, focus })
       }
-    } else if (matchWords(tab + ' ' + aliases, term)) matches.push({ tab, name: tab, bot })
+    } else if (matchWords(tab + ' ' + uiText(tab) + ' ' + aliases, term)) matches.push({ tab, name: tab, bot })
   }
   // Direct control and page names beat keywords on a different page.
   if (term) {
     const parts = term.split(/\s+/)
     const direct = (match: Match) => {
-      const tokens = words(match.name).split(' ')
+      const tokens = words(match.name + ' ' + uiText(match.name)).split(' ')
       return Number(parts.every((part) => tokens.includes(part)))
     }
     matches.sort((a, b) => direct(b) - direct(a))
@@ -352,7 +353,7 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
 
 type GatewayResult = { name: string; detail: string; entry?: GatewayEntry }
 export function gatewayResults(query: string, host?: HostInfo) {
-  const term = words(query)
+  const term = words(query) === words(uiText('Settings')) ? '' : words(query)
     .replace(/\bsettings?\b/g, '')
     .replace(/\badding\b/g, 'add')
     .replace(/\bchanging\b/g, 'change')
@@ -360,13 +361,14 @@ export function gatewayResults(query: string, host?: HostInfo) {
     .trim()
   const matches: GatewayResult[] = []
   if (!term) return matches
-  if (
-    /\b(add|new|another|second|address)\b/.test(term) &&
-    /(gateway|server|connection)/.test(term) &&
-    matchWords('add new another connect to second remote hermes gateways servers connections address', term)
-  )
+  const translated = (key: string) => uiText(key) !== key && words(uiText(key)) === term
+  if (translated('Add gateway') || (
+      /\b(add|new|another|second|address)\b/.test(term) &&
+      /(gateway|server|connection)/.test(term) &&
+      matchWords('add new another connect to second remote hermes gateways servers connections address', term)
+  ))
     matches.push({ name: 'Add gateway', detail: 'Connect to a Hermes address', entry: 'add' })
-  if (
+  if (translated('Gateways') ||
     matchWords(
       'gateways change switch choose open saved other manage edit rename remove remote connect sign in nous servers accounts connections read only background all together',
       term,
@@ -383,8 +385,8 @@ export function gatewayResults(query: string, host?: HostInfo) {
     )
       matches.push({ name: 'Hermes Cloud', detail: 'Manage hosted agents and desktops', entry: 'cloud' })
     if (
-      /ssh|tunnel|forward/.test(term) &&
-      matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term)
+      translated('Connect with SSH') || (/ssh|tunnel|forward/.test(term) &&
+      matchWords('Connect with SSH key tunnel forwarded private previews remote gateway add', term))
     )
       matches.push({
         name: 'Connect with SSH',
@@ -393,8 +395,8 @@ export function gatewayResults(query: string, host?: HostInfo) {
       })
   }
   if (
-    /open ?claw/.test(term) &&
-    matchWords('Connect to OpenClaw Open Claw gateway setup code token password sign in chat add', term)
+    translated('Connect to OpenClaw') || (/open ?claw/.test(term) &&
+    matchWords('Connect to OpenClaw Open Claw gateway setup code token password sign in chat add', term))
   )
     matches.push({ name: 'Connect to OpenClaw', detail: 'Open Bots and chats in HQ', entry: 'openclaw' })
   return matches
@@ -417,7 +419,7 @@ export function configurationResults(query: string, host?: HostInfo, fields?: Fi
   const remote = isRemote(host)
   if (isOpenClaw(host)) {
     for (const [key, name] of Object.entries(clawSections))
-      if (canOpenAgent(host, 'system', key) && matchWords(clawSearchText(key as ClawSection, host?.clawCatalogs?.skillSearch), query))
+      if (canOpenAgent(host, 'system', key) && matchWords(uiText(name) + ' ' + clawSearchText(key as ClawSection, host?.clawCatalogs?.skillSearch), query))
         matches.push({
           section: 'OpenClaw',
           name,
@@ -470,12 +472,12 @@ export function configurationResults(query: string, host?: HostInfo, fields?: Fi
           ? 'Provider accounts and API keys'
           : description
     const alias = page === 'session' ? 'Conversation details' : ''
-    if (matchWords(['Hermes', alias, label, name, detail].join(' '), query))
+    if (matchWords(['Hermes', alias, label, uiText(label), name, uiText(name), detail].join(' '), query))
       matches.push({ section: chat ? 'Chat' : 'Settings', name, detail, route: { page } })
   }
   for (const [id, label, detail] of remote ? [] : categories) {
     const name = id === 'models' ? 'Model & reasoning' : id === 'memory' ? 'Memory settings' : label
-    if (matchWords([name, label, detail].join(' '), query))
+    if (matchWords([name, uiText(name), label, uiText(label), detail].join(' '), query))
       matches.push({
         section: name === label ? 'Advanced settings' : 'Settings',
         name,

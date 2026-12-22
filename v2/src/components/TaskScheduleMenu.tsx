@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useRef, useState } from 'react'
 import { CalendarClock, CalendarDays, Sun, Sunrise } from 'lucide-react'
 import { offsetDate, type Calendar } from '../shared/taskSchedule'
@@ -31,7 +32,7 @@ export function TaskScheduleMenu({
         ref={trigger}
         className={'task-schedule' + (due && due < dates.today ? ' danger' : '')}
         aria-label={'Schedule ' + task.title}
-        title={dates.label(task.due) || 'Schedule task'}
+        title={dates.label(task.due) || uiText("Schedule task")}
         disabled={disabled}
         aria-haspopup="menu"
         aria-expanded={!!at}

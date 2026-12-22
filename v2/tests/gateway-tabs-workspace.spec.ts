@@ -57,7 +57,9 @@ test('a second gateway enables the page switcher without moving the title', asyn
     await page.locator('.place-bar').getByRole('button', { name: 'More' }).press('Enter')
     await page
       .getByRole('group', { name: 'More destinations' })
-      .getByRole('button', { name: 'Tasks', exact: true })
+      // Tasks intentionally owns a Task sources menu; exercise the ordinary
+      // gateway switcher on Jobs and leave Tasks' local scope to its own test.
+      .getByRole('button', { name: 'Jobs', exact: true })
       .press('Enter')
     const switcher = page.locator('.work-header').getByRole('button', { name: 'Gateways, This Mac' })
     await switcher.press('Enter')

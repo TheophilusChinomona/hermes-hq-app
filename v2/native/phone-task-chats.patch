@@ -161,7 +161,14 @@
                    Self.chatOwner(.chat(key)).flatMap(ScopedBotKey.init(wireKey:)).map({ $0.accountId == services.account?.id }) ?? true else { return nil }
              return SessionFileDrop.Target(key: "chat:" + key, view: cell, rect: cell.bounds.insetBy(dx: dp(6), dy: 1), cornerRadius: dp(12),
                                            chat: .session(profile: session.profile, id: session.id),
-@@ -180,10 +180,17 @@
+@@ -174,16 +174,32 @@
+         }
+     }
+     private var moreCounts: [String: Int] = [:]
+-    private struct ChatLists {
++    struct ChatLists {
+         var automatic: [String: [SessionSummary]] = [:]
+         var shortcuts: [String: [SessionSummary]] = [:]
          /// [#1263] The gateway these chats belong to: a bot's own choice is kept per gateway.
          var account: String?
          var pageChoice = BotChatsChoice.initial
@@ -169,21 +176,30 @@
 -        func pick(_ id: String) -> (shown: [SessionSummary], more: Int) {
 -            BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.own(id, account: account) ?? pageChoice,
 -                               shortcuts: shortcuts[id] ?? [])
-+        var tasks: [String: [SessionSummary]] = [:]
 +        var unreadOwners = Set<String>()
++        var taskMatches: [String: [SessionSummary]] = [:]
++
++        // Linked tasks share the bot's automatic selection and recent limit. Only a
++        // direct title search may surface them alongside shortcuts when it's off.
++        mutating func addTaskChats(_ linked: [SessionSummary], query: String) {
++            for chat in linked {
++                automatic[chat.profile, default: []].append(chat)
++                if chat.unread { unreadOwners.insert(chat.profile) }
++                if !query.isEmpty, chat.title.localizedStandardContains(query) {
++                    taskMatches[chat.profile, default: []].append(chat)
++                }
++            }
++        }
 +
 +        func pick(_ id: String, shortcutsOnly: Bool = false) -> (shown: [SessionSummary], more: Int) {
-+            let choice = shortcutsOnly ? BotChatsChoice.initial : (BotChatsPrefs.own(id, account: account) ?? pageChoice)
-+            var picked = BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: choice, shortcuts: shortcuts[id] ?? [])
-+            let linked = tasks[id] ?? []
-+            let visible = linked.prefix(max(3, linked.filter(\.unread).count))
-+            picked.shown += visible
-+            picked.more += linked.count - visible.count
-+            return picked
++            let manual = shortcuts[id] ?? []
++            if shortcutsOnly { return (manual + (taskMatches[id] ?? []), 0) }
++            return BotChatsUnder.pick(automatic[id] ?? [], bot: id, choice: BotChatsPrefs.own(id, account: account) ?? pageChoice,
++                                      shortcuts: manual)
          }
      }
      private var chatLists = ChatLists()
-@@ -202,6 +209,10 @@
+@@ -202,6 +218,10 @@
          let bots = Dictionary(grouping: roster.botsByWireKey.values, by: \.accountId)
          var out: [String: ChatLists] = [:]
          for accountId in roster.orderedAccountIds {
@@ -194,7 +210,7 @@
              guard let store = appModel.chatsUnderStore(accountId: accountId),
                    automatic || store.hasBotShortcuts else { continue }
              let rows: [SessionSummary]
-@@ -221,17 +232,21 @@
+@@ -221,17 +241,19 @@
      }
  
      private func currentChatLists() -> ChatLists {
@@ -205,6 +221,10 @@
 -            rows = Self.drawerChats(app)
 -        } else {
 -            rows = services.sessionsOutsideKeptProjects
+-        }
+-        return ChatLists(automatic: Dictionary(grouping: rows, by: \.profile),
+-                         shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id,
+-                         pageChoice: botView.chatsUnder)
 +        let app = Self.drawerApp(services)
 +        let rows = app.map(Self.drawerChats) ?? services.sessionsOutsideKeptProjects
 +        let linked = app.map { TasksHub.chats(for: $0) } ?? []
@@ -212,19 +232,16 @@
 +        let shortcuts = (services as? SessionsServices)?.sessionStore?.botShortcutRows.filter {
 +            !keys.contains(SessionListPipeline.key($0))
 +        } ?? []
-+        let tasks = Dictionary(grouping: linked, by: \.profile).mapValues { chats in
-+            let matches = query.isEmpty ? [] : chats.filter { $0.title.localizedStandardContains(query) }
-+            return (matches.isEmpty ? chats : matches).sorted { $0.unread && !$1.unread }
-         }
-         return ChatLists(automatic: Dictionary(grouping: rows, by: \.profile),
-                          shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id,
--                         pageChoice: botView.chatsUnder)
-+                         pageChoice: botView.chatsUnder, tasks: tasks,
-+                         unreadOwners: app == nil ? [] : Set((rows + linked).filter(\.unread).map(\.profile)))
++        var lists = ChatLists(automatic: Dictionary(grouping: rows, by: \.profile),
++                              shortcuts: Dictionary(grouping: shortcuts, by: \.profile), account: services.account?.id,
++                              pageChoice: botView.chatsUnder,
++                              unreadOwners: app == nil ? [] : Set(rows.filter(\.unread).map(\.profile)))
++        lists.addTaskChats(linked, query: query)
++        return lists
      }
      private var groupBlockCount = 0
      /// Accessibility sizes with pins past the six: the faces shown as rows under the Pinned header (`reload`).
-@@ -1282,7 +1297,12 @@
+@@ -1282,7 +1304,12 @@
          needsReload = false
          (bar?.bottomSearch as? BotChatInput)?.refresh()
          var seen = Set<String>()
@@ -238,7 +255,7 @@
          botsByID = Dictionary(uniqueKeysWithValues: bots.map { ($0.id, $0) })
          let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
          // [groups] The account's rooms, as rows.
-@@ -1292,7 +1312,6 @@
+@@ -1292,7 +1319,6 @@
          foldedTileCount = 0
          chatRows = [:]
          moreCounts = [:]
@@ -246,7 +263,7 @@
          unifiedChatLists = [:]
  
          var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
-@@ -1303,14 +1322,21 @@
+@@ -1303,14 +1329,21 @@
          let linked: [LinkedBotRow] = kind == .groups || DeviceWord.isMac ? [] : appModel?.linkedBots.rows(query: query, activity: activity, unified: false) ?? []
          linkedRows = Dictionary(linked.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
          if let appModel, appModel.isAllGatewaysActive {
@@ -264,22 +281,13 @@
 +                let found = Set(results.map(\.id))
 +                results += bots.filter { bot in
 +                    !found.contains(bot.id) && !bot.hidden && activity.matches(bot)
-+                        && chatLists.tasks[bot.id]?.contains(where: { $0.title.localizedStandardContains(query) }) == true
++                        && chatLists.taskMatches[bot.id] != nil
 +                }
 +            }
              // UX study #254: a hidden room is found only while Hidden is open, as a hidden bot.
              let roomResults = kind == .bots ? [] : GroupList.results(rooms.filter { !$0.hidden || !collapsed.contains(.hidden) }, query: query, activity: activity)
              sections = [BotListSection(id: .results, title: nil, bots: results, rooms: roomResults)]
-@@ -1352,7 +1378,7 @@
-                     // A face in the grid has no row for a shortcut. Keep the faces in their chosen order; only a
-                     // bot with an explicit shortcut gets a labelled row for its chats just below the grid.
-                     if !large {
--                        let owners = section.bots.filter { chatLists.shortcuts[$0.id]?.isEmpty == false }
-+                        let owners = section.bots.filter { chatLists.shortcuts[$0.id]?.isEmpty == false || chatLists.tasks[$0.id] != nil }
-                         if !owners.isEmpty {
-                             snapshot.appendSections([.tileShortcuts])
-                             snapshot.appendItems(withChats(owners.map { .row($0.id) }, shortcutsOnly: true))
-@@ -1538,7 +1564,7 @@
+@@ -1538,7 +1571,7 @@
          for item in items {
              out.append(item)
              guard case .row(let id) = item, let bot = botsByID[id], !bot.hidden else { continue }
@@ -288,7 +296,7 @@
              out.append(contentsOf: chatItems(for: id, picked: picked))
          }
          return out
-@@ -1578,6 +1604,11 @@
+@@ -1578,6 +1611,11 @@
          guard let accountId = key?.accountId ?? services.account?.id, SessionStripRules.sameBot(key?.profile ?? owner, session.profile) else { return }
          let open: @MainActor () -> Void = { [weak self] in
              guard let self, AppModel.focusLanded(on: accountId, current: self.services.account?.id) else { return }
@@ -300,7 +308,7 @@
              self.push(self.services.chat(for: session))
          }
          if let appModel { appModel.focusGatewayForUnifiedOpen(accountId: accountId, from: self, openTarget: open) }
-@@ -1772,14 +1803,18 @@
+@@ -1772,14 +1810,18 @@
      private func populateUnifiedSnapshot(_ snapshot: inout NSDiffableDataSourceSnapshot<Section, Item>,
                                           roster: UnifiedGatewayRoster,
                                           large: Bool) {
@@ -321,25 +329,7 @@
          sections = []
          let pinsAsRows = botView.pinnedLook == .rows || large
          let primaryId = services.account?.id
-@@ -1807,12 +1842,15 @@
-                     snapshot.appendItems(botTiles.map { .scopedTile($0.wireKey) } + roomTiles.map { .scopedRoomTile($0.wireKey) })
-                     // As in the single-gateway list: a face has no row for a shortcut, so a bot with one gets a row of
-                     // its chats just below the grid.
--                    let owners = botTiles.filter { unifiedChatLists[$0.accountId]?.shortcuts[$0.bot.id]?.isEmpty == false }
-+                    let owners = botTiles.filter {
-+                        let lists = unifiedChatLists[$0.accountId]
-+                        return lists?.shortcuts[$0.bot.id]?.isEmpty == false || lists?.tasks[$0.bot.id] != nil
-+                    }
-                     if !owners.isEmpty {
-                         snapshot.appendSections([.tileShortcuts])
-                         snapshot.appendItems(unifiedItems(owners.flatMap { owner in
-                             BotChatsUnder.entries(for: owner, primaryId: primaryId, opensMore: canOpenChats,
--                                                  pick: { [unifiedChatLists] _ in (unifiedChatLists[owner.accountId]?.shortcuts[owner.bot.id] ?? [], 0) })
-+                                                  pick: { [unifiedChatLists] _ in unifiedChatLists[owner.accountId]?.pick(owner.bot.id, shortcutsOnly: true) ?? ([], 0) })
-                         }))
-                     }
-                 }
-@@ -3008,7 +3046,7 @@
+@@ -3008,7 +3050,7 @@
              }
          }
          if let at = indexPaths.first, case .chat(let key) = dataSource.itemIdentifier(for: at), let session = chatRows[key]?.session {

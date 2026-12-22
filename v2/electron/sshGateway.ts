@@ -1,3 +1,4 @@
+import { checkRequest } from './requestAdmission'
 import { Agent as HttpAgent, request, type ClientRequestArgs } from 'node:http'
 import { Readable, Transform, type Duplex } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
@@ -496,6 +497,7 @@ export class SSHGateway {
       const slot = await acquireHttpSlot(link, signal)
       let handedOff = false
       try {
+        checkRequest(init)
         const response = await overChannel(link.agent, this.login.dashboard, path, { ...init, signal }, token, slot.release)
         handedOff = true
         return response

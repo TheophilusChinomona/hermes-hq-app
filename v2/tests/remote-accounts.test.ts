@@ -75,6 +75,24 @@ test('saved gateways restore the selected account and expose only labels, IDs an
   assert.equal(open().name(second), 'Studio work')
 })
 
+test('directory grants survive a rename but revoke even when reauthentication reuses a credential object', async t => {
+  const {open} = fixture(t)
+  const account = open()
+  let changes = 0
+  account.onDirectoryChange = () => { changes++ }
+  const id = account.add(credentials, 'Studio')
+  const first = account.directoryGrant(id)
+  account.rename(id, 'Archive')
+  account.select('')
+  assert.equal(account.directoryGrant(id), first)
+  assert.equal(account.add(credentials, 'Archive'), id)
+  assert.notEqual(account.directoryGrant(id), first)
+  account.remove(id)
+  assert.throws(() => account.directoryGrant(id), /saved gateway/)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(changes, 5)
+})
+
 test('locked storage cannot drop, replace or select another saved account', (t) => {
   const { open, cipher, file } = fixture(t)
   const app = open()

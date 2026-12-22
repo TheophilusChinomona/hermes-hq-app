@@ -5,19 +5,20 @@ import { fixDictation, stopTalk, type WordFix } from './talk'
 import { voiceTextAllowed } from './voicePreferences'
 import { makeVoiceRecord, voiceRecordTitle, type VoiceTurn } from './voiceRecord'
 
-export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live' } as const
+export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live', 'elevenlabs-live': 'ElevenLabs Live' } as const
 export type VoiceEngine = keyof typeof liveEngines
 export type Spoken = { role: 'user' | 'assistant'; text: string }
+export type Handoff = 'ask_hermes' | 'steer_hermes' | 'cancel_hermes'
 export type LiveEvent =
   | { kind: 'ready' | 'interrupt' | 'closed' | 'error' | 'ended' }
   | { kind: 'input'; text: string; item?: string; final?: boolean; eventId?: string }
   | { kind: 'output'; text: string; eventId?: string }
   | { kind: 'audio'; data: string; eventId?: string }
-  | { kind: 'ask'; call: string; request?: string }
+  | { kind: 'ask'; call: string; request?: string; tool?: Handoff }
 export type VoiceControl = { profile: string; id: string } & (
   | { action: 'start'; engine: VoiceEngine; history: Spoken[]; sdp?: string }
   | { action: 'audio'; data: ArrayBuffer }
-  | { action: 'answer'; call: string; text: string }
+  | { action: 'answer'; call: string; text: string; status?: 'working' | 'steered' | 'cancelled' | 'not_sent' }
   | { action: 'close' | 'interrupt' | 'clear' | 'respond' }
 )
 export type LiveWireProtocol = 'live' | 'frameless_bidi'
@@ -148,11 +149,13 @@ export function voiceEvent(
         return { kind: 'audio', data: audio, ...marker }
     }
     if (type === 'response.function_call_arguments.done' && callId(data.call_id)) {
-      if (data.name === 'ask_agent') {
+      if (data.name === 'cancel_hermes')
+        return { kind: 'ask', call: data.call_id, tool: data.name, request: 'Stop the current spoken request' }
+      if (data.name === 'ask_agent' || data.name === 'ask_hermes' || data.name === 'steer_hermes') {
         try {
           const args = record(JSON.parse(string(data.arguments)))
-          const request = string(args.request).trim().slice(0, 6000)
-          if (request) return { kind: 'ask', call: data.call_id, request }
+          const request = string(data.name === 'steer_hermes' ? args.message : args.request).trim().slice(0, 6000)
+          if (request) return { kind: 'ask', call: data.call_id, request, ...(data.name !== 'ask_agent' && { tool: data.name }) }
         } catch {
           // The provider still expects a result for a malformed tool call.
         }
@@ -164,7 +167,7 @@ export function voiceEvent(
   }
 }
 
-export type VoiceRequest = { call: string; request: string; context: string }
+export type VoiceRequest = { call: string; request: string; context: string; tool?: Handoff }
 type Line = Spoken & { item?: string; raw?: string; final?: boolean; consumed?: boolean }
 export class SpokenExchange {
   private seen = new Set<string>()
@@ -211,7 +214,7 @@ export class SpokenExchange {
         .map((m) => (m.role === 'user' ? 'User' : 'Voice') + ': ' + m.text)
         .join('\n')
         .slice(-5700)
-      return { call: event.call, request: request.slice(-6000), context }
+      return { call: event.call, request: request.slice(-6000), context, ...(event.tool && { tool: event.tool }) }
     }
     if (event.kind !== 'input' && event.kind !== 'output') return
     if (replayedVoiceEvent(this.frames, event.eventId)) return

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import type { McpPair } from '../../shared/agent'
 export function ServerOptions({
   command,
@@ -29,14 +30,14 @@ export function ServerOptions({
   }
   return (
     <details className="agent-disclosure">
-      <summary>Advanced settings</summary>
+      <summary>{uiText("Advanced settings")}</summary>
       <div className="agent-form">
         {command && (
           <label>
             Working directory
             <input
               className="field"
-              placeholder="Absolute path on the gateway"
+              placeholder={uiText("Absolute path on the gateway")}
               value={cwd}
               onChange={(e) => setCwd(e.target.value)}
             />
@@ -57,7 +58,7 @@ export function ServerOptions({
               OAuth scopes (optional)
               <input
                 className="field"
-                placeholder="Space-separated scopes"
+                placeholder={uiText("Space-separated scopes")}
                 value={scope}
                 spellCheck={false}
                 onChange={(e) => setScope(e.target.value)}
@@ -78,7 +79,7 @@ export function ServerOptions({
               />
             </label>
             <label>
-              {kind} value
+              {kind} {uiText("value")}
               <input
                 className="field"
                 type="password"
@@ -88,7 +89,7 @@ export function ServerOptions({
               />
             </label>
             <button className="secondary" onClick={() => change(values.filter((_, n) => n !== i))}>
-              Remove {kind.toLowerCase()}
+              {uiText("Remove")} {kind.toLowerCase()}
             </button>
           </fieldset>
         ))}
@@ -97,7 +98,7 @@ export function ServerOptions({
           disabled={values.length >= 64}
           onClick={() => change([...values, { key: '', value: '' }])}
         >
-          Add {kind.toLowerCase()}
+          {uiText("Add")} {kind.toLowerCase()}
         </button>
         <p>
           Hermes saves these values in the server configuration. Use a variable reference such as{' '}

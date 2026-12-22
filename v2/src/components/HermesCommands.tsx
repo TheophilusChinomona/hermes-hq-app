@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { CompleteSlashResult } from '../../vendor/hermes/gateway-contract.generated'
 import { commandKey, commandStars } from '../shared/commandFavorites'
@@ -171,7 +172,7 @@ export function useHermesCommands(
       ? { 'aria-controls': id, 'aria-activedescendant': active, 'aria-autocomplete': 'list' as const }
       : {},
     list: options.length > 0 && (
-      <div className="mention-list claw-command-list" role="listbox" aria-label="Hermes commands" id={id}>
+      <div className="mention-list claw-command-list" role="listbox" aria-label={uiText("Hermes commands")} id={id}>
         {options.map((option, i) => (
           <button
             role="option"

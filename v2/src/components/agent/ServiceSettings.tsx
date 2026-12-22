@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState, useEffect } from 'react'
 import { Settings2 } from 'lucide-react'
 import { useHQ } from '../../store'
@@ -26,7 +27,7 @@ export function SkillProtection({ profile, name }: Named) {
             .join(' · ')}
           right={
             <Toggle
-              label="Protect skill"
+              label={uiText("Protect skill")}
               disabled={locked || action.busy}
               on={v.locked}
               change={(next) =>
@@ -38,7 +39,7 @@ export function SkillProtection({ profile, name }: Named) {
             />
           }
         >
-          Protect skill
+          {uiText("Protect skill")}
         </Row>
       )}
       {action.feedback}
@@ -50,7 +51,7 @@ export function ServerFilters({ profile, name }: Named) {
   return (
     <>
       <button className="secondary" onClick={() => show(true)}>
-        Tool access
+        {uiText("Tool access")}
       </button>
       {open && <Filters key={profile + ':' + name} profile={profile} name={name} close={() => show(false)} />}
     </>
@@ -77,7 +78,7 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
   }
   return (
     <Dialog
-      label="Tool access"
+      label={uiText("Tool access")}
       header
       onClose={() => {
         if (!action.busy) close()
@@ -95,7 +96,7 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
               <Row
                 right={
                   <Toggle
-                    label="Block all tools"
+                    label={uiText("Block all tools")}
                     on={denyAll}
                     disabled={locked || action.busy}
                     change={(value) => {
@@ -105,11 +106,11 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
                   />
                 }
               >
-                Block all tools
+                {uiText("Block all tools")}
               </Row>
               {(['include', 'exclude'] as const).map((key) => (
                 <label key={key}>
-                  {key === 'include' ? 'Allow only' : 'Exclude'}
+                  {key === 'include' ? uiText("Allow only") : uiText("Exclude")}
                   <textarea
                     className="field"
                     value={text(key)}
@@ -143,7 +144,7 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
                       })
                     }}
                   >
-                    {review ? 'Save tool access' : 'Review tool access'}
+                    {review ? uiText("Save tool access") : uiText("Review tool access")}
                   </button>
                 </>
               )}
@@ -204,14 +205,14 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
       <div className="dialog-body">
         <Section title={'Backend for @' + profile}>
           <Feedback {...data} />
-          {data.value && !data.value.length && <Row>No backend choices on this gateway.</Row>}
+          {data.value && !data.value.length && <Row>{uiText("No backend choices on this gateway.")}</Row>}
           {item && (
             <>
               <Row
                 detail={item.status}
                 right={
                   <Select
-                    label="Toolset provider"
+                    label={uiText("Toolset provider")}
                     value={provider}
                     options={data.value!.map((p) => [p.name, p.name + (p.active ? ' · Current' : '')])}
                     change={(v) => {
@@ -225,7 +226,7 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                   />
                 }
               >
-                Provider
+                {uiText("Provider")}
               </Row>
               {!locked && !item.active && (
                 <button
@@ -233,7 +234,7 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                   disabled={action.busy}
                   onClick={() => save({ ...base, kind: 'provider' })}
                 >
-                  Use {provider}
+                  {uiText("Use")} {provider}
                 </button>
               )}
               <Feedback {...models} />
@@ -242,17 +243,17 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                   <Row
                     right={
                       <Select
-                        label="Toolset model"
+                        label={uiText("Toolset model")}
                         value={model || models.value.current}
                         options={[
-                          ['', 'Provider default'],
+                          ['', uiText("Provider default")],
                           ...models.value.models.map((m) => [m.id, m.name] as [string, string]),
                         ]}
                         change={select}
                       />
                     }
                   >
-                    Model
+                    {uiText("Model")}
                   </Row>
                   {!locked && (
                     <button
@@ -260,7 +261,7 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                       disabled={!model || action.busy}
                       onClick={() => save({ ...base, kind: 'model', model })}
                     >
-                      Save model
+                      {uiText("Save model")}
                     </button>
                   )}
                 </>
@@ -298,7 +299,7 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                     disabled={action.busy || !secret.trim()}
                     onClick={() => save({ ...base, kind: 'env', key, value: secret })}
                   >
-                    Save {key} for @{profile}
+                    {uiText("Save")} {key} for @{profile}
                   </button>
                 </>
               )}
@@ -427,7 +428,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
               {e.name}
             </Row>
           ))}
-          {data.value && !locked && <Row action={() => start('new')}>Add custom endpoint</Row>}
+          {data.value && !locked && <Row action={() => start('new')}>{uiText("Add custom endpoint")}</Row>}
         </>
       ) : (
         <fieldset className="agent-form" disabled={action.busy || locked}>
@@ -446,7 +447,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             />
           </label>
           <label>
-            API key{' '}
+            {uiText("API key")}{' '}
             {removeKey
               ? '· Removed when you save'
               : before?.keySet
@@ -481,7 +482,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
               {removeKey ? 'Keep saved key' : 'Remove saved key'}
             </button>
           )}
-          <p>Discovery connects from the gateway to the URL above using only the key you enter here.</p>
+          <p>{uiText("Discovery connects from the gateway to the URL above using only the key you enter here.")}</p>
           <button
             className="secondary"
             disabled={!draft.url || invalid}
@@ -499,9 +500,9 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
           </button>
           {models && (
             <Select
-              label="Discovered models"
+              label={uiText("Discovered models")}
               value={draft.model}
-              options={[['', 'Choose a model'], ...models.map((m) => [m, m] as [string, string])]}
+              options={[['', uiText("Choose a model")], ...models.map((m) => [m, m] as [string, string])]}
               change={(model) => patch({ model })}
             />
           )}
@@ -513,19 +514,19 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 patch({ context: e.target.value ? Number(e.target.value) : undefined })
               }} />
           </label>
-          {invalid && <p role="alert">Enter a positive whole number of tokens.</p>}
+          {invalid && <p role="alert">{uiText("Enter a positive whole number of tokens.")}</p>}
           <label>
-            Model ID
+            {uiText("Model ID")}
             <input className="field" value={draft.model} onChange={(e) => patch({ model: e.target.value })} />
           </label>
           <Row
             right={
               <Select
-                label="API format"
+                label={uiText("API format")}
                 value={draft.mode}
                 change={(mode) => patch({ mode })}
                 options={[
-                  ['', 'Automatic'],
+                  ['', uiText("Automatic")],
                   ['chat_completions', 'Chat Completions'],
                   ['codex_responses', 'Responses'],
                   ['anthropic_messages', 'Anthropic Messages'],
@@ -533,18 +534,18 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
               />
             }
           >
-            API format
+            {uiText("API format")}
           </Row>
           <Row
             right={
               <Toggle
-                label="Discover models automatically"
+                label={uiText("Discover models automatically")}
                 on={draft.discover}
                 change={(discover) => patch({ discover })}
               />
             }
           >
-            Discover models automatically
+            {uiText("Discover models automatically")}
           </Row>
           <div className="agent-actions">
             <button
@@ -554,7 +555,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 start()
               }}
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="primary"
@@ -614,7 +615,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 disabled={action.busy}
                 onClick={() => confirm(undefined)}
               >
-                {review === 'save' ? 'Back to editing' : 'Cancel'}
+                {review === 'save' ? 'Back to editing' : uiText("Cancel")}
               </button>
               <button
                 className={review === 'delete' ? 'secondary danger' : 'primary'}
@@ -652,8 +653,8 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             )}
             <Section title={draft.name + ' · @' + profile}>
               <Row detail={draft.url}>{draft.model}</Row>
-              {routing && <Row detail={[routing.canonical_model, routing.reasoning_effort].filter(Boolean).join(' · ')}>Model routing</Row>}
-              <Row detail={draft.context?.toLocaleString() || 'Automatic'}>Context window</Row>
+              {routing && <Row detail={[routing.canonical_model, routing.reasoning_effort].filter(Boolean).join(' · ')}>{uiText("Model routing")}</Row>}
+              <Row detail={draft.context?.toLocaleString() || uiText("Automatic")}>{uiText("Context window")}</Row>
             </Section>
             {action.feedback}
           </div>
@@ -708,13 +709,13 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                   className="secondary"
                   onClick={() => ask({ kind: 'remove', provider: e.provider, id: e.id, index: e.index })}
                 >
-                  Remove
+                  {uiText("Remove")}
                 </button>
               ) : undefined
             }
           >
             {e.label || e.provider + ' #' + e.index}
-            {left != null && <span> · <meter aria-label="Allowance left" min={0} max={100} value={left} /> {Math.floor(left)}% left</span>}
+            {left != null && <span> · <meter aria-label={uiText("Allowance left")} min={0} max={100} value={left} /> {Math.floor(left)}% left</span>}
           </Row>
         })}
         {[...new Set(data.value?.map(e => e.provider))].map(p => (
@@ -758,10 +759,10 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                     }, 'Account list refreshed.')
                   }
                 >
-                  {edit.kind === 'add' ? 'Add key' : 'Confirm removal'}
+                  {edit.kind === 'add' ? 'Add key' : uiText("Confirm removal")}
                 </button>
                 <button className="secondary" onClick={() => ask(undefined)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               </>
             ) : (
@@ -770,7 +771,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                   For rotation, add the replacement key first. Check it works before removing the old key.
                 </p>
                 <label>
-                  Provider ID
+                  {uiText("Provider ID")}
                   <input
                     className="field"
                     value={provider}
@@ -813,7 +814,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                       name('')
                     }}
                   >
-                    Clear
+                    {uiText("Clear")}
                   </button>
                 )}
               </>

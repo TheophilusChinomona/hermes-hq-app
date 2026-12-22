@@ -164,9 +164,11 @@ test('group creation uses local identities and permits no duplicate members', as
   expect(created.members.map((m: { profile: string }) => m.profile)).toEqual(['default', 'jasper'])
   expect(created.members[1].target).toEqual({ kind: 'local', profile: 'jasper' })
 })
-test('no serious accessibility issues on the main window and dialogs', async ({ hq: { page } }) => {
+test('no serious accessibility issues on the main window and dialogs', async ({ hq: { page, server } }) => {
   test.slow() // Run a full accessibility scan on each surface in both themes.
   await jasper(page)
+  server.threads.set('jasper-accessibility', [{ row_id: 51, role: 'assistant', text: 'The proof is ready.' }])
+  server.titles.set('jasper-accessibility', 'Label review')
   const violations: string[] = []
   for (const colorScheme of ['dark', 'light'] as const) {
     await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
@@ -202,7 +204,7 @@ test('no serious accessibility issues on the main window and dialogs', async ({ 
     await button(page, 'More').click()
     await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Sessions', exact: true }).click()
     const sessions = page.getByRole('complementary', { name: 'Sessions', exact: true })
-    const jasperChat = sessions.getByRole('button', { name: /^Jasper/ }).first()
+    const jasperChat = sessions.getByRole('button', { name: /^Label review.*Jasper/ })
     await expect(jasperChat).toBeVisible()
     await scan('Sessions')
     await jasperChat.click()

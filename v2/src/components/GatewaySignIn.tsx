@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { HostGuide } from './HostGuide'
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from 'react'
 import {
@@ -69,7 +70,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
   }
   return (
     <div className="gateway-help">
-      <h3 aria-live="polite">{sentToClipboard ? 'Message copied' : 'Ask your Hermes agent'}</h3>
+      <h3 aria-live="polite">{sentToClipboard ? uiText("Message copied") : uiText("Ask your Hermes agent")}</h3>
       <ol className="gateway-handoff">
         <li>
           {sentToClipboard
@@ -79,10 +80,10 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
         <li>
           {!sentToClipboard && (
             <>
-              Open your usual chat with <strong>your Hermes agent</strong>.{' '}
+              Open your usual chat with <strong>{uiText("your Hermes agent")}</strong>.{' '}
             </>
           )}
-          <strong>Paste the message and send it.</strong> Review any changes before approving them.
+          <strong>{uiText("Paste the message and send it.")}</strong> Review any changes before approving them.
         </li>
         <li>
           When Hermes replies with an <strong>https://</strong> address, come back here to enter it.
@@ -102,7 +103,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
         </p>
       )}
       <details className="gateway-assist">
-        <summary>Show the message</summary>
+        <summary>{uiText("Show the message")}</summary>
         <p className="gateway-message">{message}</p>
       </details>
       <label className="field-label">
@@ -116,15 +117,15 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
             resetCopy()
           }}
         >
-          <option>Mac or Linux</option>
+          <option>{uiText("Mac or Linux")}</option>
           <option>Windows</option>
         </select>
       </label>
       {computer !== 'Windows' && (
         <div className="gateway-guide">
-          Private Tailscale network
+          {uiText("Private Tailscale network")}
           <Toggle
-            label="Private Tailscale network"
+            label={uiText("Private Tailscale network")}
             on={privateOnly}
             change={(value) => {
               restrict(value)
@@ -138,14 +139,14 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
           ? 'Tailscale links both computers privately. Sign in with the same account on both.'
           : 'A public address allows anyone to reach the sign-in page.'}
       </p>
-      <h3>Other ways to get the address</h3>
+      <h3>{uiText("Other ways to get the address")}</h3>
       <p>
         If someone manages your Bot, ask them for the HTTPS address. If you’ve run HQ Connect, it’s below the
         setup QR code in Terminal. Keep the port number if shown. Leave out passwords, keys and one-time
         sign-in links.
       </p>
       <details className="gateway-assist">
-        <summary>Use Terminal on Mac or Linux</summary>
+        <summary>{uiText("Use Terminal on Mac or Linux")}</summary>
         <p>
           On the computer running Hermes, open Terminal. This command downloads and runs HQ Connect to give
           Hermes a private address. Review the Mac or Linux guide below before running it.
@@ -160,7 +161,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
         </p>
       </details>
       <HostGuide />
-      <h3>Check the link on this Mac</h3>
+      <h3>{uiText("Check the link on this Mac")}</h3>
       <p>
         Keep the other computer awake. Open its HTTPS address in a browser here. If you see the sign-in page,
         enter the same address in HQ.
@@ -169,7 +170,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
         If the page doesn’t open, check the port and your network. If you use Tailscale, connect both
         computers to the same network.
       </p>
-      <h3>Setup guides</h3>
+      <h3>{uiText("Setup guides")}</h3>
       {guides.map(([label, url]) => (
         <div className="gateway-guide" key={url}>
           <button
@@ -191,10 +192,10 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
           >
             {copied === url ? (
               <>
-                <Check size={14} /> Copied
+                <Check size={14} /> {uiText("Copied")}
               </>
             ) : (
-              'Copy link'
+              uiText("Copy link")
             )}
           </button>
         </div>
@@ -409,12 +410,12 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
     <Dialog
       label={
         guide
-          ? 'Find your address'
+          ? uiText("Find your address")
           : access && !options
             ? 'Cloudflare Access'
             : gateway
-              ? 'Sign in again'
-              : 'Add gateway'
+              ? uiText("Sign in again")
+              : uiText("Add gateway")
       }
       header
       className="gateways-dialog gateway-login"
@@ -426,24 +427,24 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
             className={messageCopied ? 'primary' : 'secondary'}
             onClick={() => help(undefined)}
           >
-            {guide === 'welcome' ? 'I have the address' : 'Back to address'}
+            {guide === 'welcome' ? uiText("I have the address") : uiText("Back to address")}
           </button>
         ) : pending ? (
           <button ref={stop} className="secondary" disabled={pending === 'cancel'} onClick={back}>
-            {pending === 'cancel' ? 'Canceling…' : pending === 'probe' ? 'Cancel check' : 'Cancel sign-in'}
+            {pending === 'cancel' ? uiText("Canceling…") : pending === 'probe' ? uiText("Cancel check") : uiText("Cancel sign-in")}
           </button>
         ) : (
           <>
             <button className="secondary" onClick={back}>
-              {options || access || older ? 'Back' : 'Cancel'}
+              {options || access || older ? uiText("Back") : uiText("Cancel")}
             </button>
             <button ref={submit} className="primary" type="submit" form={form} disabled={!ready}>
-              {older ? 'Check again' : !options ? (
+              {older ? uiText("Check again") : !options ? (
                 <>
-                  {access ? 'Check access' : 'Continue'} <ArrowRight size={16} />
+                  {access ? uiText("Check access") : uiText("Continue")} <ArrowRight size={16} />
                 </>
               ) : passwordMode ? (
-                'Sign in'
+                uiText("Sign in")
               ) : (
                 <>
                   <span>
@@ -460,7 +461,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       <div className="dialog-body" ref={body}>
         {older?.olderRelease && !pending ? (
           <form id={form} onSubmit={e => { e.preventDefault(); void proceed() }}>
-            <h3>Update Hermes</h3>
+            <h3>{uiText("Update Hermes")}</h3>
             <p className="gateway-instructions" role="status">
               This gateway runs the {older.olderRelease.date} release. Some features need Hermes 2026.9.21 or later.
               {older.olderRelease.canUpdate ? ' Run “hermes update” on the gateway computer, then check again.'
@@ -471,7 +472,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
               discovered(older)
               setPasswordMode(!older.browser)
               showOlder(undefined)
-            }}>Continue anyway</button>}
+            }}>{uiText("Continue anyway")}</button>}
           </form>
         ) : guide ? (
           <AddressHelp onCopy={setMessageCopied} />
@@ -485,12 +486,12 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
             }}
           >
             {(!access || options) && (
-              <ol className="gateway-steps" aria-label="Gateway setup">
+              <ol className="gateway-steps" aria-label={uiText("Gateway setup")}>
                 <li aria-current={!options ? 'step' : undefined}>
-                  <span>{options ? <Check size={15} /> : '1'}</span> Address
+                  <span>{options ? <Check size={15} /> : '1'}</span> {uiText("Address")}
                 </li>
                 <li aria-current={options ? 'step' : undefined}>
-                  <span>2</span> Sign in
+                  <span>2</span> {uiText("Sign in")}
                 </li>
               </ol>
             )}
@@ -498,13 +499,13 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
               <p className="gateway-wait" role="status">
                 <Spinner size={19} />
                 {pending === 'cancel'
-                  ? 'Canceling…'
+                  ? uiText("Canceling…")
                   : pending === 'probe'
-                    ? 'Checking sign-in options…'
+                    ? uiText("Checking sign-in options…")
                     : passwordMode
-                      ? 'Verifying your sign-in…'
+                      ? uiText("Verifying your sign-in…")
                       : access
-                        ? 'Use the separate HQ sign-in window, then return here.'
+                        ? uiText("Use the separate HQ sign-in window, then return here.")
                         : 'Finish signing in with ' +
                           options?.browser +
                           ' in your default browser, then return to HQ.'}
@@ -521,7 +522,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                   </div>
                 </div>
                 {options.password && options.browser && (
-                  <div className="gateway-method" role="group" aria-label="Sign-in method">
+                  <div className="gateway-method" role="group" aria-label={uiText("Sign-in method")}>
                     {['Browser', 'Password'].map((label, index) => (
                       <button
                         key={label}
@@ -533,7 +534,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                           setPasswordMode(!!index)
                         }}
                       >
-                        {label}
+                        {uiText(label)}
                       </button>
                     ))}
                   </div>
@@ -541,11 +542,10 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                 {passwordMode ? (
                   <>
                     <p className="gateway-instructions">
-                      Use the username and password for this Hermes dashboard. Your AI provider may have a
-                      different login.
+                      {uiText("Use the username and password for this Hermes dashboard. Your AI provider may have a different login.")}
                     </p>
                     <Field
-                      label="Gateway username"
+                      label={uiText("Gateway username")}
                       autoComplete="username"
                       data-next={!username || undefined}
                       maxLength={512}
@@ -553,7 +553,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                       change={setUsername}
                     />
                     <Field
-                      label="Gateway password"
+                      label={uiText("Gateway password")}
                       autoComplete="current-password"
                       data-next={!!username || undefined}
                       type="password"
@@ -564,28 +564,27 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                   </>
                 ) : (
                   <p className="gateway-instructions">
-                    Use the account you set up with Hermes.{' '}
+                    {uiText("Use the account you set up with Hermes.")}{' '}
                     {access
-                      ? 'HQ opens a separate sign-in window.'
-                      : 'Finish in your default browser, then return here.'}
+                      ? uiText("HQ opens a separate sign-in window.")
+                      : uiText("Finish in your default browser, then return here.")}
                   </p>
                 )}
                 <p className="hint">
                   <LockKeyhole size={15} />
-                  {passwordMode ? 'HQ uses your password once. ' : 'Each gateway opens in its own window. '}
-                  HQ saves your sign-in encrypted on this Mac.
+                  {passwordMode ? uiText("HQ uses your password once.") + " " : uiText("Each gateway opens in its own window.") + " "}
+                  {uiText("HQ saves your sign-in encrypted on this Mac.")}
                 </p>
               </>
             ) : (
               <>
                 {!access && (
                   <p className="gateway-instructions">
-                    Paste the HTTPS address from Hermes, including the port if shown. HQ will check which
-                    sign-in methods are available.
+                    {uiText("Paste the HTTPS address from Hermes, including the port if shown. HQ will check which sign-in methods are available.")}
                   </p>
                 )}
                 <Field
-                  label="Gateway address"
+                  label={uiText("Gateway address")}
                   data-next={!access || !address || undefined}
                   inputMode="url"
                   dir="ltr"
@@ -602,18 +601,17 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                 {access ? (
                   <>
                     <p className="hint" role="status">
-                      Check this address before you continue. HQ sends your service token here and saves it
-                      with your encrypted sign-in.
+                      {uiText("Check this address before you continue. HQ sends your service token here and saves it with your encrypted sign-in.")}
                     </p>
                     <Field
-                      label="Access client ID"
+                      label={uiText("Access client ID")}
                       data-next={(!!address && !client) || undefined}
                       maxLength={512}
                       value={client}
                       change={setClient}
                     />
                     <Field
-                      label="Access client secret"
+                      label={uiText("Access client secret")}
                       data-next={!!client || undefined}
                       type="password"
                       maxLength={8192}
@@ -624,7 +622,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                 ) : (
                   <>
                     <Field
-                      label="Gateway name (optional)"
+                      label={uiText("Gateway name (optional)")}
                       placeholder="Studio"
                       value={name}
                       maxLength={64}
@@ -641,7 +639,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                           help('form')
                         }}
                       >
-                        <CircleHelp size={16} /> Find your address
+                        <CircleHelp size={16} /> {uiText("Find your address")}
                       </button>
                       <button
                         type="button"
@@ -669,7 +667,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
         {!guide && openClawMatch && onOpenClaw && (
           <div className="gateway-options">
             <button type="button" className="primary" onClick={() => onOpenClaw(openClawMatch)}>
-              Connect with OpenClaw <ArrowRight size={16} />
+              {uiText("Connect with OpenClaw")} <ArrowRight size={16} />
             </button>
           </div>
         )}

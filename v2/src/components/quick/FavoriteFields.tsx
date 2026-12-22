@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import { errorText } from '../../shared/identity'
 import { projectKey } from '../../shared/projectChats'
@@ -55,9 +56,9 @@ export function ProjectChoice({ a, set }: FormProps) {
   return (
     <>
       <Choices
-        label="Project"
+        label={uiText("Project")}
         disabled={req.loading}
-        empty="No project"
+        empty={uiText("No project")}
         value={problem ? 'Unavailable' : current}
         items={active.map((p) => [p.id, p.name + (p.primary_path ? ' · ' + p.primary_path : '')])}
         change={(id) => {
@@ -83,7 +84,7 @@ export function MessageOptions({ a, set }: FormProps) {
       {a.kind === 'prompt' && (
         <>
           <Choices
-            label="Saved prompt"
+            label={uiText("Saved prompt")}
             empty="Use custom text"
             items={prompts.map((p) => [p.id, p.title || p.text.split('\n')[0].slice(0, 68)])}
             value={linked ? linked.id : a.promptId}
@@ -95,10 +96,10 @@ export function MessageOptions({ a, set }: FormProps) {
             }
           />
           {a.promptId && !linked && (
-            <p role="alert">This prompt is unavailable. Choose a new prompt or use custom text.</p>
+            <p role="alert">{uiText("This prompt is unavailable. Choose a new prompt or use custom text.")}</p>
           )}
           <label>
-            Message
+            {uiText("Message")}
             <textarea
               rows={3}
               value={linked ? linked.text : a.message || ''}
@@ -108,17 +109,17 @@ export function MessageOptions({ a, set }: FormProps) {
           </label>
         </>
       )}
-      <p>Use {'{{topic}}'} for a field you fill in during review.</p>
+      <p>{uiText("Use")} {'{{topic}}'} for a field you fill in during review.</p>
       <label>
-        Delivery
+        {uiText("Delivery")}
         <select
-          aria-label="Delivery"
+          aria-label={uiText("Delivery")}
           value={delivery(a)}
           onChange={(e) => set({ draftOnly: e.target.value === 'draft', flag: e.target.value === 'open' })}
         >
-          <option value="draft">Open draft only</option>
-          <option value="stay">Send and stay in Favorites</option>
-          <option value="open">Send and open chat</option>
+          <option value="draft">{uiText("Open draft only")}</option>
+          <option value="stay">{uiText("Send and stay in Favorites")}</option>
+          <option value="open">{uiText("Send and open chat")}</option>
         </select>
       </label>
     </>
@@ -171,7 +172,7 @@ export function FolderChoice({ a, set }: FormProps) {
           }}
         />
       </label>
-      <p>Favorites syncs the path. Access stays in this window until you close it or forget access.</p>
+      <p>{uiText("Favorites syncs the path. Access stays in this window until you close it or forget access.")}</p>
       <div className="qa-buttons">
         {!remote && (
           <button className="secondary" disabled={busy || !a.bot} onClick={() => void select('choose')}>
@@ -188,7 +189,7 @@ export function FolderChoice({ a, set }: FormProps) {
           </button>
         )}
       </div>
-      {forgotten && <p role="status">HQ will ask again the next time you open this folder.</p>}
+      {forgotten && <p role="status">{uiText("HQ will ask again the next time you open this folder.")}</p>}
       {error && (
         <p className="error" role="alert">
           {error}

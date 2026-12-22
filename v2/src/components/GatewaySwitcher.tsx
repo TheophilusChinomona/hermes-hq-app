@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState, type ReactNode } from 'react'
 import { Cloud, Laptop, Plus, Server, SlidersHorizontal } from 'lucide-react'
 import { openGateways } from '../native'
@@ -78,9 +79,9 @@ function GatewayMenu({ at, close }: { at: MenuPoint; close: () => void }) {
   const items = list.loading
     ? [{ label: 'Loading gateways…', disabled: true }]
     : menuGroups(list.value ?? [{ label: 'Can’t load gateways', disabled: true }], [
-        { label: 'Add gateway', icon: Plus, action: () => openGateways('add') },
+        { label: uiText("Add gateway"), icon: Plus, action: () => openGateways('add') },
         { label: 'Hermes Cloud', icon: Cloud, action: () => openGateways('cloud') },
-        { label: 'Manage gateways', icon: SlidersHorizontal, action: () => openGateways() },
+        { label: uiText("Manage gateways"), icon: SlidersHorizontal, action: () => openGateways() },
       ])
   // Measure the complete menu at its trigger once the local directory arrives.
   return <Menu key={list.loading ? 'loading' : 'ready'} at={at} items={items} close={close} />

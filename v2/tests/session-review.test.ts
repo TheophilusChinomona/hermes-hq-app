@@ -51,3 +51,19 @@ test('remote pin, unread and archive scopes page by raw offset, suppress foreign
  await assert.rejects(read('pinned','not-a-cursor'))
  await assert.rejects(scopedHistory(async()=>({sessions:[],storage:{studio:'corrupt'}}),{scope:'unread',profile:'studio'}))
 })
+
+test('slash commands recheck complete saved text and fences before cutting history', () => {
+  const request = { action: 'rewind' as const, profile: 'studio', sid: 'side', revision: 2, generation: 4,
+    row: 3, replay: { count: 1, text: 'Choose blue' } }
+  const chat = { ...snap, messages: [{ role: 'user', row_id: 3, content: 'Choose blue' }] }
+  assert.deepEqual(actionPayload(request, chat), { operation: 'rewind', payload: { target_message_id: 3 } })
+  const blocks = [{ type: 'input_text', text: 'Choose ' }, 'blue']
+  const typed = { ...chat, messages: [{ ...chat.messages[0], content: blocks }] }
+  assert.deepEqual(actionPayload(request, typed), { operation: 'rewind', payload: { target_message_id: 3 } })
+  blocks.push({ type: 'image', text: '' })
+  assert.throws(() => actionPayload(request, typed))
+  for (const patch of [{ running: true }, { messages_omitted: true }, { messages_truncated: true },
+    { pagination: { has_more: true } }, { message_count: 3 }, { revision: 3 },
+    { messages: [{ role: 'user', row_id: 3, content: 'Choose green' }] }])
+    assert.throws(() => actionPayload(request, { ...chat, ...patch }))
+})

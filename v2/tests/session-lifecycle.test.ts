@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { emptyThread, toMessages } from '../src/shared/messages'
-import { turnBlocker, turnBoundary } from '../src/shared/sessionTurns'
+import { slashTurn, turnBlocker, turnBoundary } from '../src/shared/sessionTurns'
 import type { Thread } from '../src/shared/types'
 
 function fixture(): Thread {
@@ -57,4 +57,15 @@ test('projections, archived rows and pending requests cannot be replayed as text
     { quoted: thread.rows[0] },
   ])
     assert.ok(turnBlocker({ ...thread, ...patch }))
+})
+
+test('slash rewind needs complete history and a replayable request at the requested distance', () => {
+  const t = fixture()
+  assert.equal(slashTurn(t, 2)?.row, 12)
+  assert.equal(slashTurn(t, 1)?.row, 15)
+  for (const count of [0, -1, 1.5, 3, NaN]) assert.equal(slashTurn(t, count), undefined)
+  assert.equal(slashTurn({ ...t, next: 'older' }, 1), undefined)
+  assert.ok(turnBlocker({ ...t, next: 'older' }))
+  t.rows[2].protectedTurn = true
+  assert.equal(slashTurn(t, 1), undefined)
 })

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {BrowserWarnings} from '../BrowserPolicy'
 import {browserAccess,browserFixes} from '../../shared/browserPolicy'
 import { EffortControl } from '../ModelControls'
@@ -299,7 +300,7 @@ export function AgentSearch({
           }
         }}
       />
-      {value && <Button plain label="Clear search" size={14} icon={X} onClick={() => change('')} />}
+      {value && <Button plain label={uiText("Clear search")} size={14} icon={X} onClick={() => change('')} />}
     </label>
   )
 }
@@ -345,7 +346,7 @@ function ListItems({
           spellCheck={false}
           value={raw}
           rows={4}
-          placeholder={field.original === null ? 'Automatic' : '[]'}
+          placeholder={field.original === null ? uiText("Automatic") : '[]'}
           onChange={(e) => {
             const text = e.target.value
             update(
@@ -366,7 +367,7 @@ function ListItems({
                 inputMode={ports ? 'numeric' : 'text'}
                 value={String(item)}
                 spellCheck={false}
-                placeholder={ports ? 'Port number' : 'Enter a value'}
+                placeholder={ports ? 'Port number' : uiText("Enter a value")}
                 onChange={(e) => {
                   const rows = [...items]
                   rows[i] = e.currentTarget.value
@@ -382,7 +383,7 @@ function ListItems({
               />
             </div>
           ))}
-          {!items.length && <small>{value === null ? 'Automatic' : 'Empty list'}</small>}
+          {!items.length && <small>{value === null ? uiText("Automatic") : 'Empty list'}</small>}
         </>
       )}
       <div className="agent-actions left">
@@ -465,7 +466,7 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
       <div className="config-copy">
         <span>
           {!scale && label}
-          {draft && <span className="edit-mark" aria-label="Modified" />}
+          {draft && <span className="edit-mark" aria-label={uiText("Modified")} />}
         </span>
         {detail && <small>{detail}</small>}
         {f.disabled && <small>{blocked[f.disabled]}</small>}
@@ -479,15 +480,15 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
       <div className="config-edit">
         {f.disabled ? (
           f.disabled === 'managed' ? (
-            <LockKeyhole size={15} aria-label="Managed" />
+            <LockKeyhole size={15} aria-label={uiText("Managed")} />
           ) : key === 'model' ? (
             <button className="secondary" onClick={() => go('model')}>
-              {value || 'Choose model'} <ArrowUpRight size={14} />
+              {value || uiText("Choose model")} <ArrowUpRight size={14} />
             </button>
           ) : (
             <button className="secondary" onClick={manage}>
               <LockKeyhole size={13} />
-              {f.disabled === 'protected' ? 'Setup' : 'Manage'}
+              {f.disabled === 'protected' ? 'Setup' : uiText("Manage")}
             </button>
           )
         ) : (
@@ -507,9 +508,9 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
                 label={label}
                 value=""
                 options={[
-                  ['', 'Automatic'],
-                  ['on', 'On'],
-                  ['off', 'Off'],
+                  ['', uiText("Automatic")],
+                  ['on', uiText("On")],
+                  ['off', uiText("Off")],
                 ]}
                 change={(v) => update({ value: v === 'on' })}
               />
@@ -656,7 +657,7 @@ export function ConfigView({
           icon={RefreshCw}
           size={16}
           disabled={loading || config.saving}
-          label="Reload settings"
+          label={uiText("Reload settings")}
           onClick={config.refresh}
         />
       </div>
@@ -695,7 +696,7 @@ export function ConfigView({
             </details>
           )}
           {(features.length > 0 || destinations.length > 0) && (
-            <Section title="Features">
+            <Section title={uiText("Features")}>
               {destinations.map(([id, route, name, detail]) => (
                 <Row key={id + '/' + route} detail={detail} action={() => go(id, route)}>
                   {name}
@@ -745,7 +746,7 @@ export function ConfigView({
               {!shown.length && !features.length && !destinations.length && (
                 <div className="agent-empty">
                   <Columns3 size={22} />
-                  No matching settings.<button onClick={() => show()}>Show all settings</button>
+                  No matching settings.<button onClick={() => show()}>{uiText("Show all settings")}</button>
                 </div>
               )}
             </>
@@ -763,7 +764,7 @@ export function Review({ config }: { config: ConfigState }) {
   return (
     <>
     {config.changed.some(f=>f.key.startsWith('browser.')||f.key==='security.allow_private_urls')&&<BrowserReview config={config}/>}
-    <Section title="Changes to this Hermes profile">
+    <Section title={uiText("Changes to this Hermes profile")}>
       {config.changed.map((f) => {
         const item = config.drafts[f.key]
         return (
@@ -822,7 +823,7 @@ export function SaveBar({
           else config.discard()
         }}
       >
-        {review ? 'Back' : 'Discard'}
+        {review ? uiText("Back") : uiText("Discard")}
       </button>
       <button
         className="primary"
@@ -835,7 +836,7 @@ export function SaveBar({
           else show(true)
         }}
       >
-        {config.saving ? <Spinner /> : review ? 'Save to Hermes' : 'Review changes'}
+        {config.saving ? <Spinner /> : review ? 'Save to Hermes' : uiText("Review changes")}
       </button>
     </div>
   )

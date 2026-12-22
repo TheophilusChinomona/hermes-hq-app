@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useShallow } from 'zustand/react/shallow'
 import { canCancelQueuedMessage } from '../shared/messages'
 import { cancelQueuedMessage } from './Prompts'
@@ -136,9 +137,9 @@ function useOpenLink(){
       const related=context?[...context.m.files??[],...fileLinks(context.m.text)]:undefined
       showFile(file,undefined,context?.key,related)
     } catch {
-      toast('Invalid file path')
+      toast(uiText("Invalid file path"))
     }
-  } else toast('Only web links and local attachments can be opened.')
+  } else toast(uiText("Only web links and local attachments can be opened."))
 }
 }
 
@@ -162,7 +163,7 @@ const Code = memo(function Code({ text, language }: { text: string; language: st
   return (
     <div className="code-block">
       <div>
-        <span>{language || 'Code'}</span>
+        <span>{language || uiText("Code")}</span>
         <button
           onClick={() => {
             void copy(text)
@@ -171,7 +172,7 @@ const Code = memo(function Code({ text, language }: { text: string; language: st
           }}
         >
           {copied ? <Check size={14} /> : <Copy size={14} />}
-          {copied ? 'Copied' : 'Copy'}
+          {copied ? uiText("Copied") : uiText("Copy")}
         </button>
       </div>
       <pre>{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>
@@ -189,7 +190,7 @@ function codeBlock(children: ReactNode) {
 // gateway's link previews, file viewer, phone proposals or share controls here.
 const displayOnly: Components = {
   a: ({ children }) => <>{children}</>,
-  img: ({ alt }) => <>{alt || 'Image unavailable'}</>,
+  img: ({ alt }) => <>{alt || uiText("Image unavailable")}</>,
   table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
   pre: ({ children }) => codeBlock(children).source,
 }
@@ -216,7 +217,7 @@ const md: Components = {
         const profile = ref.profile ?? source.profile
         const bot = state.bots.find((bot) => bot.id === profile && !bot.members)
         if (!bot) return toast('This Bot isn’t available on this gateway.')
-        if (state.recording) return toast('Finish recording before switching chats.')
+        if (state.recording) return toast(uiText("Finish recording before switching chats."))
         const link = e.currentTarget
         const request = ++linkRequest
         const scope = gatewayScope(state.host, state.gatewayTabs?.id)
@@ -228,13 +229,13 @@ const md: Components = {
             scope !== gatewayScope(now.host, now.gatewayTabs?.id)) return
         if (!verified || now.status !== 'online' || !now.bots.some(b => b.id === profile && !b.members))
           return toast('Couldn’t verify this chat on the gateway. Try the link again.')
-        if (now.recording) return toast('Finish recording before switching chats.')
+        if (now.recording) return toast(uiText("Finish recording before switching chats."))
         void selectBot(profile, ref.sid)
       }}>{children}</a>
     }
     if(href&&isPhoneProposal(href)){
       if(chat?.m.role!=='assistant')return <>{children}</>
-      return <button className="link phone-proposal" onClick={()=>openPhone(chat.key,href)}>Review call · {children}</button>
+      return <button className="link phone-proposal" onClick={()=>openPhone(chat.key,href)}>{uiText("Review call ·")} {children}</button>
     }
     if (href?.startsWith('#gbrain/')) {
       if (chat?.m.role !== 'assistant') return <>{children}</>
@@ -254,11 +255,11 @@ const md: Components = {
   )},
   img: function MarkdownImage({src,alt}){
     const openLink=useOpenLink()
-    if (!src) return <>{alt || 'Image unavailable'}</>
+    if (!src) return <>{alt || uiText("Image unavailable")}</>
     return (
     <button className="inline-image" onClick={() => openLink(string(src))}>
       <FileImage size={15} />
-      {alt || 'View image'}
+      {alt || uiText("View image")}
     </button>
   )},
   table: ({ children }) => <ChatTable>{children}</ChatTable>,
@@ -376,9 +377,9 @@ export function FileChip({ file, remove, repair, preview, chatKey, related, repl
         {file.url ? <img src={file.url} alt="" /> : file.mime.startsWith('video/')?<VideoThumb file={file}/>:<Icon size={21} />}
         <span>
           <strong>{file.name}</strong>
-          {file.missing ? <small>{repair?'Missing · Choose again':'Unavailable · Remove'}</small> : file.cached?<small>{unavailable?'Preview unavailable':'Reconnect to open'}</small> :
-          file.upload && file.upload!=='uploaded' ? <small role="status">{file.upload==='failed'?'Upload failed':file.upload==='waiting'?'Waiting':'Uploading…'}</small> :
-          page&&!remove ? <small>Preview page</small> : file.bytes > 0 && <small>{formatBytes(file.bytes)}</small>}
+          {file.missing ? <small>{repair?uiText("Missing · Choose again"):'Unavailable · Remove'}</small> : file.cached?<small>{unavailable?uiText("Preview unavailable"):uiText("Reconnect to open")}</small> :
+          file.upload && file.upload!=='uploaded' ? <small role="status">{file.upload==='failed'?uiText("Upload failed"):file.upload==='waiting'?uiText("Waiting"):uiText("Uploading…")}</small> :
+          page&&!remove ? <small>{uiText("Preview page")}</small> : file.bytes > 0 && <small>{formatBytes(file.bytes)}</small>}
         </span>
       </button>
       {remove && <Button plain icon={X} label={'Remove ' + file.name} size={14} onClick={remove} />}
@@ -412,10 +413,10 @@ function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
 }
 export function ToolStatus({ call, size }: { call: Message; size: number }) {
   if (call.pending) return <Spinner size={size} />
-  if (call.toolFailed) return <CircleAlert aria-label="Failed" size={size} className="danger" />
-  if (call.stopped) return <CircleStop aria-label="Stopped" size={size} />
-  if (call.outcomeUnavailable) return <CircleAlert aria-label="Result unavailable" size={size} className="muted" />
-  return <Check aria-label="Finished" size={size} />
+  if (call.toolFailed) return <CircleAlert aria-label={uiText("Failed")} size={size} className="danger" />
+  if (call.stopped) return <CircleStop aria-label={uiText("Stopped")} size={size} />
+  if (call.outcomeUnavailable) return <CircleAlert aria-label={uiText("Result unavailable")} size={size} className="muted" />
+  return <Check aria-label={uiText("Finished")} size={size} />
 }
 const timeFormats = new Map<string, Intl.DateTimeFormat>()
 function formatClock(time: number, language: string, timeZone: string, date = false) {
@@ -455,7 +456,7 @@ export const ToolGroup = memo(function ToolGroup({
   )
     return (
       <button type="button" className="reveal-steps" data-mid={rows[0].id} onClick={() => show(true)}>
-        Show {rows.length} tool {rows.length === 1 ? 'call' : 'calls'}
+        {uiText("Show")} {rows.length} tool {rows.length === 1 ? 'call' : 'calls'}
       </button>
     )
   const first = rows[0],
@@ -552,21 +553,21 @@ function DeliveryRetry({chatKey, id, missing}: {chatKey: string; id: string; mis
   }, [hold, ready, scope])
   if (hold) return <>
     <span role="status">{hold.retry ? 'Waiting to send again' : 'Waiting to check delivery'} · Up to 2 minutes</span>
-    <button onClick={() => wait(undefined)}>Cancel</button>
+    <button onClick={() => wait(undefined)}>{uiText("Cancel")}</button>
   </>
   return <>
     <button disabled={state === 'checking'} onClick={() => void check()}>
-      {state === 'checking' ? 'Checking…' : 'Check delivery'}
+      {state === 'checking' ? uiText("Checking…") : uiText("Check delivery")}
     </button>
-    {state === 'review' && <span>Still unconfirmed. Check the chat before sending again.</span>}
-    {state === 'uncertain' && <span role="alert">Couldn’t verify delivery. Sending again may duplicate the message.</span>}
-    {missing ? <span>Edit to replace missing files.</span> :
+    {state === 'review' && <span>{uiText("Still unconfirmed. Check the chat before sending again.")}</span>}
+    {state === 'uncertain' && <span role="alert">{uiText("Couldn’t verify delivery. Sending again may duplicate the message.")}</span>}
+    {missing ? <span>{uiText("Edit to replace missing files.")}</span> :
       (state === 'review' || state === 'uncertain' || (!ready && !state)) &&
       <button onClick={() => {
         if (!ready) return void check(true)
         change(undefined)
         void send(undefined, false, id, chatKey)
-      }}>{state === 'uncertain' ? 'Send anyway' : 'Send again'}</button>}
+      }}>{state === 'uncertain' ? 'Send anyway' : uiText("Send again")}</button>}
   </>
 }
 
@@ -708,7 +709,7 @@ export const Bubble = memo(function Bubble({
         [shelf]: saved ? list.filter((x) => x.id !== m.id) : [stored, ...list],
       },
     })
-    toast(saved ? 'Removed from Library' : 'Saved to Library')
+    toast(saved ? uiText("Removed from Library") : uiText("Saved to Library"))
   }
   const reactTo=(emoji:string)=>reactToMessage(key,m.id,emoji)
   const cancelQueued = async () => {
@@ -728,16 +729,16 @@ export const Bubble = memo(function Bubble({
   if (thread) {
     if (!thread.readonly && !thread.archived && !m.protectedTurn)
       reuseActions.push({
-        label: 'Branch from here',
+        label: uiText("Branch from here"),
         icon: GitBranch,
         action: () => void branchChat(key, m.id),
       })
     if (turnBoundary(thread, m.id, 'edit'))
-      revisionActions.push({ label: 'Edit and resend', icon: Pencil, action: () => revise('edit') })
+      revisionActions.push({ label: uiText("Edit and resend"), icon: Pencil, action: () => revise('edit') })
     if (turnBoundary(thread, m.id, 'regenerate'))
-      revisionActions.push({ label: 'Regenerate reply', icon: RotateCcw, action: () => revise('regenerate') })
+      revisionActions.push({ label: uiText("Regenerate reply"), icon: RotateCcw, action: () => revise('regenerate') })
     if (turnBoundary(thread, m.id, 'rewind'))
-      revisionActions.push({ label: 'Rewind to here', icon: History, action: () => revise('rewind') })
+      revisionActions.push({ label: uiText("Rewind to here"), icon: History, action: () => revise('rewind') })
   }
   if (at && !readOnly && !m.decision && !m.protectedTurn) {
     const rows = get().threads[key]?.rows ?? []
@@ -745,7 +746,7 @@ export const Bubble = memo(function Bubble({
     const prompt =
       !user && index > 0 ? rows.slice(0, index).findLast((row) => row.role === 'user') : undefined
     if (user && m.text.trim())
-      reuseActions.unshift({ label: 'Use in draft…', icon: Pencil, action: () => useInDraft(m.text) })
+      reuseActions.unshift({ label: uiText("Use in draft…"), icon: Pencil, action: () => useInDraft(m.text) })
     else if (
       prompt?.text.trim() &&
       !prompt.protectedTurn &&
@@ -754,24 +755,24 @@ export const Bubble = memo(function Bubble({
       !prompt.delivery
     )
       reuseActions.unshift({
-        label: 'Reuse prompt in draft',
+        label: uiText("Reuse prompt in draft"),
         icon: Pencil,
         action: () => useInDraft(prompt.text),
       })
-    else if (!user) reuseActions.unshift({ label: 'Quote reply', icon: Reply, action: quote })
+    else if (!user) reuseActions.unshift({ label: uiText("Quote reply"), icon: Reply, action: quote })
   }
   const targets = at ? get().bots.filter((b) => !b.hidden && b.id !== profile) : []
   const saveFact = (): Action[] => {
     const s = get()
     const t = s.threads[key]
     if (chatKey || !t || !privateBrainChat(t) || t.readonly || t.archived || t.cachedAt ||
-      s.host?.engine === 'openclaw' || s.host?.readOnly || s.status !== 'online' ||
+      s.host?.engine === 'openclaw' || s.host?.readOnly || s.status !== 'online' || s.host?.gbrainInstalled?.[t.profile] !== true ||
       !s.bots.some(b => b.id === t.profile && !b.hidden && !b.members && !b.gatewayReadOnly) ||
       m.pending || m.delivery || m.protectedTurn || m.decision || m.update || m.commentary ||
       !['user', 'assistant'].includes(m.role) || !m.text.trim()) return []
     const text = at?.excerpt ?? m.text
     return [{
-      label: 'Save to GBrain',
+      label: uiText("Save to GBrain"),
       icon: BookmarkPlus,
       action: () => {
         focusBox()
@@ -798,21 +799,21 @@ export const Bubble = memo(function Bubble({
   const items = at
     ? menuGroups(
         [
-          { label: 'Reply', icon: Reply, disabled: readOnly, action: quote },
+          { label: uiText("Reply"), icon: Reply, disabled: readOnly, action: quote },
           ...(canSide && m.text
-            ? [{ label: 'Ask in Side Chat', icon: MessageSquareReply, action: () => openSide(key, m.text) }]
+            ? [{ label: uiText("Ask in Side Chat"), icon: MessageSquareReply, action: () => openSide(key, m.text) }]
             : []),
           ...(threadable
             ? [
                 {
-                  label: link ? 'Open reply thread' : 'Reply in a thread',
+                  label: link ? uiText("Open reply thread") : uiText("Reply in a thread"),
                   icon: MessageSquareReply,
                   action: () => startThread(source),
                 },
                 ...(link
                   ? [
                       {
-                        label: 'Start another thread',
+                        label: uiText("Start another thread"),
                         icon: MessageSquareReply,
                         action: () => startThread(source, true),
                       },
@@ -822,9 +823,9 @@ export const Bubble = memo(function Bubble({
             : []),
         ],
         [
-          { label: 'Copy', icon: Copy, action: () => void copy(m.text) },
+          { label: uiText("Copy"), icon: Copy, action: () => void copy(m.text) },
           ...(!m.protectedTurn && m.text && !m.decision ? [{
-            label: 'Select Text', icon: FileText, action: () => {
+            label: uiText("Select Text"), icon: FileText, action: () => {
               const body = contentRoot.current?.querySelector('.user-content,.markdown')
               if (body) window.getSelection()?.selectAllChildren(body)
             },
@@ -837,7 +838,7 @@ export const Bubble = memo(function Bubble({
           ['user', 'assistant'].includes(m.role)
             ? [
                 {
-                  label: canShare ? 'Share message…' : 'Copy readable text',
+                  label: canShare ? uiText("Share message…") : uiText("Copy readable text"),
                   icon: Share,
                   action: () => {
                     try {
@@ -852,7 +853,7 @@ export const Bubble = memo(function Bubble({
           ...(targets.length && !hostReadOnly
             ? [
                 {
-                  label: 'Forward to Bot',
+                  label: uiText("Forward to Bot"),
                   icon: Forward,
                   sub: targets.map((bot) => ({
                     label: bot.name,
@@ -881,17 +882,17 @@ export const Bubble = memo(function Bubble({
               ]
             : []),
           {
-            label: saved ? 'Remove from Library' : 'Save to Library',
+            label: saved ? uiText("Remove from Library") : uiText("Save to Library"),
             icon: saved ? BookmarkCheck : Bookmark,
             action: star,
           },
           ...saveFact(),
           ...messagePins(m, key),
-          { label: playing ? 'Stop reading' : 'Read aloud', icon: playing ? VolumeX : Volume2, action: read },
+          { label: playing ? uiText("Stop reading") : uiText("Read aloud"), icon: playing ? VolumeX : Volume2, action: read },
           ...(allowReaction
             ? [
                 {
-                  label: 'React',
+                  label: uiText("React"),
                   sub: tapbacks.map(([emoji, name]) => ({
                     label: emoji + '  ' + name,
                     checked: m.reaction === emoji,
@@ -929,7 +930,7 @@ export const Bubble = memo(function Bubble({
   }
   const selectionItems = (excerpt: string): Action[] => [
     {
-      label: 'Reply to selection',
+      label: uiText("Reply to selection"),
       icon: Reply,
       disabled: readOnly,
       action: () => {
@@ -940,11 +941,11 @@ export const Bubble = memo(function Bubble({
         focusBox()
       },
     },
-    ...(canSide?[{label:'Ask in Side Chat',icon:MessageSquareReply,action:()=>openSide(key,excerpt)}]:[]),
-    { label: 'Copy selection', icon: Copy, action: () => void copy(excerpt) },
+    ...(canSide?[{label:uiText("Ask in Side Chat"),icon:MessageSquareReply,action:()=>openSide(key,excerpt)}]:[]),
+    { label: uiText("Copy selection"), icon: Copy, action: () => void copy(excerpt) },
     ...promptActions(excerpt),
     ...saveFact(),
-    ...(!chatKey ? [{ label: 'Find in chat', icon: Search, action: () => findInChat(excerpt) }] : []),
+    ...(!chatKey ? [{ label: uiText("Find in chat"), icon: Search, action: () => findInChat(excerpt) }] : []),
   ]
   const context = (e: MouseEvent) => {
     e.preventDefault()
@@ -959,11 +960,11 @@ export const Bubble = memo(function Bubble({
         </summary>
         <div className="markdown">
           {m.update.kind==='command'?<pre>{m.text}</pre>:<MarkdownBody text={m.text} />}
-          <button className="copy-steps" onClick={()=>void copy(m.text)}><Copy size={13}/>Copy update</button>
+          <button className="copy-steps" onClick={()=>void copy(m.text)}><Copy size={13}/>{uiText("Copy update")}</button>
         </div>
       </details>
     )
-  if (m.role==='error' && dismissed && !focus) return <button className="reveal-steps" data-keep-history data-mid={m.id} onClick={()=>dismiss(false)}>Show error</button>
+  if (m.role==='error' && dismissed && !focus) return <button className="reveal-steps" data-keep-history data-mid={m.id} onClick={()=>dismiss(false)}>{uiText("Show error")}</button>
   if (m.role === 'note' && m.questionDismissed && m.result)
     return <DismissedQuestion mid={m.id} detail={m.result} open={focus} />
   if (m.role === 'note' && m.result)
@@ -989,8 +990,8 @@ export const Bubble = memo(function Bubble({
       {m.author && <div className="author">{m.author}</div>}
       {m.sourceLine && <small className="message-source">{m.sourceLine}</small>}
       {m.fallback && <details className="chat-update model-change">
-        <summary><ChevronDown size={14}/>Model fallback · {m.fallback.title}</summary>
-        <span>{m.fallback.detail || 'The requested model was unavailable.'}</span>
+        <summary><ChevronDown size={14}/>{uiText("Model fallback ·")} {m.fallback.title}</summary>
+        <span>{m.fallback.detail || uiText("The requested model was unavailable.")}</span>
       </details>}
       {m.replyContext && <button className="quoted-context" onClick={(e)=>{
         const ref=m.replyContext?.id
@@ -1000,7 +1001,7 @@ export const Bubble = memo(function Bubble({
           const log = e.currentTarget.closest('.thread-log') ?? document
           Array.from(log.querySelectorAll<HTMLElement>('[data-mid]')).find(node => node.dataset.mid === target.id)?.scrollIntoView({ block: 'center' })
         }
-        else toast('The original message is outside this page.')
+        else toast(uiText("The original message is outside this page."))
       }}>↩ {m.replyContext.text}</button>}
       <div className="bubble-line">
         <div
@@ -1018,7 +1019,7 @@ export const Bubble = memo(function Bubble({
         >
           {showThought && m.thought && (
             <details className="thought-detail">
-              <summary>Thinking{m.thoughtSeconds?' · '+m.thoughtSeconds+'s':''}</summary>
+              <summary>{uiText("Thinking")}{m.thoughtSeconds?' · '+m.thoughtSeconds+'s':''}</summary>
               <p>{m.thought}</p>
             </details>
           )}
@@ -1028,7 +1029,7 @@ export const Bubble = memo(function Bubble({
           {user ? (m.text && (
               <div className="user-content">
                 {m.isVoiceMemo && (
-                  <Mic className="memo-indicator" size="1em" role="img" aria-label="Voice memo"
+                  <Mic className="memo-indicator" size="1em" role="img" aria-label={uiText("Voice memo")}
                     aria-hidden={m.text === memoFallback} focusable="false" />
                 )}
                 {m.voiceTitle && m.text.startsWith(m.voiceTitle + '\n\n') ? (
@@ -1036,7 +1037,7 @@ export const Bubble = memo(function Bubble({
                     <summary><ChevronDown size={15} />{m.voiceTitle}</summary>
                     <div>{m.text.slice(m.voiceTitle.length + 2)}</div>
                     {fold && <button className="link" aria-expanded={fold.expanded} onClick={fold.toggle}>
-                      {fold.expanded ? 'Hide' : 'Show'} original messages ({fold.count})
+                      {fold.expanded ? uiText("Hide") : uiText("Show")} original messages ({fold.count})
                     </button>}
                   </details>
                 ) : <UserText text={m.text} />}
@@ -1049,13 +1050,13 @@ export const Bubble = memo(function Bubble({
         </div>
         {!m.pending && (
           <span className="message-actions">
-            <Button plain icon={Reply} label="Reply" size={15} disabled={readOnly} onClick={quote} />
-            <Button plain icon={Clipboard} label="Copy message" size={15} onClick={() => void copy(m.text)} />
+            <Button plain icon={Reply} label={uiText("Reply")} size={15} disabled={readOnly} onClick={quote} />
+            <Button plain icon={Clipboard} label={uiText("Copy message")} size={15} onClick={() => void copy(m.text)} />
             <Button
               plain
               icon={MoreHorizontal}
               data-message-menu
-              label="Message actions"
+              label={uiText("Message actions")}
               size={16}
               aria-haspopup="menu"
               aria-expanded={!!at}
@@ -1074,36 +1075,36 @@ export const Bubble = memo(function Bubble({
         )}
       </div>
       {threadable && link && <Markers placements={placements}/>}
-      {!!badges.length&&<div role="group" aria-label="Reactions" className="message-reactions">{badges.map(({emoji,authors,mine})=>{
+      {!!badges.length&&<div role="group" aria-label={uiText("Reactions")} className="message-reactions">{badges.map(({emoji,authors,mine})=>{
         const label=reactionName(emoji)+' from '+authors.join(', ')
         const badge=emoji+(authors.length>1?' '+authors.length:'')
         return mine&&allowReaction?<button key={emoji} aria-label={'Remove reaction '+label} onClick={()=>void reactTo(emoji)} title={label}>{badge}</button>
           :<span key={emoji} role="img" aria-label={label} title={label}>{badge}</span>
       })}</div>}
       {m.recovery && <div className="message-recovery">
-        {m.recovery==='billing' ? <button onClick={()=>openAgent('system','usage',profile)}>View usage</button>
-        : m.recovery==='reconnect' || m.recovery==='start' ? <button onClick={()=>void loadChat(key,false,'retry')}>Reconnect</button>
-        : m.recovery==='owner' ? <button onClick={()=>set({gatewayOpen:true})}>Check gateway</button>
+        {m.recovery==='billing' ? <button onClick={()=>openAgent('system','usage',profile)}>{uiText("View usage")}</button>
+        : m.recovery==='reconnect' || m.recovery==='start' ? <button onClick={()=>void loadChat(key,false,'retry')}>{uiText("Reconnect")}</button>
+        : m.recovery==='owner' ? <button onClick={()=>set({gatewayOpen:true})}>{uiText("Check gateway")}</button>
         : <button disabled={readOnly} onClick={()=>{
            const s=get(), t=s.threads[key]
            if(s.host?.readOnly || t?.readonly) return
            const i=t?.rows.findIndex(r=>r.id===m.id)
            const prompt=t?.rows.slice(0,i).findLast(r=>r.role==='user')
-           if(!prompt || prompt.decision || prompt.protectedTurn || prompt.files?.length || prompt.delivery) return toast('Review the original request before sending a new message.')
-           if(t.draft && t.draft!==prompt.text)return toast('Finish your current draft first.')
+           if(!prompt || prompt.decision || prompt.protectedTurn || prompt.files?.length || prompt.delivery) return toast(uiText("Review the original request before sending a new message."))
+           if(t.draft && t.draft!==prompt.text)return toast(uiText("Finish your current draft first."))
            setDraft(prompt.text,key)
            focusBox()
-         }}>{m.recovery==='context'?'Shorten request':'Review request'}</button>}
-        <button onClick={()=>void copy(m.text)}>Copy error</button>
-        <button onClick={()=>dismiss(true)}>Dismiss</button>
+         }}>{m.recovery==='context'?uiText("Shorten request"):uiText("Review request")}</button>}
+        <button onClick={()=>void copy(m.text)}>{uiText("Copy error")}</button>
+        <button onClick={()=>dismiss(true)}>{uiText("Dismiss")}</button>
       </div>}
       {m.delivery && (
         <div className="delivery">
           {memoUpload && memoUpload !== 'uploaded' && (
-            <span role="status">{memoUpload === 'failed' ? 'Upload failed' : memoUpload === 'uploading' ? 'Uploading…' : 'Waiting to upload'}</span>
+            <span role="status">{memoUpload === 'failed' ? uiText("Upload failed") : memoUpload === 'uploading' ? uiText("Uploading…") : uiText("Waiting to upload")}</span>
           )}
           {m.decision && m.delivery === 'unknown' ? (
-            <span>Delivery unconfirmed · Check the original request</span>
+            <span>{uiText("Delivery unconfirmed · Check the original request")}</span>
           ) : m.delivery === 'sending' ? (
             m.uploadAttempt && source.files?.some(f => f.upload === 'waiting' || f.upload === 'uploading') ? (
               <button disabled={cancelling === m.uploadAttempt} onClick={async () => {
@@ -1120,29 +1121,29 @@ export const Bubble = memo(function Bubble({
                   toast(error)
                 }
               }}>{cancelling === m.uploadAttempt ? 'Cancelling…' : 'Cancel upload'}</button>
-            ) : 'Sending…'
+            ) : uiText("Sending…")
           ) : m.delivery === 'queued' ? (
             <>
-              <span>{cancellingQueue ? 'Cancelling…' : 'Queued'}</span>
+              <span>{cancellingQueue ? 'Cancelling…' : uiText("Queued")}</span>
               {canCancelQueued && !cancellingQueue && (
-                <button onClick={() => void cancelQueued()}>Cancel</button>
+                <button onClick={() => void cancelQueued()}>{uiText("Cancel")}</button>
               )}
             </>
           ) : (
             <>
-              <span role={m.delivery === 'failed' && source.files?.length ? 'alert' : undefined}>{m.delivery === 'unknown' ? 'Delivery unconfirmed' : m.result || 'Couldn’t send'}</span>
+              <span role={m.delivery === 'failed' && source.files?.length ? 'alert' : undefined}>{m.delivery === 'unknown' ? uiText("Delivery unconfirmed") : m.result || uiText("Couldn’t send")}</span>
               {m.delivery === 'unknown' ?
                 <DeliveryRetry key={JSON.stringify([key, sid, m.id])} chatKey={key} id={m.id} missing={!!source.files?.some(f => f.missing)} /> :
-                source.files?.some(f => f.missing) ? <span>Edit to replace missing files.</span> :
-                  <button onClick={() => void send(undefined, false, m.id, key)}>Retry</button>}
+                source.files?.some(f => f.missing) ? <span>{uiText("Edit to replace missing files.")}</span> :
+                  <button onClick={() => void send(undefined, false, m.id, key)}>{uiText("Retry")}</button>}
               <button
                 onClick={() => {
                   if (editFailed(m.id, key)) focusBox()
                 }}
               >
-                Edit
+                {uiText("Edit")}
               </button>
-              <button onClick={() => discardFailed(m.id, key)}>Dismiss</button>
+              <button onClick={() => discardFailed(m.id, key)}>{uiText("Dismiss")}</button>
             </>
           )}
         </div>
@@ -1154,15 +1155,15 @@ export const Bubble = memo(function Bubble({
         <GBrainSave profile={fact.profile} initial={fact.text} chatKey={key} onClose={() => reviewFact(undefined)} />
       )}
       {reuse && (
-        <Dialog label="Insert into draft?" header onClose={() => confirmReuse(undefined)} footer={<>
-          <button className="secondary" data-focus onClick={() => confirmReuse(undefined)}>Cancel</button>
+        <Dialog label={uiText("Insert into draft?")} header onClose={() => confirmReuse(undefined)} footer={<>
+          <button className="secondary" data-focus onClick={() => confirmReuse(undefined)}>{uiText("Cancel")}</button>
           <button className="primary" onClick={() => {
             confirmReuse(undefined)
             const current = get().threads[key]
             if (current && key === reuse.key && current.sid === reuse.sid) insert(reuse.text)
-          }}>Insert</button>
+          }}>{uiText("Insert")}</button>
         </>}>
-          <div className="dialog-body">Add this message after your current text.</div>
+          <div className="dialog-body">{uiText("Add this message after your current text.")}</div>
         </Dialog>
       )}
       {intent && <ReviseTurn threadKey={key} mid={m.id} action={intent} close={() => revise(undefined)} />}

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useId, useState } from 'react'
 import { GitPullRequest } from 'lucide-react'
 import { projectRequest, diffLines } from '../shared/projectRequests'
@@ -99,7 +100,7 @@ export function ProjectReview({
           onClick={() => show(true)}
         />
       ) : (
-        <Row icon={GitPullRequest} action={() => show(true)} detail="Uses the HQ gateway add-on.">
+        <Row icon={GitPullRequest} action={() => show(true)} detail={uiText("Uses the HQ gateway add-on.")}>
           Linked repository
         </Row>
       )}
@@ -125,11 +126,11 @@ export function ProjectReview({
               <Section title={'Review request for ' + (bot?.name || profile)}>
                 <p>{request}</p>
                 <p>
-                  Open {label} and place this request in the empty composer. Review it there before sending.
+                  {uiText("Open")} {label} and place this request in the empty composer. Review it there before sending.
                 </p>
                 <div className="agent-actions">
                   <button className="secondary" disabled={busy} onClick={() => review('')}>
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                   <button className="primary" disabled={busy || readonly} onClick={() => void stage()}>
                     Add to chat draft
@@ -141,7 +142,7 @@ export function ProjectReview({
                 <Section title={chat ? label : project}>
                   {chat?.git_branch && (
                     <Row action={() => void copy(chat.git_branch!)} detail={chat.git_branch}>
-                      Copy branch name
+                      {uiText("Copy branch name")}
                     </Row>
                   )}
                   <Feedback {...data} />
@@ -241,7 +242,7 @@ export function ProjectReview({
                   )}
                   {data.value && chat && !readonly && (
                     <Row
-                      detail="Changes this chat’s label in HQ. The pull request stays as it is on GitHub."
+                      detail={uiText("Changes this chat’s label in HQ. The pull request stays as it is on GitHub.")}
                       action={
                         busy
                           ? undefined
@@ -273,7 +274,7 @@ export function ProjectReview({
                     {item.summary && <Row>{item.summary}</Row>}
                     {item.branch && item.branch !== chat?.git_branch && (
                       <Row action={() => void copy(item.branch)} detail={item.branch}>
-                        Copy branch name
+                        {uiText("Copy branch name")}
                       </Row>
                     )}
                     {item.comments.map((comment, index) => (
@@ -285,14 +286,14 @@ export function ProjectReview({
                       </Row>
                     )}
                     {!!item.checks.length && (
-                      <Section title="Checks">
+                      <Section title={uiText("Checks")}>
                         {item.checks.map((check, j) => (
                           <Row key={j}>{check}</Row>
                         ))}
                       </Section>
                     )}
                     {!!item.files.length && (
-                      <Section title="Files">
+                      <Section title={uiText("Files")}>
                         {(() => {
                           const patchByPath = new Map(item.patches.map((p) => [p.path, p]))
                           return item.files.map((file, j) => {
@@ -338,7 +339,7 @@ function ReviewRequests({
   const { merge, fix } = projectRequest(item, manual)
   return (
     <>
-      {fix && <Row action={() => request(fix)}>Ask {bot} to fix checks…</Row>}
+      {fix && <Row action={() => request(fix)}>{uiText("Ask")} {bot} to fix checks…</Row>}
       {merge && (
         <Row
           detail={
@@ -350,7 +351,7 @@ function ReviewRequests({
           }
           action={() => request(merge)}
         >
-          Ask {bot} to merge…
+          {uiText("Ask")} {bot} to merge…
         </Row>
       )}
     </>
@@ -385,7 +386,7 @@ function ReviewPatch({
           )}
         </div>
       )}
-      {change.cut && <small>Only part of the change is available.</small>}
+      {change.cut && <small>{uiText("Only part of the change is available.")}</small>}
       {selected && request && (
         <label>
           Comment on {where}

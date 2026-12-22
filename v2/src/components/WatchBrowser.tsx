@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Check,Copy,Eye,Globe,Hand,Monitor,RefreshCw,RotateCw,Settings2} from 'lucide-react'
 import {BrowserCloud} from './BrowserCloud'
@@ -35,32 +36,32 @@ function ChangeProfile({bot,initial,back}:{bot:Bot;initial:BrowserConfig;back:()
  }
  const mode=choice?.reason==='cloud'?'Browser Use Cloud':choice?.source?.name||'Bot’s own browser'
  return <div className="dialog-body watch-settings">
-   <button className="secondary" disabled={busy} onClick={back}><ArrowLeft size={15}/>Back to browser</button>
+   <button className="secondary" disabled={busy} onClick={back}><ArrowLeft size={15}/>{uiText("Back to browser")}</button>
    <Section title={bot.name+'’s browser'}>
      {choice?<Row icon={Globe} detail={choice.source?.account||choice.reason||'On the gateway computer'}>{mode}</Row>
-       :<p className="settings-note">Browser profile settings aren’t available for this Bot on this gateway.</p>}
-     {readOnly?<p className="settings-note">This gateway is read-only.</p>:confirmation?
+       :<p className="settings-note">{uiText("Browser profile settings aren’t available for this Bot on this gateway.")}</p>}
+     {readOnly?<p className="settings-note">{uiText("This gateway is read-only.")}</p>:confirmation?
        <div className="watch-confirm">
          <strong>{confirmation.label}</strong>
          <p>{confirmation.detail}</p>
          <div>
-           <button className="secondary" disabled={busy} onClick={()=>ask(undefined)}>Cancel</button>
+           <button className="secondary" disabled={busy} onClick={()=>ask(undefined)}>{uiText("Cancel")}</button>
            <button className="pill" disabled={busy} onClick={()=>void update(confirmation.change)}>{busy?<Spinner/>:'Confirm change'}</button>
          </div>
        </div>:choice&&<>
-         {choice.takeover&&<Row action={()=>ask({change:{mode:'takeover'},label:'Move browser management to HQ?',detail:'HQ will manage this Bot’s browser instead of the current provider. Finish any work in the other browser first.'})}>Take over management…</Row>}
+         {choice.takeover&&<Row action={()=>ask({change:{mode:'takeover'},label:'Move browser management to HQ?',detail:'HQ will manage this Bot’s browser instead of the current provider. Finish any work in the other browser first.'})}>{uiText("Take over management…")}</Row>}
          {choice.changeable&&!busy&&<>
-           {(choice.source||choice.reason==='cloud')&&<Row action={()=>ask({change:{mode:'own'},label:'Use the Bot’s own browser?',detail:'Close the current browser and use its separate profile on this computer.'})}>Use own browser…</Row>}
-           {choice.source&&<Row action={()=>ask({change:{mode:'refresh'},label:'Refresh the profile copy?',detail:'Replace the Bot’s copy with the latest sign-ins and data from '+choice.source!.name+'. The original stays on this computer.'})}>Refresh profile copy…</Row>}
-           {!choice.hosted&&<Row action={()=>void update()} detail="Copy a Chrome profile on the gateway computer.">Choose a profile…</Row>}
-           {!choice.hosted&&<Row icon={Monitor} action={()=>ask({change:{mode:'window',normal:!choice.normal},label:choice.normal?'Hide the browser window?':'Show the browser window?',detail:'The change applies to this Bot on the gateway computer and may restart the browser.'})} detail={choice.normal?'Visible':'Hidden'}>Browser window</Row>}
-           {data.cloud&&choice.reason!=='cloud'&&<Row action={()=>ask({change:{mode:'cloud'},label:'Use Browser Use Cloud?',detail:'This Bot will use the cloud browser configured for the gateway. Browser data will be handled by that service.'})}>Use Browser Use Cloud…</Row>}
+           {(choice.source||choice.reason==='cloud')&&<Row action={()=>ask({change:{mode:'own'},label:'Use the Bot’s own browser?',detail:'Close the current browser and use its separate profile on this computer.'})}>{uiText("Use own browser…")}</Row>}
+           {choice.source&&<Row action={()=>ask({change:{mode:'refresh'},label:'Refresh the profile copy?',detail:'Replace the Bot’s copy with the latest sign-ins and data from '+choice.source!.name+'. The original stays on this computer.'})}>{uiText("Refresh profile copy…")}</Row>}
+           {!choice.hosted&&<Row action={()=>void update()} detail={uiText("Copy a Chrome profile on the gateway computer.")}>{uiText("Choose a profile…")}</Row>}
+           {!choice.hosted&&<Row icon={Monitor} action={()=>ask({change:{mode:'window',normal:!choice.normal},label:choice.normal?'Hide the browser window?':'Show the browser window?',detail:'The change applies to this Bot on the gateway computer and may restart the browser.'})} detail={choice.normal?'Visible':uiText("Hidden")}>{uiText("Browser window")}</Row>}
+           {data.cloud&&choice.reason!=='cloud'&&<Row action={()=>ask({change:{mode:'cloud'},label:'Use Browser Use Cloud?',detail:'This Bot will use the cloud browser configured for the gateway. Browser data will be handled by that service.'})}>{uiText("Use Browser Use Cloud…")}</Row>}
          </>}
        </>}
    </Section>
    {!confirmation&&<BrowserPolicy key={JSON.stringify(choice)} profile={bot.id} disabled={busy} refresh={()=>void update()}/>}
    {data.cloud&&!confirmation&&<BrowserCloud changed={()=>void window.hq.call('watchConfig',{profile:bot.id}).then(show).catch(toast)}/>}
-   {data.sources&&!confirmation&&<Section title="Chrome profiles">
+   {data.sources&&!confirmation&&<Section title={uiText("Chrome profiles")}>
      {data.sources.length?data.sources.map(s=><Row key={s.id} detail={s.account} action={busy?undefined:()=>ask({change:{mode:'copy',source:s.id},label:'Copy '+s.name+' for '+bot.name+'?',detail:'This Bot will be able to use the copied profile’s website sign-ins and access those accounts. The original profile will stay separate.'})}>{s.name}</Row>):
        <p className="settings-note">{data.reason==='no_access'?'Allow the gateway access to Chrome profiles on its computer first.':'No available Chrome profiles.'}</p>}
    </Section>}
@@ -77,14 +78,14 @@ function PagePrompt({box,send}:{box:WatchDialog;send:Send}){
    wait(true)
    send({type:'answer',id:box.id,accept,account,text:box.kind==='prompt'?text:undefined})
  }
- return <form className="watch-prompt" aria-label="Browser request" onSubmit={e=>{e.preventDefault();if(!box.accounts.length)answer(true)}}>
+ return <form className="watch-prompt" aria-label={uiText("Browser request")} onSubmit={e=>{e.preventDefault();if(!box.accounts.length)answer(true)}}>
    <strong>{box.site||'The page asks'}</strong>
    <p>{box.message}</p>
-   {box.kind==='prompt'&&<input aria-label="Answer" className="field" value={text} maxLength={2000} onChange={e=>set(e.currentTarget.value)}/>}
+   {box.kind==='prompt'&&<input aria-label={uiText("Answer")} className="field" value={text} maxLength={2000} onChange={e=>set(e.currentTarget.value)}/>}
    {box.accounts.map((name,i)=><button type="button" className="secondary" disabled={waiting} key={i} onClick={()=>answer(true,i)}>{name}</button>)}
    <div>
-     <button type="button" disabled={waiting} className="secondary" onClick={()=>answer(false)}>Cancel</button>
-     {!box.accounts.length&&<button disabled={waiting} type="submit" className="pill">{box.kind==='leave'?'Leave page':'OK'}</button>}
+     <button type="button" disabled={waiting} className="secondary" onClick={()=>answer(false)}>{uiText("Cancel")}</button>
+     {!box.accounts.length&&<button disabled={waiting} type="submit" className="pill">{box.kind==='leave'?'Leave page':uiText("OK")}</button>}
    </div>
  </form>
 }
@@ -146,14 +147,14 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
  return <>
    <div className="watch-control">
      <span className="ellipsis" role="status">{mine?'You have control':waiting?'Waiting for control…':other?'Another viewer has control':state.ask||'Watching '+name}</span>
-     {mine&&<Button icon={Copy} plain label="Copy selection" onClick={()=>send({type:'copy'})}/>}
+     {mine&&<Button icon={Copy} plain label={uiText("Copy selection")} onClick={()=>send({type:'copy'})}/>}
      {!state.follow&&<button className="secondary" onClick={()=>send({type:'follow'})}>Follow {name}</button>}
      {!readOnly&&<button className={mine||waiting?'secondary':'pill'} disabled={other}
        onClick={()=>send({type:mine||waiting?'give':'take'})}>
-       {mine||waiting?<Check size={15}/>:<Hand size={15}/>}{mine?'Give back':waiting?'Cancel':'Take control'}
+       {mine||waiting?<Check size={15}/>:<Hand size={15}/>}{mine?'Give back':waiting?uiText("Cancel"):'Take control'}
      </button>}
    </div>
-   {state.tabs.length>1&&<div className="watch-tabs" aria-label="Live browser tabs">
+   {state.tabs.length>1&&<div className="watch-tabs" aria-label={uiText("Live browser tabs")}>
      {state.tabs.map(t=><button key={t.id} className="secondary" aria-pressed={state.tab===t.id} title={t.url} onClick={()=>send({type:'tab',id:t.id})}>
        <span className="ellipsis">{t.title||t.url||'Untitled tab'}</span></button>)}
    </div>}
@@ -164,12 +165,12 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
      send({type:'go',url});edit(undefined)
    }}>
      {mine&&<>
-       <Button plain label="Back" icon={ArrowLeft} disabled={locked} onClick={()=>send({type:'nav',action:'back'})}/>
-       <Button plain label="Forward" icon={ArrowRight} disabled={locked} onClick={()=>send({type:'nav',action:'forward'})}/>
-       <Button plain label="Reload" icon={RotateCw} disabled={locked} onClick={()=>send({type:'nav',action:'reload'})}/>
+       <Button plain label={uiText("Back")} icon={ArrowLeft} disabled={locked} onClick={()=>send({type:'nav',action:'back'})}/>
+       <Button plain label={uiText("Forward")} icon={ArrowRight} disabled={locked} onClick={()=>send({type:'nav',action:'forward'})}/>
+       <Button plain label={uiText("Reload")} icon={RotateCw} disabled={locked} onClick={()=>send({type:'nav',action:'reload'})}/>
      </>}
      <div className="browser-address">
-       <input aria-label="Live page address" readOnly={locked} value={address??tab?.url??''} spellCheck={false} autoComplete="off"
+       <input aria-label={uiText("Live page address")} readOnly={locked} value={address??tab?.url??''} spellCheck={false} autoComplete="off"
          onFocus={e=>e.currentTarget.select()} onChange={e=>edit(e.currentTarget.value)} onBlur={()=>edit(undefined)}/>
      </div>
    </form>
@@ -196,7 +197,7 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
          if(text.length>4096||new TextEncoder().encode(text).length>8192)return toast('Paste a smaller selection.')
          if(text)send({type:'text',text})
        }}/>:
-       <div className="screen-placeholder"><Spinner/>Connecting to the page…</div>}
+       <div className="screen-placeholder"><Spinner/>{uiText("Connecting to the page…")}</div>}
      {state.dialog&&mine&&<PagePrompt key={state.dialog.id} box={state.dialog} send={send}/>}
    </div>
  </>
@@ -247,14 +248,14 @@ function LiveBrowser({bot,t,settings}:{bot:Bot;t:Thread;settings:()=>void}){
    <Stage name={bot.name} frame={frame} state={state} send={send} readOnly={readOnly}/>
  </>
  return <div className="dialog-body">
-   <Section title="Browsers">
+   <Section title={uiText("Browsers")}>
      {!sessions.length&&<p className="settings-note" role="status">No browser is running for this chat. You can leave this open while {bot.name} starts browsing.</p>}
      {sessions.map(s=><Row icon={Eye} key={s.id} action={()=>{join(s.id);void call({id,action:'join',session:s.id}).catch(e=>fail(errorText(e)))}}
        detail={s.ask||[s.driver===t.sid?'This chat':'',s.active?'Active':'Idle'].filter(Boolean).join(' · ')}>
          {s.url?new URL(s.url).host:bot.name+'’s browser'}
        </Row>)}
    </Section>
-   <Row icon={Settings2} action={settings}>Browser settings</Row>
+   <Row icon={Settings2} action={settings}>{uiText("Browser settings")}</Row>
  </div>
 }
 
@@ -265,7 +266,7 @@ export function WatchBrowser({bot,t}:{bot:Bot;t:Thread}){
  const data=resource.value
  const reload=()=>{configure(false);retry(n=>n+1)}
  return <Dialog header label={'Watch '+bot.name+'’s browser'} className="screen-dialog watch-dialog"
-   footer={editing?undefined:<button className="secondary" onClick={reload}><RefreshCw size={15}/>Reconnect</button>}>
+   footer={editing?undefined:<button className="secondary" onClick={reload}><RefreshCw size={15}/>{uiText("Reconnect")}</button>}>
    <Feedback {...resource}/>
    {data&&data.setup!=='ready'?<div className="dialog-body">
      <h3>{data.setup==='missing'?'Browser plugin unavailable':'Browser plugin update needed'}</h3>

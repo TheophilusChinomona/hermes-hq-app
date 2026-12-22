@@ -32,7 +32,7 @@ test('a newer follow-up, commentary, delivery or folded exchange cannot displace
     { role: 'assistant', text: 'Earlier answer' },
     { role: 'user', text: 'Follow-up' },
     { role: 'assistant', text: 'Working on it', display_kind: 'commentary' },
-    { role: 'user', text: "Message from agent 'ivy': Internal request" },
+    { role: 'user', display_kind: 'internal_notification', text: "Message from agent 'ivy': Internal request" },
   ])
   assert.equal(lastShownMessage(conversation)?.text, 'Earlier answer')
   assert.equal(lastShownMessage(conversation, true)?.text, 'Follow-up')

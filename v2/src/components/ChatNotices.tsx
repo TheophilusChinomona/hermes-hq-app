@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { ChevronDown, X } from 'lucide-react'
 import type { Chunk } from '../shared/chat-steps'
@@ -19,7 +20,7 @@ export function ActivityGroup({group,chatKey,inThread}:{group:Chunk;chatKey:stri
      return <div key={g.id} className="activity-member">
        {at ? <time dateTime={new Date(at).toISOString()}>{date.format(at)}</time>:null}
        <div>{g.cards && g.source ? <ResultCards chatKey={chatKey} cards={g.cards} source={g.source}/>:
-       g.tools ? <ToolGroup rows={g.tools} notes={g.notes}/>:g.message && <Bubble m={g.message} chatKey={inThread?chatKey:undefined} join={false} focus={false}/>}</div>
+       g.tools ? <ToolGroup rows={g.tools} notes={g.notes}/>:g.message && <Bubble m={g.message.author ? {...g.message,update:undefined} : g.message} chatKey={inThread?chatKey:undefined} join={false} focus={false}/>}</div>
      </div>
    })}
    </div>
@@ -41,17 +42,17 @@ export function ChatNotices({thread,chatKey}:{thread:Thread;chatKey:string}){
  const browsing=!claw&&!thread.profile.startsWith('room:')&&thread.rows.some(row=>row.pending&&row.role==='tool'&&/^browser[._](?:navigate|click|snapshot|type|tabs|scroll|press|open|back|read|vision|console|get|wait|screenshot)/i.test(row.name||''))
  if(!visible.length&&!page&&!browsing)return null
  return <div className="chat-notices">
- {browsing&&<div role="status"><span>Browsing…</span>
-   <button className="pill small" onClick={()=>modal('watchBrowser',thread.profile)}>Watch browser</button>
+ {browsing&&<div role="status"><span>{uiText("Browsing…")}</span>
+   <button className="pill small" onClick={()=>modal('watchBrowser',thread.profile)}>{uiText("Watch browser")}</button>
  </div>}
  {page&&<div role="status">
    <span className="ellipsis" title={page.url}>{[page.label,new URL(page.url).host].filter(Boolean).join(' · ')}</span>
-   <button className="pill small" onClick={()=>{update(chatKey,{suggestedPage:undefined});void openBrowser(page.url)}}>Open page</button>
-   <Button label="Dismiss page suggestion" plain icon={X} size={14} onClick={()=>update(chatKey,{suggestedPage:undefined})}/>
+   <button className="pill small" onClick={()=>{update(chatKey,{suggestedPage:undefined});void openBrowser(page.url)}}>{uiText("Open page")}</button>
+   <Button label={uiText("Dismiss page suggestion")} plain icon={X} size={14} onClick={()=>update(chatKey,{suggestedPage:undefined})}/>
  </div>}
  {visible.map(n=><div key={n.key} role={n.level==='error'?'alert':'status'}>
     {n.detail?<details><summary>{n.text}</summary><p>{n.detail}</p></details>:<span>{n.text}</span>}
-    <Button label="Dismiss notice" plain icon={X} size={14} onClick={()=>update(chatKey,old=>({...old,attention:old.attention?.filter(item=>item.key!==n.key)}))}/>
+    <Button label={uiText("Dismiss notice")} plain icon={X} size={14} onClick={()=>update(chatKey,old=>({...old,attention:old.attention?.filter(item=>item.key!==n.key)}))}/>
  </div>)}
  </div>
 }

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState, useEffect } from 'react'
 import { openAgent, useHQ } from '../store'
 import type { Ops } from '../shared/types'
@@ -16,7 +17,7 @@ export function NousAccounts(props: Props) {
     <>
       <Row
         action={() => show(true)}
-        detail="Add another login, rename or remove an account and review shared permissions"
+        detail={uiText("Add another login, rename or remove an account and review shared permissions")}
       >
         Nous accounts & tool access
       </Row>
@@ -89,7 +90,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
   }), [profile, slug, flow, mode, action.busy, data.reload])
   const back = (
     <button className="secondary" onClick={reset}>
-      Cancel
+      {uiText("Cancel")}
     </button>
   )
   const dirty = changes.length || (alias && alias !== selected?.alias)
@@ -105,7 +106,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
       <div className="dialog-body">
         <Feedback {...data} />
         {data.error && (
-          <Row action={() => openAgent('model', 'provider-accounts', profile)}>Provider accounts</Row>
+          <Row action={() => openAgent('model', 'provider-accounts', profile)}>{uiText("Provider accounts")}</Row>
         )}
         {action.feedback}
         {notice && <p role="status">{notice}</p>}
@@ -113,12 +114,12 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
           <fieldset className="agent-form" disabled={action.busy}>
             {discard ? (
               <>
-                <p>Discard these account changes?</p>
+                <p>{uiText("Discard these account changes?")}</p>
                 <button className="secondary" onClick={() => ask(false)}>
-                  Keep editing
+                  {uiText("Keep editing")}
                 </button>
                 <button className="primary" onClick={close}>
-                  Discard
+                  {uiText("Discard")}
                 </button>
               </>
             ) : flow ? (
@@ -127,7 +128,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                   Finish signing in to {name} for @{profile} in your browser.
                 </p>
                 <button className="primary" onClick={() => run({ action: 'open', ...flow })}>
-                  Open {flow.host}
+                  {uiText("Open")} {flow.host}
                 </button>
                 <button className="secondary" onClick={() => run({ action: 'open', ...flow, privateSession: true })}>
                   Use another account in a private window
@@ -144,7 +145,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                 <label>
                   {mode === 'add' ? 'Add another account' : 'Rename ' + who(selected!)}
                   <input
-                    aria-label="Account name"
+                    aria-label={uiText("Account name")}
                     className="field"
                     value={alias}
                     maxLength={32}
@@ -177,7 +178,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                 {impact && (
                   <>
                     <strong>
-                      Disconnect {who(selected!)} from {name}?
+                      {uiText("Disconnect")} {who(selected!)} from {name}?
                     </strong>
                     <p>
                       This affects {impact.bots.map((p) => '@' + p).join(', ')} on this gateway.
@@ -185,7 +186,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                     {!!impact.unavailable.length && (
                       <p role="alert">Couldn’t check {impact.unavailable.map((p) => '@' + p).join(', ')}.</p>
                     )}
-                    <p>This also disconnects clients on other gateways using the same Nous account.</p>
+                    <p>{uiText("This also disconnects clients on other gateways using the same Nous account.")}</p>
                     <button
                       className="secondary danger"
                       disabled={locked}
@@ -202,7 +203,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
             ) : mode === 'toggle' && policy ? (
               <>
                 <p>
-                  {policy.enabled ? 'Disable' : 'Enable'} {name} for every Bot and connection on this Nous
+                  {policy.enabled ? uiText("Disable") : uiText("Enable")} {name} for every Bot and connection on this Nous
                   account?
                 </p>
                 <button
@@ -220,7 +221,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                   Tool changes apply to every {name} connection on this Nous account. Organization rules still
                   apply.
                 </p>
-                {mode === 'tools' && <AgentSearch value={query} change={find} label="Filter Nous tools" />}
+                {mode === 'tools' && <AgentSearch value={query} change={find} label={uiText("Filter Nous tools")} />}
                 {(mode === 'review'
                   ? changes
                   : policy.tools.filter((t) =>
@@ -234,8 +235,8 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                     detail={
                       mode === 'review'
                         ? draft[t.slug]
-                          ? 'Enable'
-                          : 'Disable'
+                          ? uiText("Enable")
+                          : uiText("Disable")
                         : [t.locked && 'Managed by policy', t.facet, t.description]
                             .filter(Boolean)
                             .join(' · ')
@@ -254,7 +255,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                     {t.name}
                   </Row>
                 ))}
-                {policy.stale && <p>Refresh the tool list before changing access.</p>}
+                {policy.stale && <p>{uiText("Refresh the tool list before changing access.")}</p>}
                 {mode === 'review' ? (
                   <>
                     <button
@@ -271,7 +272,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                       Save shared permissions
                     </button>
                     <button className="secondary" onClick={() => edit('tools')}>
-                      Keep editing
+                      {uiText("Keep editing")}
                     </button>
                   </>
                 ) : (
@@ -289,7 +290,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
               <>
                 <Section
                   title={'Connected through @' + profile}
-                  action={<Refresh label="Nous accounts" refresh={() => update((n) => n + 1)} />}
+                  action={<Refresh label={uiText("Nous accounts")} refresh={() => update((n) => n + 1)} />}
                 >
                   {view.accounts.map((a) => (
                     <div key={a.id}>
@@ -308,27 +309,27 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                         <div className="agent-actions left">
                           {view.named && (
                             <button className="secondary" onClick={() => start('rename', a)}>
-                              Rename {who(a)}
+                              {uiText("Rename")} {who(a)}
                             </button>
                           )}
                           <button
                             className="secondary"
                             onClick={() => run({ action: 'connect', revision, id: a.id })}
                           >
-                            Reconnect {who(a)}
+                            {uiText("Reconnect")} {who(a)}
                           </button>
                           <button className="secondary" onClick={() => start('remove', a)}>
-                            Disconnect {who(a)}
+                            {uiText("Disconnect")} {who(a)}
                           </button>
                         </div>
                       )}
                     </div>
                   ))}
-                  {!view.accounts.length && <Row>No accounts connected.</Row>}
-                  {view.named && !locked && <Row action={() => start('add')}>Add named account</Row>}
-                  {!view.named && <p>Update Hermes to name accounts or connect another one.</p>}
+                  {!view.accounts.length && <Row>{uiText("No accounts connected.")}</Row>}
+                  {view.named && !locked && <Row action={() => start('add')}>{uiText("Add named account")}</Row>}
+                  {!view.named && <p>{uiText("Update Hermes to name accounts or connect another one.")}</p>}
                 </Section>
-                <Section title="Shared Nous access">
+                <Section title={uiText("Shared Nous access")}>
                   <p>These permissions apply to all {name} logins and Bots on the same Nous account.</p>
                   {!policy ? (
                     <Row action={() => openAgent('model', 'provider-accounts', profile)}>
@@ -338,9 +339,9 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                     <>
                       <Row
                         action={locked || policy.locked ? undefined : () => start('toggle')}
-                        detail={policy.locked ? 'Managed by policy' : policy.enabled ? 'Enabled' : 'Disabled'}
+                        detail={policy.locked ? 'Managed by policy' : policy.enabled ? uiText("Enabled") : uiText("Disabled")}
                       >
-                        {policy.enabled ? 'Disable' : 'Enable'} {name}
+                        {policy.enabled ? uiText("Disable") : uiText("Enable")} {name}
                       </Row>
                       {policy.available ? (
                         <Row
@@ -355,7 +356,7 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
                           Manage tool permissions
                         </Row>
                       ) : (
-                        <p>Tool details unavailable. Refresh to try again.</p>
+                        <p>{uiText("Tool details unavailable. Refresh to try again.")}</p>
                       )}
                     </>
                   )}

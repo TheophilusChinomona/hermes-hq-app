@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { waitClock, waitingText } from '../shared/chat-steps'
@@ -85,7 +86,7 @@ function Waiting({ bot, t, calls, onOpen }: Props) {
           <ToolGroup key={m.id} rows={[m]} live />
         ))}
         {onOpen ? (
-          <button type="button" className="working-indicator" title="View tool calls" onClick={onOpen}>
+          <button type="button" className="working-indicator" title={uiText("View tool calls")} onClick={onOpen}>
             {content}
             <ChevronRight size={14} />
           </button>
@@ -98,7 +99,7 @@ function Waiting({ bot, t, calls, onOpen }: Props) {
   // A thread occupies the inspector. Keep its steps in that same conversation.
   if (!onOpen) return <ToolGroup rows={calls} indicator={content} />
   return (
-    <button type="button" className="working-indicator" title="View tool calls" onClick={onOpen}>
+    <button type="button" className="working-indicator" title={uiText("View tool calls")} onClick={onOpen}>
       {content}
       <ChevronRight size={14} aria-hidden="true" />
     </button>

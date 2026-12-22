@@ -1,0 +1,1560 @@
+--- a/App/Bots/BotsViewController.swift
++++ b/App/Bots/BotsViewController.swift
+@@ -307,5 +307,5 @@
+         self.inMore = inMore
+         super.init(nibName: nil, bundle: nil)
+-        title = "Bots"
++        title = hqText("Bots")
+         if !inMore {
+             services.onBotsChange = { [weak self] in
+@@ -360,5 +360,5 @@
+         searchController.searchResultsUpdater = self
+         searchController.obscuresBackgroundDuringPresentation = false
+-        searchController.searchBar.placeholder = DeviceWord.isMac ? "Search Bots" : "Search"   // [mac] stress test #66
++        searchController.searchBar.placeholder = hqText(DeviceWord.isMac ? "Search Bots" : "Search")   // [mac] stress test #66
+         searchController.searchBar.searchTextField.accessibilityIdentifier = "bots.search.field"
+         let hasOrganizer = services is SettingsServices
+@@ -383,5 +383,5 @@
+                                         primaryAction: UIAction { [weak self] _ in self?.openAllChats(of: nil) })
+             chats.accessibilityIdentifier = "bots.all-chats"
+-            chats.accessibilityLabel = "All Chats"
++            chats.accessibilityLabel = hqText("All Chats")
+             chats.accessibilityHint = "Shows chats for all bots on the current gateway."
+             navigationItem.rightBarButtonItems = (navigationItem.rightBarButtonItems ?? []) + [chats]
+@@ -404,5 +404,5 @@
+             #endif
+             if !inMore {   // [more-bots] the gateway switcher is on the tabs' titles; a page under More has Back
+-                let switcher = GatewayTitleSwitcher(host: self, services: services, settings: settings, baseTitle: "Bots")
++                let switcher = GatewayTitleSwitcher(host: self, services: services, settings: settings, baseTitle: hqText("Bots"))
+                 switcher.onDeactivate = { [weak self] in self?.updateSubtitle() }
+                 titleSwitcher = switcher
+@@ -807,4 +807,8 @@
+             guard let self, let section = self.sections.first(where: { $0.id == id }) else { return }
+             let collapsed = self.collapsed.contains(id)
++            let heading: String = switch id {
++            case .pinned, .unassigned, .hidden, .groups: hqText(section.title ?? "")
++            default: section.title ?? ""
++            }
+             if case .user(let sectionId) = id, let organizer = self.organizer {
+                 // Settings stream: a user section's header; [botsminimal] its menu is a hold on the name
+@@ -816,5 +820,5 @@
+                 }
+                 cell.contentConfiguration = UIHostingConfiguration {
+-                    BotSectionHeaderView(title: section.title ?? "", count: section.bots.count + section.rooms.count, collapsed: collapsed,
++                    BotSectionHeaderView(title: heading, count: section.bots.count + section.rooms.count, collapsed: collapsed,
+                                          unit: section.rooms.isEmpty ? ("bot", "bots") : ("chat", "chats"), actions: actions)
+                         .background(highlighted ? Color.hqTint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+@@ -827,5 +831,5 @@
+                 let highlighted = self.organizer?.dropTarget == id
+                 cell.contentConfiguration = UIHostingConfiguration {
+-                    BotSectionHeaderView(title: section.title ?? "", count: section.bots.count + section.rooms.count, collapsed: collapsed,
++                    BotSectionHeaderView(title: heading, count: section.bots.count + section.rooms.count, collapsed: collapsed,
+                                          unit: section.rooms.isEmpty ? ("bot", "bots") : ("chat", "chats"))
+                         .background(highlighted ? Color.hqTint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+@@ -840,5 +844,5 @@
+                 let highlighted = self.organizer?.dropTarget == id
+                 cell.contentConfiguration = UIHostingConfiguration {
+-                    BotSectionHeaderView(title: section.title ?? "", count: count, collapsed: collapsed, unit: ("group chat", "group chats"))
++                    BotSectionHeaderView(title: heading, count: count, collapsed: collapsed, unit: ("group chat", "group chats"))
+                         .background(highlighted ? Color.hqTint.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: dp(12), style: .continuous))
+                 }.hqMargins()
+@@ -852,6 +856,6 @@
+                     var list: [BotSectionHeaderView.Action] = []
+                     if let idx = ordered.firstIndex(of: accountId), ordered.count > 1 {
+-                        if idx > 0 { list.append(.init(name: "Move Up") { GatewayGroupPrefs.move(accountId, by: -1, among: ordered) }) }
+-                        if idx < ordered.count - 1 { list.append(.init(name: "Move Down") { GatewayGroupPrefs.move(accountId, by: 1, among: ordered) }) }
++                        if idx > 0 { list.append(.init(name: hqText("Move Up")) { GatewayGroupPrefs.move(accountId, by: -1, among: ordered) }) }
++                        if idx < ordered.count - 1 { list.append(.init(name: hqText("Move Down")) { GatewayGroupPrefs.move(accountId, by: 1, among: ordered) }) }
+                     }
+                     return list
+@@ -865,5 +869,5 @@
+                         actions: actions,
+                         gatewayTone: meta.tone,
+-                        gatewayStatus: meta.statusLabel,
++                        gatewayStatus: meta.statusLabel.map { hqText($0) },
+                         gatewaySymbol: meta.kind.symbolName
+                     )
+@@ -877,5 +881,5 @@
+                 let count = section.bots.count + (id == .pinned ? self.foldedTileCount : 0) + section.rooms.count
+                 cell.contentConfiguration = UIHostingConfiguration {
+-                    BotSectionHeaderView(title: section.title ?? "", count: count, collapsed: collapsed,
++                    BotSectionHeaderView(title: heading, count: count, collapsed: collapsed,
+                                          unit: section.rooms.isEmpty ? ("bot", "bots") : ("chat", "chats"))
+                 }.hqMargins()
+@@ -1095,5 +1099,5 @@
+             cell.contentConfiguration = UIHostingConfiguration {
+                 HStack(spacing: dp(8)) {
+-                    Text(text)
++                    Text(hqText(text))
+                         .font(Font.hq(.footnote))
+                         .foregroundStyle(interactive ? Color.hqTintText : Color.hqLabel2)
+@@ -1779,5 +1783,5 @@
+                let make = BotMenuHooks.newGroupChat, BotMenuHooks.newGroupChatDisabledReason?() == nil {
+                 var button = UIButton.Configuration.hqPush()
+-                button.title = "New Group Chat"
++                button.title = hqText("New Group Chat")
+                 empty.button = button
+                 empty.buttonProperties.primaryAction = UIAction { [weak self] _ in if let self { make(self) } }
+@@ -1788,5 +1792,5 @@
+                                                    text: kind == .groups ? "No group chat matches \(activity.title)." : "No bot matches \(activity.title).")
+             var clear = UIButton.Configuration.hqPush()
+-            clear.title = "Clear Filters"
++            clear.title = hqText("Clear Filters")
+             empty.button = clear
+             empty.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.clearFilters() }
+@@ -1825,5 +1829,5 @@
+                     if let organizer, organizer.editing != nil {
+                         var make = UIButton.Configuration.hqPush()
+-                        make.title = "New Agent"
++                        make.title = hqText("New Agent")
+                         empty.button = make
+                         empty.buttonProperties.primaryAction = UIAction { [weak organizer] _ in organizer?.newBot() }
+@@ -1833,5 +1837,5 @@
+                     empty.secondaryText = "Make a bot here or in Hermes, and it shows up here."
+                     var make = UIButton.Configuration.hqPush()
+-                    make.title = "New Bot"
++                    make.title = hqText("New Bot")
+                     empty.button = make
+                     empty.buttonProperties.primaryAction = UIAction { [weak organizer] _ in organizer?.newBot() }
+@@ -2212,5 +2216,5 @@
+             UIAction(title: choice.title, state: choice == activity ? .on : .off) { [weak self] _ in self?.setActivity(choice) }
+         }
+-        let activityMenu = UIMenu(title: "Activity", image: UIImage(systemName: "clock.arrow.circlepath"),
++        let activityMenu = UIMenu(title: hqText("Activity"), image: UIImage(systemName: "clock.arrow.circlepath"),
+                                   options: .singleSelection, children: choices)
+         activityMenu.accessibilityValue = activity.title
+@@ -2225,5 +2229,5 @@
+                     return action
+                 }
+-                let showMenu = UIMenu(title: "Show", image: UIImage(systemName: "person.2"), options: .singleSelection, children: kinds)
++                let showMenu = UIMenu(title: hqText("Show"), image: UIImage(systemName: "person.2"), options: .singleSelection, children: kinds)
+                 showMenu.accessibilityValue = kind.title
+                 items.insert(showMenu, at: 0)
+@@ -2233,5 +2237,5 @@
+         if !isOpenClaw, let hidden = showHiddenAction() { tail.append(hidden) }
+         if activity != .all || (!isOpenClaw && kind != .all) {   // [groups]
+-            tail.append(UIAction(title: "Clear Filters", image: UIImage(systemName: "xmark")) { [weak self] _ in self?.clearFilters() })
++            tail.append(UIAction(title: hqText("Clear Filters"), image: UIImage(systemName: "xmark")) { [weak self] _ in self?.clearFilters() })
+         }
+         if !tail.isEmpty { items.append(UIMenu(options: .displayInline, children: tail)) }
+@@ -2276,5 +2280,5 @@
+                 return action
+             }
+-            let sortMenu = UIMenu(title: "Sort By", image: UIImage(systemName: "arrow.up.arrow.down"),
++            let sortMenu = UIMenu(title: hqText("Sort By"), image: UIImage(systemName: "arrow.up.arrow.down"),
+                                   options: .singleSelection, children: sorts)
+             sortMenu.accessibilityValue = sortOrder.title
+@@ -2290,5 +2294,5 @@
+             return action
+         }
+-        let groupMenu = UIMenu(title: "Group By", image: UIImage(systemName: "square.stack.3d.up"),
++        let groupMenu = UIMenu(title: hqText("Group By"), image: UIImage(systemName: "square.stack.3d.up"),
+                                options: .singleSelection, children: groupings)
+         groupMenu.accessibilityValue = groupBy.title
+@@ -2304,5 +2308,5 @@
+             return action
+         }
+-        let pinnedMenu = UIMenu(title: "Pinned Bots", image: UIImage(systemName: "pin"),
++        let pinnedMenu = UIMenu(title: hqText("Pinned Bots"), image: UIImage(systemName: "pin"),
+                                 options: .singleSelection, children: looks)
+         pinnedMenu.accessibilityValue = botView.pinnedLook.title
+--- a/App/Gateways/GatewayTitleSwitcher.swift
++++ b/App/Gateways/GatewayTitleSwitcher.swift
+@@ -1,4 +1,4 @@
+ // The Bots and Sessions titles switch gateways (spec 1x-settings §4.6; owner: "A + unread dots"): with two or more
+-// saved gateways the title gets the system's title menu (gateways with "In Use" / "Signed Out" / "N New", then Add
++// saved gateways the title gets the system's title menu (gateways with "In Use" / hqText("Signed Out") / "N New", then Add
+ // Gateway… and Manage Gateways…) and the subtitle names the gateway in use, after a news dot when another gateway has
+ // news. One saved gateway: the plain title, as before. The menu hangs on the subtitle under the inline large title — no
+@@ -81,5 +81,5 @@
+ 
+     private func allGatewaysLabel(in rows: [GatewayAccountRow]) -> String {
+-        rows.contains(where: { $0.account.isOpenClaw }) ? "All Hermes Gateways" : "All Gateways"
++        hqText(rows.contains(where: { $0.account.isOpenClaw }) ? "All Hermes Gateways" : "All Gateways")
+     }
+ 
+@@ -88,5 +88,5 @@
+         let rows = gateways.accounts
+         if let switching = gateways.switchingTo, let row = rows.first(where: { $0.id == switching }) {
+-            return "Switching to \(row.title)…"
++            return String(format: hqText("Switching to %@…"), row.title)
+         }
+         let title = isAllGatewaysActive(in: rows)
+@@ -127,5 +127,5 @@
+             button.configuration = config
+             button.accessibilityLabel = spoken
+-            button.accessibilityHint = "Shows your gateways."
++            button.accessibilityHint = hqText("Shows your gateways.")
+             // While a switch runs the menu is not offered (`gateway-title.tsx:73-75`).
+             button.isUserInteractionEnabled = switching == nil
+@@ -136,5 +136,5 @@
+         if let was = announcedSwitch, switching == nil {
+             announcedSwitch = nil
+-            if was == rowsCurrentTitle, host?.viewIfLoaded?.window != nil { HQAnnounce.say("Now on \(was)") }
++            if was == rowsCurrentTitle, host?.viewIfLoaded?.window != nil { HQAnnounce.say(String(format: hqText("Now on %@"), was)) }
+         } else if let switching {
+             announcedSwitch = switching
+@@ -164,5 +164,5 @@
+         let button = TallTouchButton(configuration: config).hqPad()
+         button.showsMenuAsPrimaryAction = true
+-        button.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] completion in
++        button.menu = UIMenu(title: hqText("Gateways"), children: [UIDeferredMenuElement.uncached { [weak self] completion in
+             completion(self.map { $0.menu([]).children } ?? [])
+         }])
+@@ -204,5 +204,5 @@
+         let allOn = isAllGatewaysActive(in: rows)
+         return rows.map { row -> UIAction in
+-            let status: String? = row.isCurrent ? nil : !row.hasSession ? "Signed Out"
++            let status: String? = row.isCurrent ? nil : !row.hasSession ? hqText("Signed Out")
+                 : row.unreachable ? SettingsHub.cantReach : GatewayNews.newsLabel(row.news)
+             // [mac-audit] Two gateways with one name also include their address inline so every row stays one line.
+@@ -258,5 +258,5 @@
+     private func menuContent() -> UIMenu {
+         let gatewayItems = [allGatewaysItem()].compactMap { $0 } + gatewayItems()
+-        let add = UIAction(title: "Add Gateway…", image: UIImage(systemName: "plus")) { [weak self] _ in
++        let add = UIAction(title: hqText("Add Gateway…"), image: UIImage(systemName: "plus")) { [weak self] _ in
+             guard let self else { return }
+             GatewaySwitchGuard.confirm(switchingTo: nil, from: self.host) { [weak self] in
+@@ -294,9 +294,9 @@
+             openDesktop = desktop
+         }
+-        let manage = UIAction(title: "Manage Gateways…", image: UIImage(systemName: "gearshape")) { [weak self] _ in
++        let manage = UIAction(title: hqText("Manage Gateways…"), image: UIImage(systemName: "gearshape")) { [weak self] _ in
+             guard let self, let host = self.host else { return }
+             SettingsScreens.presentGateways(from: host, services: self.services)
+         }
+-        return UIMenu(title: "Gateways", children: [
++        return UIMenu(title: hqText("Gateways"), children: [
+             UIMenu(options: .displayInline, children: gatewayItems),
+             UIMenu(options: .displayInline, children: [openDesktop, manageCloud, add, cloud, manage].compactMap { $0 }),
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -1480,5 +1480,5 @@
+                                           message: "Queued messages can continue. The original won’t be resent.",
+                                           preferredStyle: .alert)
+-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++            alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+             alert.addAction(UIAlertAction(title: "End reply", style: .destructive) { [weak self] _ in
+                 guard let self, !self.chatUnavailable, self.session === live else { return }
+@@ -2928,5 +2928,5 @@
+             if let inspector = MacInspector.beside(self) { inspector.toggle() } else { self.menus?.perform(.info) }
+         })
+-        item.accessibilityLabel = "Inspector"
++        item.accessibilityLabel = hqText("Inspector")
+         item.accessibilityIdentifier = "chat.inspector"
+         return item
+@@ -2938,5 +2938,5 @@
+             self?.onToggleInAppBrowser?()
+         })
+-        item.accessibilityLabel = "Browser"
++        item.accessibilityLabel = hqText("Browser")
+         item.accessibilityIdentifier = "chat.in-app-browser"
+         if isInAppBrowserOpen?() == true { item.tintColor = ChatPalette.tint }
+@@ -3335,5 +3335,5 @@
+             self?.menus?.performListAction(.files)
+         })
+-        item.accessibilityLabel = "Files"
++        item.accessibilityLabel = hqText("Files")
+         item.accessibilityIdentifier = "chat.files"
+         return item
+@@ -4321,17 +4321,17 @@
+         case .reconnecting:
+             composer.isEnabled = false
+-            composer.placeholder = "Reconnecting…"
++            composer.placeholder = hqText("Reconnecting…")
+         case .offline:
+             composer.isEnabled = false
+-            composer.placeholder = "Offline"
++            composer.placeholder = hqText("Offline")
+         case .signedOut:
+             composer.isEnabled = false
+-            composer.placeholder = "Signed Out"
++            composer.placeholder = hqText("Signed Out")
+         case .connecting, .ready:
+             composer.isEnabled = true
+             let name = botName.trimmingCharacters(in: .whitespaces)
+-            composer.placeholder = name.isEmpty ? "Message" : "Message \(name)"
++            composer.placeholder = name.isEmpty ? hqText("Message") : String(format: hqText("Message %@"), name)
+             if let room = session as? ChatRoomSurface {   // [groups]
+-                composer.placeholder = room.replyTarget != nil ? "Reply in thread…" : "Message \(room.roomName)"
++                composer.placeholder = room.replyTarget != nil ? hqText("Reply in thread…") : String(format: hqText("Message %@"), room.roomName)
+             }
+         }
+@@ -7801,6 +7801,6 @@
+         let item = UIBarButtonItem(image: Self.barImage("chevron.backward"), primaryAction: UIAction { [weak self] _ in self?.backToBotChat?() })
+         item.accessibilityIdentifier = Self.backToBotChatID
+-        item.accessibilityLabel = "Back to Bot Chat"
+-        item.title = "Back to Bot Chat"   // the Mac shows a bar button's title as its tip
++        item.accessibilityLabel = hqText("Back to Bot Chat")
++        item.title = hqText("Back to Bot Chat")   // the Mac shows a bar button's title as its tip
+         navigationItem.leftBarButtonItems = [item] + had
+     }
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -98,5 +98,5 @@
+     var onDrawerInput: (() -> Void)?
+ 
+-    var placeholder: String = "Message" { didSet { if viewOnlyReason == nil { placeholderLabel.text = placeholder }; setNeedsLayout() } }
++    var placeholder: String = hqText("Message") { didSet { if viewOnlyReason == nil { placeholderLabel.text = placeholder }; setNeedsLayout() } }
+     /// [v0.23.6] View-only lock for still-running Cron Inbox items; clears automatically once finished so replies work in place.
+     var viewOnlyReason: String? {
+@@ -121,7 +121,7 @@
+     /// plain "Message" for a "Message <name>" that would be cut ("Message Her…" at the largest sizes).
+     static func shownPlaceholder(_ placeholder: String, font: UIFont, width: CGFloat) -> String {
+-        guard placeholder.hasPrefix("Message "), width > 0 else { return placeholder }
++        guard placeholder.hasPrefix(hqMessagePrefix), width > 0 else { return placeholder }
+         let needed = ceil((placeholder as NSString).size(withAttributes: [.font: font]).width)
+-        return needed > width ? "Message" : placeholder
++        return needed > width ? hqText("Message") : placeholder
+     }
+     var isRunning = false { didSet { if isRunning != oldValue { updatePrimary(animated: true) } } }
+@@ -937,5 +937,5 @@
+         // Set one by one so a later change cannot drop them without a test noticing (`ComposerKeyboard`).
+         ComposerKeyboard.apply(to: textView)
+-        textView.accessibilityLabel = "Message"
++        textView.accessibilityLabel = hqText("Message")
+         textView.accessibilityIdentifier = "composer.text"
+         textView.showsVerticalScrollIndicator = false
+@@ -2380,11 +2380,11 @@
+             if memoSend == nil, drawn == .send || drawn == .disabled {
+                 if dictating && drawn == .send {
+-                    primaryButton.accessibilityLabel = "Send Dictation"
++                    primaryButton.accessibilityLabel = hqText("Send Dictation")
+                 } else {
+-                    primaryButton.accessibilityLabel = editingQueued ? "Save" : "Send"
++                    primaryButton.accessibilityLabel = hqText(editingQueued ? "Save" : "Send")
+                 }
+             }
+         }
+-        defer { if case .send = memoPrimary { primaryButton.accessibilityLabel = "Send Voice Memo" } }   // VOICE
++        defer { if case .send = memoPrimary { primaryButton.accessibilityLabel = hqText("Send Voice Memo") } }   // VOICE
+         // The first message can opt into or out of Auto. Queue is useful only during a reply.
+         let canPick = isEnabled && next == .send && offersSteerQueue && textPresent && attachmentCount == 0
+@@ -2667,5 +2667,5 @@
+         accessibilityTraits = .button
+         // The disabled Send it starts as (`set` returns early for an unchanged kind, so it never named this one).
+-        accessibilityLabel = "Send"
++        accessibilityLabel = hqText("Send")
+         accessibilityIdentifier = "composer.send"
+         isEnabled = false
+@@ -2713,8 +2713,8 @@
+         isEnabled = kind != .disabled
+         switch kind {
+-        case .stop: accessibilityLabel = "Stop"; accessibilityIdentifier = "composer.stop"
+-        case .stopDictation: accessibilityLabel = "Stop Dictation"; accessibilityIdentifier = "composer.stop-dictation"
+-        case .talk: accessibilityLabel = "Talk with \(talkName)"; accessibilityIdentifier = "composer.talk"
+-        case .send, .disabled: accessibilityLabel = "Send"; accessibilityIdentifier = "composer.send"
++        case .stop: accessibilityLabel = hqText("Stop"); accessibilityIdentifier = "composer.stop"
++        case .stopDictation: accessibilityLabel = hqText("Stop Dictation"); accessibilityIdentifier = "composer.stop-dictation"
++        case .talk: accessibilityLabel = String(format: hqText("Talk with %@"), talkName); accessibilityIdentifier = "composer.talk"
++        case .send, .disabled: accessibilityLabel = hqText("Send"); accessibilityIdentifier = "composer.send"
+         }
+         applyTalkExtras()   // [talk]
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -174,5 +174,5 @@
+                     let moreItems = ChatMenuModel.more(state).map(menuAction)
+                     if !moreItems.isEmpty {
+-                        out.append(UIMenu(title: "More", image: UIImage(systemName: "ellipsis.circle"), children: moreItems))
++                        out.append(UIMenu(title: hqText("More"), image: UIImage(systemName: "ellipsis.circle"), children: moreItems))
+                     }
+                 }
+@@ -232,5 +232,5 @@
+             more.append(UIMenu(title: "", options: .displayInline, children: section))
+         }
+-        if !more.isEmpty { out.append(UIMenu(title: "More", image: UIImage(systemName: "ellipsis.circle"), children: more)) }
++        if !more.isEmpty { out.append(UIMenu(title: hqText("More"), image: UIImage(systemName: "ellipsis.circle"), children: more)) }
+         // [activity] DEBUG items other streams add here (Tool Calls) stay in the ⋯ itself, after More.
+         out += slotItems[.more]?() ?? []
+@@ -267,5 +267,5 @@
+         let key = live.readSessionId ?? live.storedSessionId ?? live.runtimeSessionId ?? ""
+         let available: UIMenuElement.Attributes = key.isEmpty ? .disabled : []
+-        let side = UIAction(title: "Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right"),
++        let side = UIAction(title: hqText("Side Chat"), image: UIImage(systemName: "bubble.left.and.text.bubble.right"),
+                             attributes: available) { [weak live, weak screen] _ in
+             guard let live else { return }
+@@ -303,5 +303,5 @@
+     private func newChatRow() -> UIAction? {
+         guard !isTaskChat, !(session is ChatRoomSurface), let enabled = host?.newChatEnabled(for: session) else { return nil }
+-        let row = UIAction(title: "New Chat", image: UIImage(systemName: "square.and.pencil"),
++        let row = UIAction(title: hqText("New Chat"), image: UIImage(systemName: "square.and.pencil"),
+                            attributes: enabled ? [] : .disabled) { [weak self] _ in
+             self?.startNewChat()
+@@ -1014,5 +1014,5 @@
+         let request = ModelConfirmation()
+         return await request.wait(message: message) { alert, once in
+-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in once.answer(false) })
++            alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { _ in once.answer(false) })
+             let change = UIAlertAction(title: "Change Model", style: .default) { _ in once.answer(true) }
+             alert.addAction(change)
+@@ -1072,9 +1072,9 @@
+         })
+         if let retry, !SessionActionText.isRefusal(reason) {
+-            let again = UIAlertAction(title: "Try Again", style: .default) { _ in retry() }
++            let again = UIAlertAction(title: hqText("Try Again"), style: .default) { _ in retry() }
+             alert.addAction(again)
+             alert.preferredAction = again
+         }
+-        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("OK"), style: .cancel))
+         MenusSheet.top(screen)?.present(alert, animated: true)
+     }
+@@ -1084,5 +1084,5 @@
+         AppLog.note("chatui", "alert shown \(AppLog.tag(logScope)): \(Self.logSafe(title))")
+         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("OK"), style: .cancel))
+         MenusSheet.top(screen)?.present(alert, animated: true)
+     }
+@@ -1207,5 +1207,5 @@
+         alert.addAction(choose)
+         alert.preferredAction = choose
+-        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("OK"), style: .cancel))
+         MenusSheet.top(screen)?.present(alert, animated: true)
+     }
+@@ -1280,5 +1280,5 @@
+                 }
+                 let alert = UIAlertController(title: confirm.title, message: confirm.message, preferredStyle: .alert)
+-                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak screen] _ in
++                alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { [weak screen] _ in
+                     if refocus { screen?.focusComposer() }
+                 })
+@@ -1364,5 +1364,5 @@
+         // Reply (Swipe to Reply's menu twin, and the Mac's way in): first under the tiles.
+         if delivery == nil, let screen, screen.chatCellCanReply(rowId: rowId) {
+-            let reply = UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
++            let reply = UIAction(title: hqText("Reply"), image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                 self?.beginReply(messageId)
+             }
+@@ -1372,5 +1372,5 @@
+         if let live, live.account.isOpenClaw, !message.isPending, message.error == nil, !markdown.isEmpty,
+            let key = live.readSessionId ?? live.storedSessionId ?? live.runtimeSessionId, !key.isEmpty {
+-            let side = UIAction(title: "Ask in Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak live] _ in
++            let side = UIAction(title: hqText("Ask in Side Chat"), image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak live] _ in
+                 guard let live else { return }
+                 NotificationCenter.default.post(name: .hqOpenClawOpenSideChat, object: live.client,
+@@ -1434,5 +1434,5 @@
+             return action
+         }
+-        let menu = UIMenu(title: "React", image: UIImage(systemName: "face.smiling"), children: items)
++        let menu = UIMenu(title: hqText("React"), image: UIImage(systemName: "face.smiling"), children: items)
+         menu.accessibilityIdentifier = "message.react"
+         return menu
+@@ -1562,5 +1562,5 @@
+         let words = item.text
+         if !words.isEmpty {
+-            let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
++            let copy = UIAction(title: hqText("Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+                 UIPasteboard.general.string = words
+                 Haptics.play(.success)
+@@ -1664,5 +1664,5 @@
+     func chatCellLinkMenu(url: URL, source: UIView) -> UIMenu? {
+         if let ref = MarkdownMedia.ref(fromLink: url) { return pageCardMenu(ref, url: url) }
+-        let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
++        let open = UIAction(title: hqText("Open"), image: UIImage(systemName: "arrow.up.right.square")) { [weak self] _ in
+             self?.chatCellOpen(url: url)
+         }
+--- a/App/Chat/Menus/ModelSheetViewController.swift
++++ b/App/Chat/Menus/ModelSheetViewController.swift
+@@ -350,5 +350,5 @@
+         case .failed(let reason, let words):
+             // [glass-design] The sheets' one state: solid actions, never glass on the glass (GlassSheetKit).
+-            let retry = UIAction(title: "Try Again") { [weak self] _ in self?.load(refresh: true) }
++            let retry = UIAction(title: hqText("Try Again")) { [weak self] _ in self?.load(refresh: true) }
+             let details = UIAction(title: "Show Details") { [weak self] _ in
+                 self?.present(ChatErrorDetailsSheet.make(details: reason), animated: true)
+--- a/App/Pages/Artifacts/ArtifactsViewController.swift
++++ b/App/Pages/Artifacts/ArtifactsViewController.swift
+@@ -110,5 +110,5 @@
+     }()
+     private lazy var tilesDoneItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in self?.setEditingTiles(false) })
++        let item = UIBarButtonItem(title: hqText("Done"), primaryAction: UIAction { [weak self] _ in self?.setEditingTiles(false) })
+         item.style = .prominent
+         item.accessibilityIdentifier = "pins.done"
+@@ -1470,5 +1470,5 @@
+     /// [pins] Unpin; [dashboard] Move Earlier / Move Later (dragging, without a drag).
+     private func pinAccessibilityActions(_ pin: ArtifactPin) -> [UIAccessibilityCustomAction] {
+-        var actions = [UIAccessibilityCustomAction(name: "Unpin") { [weak self] _ in
++        var actions = [UIAccessibilityCustomAction(name: hqText("Unpin")) { [weak self] _ in
+             guard let self else { return false }
+             PinActions.toggle(pin.record, pins: self.pins, from: self)
+@@ -1706,10 +1706,10 @@
+         alert.addTextField { field in
+             field.text = name
+-            field.placeholder = "Name"
++            field.placeholder = hqText("Name")
+             field.autocapitalizationType = .words
+             field.clearButtonMode = .whileEditing
+             field.accessibilityIdentifier = "dashboard.page.name"
+         }
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         let ok = UIAlertAction(title: action, style: .default) { [weak alert] _ in
+             let words = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+@@ -1736,5 +1736,5 @@
+                                       message: "Its \(count == 1 ? "tile moves" : "\(count) tiles move") to \(main). Nothing is unpinned.",
+                                       preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         alert.addAction(UIAlertAction(title: "Delete Page", style: .destructive) { [weak self] _ in
+             PagesHaptics.success()
+@@ -1837,5 +1837,5 @@
+             return open
+         }
+-        let action = UIAction(title: "Change…", image: UIImage(systemName: "wand.and.sparkles")) { [weak self] _ in
++        let action = UIAction(title: hqText("Change…"), image: UIImage(systemName: "wand.and.sparkles")) { [weak self] _ in
+             let ask: () -> Void = { [weak self] in
+                 guard let self else { return }
+@@ -2901,5 +2901,5 @@
+     /// (the row; it pointed at the page's corner).
+     func menu(for record: ArtifactRecord, missing: Bool, anchor: UIView? = nil) -> UIMenu {
+-        let open = UIAction(title: "Open", image: UIImage(systemName: Self.openSymbol(record))) { [weak self] _ in self?.open(record) }
++        let open = UIAction(title: hqText("Open"), image: UIImage(systemName: Self.openSymbol(record))) { [weak self] _ in self?.open(record) }
+         let chat = UIAction(title: "Show in Chat", image: UIImage(systemName: "bubble.left")) { [weak self] _ in self?.showInChat(record) }
+         var first: [UIMenuElement] = [open, chat]
+@@ -2951,5 +2951,5 @@
+     private func pinMenu(_ pin: ArtifactPin, anchor: UIView? = nil) -> UIMenu {
+         let record = pin.record
+-        let open = UIAction(title: "Open", image: UIImage(systemName: pin.isPage ? "safari" : "arrow.up.right.square")) { [weak self] _ in
++        let open = UIAction(title: hqText("Open"), image: UIImage(systemName: pin.isPage ? "safari" : "arrow.up.right.square")) { [weak self] _ in
+             self?.open(pin)
+         }
+@@ -3454,5 +3454,5 @@
+                 let alert = UIAlertController(title: "Couldn’t \(verb) \(record.label)", message: ArtifactFiles.failureText(error, image: false),
+                                               preferredStyle: .alert)
+-                alert.addAction(UIAlertAction(title: "OK", style: .cancel))
++                alert.addAction(UIAlertAction(title: hqText("OK"), style: .cancel))
+                 (self.presentedViewController ?? self).present(alert, animated: true)
+             }
+--- a/App/Pages/Jobs/JobsViewController.swift
++++ b/App/Pages/Jobs/JobsViewController.swift
+@@ -59,5 +59,5 @@
+             self.actions.newJob(from: self)
+         })
+-        item.accessibilityLabel = "New Job"
++        item.accessibilityLabel = hqText("New Job")
+         item.accessibilityIdentifier = "jobs.new"
+         DesktopBars.markThin(item)   // [mac] Stress test 2026-10-28 #58: as heavy as the magnifier beside it
+@@ -70,5 +70,5 @@
+             self?.openInbox()
+         })
+-        item.accessibilityLabel = "Inbox"
++        item.accessibilityLabel = hqText("Inbox")
+         item.accessibilityIdentifier = "jobs.inbox"
+         DesktopBars.markThin(item)
+@@ -87,5 +87,5 @@
+         actions.services = services
+         super.init(nibName: nil, bundle: nil)
+-        PageChrome.applyListHeader(to: self, title: "Jobs")
++        PageChrome.applyListHeader(to: self, title: hqText("Jobs"))
+     }
+ 
+@@ -717,5 +717,5 @@
+         toggle.image = UIImage(systemName: paused ? "play.fill" : "pause.fill")
+         toggle.backgroundColor = .systemOrange
+-        let run = UIContextualAction(style: .normal, title: "Run") { [weak self] _, _, done in
++        let run = UIContextualAction(style: .normal, title: hqText("Run")) { [weak self] _, _, done in
+             guard let self else { done(false); return }
+             self.actions.runNow(job, from: self)
+@@ -731,5 +731,5 @@
+     private func trailingSwipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
+         guard let job = job(at: path) else { return nil }
+-        let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, view, done in
++        let delete = UIContextualAction(style: .destructive, title: hqText("Delete")) { [weak self] _, view, done in
+             guard let self else { done(false); return }
+             // A full swipe opens the confirmation; it never deletes by itself.
+@@ -740,5 +740,5 @@
+         var trailing = [delete]
+         if let failure = rows[job.key]?.failure {
+-            let dismiss = UIContextualAction(style: .normal, title: "Dismiss") { [weak self] _, _, done in
++            let dismiss = UIContextualAction(style: .normal, title: hqText("Dismiss")) { [weak self] _, _, done in
+                 self?.actions.setFailuresDismissed(true, for: [failure])
+                 done(true)
+--- a/App/Pages/Kanban/KanbanViewController.swift
++++ b/App/Pages/Kanban/KanbanViewController.swift
+@@ -66,5 +66,5 @@
+         self.makeChat = makeChat
+         super.init(nibName: nil, bundle: nil)
+-        if DeviceWord.isMac { title = "Kanban" } else { PageChrome.applyListHeader(to: self, title: "Kanban") }
++        if DeviceWord.isMac { title = "Kanban" } else { PageChrome.applyListHeader(to: self, title: hqText("Kanban")) }
+     }
+ 
+@@ -93,5 +93,5 @@
+             installBoardBar()   // [mac-tools]
+         } else if DeviceWord.isMac && !pushedOnMac {
+-            PageChrome.applyListHeader(to: self, title: "Kanban")   // [mac] #23
++            PageChrome.applyListHeader(to: self, title: hqText("Kanban"))   // [mac] #23
+         }
+         if pushedOnMac && !board { navigationItem.largeTitleDisplayMode = .never }
+@@ -122,5 +122,5 @@
+         about.accessibilityLabel = "How Kanban Works"
+         let add = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.newTask() })
+-        add.accessibilityLabel = "New Task"
++        add.accessibilityLabel = hqText("New Task")
+         add.accessibilityIdentifier = "kanban.new"
+         addItem = add
+@@ -476,5 +476,5 @@
+     /// The bar: "Kanban" leading it, as every place's title does, and the board's pop-up button beside it.
+     private func installBoardBar() {
+-        title = "Kanban"
++        title = hqText("Kanban")
+         navigationItem.largeTitleDisplayMode = .never
+         ListBarAppearance.apply(to: navigationItem)
+@@ -1068,5 +1068,5 @@
+         var manage: [UIMenuElement] = []
+         if task.status == "done" {
+-            manage.append(UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { [weak self] _ in self?.archive(task) })
++            manage.append(UIAction(title: hqText("Archive"), image: UIImage(systemName: "archivebox")) { [weak self] _ in self?.archive(task) })
+         }
+         // [mac-audit] Owner 2026-11-02 (#26): "…", since Delete asks first.
+@@ -1101,5 +1101,5 @@
+                                       preferredStyle: .actionSheet)
+         sheet.addAction(UIAlertAction(title: "Delete Task", style: .destructive) { [weak self] _ in self?.delete(task) })
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             popover.sourceView = source ?? view
+@@ -1135,5 +1135,5 @@
+         guard let task = task(at: path) else { return nil }
+         let cell = collectionView.cellForItem(at: path)
+-        let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, done in
++        let delete = UIContextualAction(style: .destructive, title: hqText("Delete")) { [weak self] _, _, done in
+             self?.confirmDelete(task, source: cell)
+             done(false)
+@@ -1142,5 +1142,5 @@
+         var actions = [delete]
+         if task.status == "done" {
+-            let archive = UIContextualAction(style: .normal, title: "Archive") { [weak self] _, _, done in
++            let archive = UIContextualAction(style: .normal, title: hqText("Archive")) { [weak self] _, _, done in
+                 self?.archive(task)
+                 done(true)
+@@ -1150,5 +1150,5 @@
+             actions.append(archive)
+         }
+-        let more = UIContextualAction(style: .normal, title: "More") { [weak self] _, _, done in
++        let more = UIContextualAction(style: .normal, title: hqText("More")) { [weak self] _, _, done in
+             done(true)
+             RowMoreMenu.afterSwipe { [weak self] in
+@@ -1174,7 +1174,7 @@
+         sheet.addAction(UIAlertAction(title: "Move To…", style: .default) { [weak self] _ in self?.presentMoveSheet(task, source: source) })
+         sheet.addAction(UIAlertAction(title: "Assign To…", style: .default) { [weak self] _ in self?.presentAssignSheet(task, source: source) })
+-        if task.status == "done" { sheet.addAction(UIAlertAction(title: "Archive", style: .default) { [weak self] _ in self?.archive(task) }) }
++        if task.status == "done" { sheet.addAction(UIAlertAction(title: hqText("Archive"), style: .default) { [weak self] _ in self?.archive(task) }) }
+         sheet.addAction(UIAlertAction(title: "Delete…", style: .destructive) { [weak self] _ in self?.confirmDelete(task, source: source) })
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             popover.sourceView = source ?? view
+@@ -1190,5 +1190,5 @@
+             sheet.addAction(UIAlertAction(title: KanbanModel.label(name), style: .default) { [weak self] _ in Task { await self?.store.move(task, to: name) } })
+         }
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             popover.sourceView = source ?? view
+@@ -1218,5 +1218,5 @@
+         unassign.isEnabled = !none
+         sheet.addAction(unassign)
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             popover.sourceView = source ?? view
+@@ -1296,5 +1296,5 @@
+         if KanbanModel.canDelete(slug) {
+             // The alert confirms first, so the row stays until the delete lands (as a task's Delete).
+-            let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, _, done in
++            let delete = UIContextualAction(style: .destructive, title: hqText("Delete")) { [weak self] _, _, done in
+                 self?.onDelete?(slug); done(false)
+             }
+@@ -1302,5 +1302,5 @@
+             actions.append(delete)
+         }
+-        let rename = UIContextualAction(style: .normal, title: "Rename") { [weak self] _, _, done in
++        let rename = UIContextualAction(style: .normal, title: hqText("Rename")) { [weak self] _, _, done in
+             self?.onRename?(slug); done(true)
+         }
+--- a/App/Pages/More/MoreLauncher.swift
++++ b/App/Pages/More/MoreLauncher.swift
+@@ -108,8 +108,8 @@
+ 
+     func configure(_ title: String?, pinHint: Bool) {
+-        name.text = title
++        name.text = title.map(hqText)
+         name.font = HQSectionHeaderStyle.uiFont
+         hint.font = HQFont.preferred(.footnote)
+-        hint.text = pinHint ? "Hold to pin" : nil
++        hint.text = pinHint ? hqText("Hold to pin") : nil
+     }
+ }
+@@ -144,5 +144,5 @@
+         self.wide = wide
+         name.font = MoreLauncher.titleFont
+-        name.text = row.title
++        name.text = hqText(row.title)
+         icon.image = MoreLauncher.symbol(row)
+         // Terminal's charcoal list tile is a backdrop for a white glyph. Here the glyph
+@@ -155,8 +155,8 @@
+         options.isHidden = menu == nil
+         options.menu = menu
+-        options.accessibilityLabel = "\(row.title) options"
++        options.accessibilityLabel = String(format: hqText("%@ options"), hqText(row.title))
+         options.accessibilityIdentifier = "more.options.\(row.id)"
+         accessibilityIdentifier = "more-row-\(row.id)"
+-        accessibilityLabel = row.title
++        accessibilityLabel = hqText(row.title)
+         accessibilityValue = status?.spoken
+         setNeedsLayout()
+@@ -228,5 +228,5 @@
+         } else {
+             contentConfiguration = UIHostingConfiguration {
+-                Label(row.title, systemImage: "gearshape").font(Font.hq(.subheadline, weight: .medium))
++                Label(hqText(row.title), systemImage: "gearshape").font(Font.hq(.subheadline, weight: .medium))
+                     .foregroundStyle(Color.hqLabel).padding(.horizontal, 12).frame(height: 42)
+                     .background(Color(uiColor: HQPalette.fill3), in: Capsule())
+--- a/App/Pages/More/MorePinning.swift
++++ b/App/Pages/More/MorePinning.swift
+@@ -62,5 +62,5 @@
+     static func menu(for row: MoreRow, in host: MoreViewController) -> UIMenu? {
+         guard let request = plan(row, in: host) else { return nil }
+-        let action = UIAction(title: "Pin to Tab Bar", image: UIImage(systemName: "pin")) { [weak host] _ in
++        let action = UIAction(title: hqText("Pin to Tab Bar"), image: UIImage(systemName: "pin")) { [weak host] _ in
+             guard let host else { return }
+             pin(request, in: host)
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -29,7 +29,7 @@
+         super.init()
+         if MoreLauncher.phone { self.menu = menu }
+-        let capsule = PageBarCapsule.search(on: host, page: "more", placeholder: MoreSearch.fieldPlaceholder, updater: self)
+-        capsule.searchItem?.accessibilityLabel = MoreSearch.placeholder
+-        capsule.searchController?.searchBar.searchTextField.accessibilityLabel = MoreSearch.placeholder
++        let capsule = PageBarCapsule.search(on: host, page: "more", placeholder: hqText(MoreSearch.fieldPlaceholder), updater: self)
++        capsule.searchItem?.accessibilityLabel = hqText(MoreSearch.placeholder)
++        capsule.searchController?.searchBar.searchTextField.accessibilityLabel = hqText(MoreSearch.placeholder)
+         capsule.searchController?.searchBar.autocapitalizationType = .none
+         capsule.searchController?.searchBar.autocorrectionType = .no
+@@ -384,17 +384,19 @@
+         var placedPageIDs: Set<String> = []
+         var pages: [MoreSearch.Item] = tabs.compactMap { tab in
+-            guard let title = tab.tabBarItem.title, title != "More" else { return nil }
++            guard let title = tab.tabBarItem.title, tab.tabBarItem.accessibilityIdentifier != "tab-more" else { return nil }
+             let tag = tab.tabBarItem.accessibilityIdentifier ?? ""
+             let pageID = tag.hasPrefix("tab-page-") ? String(tag.dropFirst("tab-page-".count)) : nil
+             if let pageID { placedPageIDs.insert(pageID) }
+-            let symbol = Self.tabSymbols[title] ?? pageID.flatMap { pageRows[$0]?.symbol }.map(PagesTabs.outlineSymbol)
++            let original = pageID.flatMap { pageRows[$0]?.title }
++                ?? Self.tabSymbols.keys.first { hqText($0) == title } ?? title
++            let symbol = Self.tabSymbols[original] ?? pageID.flatMap { pageRows[$0]?.symbol }.map(PagesTabs.outlineSymbol)
+             let keywords = pageID.map { pageKeywords($0) + (MoreSearch.pageKeywords[$0] ?? []) } ?? []
+             // On the Mac a place is a sidebar row, not a tab (Mac polish: no iPhone words on the Mac).
+             return MoreSearch.Item(id: Self.tabID(tab), title: title, detail: DeviceWord.isMac ? "Sidebar" : "Tab",
+-                                   keywords: keywords, symbol: symbol, tabPageID: pageID)
++                                   keywords: keywords + [original], symbol: symbol, tabPageID: pageID)
+         }
+         // Audit 863 (08d-4): each page's own search words ("telegram" finds Messaging, "memory" Star Map).
+         pages += shown.filter { !placedPageIDs.contains($0.id) }.map {
+-            MoreSearch.Item(id: $0.id, title: $0.title, keywords: pageKeywords($0.id))
++            MoreSearch.Item(id: $0.id, title: hqText($0.title), keywords: pageKeywords($0.id) + [$0.title])
+         }
+         let hasKanban = Self.kanbanTab() != nil
+@@ -405,5 +407,11 @@
+                                            version: (context.services as? SettingsServices)?.gatewayVersion,
+                                            openClaw: isOpenClaw)
+-        return (pages, Self.settingsEntries(for: context), MoreSearch.actions(facts))
++        let actions = MoreSearch.actions(facts).map { action in
++            var item = action
++            item.keywords.append(action.title)
++            item.title = hqText(action.title)
++            return item
++        }
++        return (pages, Self.settingsEntries(for: context), actions)
+     }
+ 
+--- a/App/Pages/MoreViewController.swift
++++ b/App/Pages/MoreViewController.swift
+@@ -27,5 +27,5 @@
+         self.sections = sections
+         super.init(nibName: nil, bundle: nil)
+-        PageChrome.applyListHeader(to: self, title: "More")
++        PageChrome.applyListHeader(to: self, title: hqText("More"))
+     }
+ 
+@@ -133,5 +133,5 @@
+             }
+             cell.accessibilityIdentifier = "more-row-\(row.id)"
+-            cell.accessibilityLabel = status.map { "\(row.title), \($0.spoken)" } ?? badge.map { "\(row.title), \($0.spoken)" }
++            cell.accessibilityLabel = status.map { "\(hqText(row.title)), \($0.spoken)" } ?? badge.map { "\(hqText(row.title)), \($0.spoken)" }
+             cell.accessibilityValue = status?.text
+         }
+@@ -195,5 +195,5 @@
+     private func pinActions(_ row: MoreRow) -> [UIAccessibilityCustomAction]? {
+         guard MorePinning.canPin(row, in: self) else { return nil }
+-        return [UIAccessibilityCustomAction(name: "Pin to Tab Bar") { [weak self] _ in
++        return [UIAccessibilityCustomAction(name: hqText("Pin to Tab Bar")) { [weak self] _ in
+             guard let self else { return false }
+             MorePinning.pin(row, in: self)
+@@ -204,5 +204,5 @@
+     /// A group's name as More draws it.
+     static func headerContent(_ text: String?) -> UIContentConfiguration {
+-        HQSectionHeaderStyle.content(text)   // [design-study step 2] the one section header
++        HQSectionHeaderStyle.content(text.map(hqText))   // [design-study step 2] the one section header
+     }
+ 
+@@ -213,5 +213,5 @@
+         var content = status == nil ? UIListContentConfiguration.cell().hqScaled() : UIListContentConfiguration.valueCell().hqScaled()
+         let isAX = UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+-        content.text = row.title
++        content.text = hqText(row.title)
+         content.textProperties.numberOfLines = isAX ? 0 : 1
+         // [ui-sizing 2026-11-09] × UI Scale on the iPhone too, as the Mac's: the rows grew and the tiles stayed 29 pt.
+@@ -291,5 +291,5 @@
+         #if !targetEnvironment(macCatalyst)
+         // Open the same editor as Settings › Appearance › Tabs, with Back leading directly to More.
+-        let editTabs = UIBarButtonItem(title: "Edit Tabs", primaryAction: UIAction { [weak self] _ in
++        let editTabs = UIBarButtonItem(title: hqText("Edit Tabs"), primaryAction: UIAction { [weak self] _ in
+             guard let self, let services = (self.tabBarController as? MainTabController)?.services ?? MorePages.context?.services else { return }
+             SettingsNavigator.openRoot("tab-order", router: SettingsRouter(services: services, navigation: self.navigationController))
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -245,5 +245,5 @@
+         }
+         let jobsNav = PageChrome.navigation(jobsList)
+-        jobsNav.tabBarItem = UITabBarItem(title: "Jobs", image: Self.jobsIcon, tag: 2)
++        jobsNav.tabBarItem = UITabBarItem(title: hqText("Jobs"), image: Self.jobsIcon, tag: 2)
+         jobsNav.tabBarItem.accessibilityIdentifier = "tab-jobs"
+         self.jobsNav = jobsNav
+@@ -251,5 +251,5 @@
+         self.more = more
+         let moreNav = PageChrome.navigation(more)
+-        moreNav.tabBarItem = UITabBarItem(title: "More", image: TabIcons.barSymbol("ellipsis.circle", outline: "ellipsis"), tag: 4)
++        moreNav.tabBarItem = UITabBarItem(title: hqText("More"), image: TabIcons.barSymbol("ellipsis.circle", outline: "ellipsis"), tag: 4)
+         moreNav.tabBarItem.accessibilityIdentifier = "tab-more"
+         self.moreNav = moreNav
+@@ -453,6 +453,6 @@
+             let nav = PageChrome.navigation(root)
+             nav.tabBarItem = kind == .on
+-                ? UITabBarItem(title: "Kanban", image: TabIcons.kanban, tag: 3)
+-                : UITabBarItem(title: "Artifacts", image: TabIcons.barSymbol("photo.on.rectangle"), tag: 3)
++                ? UITabBarItem(title: hqText("Kanban"), image: TabIcons.kanban, tag: 3)
++                : UITabBarItem(title: hqText("Artifacts"), image: TabIcons.barSymbol("photo.on.rectangle"), tag: 3)
+             nav.tabBarItem.accessibilityIdentifier = kind == .on ? "tab-kanban" : "tab-artifacts"
+             tab3Nav = nav
+@@ -549,5 +549,5 @@
+         let nav = PageChrome.navigation(page)
+         if openClaw { OCLookBar.stylePinnedPage(page) }
+-        nav.tabBarItem = UITabBarItem(title: row.title, image: tabImage(row), tag: placeTag(row.id))
++        nav.tabBarItem = UITabBarItem(title: hqText(row.title), image: tabImage(row), tag: placeTag(row.id))
+         nav.tabBarItem.accessibilityIdentifier = "tab-page-\(row.id)"
+         return nav
+@@ -735,5 +735,5 @@
+         titleSwitchers = titleSwitchers.filter { $0.value.host != nil }
+         linkSubtitles = linkSubtitles.filter { $0.value.host != nil }
+-        let switcher = GatewayTitleSwitcher(host: root, services: appServices, settings: settings, baseTitle: title)
++        let switcher = GatewayTitleSwitcher(host: root, services: appServices, settings: settings, baseTitle: hqText(title))
+         let link = LinkSubtitle(host: root, services: appServices)
+         link.isSuppressed = { [weak switcher] in switcher?.isActive ?? false }
+--- a/App/Pages/Tasks/TasksViewController.swift
++++ b/App/Pages/Tasks/TasksViewController.swift
+@@ -159,5 +159,5 @@
+             MainActor.assumeIsolated { done(self?.macViewPickerChoices() ?? []) }
+         }])
+-        let item = UIBarButtonItem(title: "Today", image: UIImage(systemName: "sun.max"), menu: menu)
++        let item = UIBarButtonItem(title: hqText("Today"), image: UIImage(systemName: "sun.max"), menu: menu)
+         item.accessibilityLabel = "Switch Tasks View"
+         item.accessibilityIdentifier = "tasks.views.picker"
+@@ -200,5 +200,5 @@
+     private lazy var addItem: UIBarButtonItem = {
+         let item = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in self?.newTask() })
+-        item.accessibilityLabel = "New Task"
++        item.accessibilityLabel = hqText("New Task")
+         item.accessibilityIdentifier = "tasks.new"
+         DesktopBars.markThin(item)
+@@ -209,5 +209,5 @@
+ 
+     private lazy var endSelectItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Done", primaryAction: UIAction { [weak self] _ in self?.setSelecting(false) })
++        let item = UIBarButtonItem(title: hqText("Done"), primaryAction: UIAction { [weak self] _ in self?.setSelecting(false) })
+         item.style = .prominent
+         item.accessibilityIdentifier = "tasks.select.done"
+@@ -233,7 +233,7 @@
+             MainActor.assumeIsolated { done(self?.selectionScheduleChoices() ?? []) }
+         }])
+-        let item = UIBarButtonItem(title: "Schedule", image: UIImage(systemName: "calendar"), menu: menu)
++        let item = UIBarButtonItem(title: hqText("Schedule"), image: UIImage(systemName: "calendar"), menu: menu)
+         item.accessibilityIdentifier = "tasks.select.schedule"
+-        item.accessibilityLabel = "Schedule"
++        item.accessibilityLabel = hqText("Schedule")
+         DesktopBars.markThin(item)
+         return item
+@@ -244,7 +244,7 @@
+             MainActor.assumeIsolated { done(self?.selectionPriorityChoices() ?? []) }
+         }])
+-        let item = UIBarButtonItem(title: "Priority", image: UIImage(systemName: "flag"), menu: menu)
++        let item = UIBarButtonItem(title: hqText("Priority"), image: UIImage(systemName: "flag"), menu: menu)
+         item.accessibilityIdentifier = "tasks.select.priority"
+-        item.accessibilityLabel = "Priority"
++        item.accessibilityLabel = hqText("Priority")
+         DesktopBars.markThin(item)
+         return item
+@@ -259,9 +259,9 @@
+     }()
+     private lazy var selectDeleteItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Delete", image: UIImage(systemName: "trash"),
++        let item = UIBarButtonItem(title: hqText("Delete"), image: UIImage(systemName: "trash"),
+                                    primaryAction: UIAction { [weak self] _ in self?.deleteSelected() })
+         item.tintColor = .systemRed
+         item.accessibilityIdentifier = "tasks.select.delete"
+-        item.accessibilityLabel = "Delete"
++        item.accessibilityLabel = hqText("Delete")
+         DesktopBars.markThin(item)
+         return item
+@@ -273,5 +273,5 @@
+         }])
+         let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: menu)
+-        item.accessibilityLabel = "More"
++        item.accessibilityLabel = hqText("More")
+         item.accessibilityIdentifier = "tasks.more"
+         DesktopBars.markThin(item)
+@@ -603,5 +603,5 @@
+         let tabRoot = !DeviceWord.isMac && pinnedView == nil && navigation.viewControllers.first === self && navigation is PaneNavigationController
+         if tabRoot {
+-            PageChrome.applyListHeader(to: self, title: "Tasks")
++            PageChrome.applyListHeader(to: self, title: hqText("Tasks"))
+         } else {
+             pushed = true
+@@ -1739,5 +1739,5 @@
+             let priSubtitle = priorityFilter.map { TodoViews.priorityWord($0) }
+             let priChoices: [(Int?, String)] = [(nil, "Any Priority"), (1, "High"), (2, "Medium"), (3, "Low")]
+-            let priMenu = UIMenu(title: "Priority", image: UIImage(systemName: "flag"),
++            let priMenu = UIMenu(title: hqText("Priority"), image: UIImage(systemName: "flag"),
+                                  options: .singleSelection, children: priChoices.map { level, title in
+                 UIAction(title: title, state: priorityFilter == level ? .on : .off) { [weak self] _ in
+@@ -1763,5 +1763,5 @@
+                     }
+                 }
+-                let tagMenu = UIMenu(title: "Tag", image: UIImage(systemName: "tag"),
++                let tagMenu = UIMenu(title: hqText("Tag"), image: UIImage(systemName: "tag"),
+                                      options: .singleSelection, children: tagActions)
+                 tagMenu.accessibilityValue = tagFilter.map { "#\($0)" }
+@@ -1781,5 +1781,5 @@
+             if current == .upcoming { sorts.removeAll { $0.0 == "due" } }
+             let shown = current == .upcoming && sort == "due" ? "smart" : sort
+-            let sortMenu = UIMenu(title: "Sort By", image: UIImage(systemName: "arrow.up.arrow.down"),
++            let sortMenu = UIMenu(title: hqText("Sort By"), image: UIImage(systemName: "arrow.up.arrow.down"),
+                                   options: .singleSelection, children: sorts.map { key, title, symbol in
+                 UIAction(title: title, image: UIImage(systemName: symbol), state: shown == key ? .on : .off) { [weak self] _ in
+@@ -1890,8 +1890,8 @@
+         let now = Date()
+         var items: [UIMenuElement] = [
+-            UIAction(title: "Today", image: UIImage(systemName: "sun.max")) { [weak self] _ in
++            UIAction(title: hqText("Today"), image: UIImage(systemName: "sun.max")) { [weak self] _ in
+                 self?.scheduleTasks(ids, to: now, preserveTime: true, after: after)
+             },
+-            UIAction(title: "Tomorrow", image: UIImage(systemName: "sunrise")) { [weak self] _ in
++            UIAction(title: hqText("Tomorrow"), image: UIImage(systemName: "sunrise")) { [weak self] _ in
+                 self?.scheduleTasks(ids, to: Calendar.current.date(byAdding: .day, value: 1, to: now), preserveTime: true, after: after)
+             },
+@@ -1995,8 +1995,8 @@
+         let sheet = UIAlertController(title: "Schedule “\(task.title)”", message: nil, preferredStyle: .actionSheet)
+         let now = Date()
+-        sheet.addAction(UIAlertAction(title: "Today", style: .default) { [weak self] _ in
++        sheet.addAction(UIAlertAction(title: hqText("Today"), style: .default) { [weak self] _ in
+             self?.scheduleTasks([id], to: now, preserveTime: true)
+         })
+-        sheet.addAction(UIAlertAction(title: "Tomorrow", style: .default) { [weak self] _ in
++        sheet.addAction(UIAlertAction(title: hqText("Tomorrow"), style: .default) { [weak self] _ in
+             self?.scheduleTasks([id], to: Calendar.current.date(byAdding: .day, value: 1, to: now), preserveTime: true)
+         })
+@@ -2012,5 +2012,5 @@
+             })
+         }
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             popover.sourceView = source ?? view
+@@ -2395,5 +2395,5 @@
+             return UIMenu(children: [
+                 UIMenu(options: .displayInline, children: adds),
+-                UIAction(title: "Dismiss", image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in
++                UIAction(title: hqText("Dismiss"), image: UIImage(systemName: "xmark.circle"), attributes: .destructive) { [weak self] _ in
+                     self?.dismissIdea(id)
+                 },
+@@ -2407,5 +2407,5 @@
+         let action: UIContextualAction
+         if leading {
+-            action = UIContextualAction(style: .normal, title: "Add") { [weak self] _, _, finish in
++            action = UIContextualAction(style: .normal, title: hqText("Add")) { [weak self] _, _, finish in
+                 self?.addIdea(id, start: false)
+                 finish(true)
+@@ -2414,5 +2414,5 @@
+             action.backgroundColor = .systemGreen
+         } else {
+-            action = UIContextualAction(style: .destructive, title: "Dismiss") { [weak self] _, _, finish in
++            action = UIContextualAction(style: .destructive, title: hqText("Dismiss")) { [weak self] _, _, finish in
+                 self?.dismissIdea(id)
+                 finish(true)
+@@ -2474,5 +2474,5 @@
+         let message = TodoWords.deleteListMessage(open: inside.filter { !$0.isDone }.count, done: inside.filter(\.isDone).count)
+         let alert = UIAlertController(title: "Delete “\(name)”?", message: message, preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         alert.addAction(UIAlertAction(title: "Delete List", style: .destructive) { [weak self] _ in
+             guard let self else { return }
+@@ -2613,5 +2613,5 @@
+             field.addAction(UIAction { [weak save, weak field] _ in save?.isEnabled = !blank(field?.text) }, for: .editingChanged)
+         }
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         alert.addAction(save)
+         alert.preferredAction = save
+@@ -2704,5 +2704,5 @@
+         let title = ids.count == 1 ? "Delete 1 Task?" : "Delete \(ids.count) Tasks?"
+         let sheet = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
+-        sheet.addAction(UIAlertAction(title: "Delete", style: .destructive) { [weak self] _ in
++        sheet.addAction(UIAlertAction(title: hqText("Delete"), style: .destructive) { [weak self] _ in
+             guard let self else { return }
+             self.setSelecting(false)
+@@ -2718,5 +2718,5 @@
+             }
+         })
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         sheet.popoverPresentationController?.barButtonItem = selectDeleteItem
+         present(sheet, animated: true)
+@@ -3152,13 +3152,13 @@
+         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { [weak self] _ in
+             guard let self else { return nil }
+-            let keep = UIAction(title: "Keep", image: UIImage(systemName: "pin")) { [weak self] _ in self?.keep(id) }
++            let keep = UIAction(title: hqText("Keep"), image: UIImage(systemName: "pin")) { [weak self] _ in self?.keep(id) }
+             // [goals] Add to Goal, beside Move To (docs/goals.md "A task in a goal").
+             let goalRow: [UIMenuElement] = GoalChoices.menu(for: id, store: self.store) { [weak self] goal in self?.openGoal(goal) }.map { [$0] } ?? []
+-            let schedule = UIMenu(title: "Schedule",
++            let schedule = UIMenu(title: hqText("Schedule"),
+                                   image: UIImage(systemName: "calendar"), children: self.scheduleChoices(for: [id]))
+             schedule.accessibilityValue = task.due.flatMap { _ in TodoWords.dueTile(task, now: Date()) }
+             var triage: [UIMenuElement] = [schedule]
+             if self.store.fieldsSupported {
+-                let priority = UIMenu(title: "Priority",
++                let priority = UIMenu(title: hqText("Priority"),
+                                       image: UIImage(systemName: "flag"), children: self.priorityChoices(for: [id]))
+                 priority.accessibilityValue = task.priority > 0 ? TodoViews.priorityWord(task.priority) : nil
+@@ -3167,5 +3167,5 @@
+             let assignItems = self.assignChoices(for: task)
+             if !assignItems.isEmpty {
+-                let assign = UIMenu(title: "Assign",
++                let assign = UIMenu(title: hqText("Assign"),
+                                     image: UIImage(systemName: "person.2"), children: assignItems)
+                 assign.accessibilityValue = TodoViews.who(task, botName: self.botName)
+@@ -3188,5 +3188,5 @@
+                         self?.duplicateTask(id)
+                     },
+-                    UIAction(title: "Select", image: UIImage(systemName: "checkmark.circle.badge.plus")) { [weak self] _ in
++                    UIAction(title: hqText("Select"), image: UIImage(systemName: "checkmark.circle.badge.plus")) { [weak self] _ in
+                         guard let self else { return }
+                         self.setSelecting(true)
+@@ -3215,5 +3215,5 @@
+             }
+         })
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             popover.sourceView = source ?? view
+@@ -3242,5 +3242,5 @@
+         if let id = ideaID(at: path) { return ideaSwipe(id, leading: false) }
+         guard let id = taskID(at: path) else { return nil }
+-        let delete = UIContextualAction(style: .destructive, title: "Delete") { [weak self] _, view, finish in
++        let delete = UIContextualAction(style: .destructive, title: hqText("Delete")) { [weak self] _, view, finish in
+             guard let self else { finish(false); return }
+             // A full swipe asks first; it never deletes by itself.
+@@ -3251,5 +3251,5 @@
+         var actions = [delete]
+         if let task = store.task(id), !task.isDone {
+-            let schedule = UIContextualAction(style: .normal, title: "Schedule") { [weak self] _, view, finish in
++            let schedule = UIContextualAction(style: .normal, title: hqText("Schedule")) { [weak self] _, view, finish in
+                 guard let self else { finish(false); return }
+                 self.showScheduleSheet(for: id, source: self.collectionView.cellForItem(at: path) ?? view)
+@@ -3262,5 +3262,5 @@
+         if isStale(path) {
+             // "Still Need These?": Keep beside Delete (a full swipe still deletes, as on every row).
+-            let keep = UIContextualAction(style: .normal, title: "Keep") { [weak self] _, _, finish in
++            let keep = UIContextualAction(style: .normal, title: hqText("Keep")) { [weak self] _, _, finish in
+                 self?.keep(id)
+                 finish(true)
+--- a/App/Root/MainTabController.swift
++++ b/App/Root/MainTabController.swift
+@@ -218,8 +218,8 @@
+         #endif
+         let bots = Self.navigation(botsViewController)
+-        bots.tabBarItem = UITabBarItem(title: "Bots", image: TabIcons.bot, tag: 0)
++        bots.tabBarItem = UITabBarItem(title: hqText("Bots"), image: TabIcons.bot, tag: 0)
+         bots.tabBarItem.accessibilityIdentifier = "tab-bots"
+         let sessions = Self.navigation(sessionsViewController)
+-        sessions.tabBarItem = UITabBarItem(title: DeviceWord.isMac ? "Chats" : "Sessions", image: TabIcons.barSymbol("bubble.left.and.bubble.right"), tag: 1)
++        sessions.tabBarItem = UITabBarItem(title: hqText(DeviceWord.isMac ? "Chats" : "Sessions"), image: TabIcons.barSymbol("bubble.left.and.bubble.right"), tag: 1)
+         sessions.tabBarItem.accessibilityIdentifier = "tab-sessions"
+         // [m2/pages] Jobs, Kanban/Artifacts and More follow Bots and Sessions; cold launch reopens the last tab. A gateway
+@@ -228,5 +228,5 @@
+         let isOpenClaw = services.account?.isOpenClaw == true
+         if isOpenClaw {
+-            sessions.tabBarItem = UITabBarItem(title: "Chats", image: TabIcons.barSymbol("bubble.left.and.bubble.right"), tag: 1)
++            sessions.tabBarItem = UITabBarItem(title: hqText("Chats"), image: TabIcons.barSymbol("bubble.left.and.bubble.right"), tag: 1)
+             sessions.tabBarItem.accessibilityIdentifier = "tab-sessions"
+         }
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -334,5 +334,5 @@
+             self?.setNeedsReload()
+         }
+-        title = services.account?.isOpenClaw == true ? "Chats" : "Sessions"
++        title = hqText(services.account?.isOpenClaw == true ? "Chats" : "Sessions")
+         // Inline: the large title sits on the bar row beside its buttons (owner: the separate title row put the list too low).
+         navigationItem.largeTitleDisplayMode = .inline
+@@ -358,5 +358,5 @@
+         if !DeviceWord.isMac, let settings = services as? SettingsServices {   // settings stream: the gateway switcher (1x-settings §4.6)
+             titleSwitcher = GatewayTitleSwitcher(host: self, services: services, settings: settings,
+-                                                 baseTitle: services.account?.isOpenClaw == true ? "Chats" : "Sessions")
++                                                 baseTitle: hqText(services.account?.isOpenClaw == true ? "Chats" : "Sessions"))
+         }
+         if let sessionsServices = services as? SessionsServices {
+@@ -2434,5 +2434,5 @@
+                 if !store.readOnlyGateway {
+                     var button = UIButton.Configuration.hqPush()
+-                    button.title = "New Project"
++                    button.title = hqText("New Project")
+                     empty.button = button
+                     empty.buttonProperties.primaryAction = UIAction { [weak self] _ in
+@@ -2462,5 +2462,5 @@
+                 if organizer != nil {
+                     var button = UIButton.Configuration.hqPush()
+-                    button.title = "New Chat"
++                    button.title = hqText("New Chat")
+                     empty.button = button
+                     empty.buttonProperties.primaryAction = UIAction { [weak self] _ in
+@@ -3078,5 +3078,5 @@
+                 let choices = headerModel.botMenuElements(dark: traitCollection.userInterfaceStyle == .dark,
+                                                           scale: max(traitCollection.displayScale, 2))
+-                let bots = UIMenu(title: "Bot", image: UIImage(systemName: "person.2"),
++                let bots = UIMenu(title: hqText("Bot"), image: UIImage(systemName: "person.2"),
+                                   identifier: UIMenu.Identifier("sessions.filter.bot"), children: choices)
+                 bots.accessibilityIdentifier = "sessions.filter.bot"
+@@ -3750,5 +3750,5 @@
+             }
+             if DeviceWord.isMac || scope.onProjectPage { barCapsule?.searchItem?.accessibilityLabel = placeholder }
+-            else { barCapsule?.searchItem?.accessibilityLabel = "Search" }
++            else { barCapsule?.searchItem?.accessibilityLabel = hqText("Search") }
+         }
+         let strip = searching && searchesAllChats ? nil : SessionFilterWords.stripText(state)
+@@ -3792,5 +3792,5 @@
+ 
+     /// The page's own title off a project page: "Chats" on an OpenClaw gateway (its tab's name), "Sessions" on Hermes.
+-    private var rootTitle: String { services.account?.isOpenClaw == true ? "Chats" : "Sessions" }
++    private var rootTitle: String { hqText(services.account?.isOpenClaw == true ? "Chats" : "Sessions") }
+ 
+     /// Option 3B iPhone pushed `< Projects` back bar button & Option 1A Mac project title bar.
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -301,4 +301,12 @@
+         }
+         #endif
++        // Keep the original terms searchable alongside the displayed language.
++        for index in entries.indices {
++            let label = entries[index].label
++            let context = entries[index].context
++            entries[index].keywords += [label, context]
++            entries[index].label = hqText(label)
++            entries[index].context = hqText(context)
++        }
+         return entries
+     }
+@@ -507,9 +515,9 @@
+             self?.endSearch { [weak self] in self?.open(target: target) }
+         }
+-        title = "Settings"
++        title = hqText("Settings")
+         navigationItem.largeTitleDisplayMode = .always
+         // The iOS search field over the whole settings index (`IosSettingsList`), unfolded by the magnifier.
+         // [mac] Stress test 2026-10-28 #66: beside More's own magnifier the field says what it searches.
+-        searchCapsule = PageBarCapsule.search(on: self, page: "settings", placeholder: DeviceWord.isMac ? "Search Settings" : "Search",
++        searchCapsule = PageBarCapsule.search(on: self, page: "settings", placeholder: hqText(DeviceWord.isMac ? "Search Settings" : "Search"),
+                                               updater: self)
+         search.searchBar.autocapitalizationType = .none
+@@ -712,5 +720,5 @@
+     private func namePane() {
+         let searching = !model.query.trimmingCharacters(in: .whitespaces).isEmpty
+-        paneRoot?.title = searching ? "Search" : (model.category?.title ?? "Settings")
++        paneRoot?.title = hqText(searching ? "Search" : (model.category?.title ?? "Settings"))
+         // [Mac UI check 2026-11-13] `MacBackTitle` names Back once and keeps it: a later category's pages said
+         // "‹ General" (the first category shown) under Hermes or About. Cleared, the next push names it afresh.
+@@ -1249,5 +1257,5 @@
+                         directoryRow(item, more: more)
+                     }
+-                } header: { HQSectionLabel { Text(group.title) } }
++                } header: { HQSectionLabel { Text(hqText(group.title)) } }
+                 .environment(\.hqSourceListRows, true)
+                 .hqFormGroup(items.map { ($0.title(services: model.services, moreRows: more), summary($0)) })
+@@ -1481,5 +1489,5 @@
+                         .foregroundStyle(Color.hqTintText)
+                         .frame(width: dp(30))
+-                    Text(category.title(isOpenClaw: model.isOpenClaw))
++                    Text(hqText(category.title(isOpenClaw: model.isOpenClaw)))
+                         .font(Font.hq(.body, weight: on && !DeviceWord.isMac ? .semibold : .regular))
+                         .foregroundStyle(Color.hqLabel)
+@@ -1757,6 +1765,6 @@
+         if let subtitle {
+             VStack(alignment: .leading, spacing: dp(2)) {
+-                Text(title).foregroundStyle(Color.hqLabel)
+-                Text(subtitle).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
++                Text(hqText(title)).foregroundStyle(Color.hqLabel)
++                Text(hqText(subtitle)).font(Font.hqDetail).foregroundStyle(Color.hqDetail)
+                     .fixedSize(horizontal: false, vertical: true)
+             }
+@@ -1764,5 +1772,5 @@
+             // A long summary shouldn't add a line to every row in the Settings directory.
+             HStack(alignment: .firstTextBaseline, spacing: 0) {
+-                Text(title).foregroundStyle(Color.hqLabel).layoutPriority(1)
++                Text(hqText(title)).foregroundStyle(Color.hqLabel).layoutPriority(1)
+                 Spacer(minLength: dp(8))
+                 Text(value).font(Font.hq(.subheadline)).foregroundStyle(valueColor ?? Color.hqLabel2)
+@@ -1773,8 +1781,8 @@
+         } else if let value, !value.isEmpty {
+             HQFormRow(value: value, valueColor: valueColor) {
+-                Text(title).foregroundStyle(Color.hqLabel)
++                Text(hqText(title)).foregroundStyle(Color.hqLabel)
+             }
+         } else {
+-            Text(title).foregroundStyle(Color.hqLabel)
++            Text(hqText(title)).foregroundStyle(Color.hqLabel)
+                 .fixedSize(horizontal: false, vertical: true)
+                 .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+--- a/App/SignIn/SignInView.swift
++++ b/App/SignIn/SignInView.swift
+@@ -881,7 +881,7 @@
+                         errorLine(error)
+                     }
+                     if (model.engine == .openclaw || model.ways != nil), !model.behindAccess {
+-                        Text(model.footnote)
++                        Text(hqText(model.footnote))
+                             .font(Font.hq(.footnote))
+                             .foregroundStyle(Color.hqLabel2)
+                             .fixedSize(horizontal: false, vertical: true)
+@@ -889,7 +889,7 @@
+                     }
+                     if (model.engine == .openclaw ? model.openClawEntry == .manual && model.pendingPairing == nil : model.ways != nil), !model.accessOpen {
+                         // [cf-access] Quiet, and only once there is an address: most gateways have no Access in front.
+-                        Button(SignInCopy.Access.open) { model.showAccess(); focus = .accessId }
++                        Button(hqText(SignInCopy.Access.open)) { model.showAccess(); focus = .accessId }
+                             .font(Font.hq(.subheadline))
+                             .foregroundStyle(Color.hqTintText)
+                             .frame(maxWidth: .infinity, minHeight: dp(44))
+@@ -898,7 +898,7 @@
+                     }
+                     if model.engine == .hermes, let help = model.onHelp {
+                         // [onboarding] §5.12: always there, also before the address has been asked about.
+-                        Button(OnboardingCopy.needHelp) { focus = nil; help() }
++                        Button(hqText(OnboardingCopy.needHelp)) { focus = nil; help() }
+                             .font(Font.hq(.body))
+                             .foregroundStyle(Color.hqTint)
+                             .frame(maxWidth: .infinity, minHeight: dp(44))
+@@ -991,7 +991,7 @@
+         .onChange(of: model.pendingPairing) { old, new in
+             if old == nil, new != nil {
+                 focus = nil
+-                HQAnnounce.say(SignInCopy.OpenClaw.pairingTitle, priority: .high, coalesce: true)
++                HQAnnounce.say(hqText(SignInCopy.OpenClaw.pairingTitle), priority: .high, coalesce: true)
+             }
+         }
+         .onChange(of: scenePhase) { _, phase in
+@@ -1067,14 +1067,14 @@
+     private var header: some View {
+         VStack(spacing: dp(10)) {
+             SetupPortrait(size: dp(66))
+-            Text(model.displayHeading)
++            Text(hqText(model.displayHeading))
+                 .font(Font.hq(.largeTitle, weight: .hqBold))
+                 .foregroundStyle(Color.hqLabel)
+                 .multilineTextAlignment(.center)
+                 .fixedSize(horizontal: false, vertical: true)
+                 .accessibilityAddTraits(.isHeader)
+                 .accessibilityIdentifier("sign-in-heading")
+-            Text(model.pendingPairing == nil ? model.subtitle : model.address)
++            Text(model.pendingPairing == nil ? hqText(model.subtitle) : model.address)
+                 .font(Font.hq(.subheadline))
+                 .foregroundStyle(Color.hqLabel2)
+                 .multilineTextAlignment(.center)
+@@ -1102,7 +1102,7 @@
+         let label = isOpenClaw ? SignInCopy.OpenClaw.addressLabel : "Hermes Address"
+         let placeholder = isOpenClaw ? SignInCopy.OpenClaw.addressPlaceholder : "my-mac.tail1234.ts.net"
+         return VStack(alignment: .leading, spacing: dp(6)) {
+-            Text(label).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
++            Text(hqText(label)).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+             HStack(spacing: dp(8)) {
+                 TextField(placeholder, text: Binding(get: { model.address }, set: { model.editAddress($0) }))
+                     .keyboardType(.URL)
+@@ -1112,7 +1112,7 @@
+                     .submitLabel(!isOpenClaw && model.ways == .nous && model.waysAreCurrent ? .go : .next)
+                     .focused($focus, equals: .address)
+                     .onSubmit(addressSubmitted)
+-                    .accessibilityLabel(label)
++                    .accessibilityLabel(hqText(label))
+                     .hqFieldValidity(invalid: model.addressInvalid, message: model.error)
+                     .accessibilityFocused($spoken, equals: .address)
+                     .accessibilityIdentifier("sign-in-address")
+@@ -1145,7 +1145,7 @@
+         VStack(alignment: .leading, spacing: dp(12)) {
+             VStack(alignment: .leading, spacing: dp(6)) {
+                 Text("\(SignInCopy.Access.title) \(SignInCopy.Access.clientId)").font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+-                TextField(SignInCopy.Access.clientId, text: Binding(get: { model.accessId }, set: { model.editAccess($0, secret: false) }))
++                TextField(hqText(SignInCopy.Access.clientId), text: Binding(get: { model.accessId }, set: { model.editAccess($0, secret: false) }))
+                     .textInputAutocapitalization(.never)
+                     .autocorrectionDisabled()
+                     .submitLabel(.next)
+@@ -1155,8 +1155,8 @@
+                     .accessibilityIdentifier("sign-in-access-id")
+             }
+             VStack(alignment: .leading, spacing: dp(6)) {
+-                Text(SignInCopy.Access.clientSecret).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+-                SecureField(SignInCopy.Access.clientSecret, text: Binding(get: { model.accessSecret }, set: { model.editAccess($0, secret: true) }))
++                Text(hqText(SignInCopy.Access.clientSecret)).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
++                SecureField(hqText(SignInCopy.Access.clientSecret), text: Binding(get: { model.accessSecret }, set: { model.editAccess($0, secret: true) }))
+                     .textInputAutocapitalization(.never)
+                     .autocorrectionDisabled()
+                     .submitLabel(.next)
+@@ -1166,7 +1166,7 @@
+                     .fieldStyle(height: fieldHeight, invalid: false)
+                     .accessibilityIdentifier("sign-in-access-secret")
+             }
+-            Text(SignInCopy.Access.footnote)
++            Text(hqText(SignInCopy.Access.footnote))
+                 .font(Font.hq(.footnote))
+                 .foregroundStyle(Color.hqLabel2)
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -1180,7 +1180,7 @@
+         let empty = model.address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+         return Button(action: { focus = nil; model.ask() }) {
+             // The field's own spinner shows the check; the button only says so.
+-            Text(model.checking ? "Checking…" : "Continue").font(Font.hq(.headline))
++            Text(hqText(model.checking ? "Checking…" : "Continue")).font(Font.hq(.headline))
+                 .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+         }
+         .hqGlassProminentButtonStyle()
+@@ -1198,7 +1198,7 @@
+                     Button(action: { focus = nil; model.signInWithNous() }) {
+                         HStack(spacing: dp(8)) {
+                             if model.busy == .nous { ProgressView().tint(Color.hqOnTintFill) }
+-                            Text(model.busy == .nous ? "Signing In…" : model.browserTitle).font(Font.hq(.headline))
++                            Text(model.busy == .nous ? hqText("Signing In…") : (model.ownLoginTitle ?? hqText("Sign in with Nous"))).font(Font.hq(.headline))
+                         }
+                         .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+                     }
+@@ -1228,7 +1228,7 @@
+                 Button(action: { focus = nil; model.signInWithPassword() }) {
+                     HStack(spacing: dp(8)) {
+                         if model.busy == .password { ProgressView() }
+-                        Text(model.busy == .password ? "Signing In…" : "Sign In").font(Font.hq(.headline))
++                        Text(hqText(model.busy == .password ? "Signing In…" : "Sign In")).font(Font.hq(.headline))
+                     }
+                     .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+                 }
+@@ -1308,7 +1308,7 @@
+     private var nameField: some View {
+         VStack(alignment: .leading, spacing: dp(6)) {
+             let label = model.engine == .openclaw ? "Gateway name" : OnboardingCopy.nameLabel
+-            Text(label).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
++            Text(hqText(label)).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+             // The field keeps its own text: a binding that shortens what was just typed leaves the extra characters on
+             // show, so the cap is applied here, a turn later, and the model gets the capped text.
+             TextField(OnboardingCopy.namePlaceholder, text: $nameText)
+@@ -1324,7 +1324,7 @@
+                 .focused($focus, equals: .name)
+                 .onSubmit { focus = nil; model.submitFromName() }
+                 .fieldStyle(height: fieldHeight, invalid: false)
+-                .accessibilityLabel(label)
++                .accessibilityLabel(hqText(label))
+                 .accessibilityIdentifier("sign-in-name")
+         }
+         .disabled(model.busy != nil)
+@@ -1345,7 +1345,7 @@
+                 switch model.openClawEntry {
+                 case .choices:
+                     Button(action: openClawScan) {
+-                        Label(SignInCopy.OpenClaw.scanQRButton, systemImage: "qrcode.viewfinder")
++                        Label(hqText(SignInCopy.OpenClaw.scanQRButton), systemImage: "qrcode.viewfinder")
+                             .font(Font.hq(.headline))
+                             .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+                     }
+@@ -1431,7 +1431,7 @@
+ 
+     private func openClawAction(_ title: String, symbol: String, id: String, action: @escaping () -> Void) -> some View {
+         Button(action: action) {
+-            Label(title, systemImage: symbol)
++            Label(hqText(title), systemImage: symbol)
+                 .font(Font.hq(.subheadline, weight: .semibold))
+                 .multilineTextAlignment(.center)
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -1444,18 +1444,18 @@
+ 
+     private var openClawHowToPairCard: some View {
+         VStack(alignment: .leading, spacing: dp(10)) {
+-            Text(SignInCopy.OpenClaw.howToPairTitle)
++            Text(hqText(SignInCopy.OpenClaw.howToPairTitle))
+                 .font(Font.hq(.headline))
+                 .foregroundStyle(Color.hqLabel)
+-            Text(SignInCopy.OpenClaw.pairChatLead)
++            Text(hqText(SignInCopy.OpenClaw.pairChatLead))
+                 .font(Font.hq(.footnote))
+                 .foregroundStyle(Color.hqLabel2)
+             openClawCommandRow(SignInCopy.OpenClaw.pairChatCommand, id: "sign-in-openclaw-copy-pair-qr")
+-            Text(SignInCopy.OpenClaw.pairTerminalLead)
++            Text(hqText(SignInCopy.OpenClaw.pairTerminalLead))
+                 .font(Font.hq(.footnote))
+                 .foregroundStyle(Color.hqLabel2)
+             openClawCommandRow(SignInCopy.OpenClaw.pairTerminalCommand, id: "sign-in-openclaw-copy-cli-qr")
+-            Text(SignInCopy.OpenClaw.pairHint)
++            Text(hqText(SignInCopy.OpenClaw.pairHint))
+                 .font(Font.hq(.footnote))
+                 .foregroundStyle(Color.hqLabel2)
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -1473,7 +1473,7 @@
+     private var openClawPasteCodeCard: some View {
+         VStack(alignment: .leading, spacing: dp(10)) {
+             HStack {
+-                Text(SignInCopy.OpenClaw.pasteCodeTitle)
++                Text(hqText(SignInCopy.OpenClaw.pasteCodeTitle))
+                     .font(Font.hq(.headline))
+                     .foregroundStyle(Color.hqLabel)
+                 Spacer()
+@@ -1493,14 +1493,14 @@
+                 .accessibilityIdentifier("sign-in-openclaw-paste-clipboard")
+             }
+ 
+-            TextField(SignInCopy.OpenClaw.pasteCodePlaceholder, text: $model.openClawSetupCodeInput, axis: .vertical)
++            TextField(hqText(SignInCopy.OpenClaw.pasteCodePlaceholder), text: $model.openClawSetupCodeInput, axis: .vertical)
+                 .lineLimit(2...4)
+                 .textInputAutocapitalization(.never)
+                 .autocorrectionDisabled()
+                 .focused($focus, equals: .openClawSetupCode)
+                 .privacySensitive()
+                 .disabled(model.busy != nil)
+-                .accessibilityLabel(SignInCopy.OpenClaw.pasteCodeTitle)
++                .accessibilityLabel(hqText(SignInCopy.OpenClaw.pasteCodeTitle))
+                 .hqFieldValidity(invalid: model.openClawSetupCodeError != nil, message: model.openClawSetupCodeError)
+                 .padding(.horizontal, dp(12))
+                 .padding(.vertical, dp(10))
+@@ -1520,7 +1520,7 @@
+             } label: {
+                 HStack(spacing: dp(8)) {
+                     if model.busy == .openclaw { ProgressView().tint(Color.hqOnTintFill) }
+-                    Text(model.busy == .openclaw ? SignInCopy.OpenClaw.connecting : SignInCopy.OpenClaw.connectWithCodeButton)
++                    Text(hqText(model.busy == .openclaw ? SignInCopy.OpenClaw.connecting : SignInCopy.OpenClaw.connectWithCodeButton))
+                         .font(Font.hq(.headline))
+                 }
+                 .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+@@ -1542,7 +1542,7 @@
+ 
+     private var openClawNearbyCard: some View {
+         VStack(alignment: .leading, spacing: dp(10)) {
+-            Text(SignInCopy.OpenClaw.nearbyTitle)
++            Text(hqText(SignInCopy.OpenClaw.nearbyTitle))
+                 .font(Font.hq(.footnote, weight: .semibold))
+                 .foregroundStyle(Color.hqLabel2)
+             ForEach(openClawDiscovery.gateways) { gateway in
+@@ -1568,7 +1568,7 @@
+                         }
+                     }
+                     .frame(maxWidth: .infinity, alignment: .leading)
+-                    Button(SignInCopy.OpenClaw.connectButton) {
++                    Button(hqText(SignInCopy.OpenClaw.connectButton)) {
+                         focus = nil
+                         model.connectDiscoveredOpenClaw(gateway)
+                     }
+@@ -1595,7 +1595,7 @@
+             addressField
+ 
+             if model.openClawDetected {
+-                Label { Text(SignInCopy.OpenClaw.detectedNote) } icon: {
++                Label { Text(hqText(SignInCopy.OpenClaw.detectedNote)) } icon: {
+                     Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.hqGreen)
+                 }
+                 .font(Font.hq(.callout))
+@@ -1620,7 +1620,7 @@
+                 let label = isToken ? SignInCopy.OpenClaw.tokenLabel : SignInCopy.OpenClaw.passwordLabel
+                 let placeholder = model.openClawBootstrapToken != nil ? "Using setup code"
+                     : (isToken ? SignInCopy.OpenClaw.tokenPlaceholder : SignInCopy.OpenClaw.passwordPlaceholder)
+-                Text(label).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
++                Text(hqText(label)).font(Font.hq(.footnote, weight: .medium)).foregroundStyle(Color.hqLabel2)
+                 HStack(spacing: dp(8)) {
+                     Group {
+                         // Token entry is a pairing code supplied by the gateway.
+@@ -1641,7 +1641,7 @@
+                     .onSubmit { focus = nil; model.signInWithOpenClaw() }
+                     .fieldStyle(height: fieldHeight, invalid: model.passwordInvalid)
+                     .hqFieldValidity(invalid: model.passwordInvalid, message: model.error)
+-                    .accessibilityLabel(label)
++                    .accessibilityLabel(hqText(label))
+                     .accessibilityFocused($spoken, equals: .openClawSecret)
+                     .accessibilityIdentifier("sign-in-openclaw-secret")
+ 
+@@ -1676,7 +1676,7 @@
+             Button(action: { focus = nil; model.signInWithOpenClaw() }) {
+                 HStack(spacing: dp(8)) {
+                     if model.busy == .openclaw { ProgressView().tint(Color.hqOnTintFill) }
+-                    Text(model.busy == .openclaw ? SignInCopy.OpenClaw.connecting : SignInCopy.OpenClaw.connectButton)
++                    Text(hqText(model.busy == .openclaw ? SignInCopy.OpenClaw.connecting : SignInCopy.OpenClaw.connectButton))
+                         .font(Font.hq(.headline))
+                 }
+                 .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+@@ -1733,14 +1733,14 @@
+     private func openClawPairingCard(_ pairing: SignInModel.OpenClawPairingPrompt) -> some View {
+         VStack(alignment: .leading, spacing: dp(14)) {
+             Label {
+-                Text(SignInCopy.OpenClaw.pairingTitle)
++                Text(hqText(SignInCopy.OpenClaw.pairingTitle))
+                     .font(Font.hq(.headline))
+                     .foregroundStyle(Color.hqLabel)
+             } icon: {
+                 Image(systemName: "lock.shield.fill")
+                     .foregroundStyle(Color.hqTint)
+             }
+-            Text(SignInCopy.OpenClaw.pairingBody)
++            Text(hqText(SignInCopy.OpenClaw.pairingBody))
+                 .font(Font.hq(.subheadline))
+                 .foregroundStyle(Color.hqLabel2)
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -1755,7 +1755,7 @@
+             }
+             if let error = model.error { errorLine(error) }
+ 
+-            Text(SignInCopy.OpenClaw.pairingAutoNote)
++            Text(hqText(SignInCopy.OpenClaw.pairingAutoNote))
+                 .font(Font.hq(.footnote))
+                 .foregroundStyle(Color.hqLabel2)
+                 .fixedSize(horizontal: false, vertical: true)
+@@ -1763,7 +1763,7 @@
+             Button(action: { focus = nil; model.signInWithOpenClaw() }) {
+                 HStack(spacing: dp(8)) {
+                     if model.busy == .openclaw { ProgressView().tint(Color.hqOnTintFill) }
+-                    Text(model.busy == .openclaw ? SignInCopy.OpenClaw.connecting : SignInCopy.OpenClaw.pairingConfirm)
++                    Text(hqText(model.busy == .openclaw ? SignInCopy.OpenClaw.connecting : SignInCopy.OpenClaw.pairingConfirm))
+                         .font(Font.hq(.headline))
+                 }
+                 .frame(maxWidth: .infinity, minHeight: fieldHeight - dp(16))
+@@ -1775,7 +1775,7 @@
+             .accessibilityIdentifier("sign-in-openclaw-approved")
+ 
+             HStack(spacing: dp(10)) {
+-                Button(SignInCopy.OpenClaw.scanAgain) {
++                Button(hqText(SignInCopy.OpenClaw.scanAgain)) {
+                     showOpenClawQRScanner = true
+                 }
+                 .font(Font.hq(.subheadline))
+@@ -1956,7 +1956,7 @@
+ 
+     var body: some View {
+         Button(action: action) {
+-            Text(SignInCopy.otherNousAccount)
++            Text(hqText(SignInCopy.otherNousAccount))
+                 .font(Font.hq(.subheadline))
+                 .frame(maxWidth: .infinity, minHeight: dp(44))   // [ui-sizing] iOS's 44 pt touch (was 36)
+                 .contentShape(Rectangle())

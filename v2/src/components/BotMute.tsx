@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { Bell, BellOff } from 'lucide-react'
 import { isMuted, muteOptions } from '../shared/notifications'
 import type { Bot } from '../shared/types'
@@ -9,7 +10,7 @@ import type { Action } from './ui'
 export function MutedBot({ profile }: { profile: string }) {
   const muted = useHQ((state) => isMuted(state.prefs, profile))
   if (!muted) return null
-  return <BellOff className="session-muted" role="img" aria-label="Bot muted" size={13} />
+  return <BellOff className="session-muted" role="img" aria-label={uiText("Bot muted")} size={13} />
 }
 
 export function botMuteActions(bot: Bot, showName = false): Action[] {
@@ -25,12 +26,12 @@ export function botMuteActions(bot: Bot, showName = false): Action[] {
   return [
     ...(muted ? [{ label: 'Unmute' + name, icon: Bell, action: () => set() }] : []),
     {
-      label: muted ? 'Change mute duration' : 'Mute ' + target + name,
+      label: muted ? uiText("Change mute duration") : 'Mute ' + target + name,
       icon: BellOff,
       sub: [
         ...muteOptions.map(([label, hours]) => ({ label, action: () => set(hours) })),
         {
-          label: 'Until I unmute',
+          label: uiText("Until I unmute"),
           checked: prefs.muted.includes(bot.id),
           action: () => set('forever'),
         },

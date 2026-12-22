@@ -31,6 +31,8 @@ export class GatewayAccounts {
   private links=new Map<string,SSHGateway>()
   private sessions = new Map<string, ReturnType<typeof createRemoteSession> & { revoke: () => void }>()
   private dropSession(id: string) {
+    const saved = this.saved?.accounts.find(account => account.id === id)
+    if (saved) this.directoryGrants.delete(saved.credentials)
     this.sessions.get(id)?.revoke()
     this.sessions.delete(id)
   }
@@ -96,6 +98,16 @@ export class GatewayAccounts {
       return false
     }
   }
+  onDirectoryChange?: () => void
+  private directoryGrants = new WeakMap<object, string>()
+  /** Main-only, opaque incarnation. Reauthentication and changed grants revoke
+   * offered rows without ever serializing account credentials to a renderer. */
+  directoryGrant(id: string) {
+    const credentials = this.find(id).credentials
+    let grant = this.directoryGrants.get(credentials)
+    if (!grant) { grant = randomUUID(); this.directoryGrants.set(credentials, grant) }
+    return grant
+  }
   private save(next: Saved) {
     const couldSwitch = this.canSwitchGateways
     const temp = this.path + '.' + randomUUID()
@@ -110,6 +122,8 @@ export class GatewayAccounts {
       throw new Error(saveFailed)
     }
     if (couldSwitch !== this.canSwitchGateways) this.onSwitchingChange?.(this.canSwitchGateways)
+    // Defer until the caller has finished replacing its authenticated session.
+    queueMicrotask(() => this.onDirectoryChange?.())
   }
   list(active = this.read().active): RemoteGatewayState {
     return {
@@ -197,6 +211,7 @@ export class GatewayAccounts {
     const id=existing||randomUUID()
     const label=name.trim().slice(0,64)||(existing&&this.name(id))||login.host
     this.save({active:id,accounts:[{id,name:label,credentials:record},...this.read().accounts.filter(a=>a.id!==id)]})
+    this.directoryGrants.delete(record)
     this.release(id)
     this.links.set(id,connection)
     return id

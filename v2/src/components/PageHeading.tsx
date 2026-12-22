@@ -1,4 +1,4 @@
-import type { Ref } from 'react'
+import type { Ref, ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { openGateways } from '../native'
 import { useHQ } from '../store'
@@ -9,11 +9,13 @@ export function PageHeading({
   ref,
   onOpen,
   scope,
+  source,
 }: {
   title: string
   ref?: Ref<HTMLHeadingElement>
   onOpen?: () => HTMLElement | null
   scope?: string
+  source?: ReactNode
 }) {
   const gateway = useHQ((s) => s.host?.gatewayName || 'This Mac')
   const canSwitch = useHQ((s) => s.host?.canSwitchGateways)
@@ -35,7 +37,7 @@ export function PageHeading({
       <h2 ref={ref} tabIndex={ref ? -1 : undefined}>
         {title}
       </h2>
-      {!canSwitch ? (
+      {source ?? (!canSwitch ? (
         name
       ) : mac && !window.hq.utility ? (
         <GatewaySwitcher label={label} onOpen={onOpen}>
@@ -53,7 +55,7 @@ export function PageHeading({
         >
           {choice}
         </button>
-      )}
+      ))}
       {scope && <small className="page-scope">· {scope}</small>}
     </div>
   )

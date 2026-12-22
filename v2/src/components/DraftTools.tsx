@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useLayoutEffect,useRef,useState,type RefObject} from 'react'
 import {Link2,X} from 'lucide-react'
 import {Button,Dialog} from './ui'
@@ -9,21 +10,21 @@ export function AddLink({chatKey,close}:{chatKey:string;close:()=>void}){
  const locked=useHQ(s=>!canEditDraft(s.host,s.threads[chatKey]))
  const url=draftURL(text)
  const invalid=text.trim()&&!url
- return <Dialog header label="Add link" onClose={close}
-   footer={<><button className="secondary" onClick={close}>Cancel</button>
-   <button className="primary" form="draft-link" type="submit" disabled={!url||locked}>Attach</button></>}>
+ return <Dialog header label={uiText("Add link")} onClose={close}
+   footer={<><button className="secondary" onClick={close}>{uiText("Cancel")}</button>
+   <button className="primary" form="draft-link" type="submit" disabled={!url||locked}>{uiText("Attach")}</button></>}>
   <form id="draft-link" className="dialog-body link-form" onSubmit={e=>{
      e.preventDefault()
      const state=get(), thread=state.threads[chatKey]
      if(!url||!thread)return
-     if(!canEditDraft(state.host,thread))return toast('This chat is read-only.')
-     if(thread.submitting)return toast('Wait for this message to finish sending.')
+     if(!canEditDraft(state.host,thread))return toast(uiText("This chat is read-only."))
+     if(thread.submitting)return toast(uiText("Wait for this message to finish sending."))
      try {if(addLink(url,chatKey))close()}catch(error){toast(error)}
    }}>
-   <input className="field" data-focus inputMode="url" aria-label="Web address" placeholder="https://example.com/post" spellCheck={false}
+   <input className="field" data-focus inputMode="url" aria-label={uiText("Web address")} placeholder="https://example.com/post" spellCheck={false}
      maxLength={8192} autoComplete="off" value={text} disabled={locked} onChange={e=>write(e.target.value)}
      aria-invalid={!!invalid} aria-describedby="link-explanation"/>
-   <p className="hint" id="link-explanation">{locked?'This chat is read-only.':invalid?'Use an http or https address without a username or password.':'The link will be included in your next message.'}</p>
+   <p className="hint" id="link-explanation">{locked?uiText("This chat is read-only."):invalid?uiText("Use an http or https address without a username or password."):uiText("The link will be included in your next message.")}</p>
   </form>
  </Dialog>
 }
@@ -99,7 +100,7 @@ export function useDraftSize(input:RefObject<HTMLTextAreaElement|null>,key:strin
    field.addEventListener('hq-expand',toggle)
    return ()=>field.removeEventListener('hq-expand',toggle)
  },[input,expanded,listening,key])
- const grip=<div className="draft-grip" role="separator" aria-orientation="horizontal" aria-label="Draft height"
+ const grip=<div className="draft-grip" role="separator" aria-orientation="horizontal" aria-label={uiText("Draft height")}
    aria-valuemin={bounds.min} aria-valuemax={bounds.max} aria-valuenow={current} tabIndex={0}
    onDoubleClick={()=>resize(undefined)}
    onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);drag.current={y:e.clientY,height:current}}}

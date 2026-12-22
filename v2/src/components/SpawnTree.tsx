@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { offVisibilityChange, onVisibilityChange, windowHidden } from '../windowVisibility'
@@ -122,13 +123,13 @@ export function SpawnTree() {
     }
   }, [scope, JSON.stringify(profiles)])
   return <>
-    <Row right={<Select label="Monitor Bots" value={filter} change={choose}
-      options={[['', 'All Bots'], ...bots.map(b => [b.id, b.name] as [string, string])]} />}>Monitor Bots</Row>
-    <Section title="Active helpers" action={
-      <Button plain data-page-refresh label="Refresh tree" icon={RefreshCw} onClick={() => refresh.current?.()} />
+    <Row right={<Select label={uiText("Monitor Bots")} value={filter} change={choose}
+      options={[['', uiText("All Bots")], ...bots.map(b => [b.id, b.name] as [string, string])]} />}>{uiText("Monitor Bots")}</Row>
+    <Section title={uiText("Active helpers")} action={
+      <Button plain data-page-refresh label={uiText("Refresh tree")} icon={RefreshCw} onClick={() => refresh.current?.()} />
     }>
       {!tree && <Spinner />}
-      {!profiles.length && <Row>No Bots to monitor.</Row>}
+      {!profiles.length && <Row>{uiText("No Bots to monitor.")}</Row>}
       {bots.map(bot => {
         const snapshot = tree?.get(bot.id)
         return snapshot && profiles.includes(bot.id) && <BotTree key={bot.id} bot={bot} snapshot={snapshot} scope={scope} />

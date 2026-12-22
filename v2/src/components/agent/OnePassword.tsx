@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { websiteOrigin } from '../../shared/vault'
 import type { ManagerJob, ManagerQuery, ManagerResponse } from '../../../electron/onePassword'
@@ -85,7 +86,7 @@ export function OnePassword({
       <fieldset className="agent-form" disabled={action.busy}>
         {action.feedback}
         {removed ? (
-          <p role="status">The gateway removed its saved 1Password access.</p>
+          <p role="status">{uiText("The gateway removed its saved 1Password access.")}</p>
         ) : !job ? (
           <>
             <p>
@@ -100,7 +101,7 @@ export function OnePassword({
             {!step ? (
               <>
                 {status.connected && !status.ours ? (
-                  <p>An administrator manages this connection.</p>
+                  <p>{uiText("An administrator manages this connection.")}</p>
                 ) : (
                   <>
                     <button className="secondary" onClick={() => setStep('allow')}>
@@ -135,7 +136,7 @@ export function OnePassword({
                   <>
                     {step === 'move' && (
                       <label>
-                        Website
+                        {uiText("Website")}
                         <input
                           className="field"
                           readOnly={!!prompt || !!moveOrigin}
@@ -179,7 +180,7 @@ export function OnePassword({
                     action.reset()
                   }}
                 >
-                  Back
+                  {uiText("Back")}
                 </button>
               </>
             )}
@@ -201,7 +202,7 @@ export function OnePassword({
             >
               Check progress
             </button>
-            <p>Closing stops progress updates. An approved operation may still finish on the gateway.</p>
+            <p>{uiText("Closing stops progress updates. An approved operation may still finish on the gateway.")}</p>
           </>
         ) : job.state === 'done' ? (
           <p role="status">
@@ -257,11 +258,11 @@ export function OnePassword({
                   {o.title}
                 </Row>
               ))}
-            {job.state === 'found' && !job.options.length && <p>No matching logins were found.</p>}
+            {job.state === 'found' && !job.options.length && <p>{uiText("No matching logins were found.")}</p>}
             {job.state === 'choose' && (
               <>
                 {(!review || create) && (
-                  <Row right={!review && <Toggle label="Create Hermes vault" on={create} change={make} />}>
+                  <Row right={!review && <Toggle label={uiText("Create Hermes vault")} on={create} change={make} />}>
                     Create a new Hermes vault
                   </Row>
                 )}
@@ -275,7 +276,7 @@ export function OnePassword({
                       ' to Main in 1Password. All Bots with the grant can use them. Disconnecting will not move them back.'
                     }
                     right={
-                      !review && <Toggle label="Move private logins" on={movePrivate} change={moveAll} />
+                      !review && <Toggle label={uiText("Move private logins")} on={movePrivate} change={moveAll} />
                     }
                   >
                     Move private logins to Main
@@ -338,7 +339,7 @@ export function OnePassword({
                 disabled={!selected.length && !movePrivate && !create}
                 onClick={() => ask(true)}
               >
-                Review access
+                {uiText("Review access")}
               </button>
             )}
           </>
@@ -349,7 +350,7 @@ export function OnePassword({
           </button>
         )}
         <button className="secondary" onClick={close}>
-          {moveOrigin ? 'Back to saved logins' : prompt ? 'Back to request' : finish ? 'Done' : 'Back to Vault'}
+          {moveOrigin ? 'Back to saved logins' : prompt ? 'Back to request' : finish ? uiText("Done") : 'Back to Vault'}
         </button>
       </fieldset>
     </Section>

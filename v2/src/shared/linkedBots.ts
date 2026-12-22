@@ -29,7 +29,13 @@ export type LinkedBot = {
 export type LinkedSource = { id: string; name: string; all: boolean; bots: LinkedBot[] }
 export type LinkChange = { id: string; profile?: string; enabled: boolean }
 export type LinkedTarget = { id: string; profile: string }
-export type LinkedDestination = LinkedTarget & { directory?: boolean }
+export type LinkedDestination = LinkedTarget & { directory?: boolean; offer?: string; session?: string }
+export type LinkedChildren = LinkedTarget & {
+  offer: string
+  shown: import('./chatPlacement').SidebarChat[]
+  more: number
+  partial: boolean
+}
 export type LinkedPlacement = LinkedTarget &
   (
     | { kind: 'pin'; localCount: number; slot?: number }
@@ -229,7 +235,13 @@ export type LinkedRow = {
   joined?: boolean
   streaming?: boolean
 }
+export type ConversationOwner = { account: string; generation: string; bot: string; session: string }
+// Stable across transport reconnects, but never across signed-in identities.
+export function linkedDraftKey(owner: Pick<ConversationOwner, 'account' | 'bot' | 'session'>) {
+  return 'hq.ownerDraft:' + JSON.stringify([owner.account, 'bot', owner.bot, owner.session])
+}
 export type LinkedView = {
+  owner?: ConversationOwner
   canTranscribe?: boolean
   rows: LinkedRow[]
   face?: Drawing
@@ -252,7 +264,9 @@ export type LinkedView = {
 }
 export type LinkedRequest =
   | ({ action: 'open'; token: string } & LinkedDestination)
-  | ({ token: string; scope?: string } & (
+  | ({ token: string; scope?: string; owner?: ConversationOwner } & (
+      | { action: 'stop' | 'read' }
+      | { action: 'model'; change: Omit<Extract<import('./modelPreferences').ModelChange, {action:'model'}>, 'profile' | 'sid' | 'generation' | 'revision' | 'confirm'> }
       | { action: 'sessions'; more?: boolean; search?: boolean }
       | { action: 'select'; session?: string; fresh?: boolean }
       | { action: 'pick' }

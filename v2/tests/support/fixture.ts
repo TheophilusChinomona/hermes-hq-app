@@ -987,6 +987,7 @@ export const test = base.extend<{
   withMacServices: boolean
   withAgent: boolean | 'sample-usage'
   withTasks: boolean | 'cards' | 'documents' | 'sample'
+  largeTaskList: boolean
   gatewayOffline: boolean
   gatewayLaunch: string
   projectChatSupport:boolean
@@ -998,6 +999,7 @@ export const test = base.extend<{
   withMacServices: [false, { option: true }],
   withAgent: [false, { option: true }],
   withTasks: [false, { option: true }],
+  largeTaskList: [false, { option: true }],
   gatewayOffline: [false, { option: true }],
   gatewayLaunch: ['', { option: true }],
   folderChatSupport:[true,{option:true}],
@@ -1006,7 +1008,7 @@ export const test = base.extend<{
   withWorkspace: [false, { option: true }],
   visualReferences: [false, { option: true }],
   // Launch and cleanup have their own budget, independent of the interaction under test.
-  hq: [async ({ withMacServices, withAgent, withTasks, gatewayOffline, gatewayLaunch, visualReferences, withWorkspace, projectChatSupport, folderChatSupport, clarifyBatch }, use) => {
+  hq: [async ({ withMacServices, withAgent, withTasks, largeTaskList, gatewayOffline, gatewayLaunch, visualReferences, withWorkspace, projectChatSupport, folderChatSupport, clarifyBatch }, use) => {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-ui-test-')))
     const server = new Fixture()
     server.uploadRoot = dir
@@ -1063,6 +1065,7 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HQ_BOT_TEST_HOME: dir,
+      HQ_FIXTURE_LARGE_LIST: largeTaskList ? '1' : '',
       HQ_BOT_WORKSPACE_FIXTURE: withWorkspace ? '1' : '',
       HQ_BOT_HERMES: bin,
       HQ_BOT_NAME: 'Alex Morgan',

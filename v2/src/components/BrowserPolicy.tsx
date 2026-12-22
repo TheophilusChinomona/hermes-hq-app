@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { browserIssues, routingSummary, type BrowserAccess, type BrowserFix } from '../shared/browserPolicy'
 import { useHQ } from '../store'
@@ -11,7 +12,7 @@ export function BrowserWarnings({
   apply: (change: BrowserFix) => undefined | (() => void)
 }) {
   return (
-    <Section title="Browser profile and network">
+    <Section title={uiText("Browser profile and network")}>
       {policy.real && (
         <p className="settings-note">
           Hermes can use a copy of the gateway computer’s default Chromium profile, including its saved
@@ -59,7 +60,7 @@ export function BrowserPolicy({
             </p>
             <div>
               <button className="secondary" disabled={action.busy} onClick={() => review(undefined)}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button
                 className="pill"

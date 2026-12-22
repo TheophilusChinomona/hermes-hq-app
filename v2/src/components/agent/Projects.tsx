@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
 import { inboxPage } from '../../shared/inbox'
 import {ordinaryChat} from '../../shared/sessionVisibility'
@@ -70,11 +71,11 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
   return (
     <>
       <div className="agent-actions">
-        <small>Results from your scheduled jobs</small>
+        <small>{uiText("Results from your scheduled jobs")}</small>
         <button className="secondary" onClick={openJobs || (() => leave(() => navigate('jobs', profile)))}>
-          Manage jobs
+          {uiText("Manage jobs")}
         </button>
-        <Refresh label="inbox" refresh={list.reload} />
+        <Refresh label={uiText("inbox")} refresh={list.reload} />
       </div>
       <Row
         detail={
@@ -84,7 +85,7 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
         }
         right={
           <Toggle
-            label="Inbox notifications"
+            label={uiText("Inbox notifications")}
             on={alerts}
             change={(on) => {
               const inboxAlerts = { ...get().prefs.inboxAlerts }
@@ -95,14 +96,14 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
           />
         }
       >
-        Inbox notifications
+        {uiText("Inbox notifications")}
       </Row>
       <Feedback {...list} />
       {action.feedback}
       {list.value && (
         <div className="agent-pills">
           <button aria-pressed={!unread} onClick={() => only(false)}>
-            All deliveries
+            {uiText("All deliveries")}
           </button>
           <button aria-pressed={unread} onClick={() => only(true)}>
             Unread ({list.value.unread_count})
@@ -112,7 +113,7 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
       {rows && !rows.length && (
         <div className="agent-empty">
           <Tray size={24} />
-          {unread ? 'You’re caught up.' : 'No jobs have delivered results here yet.'}
+          {unread ? uiText("You’re caught up.") : uiText("No jobs have delivered results here yet.")}
         </div>
       )}
       {rows?.map((row) => (
@@ -126,10 +127,10 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
           >
             <span>
               {row.unread && <span className="edit-mark" />}
-              {row.job_name || 'Job'}
+              {row.job_name || uiText("Job")}
             </span>
-            <small>{row.preview || 'Open conversation'}</small>
-            <small>{row.running ? 'Running now' : new Date(millis(row.delivered_at)).toLocaleString()}</small>
+            <small>{row.preview || uiText("Open conversation")}</small>
+            <small>{row.running ? uiText("Running now") : new Date(millis(row.delivered_at)).toLocaleString()}</small>
           </button>
           <button
             className="secondary"
@@ -139,7 +140,7 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
               finally{list.reload()}
             })}
           >
-            {row.unread ? 'Mark read' : 'Mark unread'}
+            {row.unread ? uiText("Mark read") : uiText("Mark unread")}
           </button>
         </div>
       ))}
@@ -161,9 +162,9 @@ function ProjectDetails({ bot, item, open }: { bot: FeatureProps['bot']; item: P
   return (
     <>
       {!item.archived && <ProjectOptions item={item} profile={profile} folders={p?.repos?.flatMap(repo => repo.path ? [repo.path] : []) ?? []} />}
-      <Section title="Project conversations">
+      <Section title={uiText("Project conversations")}>
         <Feedback {...result} />
-        {result.value && !sessions.length && <Row>No conversations in this project yet.</Row>}
+        {result.value && !sessions.length && <Row>{uiText("No conversations in this project yet.")}</Row>}
         {sessions.map((s) => (
           <Row
             icon={MessageSquare}
@@ -172,10 +173,10 @@ function ProjectDetails({ bot, item, open }: { bot: FeatureProps['bot']; item: P
             detail={s.preview?.slice(0, 130) || s.model}
             action={() => open(s.id)}
           >
-            {s.title || 'Untitled chat'}
+            {s.title || uiText("Untitled chat")}
           </Row>
         ))}
-        {p?.hasMore && limit < 500 && <Row action={() => more((n) => n + 50)}>Show more</Row>}
+        {p?.hasMore && limit < 500 && <Row action={() => more((n) => n + 50)}>{uiText("Show more")}</Row>}
       </Section>
     </>
   )
@@ -268,17 +269,17 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
         {selected || draft ? (
           <button className="secondary" onClick={() => (draft ? edit(undefined) : view())}>
             <ArrowLeft size={14} />
-            Back
+            {uiText("Back")}
           </button>
         ) : (
           <small>Multi-folder workspaces for {bot.name}</small>
         )}
         <span className="spacer" />
-        <Refresh label="projects" refresh={reloadProjects} />
+        <Refresh label={uiText("projects")} refresh={reloadProjects} />
         {!draft && !selected && (
           <button className="primary" onClick={() => edit({ name: '', description: '', paths: [] })}>
             <Plus size={15} />
-            New project
+            {uiText("New project")}
           </button>
         )}
       </div>
@@ -286,20 +287,20 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
       {action.feedback}
       {draft ? (
         <div className="agent-form">
-          <h3>{draft.id ? 'Edit project' : 'New project'}</h3>
+          <h3>{draft.id ? uiText("Edit project") : uiText("New project")}</h3>
           <input
             className="field"
             autoFocus
-            aria-label="Project name"
+            aria-label={uiText("Project name")}
             value={draft.name}
-            placeholder="Project name"
+            placeholder={uiText("Project name")}
             maxLength={96}
             onChange={(e) => edit({ ...draft, name: e.target.value })}
           />
           <textarea
             className="field"
-            aria-label="Project description"
-            placeholder="Description (optional)"
+            aria-label={uiText("Project description")}
+            placeholder={uiText("Description (optional)")}
             value={draft.description}
             onChange={(e) => edit({ ...draft, description: e.target.value })}
           />
@@ -324,24 +325,24 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
             {!remote && !draft.id && (
               <button className="secondary" onClick={folders} disabled={action.busy}>
                 <FolderPlus size={14} />
-                Choose folders
+                {uiText("Choose folders")}
               </button>
             )}
             <button className="primary" disabled={action.busy || !draft.name.trim()} onClick={save}>
-              {action.busy ? <Spinner /> : draft.id ? 'Save project' : 'Create project'}
+              {action.busy ? <Spinner /> : draft.id ? uiText("Save project") : uiText("Create project")}
             </button>
           </div>
         </div>
       ) : current ? (
         <>
-          <Section title="Workspace">
+          <Section title={uiText("Workspace")}>
             <Row
               leading={<ProjectLook id={projectKey(current, profile)} />}
               detail={current.description || current.slug}
               right={
                 <Button
                   icon={PenLine}
-                  label="Edit project"
+                  label={uiText("Edit project")}
                   plain
                   onClick={() =>
                     edit({
@@ -366,7 +367,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                 }
                 right={active ? <Check size={15} /> : undefined}
               >
-                {active ? 'Clear active project' : 'Set active project'}
+                {active ? uiText("Clear active project") : uiText("Set active project")}
               </Row>
             )}
             <Row
@@ -383,16 +384,16 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                 })
               }
             >
-              {current.archived ? 'Restore project' : 'Archive project'}
+              {current.archived ? uiText("Restore project") : uiText("Archive project")}
             </Row>
           </Section>
           <Section
-            title="Folders"
+            title={uiText("Folders")}
             action={
               !remote && (
                 <button onClick={folders} disabled={action.busy}>
                   <Plus size={14} />
-                  Add folder
+                  {uiText("Add folder")}
                 </button>
               )
             }
@@ -405,7 +406,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                   remove === f.path ? (
                     <div className="agent-actions">
                       <button onClick={() => confirm('')} className="secondary">
-                        Cancel
+                        {uiText("Cancel")}
                       </button>
                       <button
                         className="primary"
@@ -421,7 +422,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                           })
                         }
                       >
-                        Unlink
+                        {uiText("Unlink")}
                       </button>
                     </div>
                   ) : (
@@ -430,7 +431,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                         icon={Star}
                         size={15}
                         plain
-                        label={f.is_primary ? 'Primary folder' : 'Make primary'}
+                        label={f.is_primary ? uiText("Primary folder") : uiText("Make primary")}
                         disabled={!!f.is_primary || action.busy}
                         onClick={() =>
                           void action.run(async () => {
@@ -446,7 +447,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                         icon={X}
                         plain
                         size={15}
-                        label="Unlink folder"
+                        label={uiText("Unlink folder")}
                         disabled={action.busy}
                         onClick={() => confirm(f.path)}
                       />
@@ -458,9 +459,9 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                 {f.is_primary ? ' · Primary' : ''}
               </Row>
             ))}
-            {!current.folders?.length && <Row>No folders linked yet.</Row>}
+            {!current.folders?.length && <Row>{uiText("No folders linked yet.")}</Row>}
           </Section>
-          {remove && <p className="agent-copy">Unlinking a folder leaves the files on disk.</p>}
+          {remove && <p className="agent-copy">{uiText("Unlinking a folder leaves the files on disk.")}</p>}
           <ProjectDetails
             key={JSON.stringify([profile, current.id, projectKey(current, profile)])}
             item={current}
@@ -471,12 +472,12 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
       ) : (
         list.value && (
           <>
-            <AgentSearch label="Search projects" value={query} change={type} />
+            <AgentSearch label={uiText("Search projects")} value={query} change={type} />
             <div className="directory-list">
               <div className="scope-summary">
-                <small>{rows?.length} projects</small>
+                <small>{rows?.length} {uiText("projects")}</small>
                 <button aria-pressed={archived} onClick={() => archive(!archived)}>
-                  {archived ? 'Show current' : 'View archived'}
+                  {archived ? uiText("Show current") : uiText("View archived")}
                 </button>
               </div>
               <Section className="project-directory">
@@ -495,16 +496,16 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
               {!rows?.length && (
                 <p className="agent-empty">
                   {query
-                    ? 'No matching projects.'
+                    ? uiText("No matching projects.")
                     : archived
-                      ? 'No archived projects.'
-                      : 'Create a project to group folders and conversations.'}
+                      ? uiText("No archived projects.")
+                      : uiText("Create a project to group folders and conversations.")}
                 </p>
               )}
               {!remote && (
                 <Section>
-                  <Row leading={<navigationIcons.workspace className="setting-mark" size={20} />} action={() => go('settings', '#workspace')}>Workspace and terminal settings</Row>
-                  <Row icon={navigationIcons.terminal} action={() => go('console', 'project')}>Project commands</Row>
+                  <Row leading={<navigationIcons.workspace className="setting-mark" size={20} />} action={() => go('settings', '#workspace')}>{uiText("Workspace and terminal settings")}</Row>
+                  <Row icon={navigationIcons.terminal} action={() => go('console', 'project')}>{uiText("Project commands")}</Row>
                 </Section>
               )}
             </div>

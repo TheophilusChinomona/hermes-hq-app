@@ -576,8 +576,17 @@ svg {
   flex-direction: column;
   animation: enter var(--motion-dialog) var(--ease-snap);
 }
-.dialog::backdrop {
+.dialog::backdrop,
+.agent-guard {
   background: var(--scrim);
+  backdrop-filter: blur(6px);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .dialog::backdrop,
+  .agent-guard {
+    background: var(--dialog-dim);
+    backdrop-filter: none;
+  }
 }
 .dialog[open]::backdrop {
   animation: appear var(--motion-dialog) var(--ease-out);

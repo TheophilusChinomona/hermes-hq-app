@@ -14,7 +14,7 @@ import {
 type Capture = Awaited<ReturnType<typeof captureFrames>>
 type Controls =
   | { action: 'interrupt' | 'clear' | 'respond' }
-  | { action: 'answer'; call: string; text: string }
+  | { action: 'answer'; call: string; text: string; status?: 'working' | 'steered' | 'cancelled' | 'not_sent' }
   | { action: 'audio'; data: ArrayBuffer }
 const interrupted = 'Live voice disconnected. Check your connection before starting again.'
 
@@ -262,9 +262,9 @@ export class LiveCall {
       this.write(liveInstructions('Stop speaking now and listen to the user.', this.protocol))
     else this.control({ action: 'interrupt' })
   }
-  answer(call: string, text: string) {
+  answer(call: string, text: string, status?: Extract<Controls, { action: 'answer' }>['status']) {
     if (this.engine === 'gpt-live') this.write(liveAnswer(call, text, this.protocol))
-    else this.control({ action: 'answer', call, text })
+    else this.control({ action: 'answer', call, text, status })
   }
   close() {
     if (this.ended) return

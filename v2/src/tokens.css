@@ -91,6 +91,7 @@
   --usage-warning: #a55c00;
   --shadow: 0 10px 35px #0001, 0 2px 8px #0001;
   --scrim: #0006;
+  --dialog-dim: #000b;
   --answer-fill: var(--bubble);
   --answer-edge: none;
 }
@@ -124,6 +125,7 @@
   --usage-warning: #ffbd61;
   --shadow: 0 16px 36px #0006, 0 4px 12px #0003;
   --scrim: #0009;
+  --dialog-dim: #000d;
   --answer-fill: linear-gradient(#242424, #1d1d1d);
   --answer-edge: inset 0 0 0 1px #ffffff03;
 }

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memo, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
@@ -100,7 +101,7 @@ function WebPage({ id }: { id: string }) {
     <div
       className="browser-page"
       ref={space}
-      aria-label="Web page"
+      aria-label={uiText("Web page")}
       role="region"
       tabIndex={0}
       onFocus={() => void browserCommand({ action: 'focus', id }).catch(toast)}
@@ -146,7 +147,7 @@ function LoginChooser({target,profile,onClose}:{target:LoginTarget;profile:strin
     requestAnimationFrame(()=>void window.hq.call('browserLogin',{...target,handle})
       .then(count=>toast('Filled '+count+(count===1?' field.':' fields.'))).catch(toast))
   }
-  return <Dialog header label="Fill saved login" onClose={onClose}>
+  return <Dialog header label={uiText("Fill saved login")} onClose={onClose}>
     <div className="dialog-body">
       <p className="settings-note">Choose a login saved for <strong>{target.origin}</strong>. You’ll submit the form yourself.</p>
       {adding ? <VaultEditor loginOrigin={target.origin} profile={profile} busy={busy} close={reload}
@@ -160,20 +161,20 @@ function LoginChooser({target,profile,onClose}:{target:LoginTarget;profile:strin
           } catch (error) { toast(error) } finally { wait(false) }
         }}/> : move && status ? <OnePassword profile={profile} status={status} moveOrigin={target.origin} close={reload}/> :
        source ? <>
-        <label>Unlock {source} for this session
+        <label>{uiText("Unlock")} {source} for this session
           <input ref={password} autoFocus type="password" autoComplete="off" className="field" />
         </label>
-        <p>Your password goes once to the manager on this Bot’s Hermes host.</p>
-        <button className="primary" disabled={busy} onClick={()=>void confirmUnlock()}>Unlock</button>
-        <button className="secondary" disabled={busy} onClick={()=>unlock('')}>Cancel</button>
+        <p>{uiText("Your password goes once to the manager on this Bot’s Hermes host.")}</p>
+        <button className="primary" disabled={busy} onClick={()=>void confirmUnlock()}>{uiText("Unlock")}</button>
+        <button className="secondary" disabled={busy} onClick={()=>unlock('')}>{uiText("Cancel")}</button>
       </> : <>
-      {vault.value?.revision && <Row action={()=>addLogin(true)}>Save login…</Row>}
+      {vault.value?.revision && <Row action={()=>addLogin(true)}>{uiText("Save login…")}</Row>}
       {vault.value?.sources.filter(s=>s.installed && s.enabled && s.needs_unlock && !s.unlocked).map(s=>
-        <Row key={s.name} action={()=>unlock(s.name)}>Unlock {s.display_name}…</Row>)}
+        <Row key={s.name} action={()=>unlock(s.name)}>{uiText("Unlock")} {s.display_name}…</Row>)}
       {status?.supported && status.connected && status.ours && status.move && status.password &&
-        <Row action={()=>selectMove(true)}>Move login from 1Password Private…</Row>}
+        <Row action={()=>selectMove(true)}>{uiText("Move login from 1Password Private…")}</Row>}
       <Feedback {...vault}/>
-      {vault.value&&!matches.length&&<p>No saved logins for this site. Check the sources in Vault.</p>}
+      {vault.value&&!matches.length&&<p>{uiText("No saved logins for this site. Check the sources in Vault.")}</p>}
       {matches.map(item=><Row key={item.id} icon={KeyRound} action={()=>choose(item.id)}
         detail={[item.identifier,item.backend].filter(Boolean).join(' · ')}>{item.label}</Row>)}
       </>}
@@ -293,38 +294,38 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
   }
   const items:Action[]=[
     ...(loaded && !tab.privateApp && !tab.detached && !readOnly ? [
-      {label:'Mark up screenshot…',icon:Pencil,disabled:tab.loading || !tab.document,action:()=>capture(true)},
+      {label:uiText("Mark up screenshot…"),icon:Pencil,disabled:tab.loading || !tab.document,action:()=>capture(true)},
     ] : []),
     ...(loaded&&!tab.detached?[{
-      label:'Find in page…', icon:Search,
+      label:uiText("Find in page…"), icon:Search,
       action:()=>{window.dispatchEvent(new CustomEvent('hq.browser.command',{detail:'find'}))},
     }]:[]),
     ...(botBrowser?[{label:'Watch '+bot.name+'’s browser',icon:Eye,action:()=>modal('watchBrowser',bot.id)}]:[]),
     ...(loaded?[{label:pinned?'Unpin page':'Pin page for '+bot.name, icon:pinned?PinOff:Pin,
       action:()=>void pinPage(scope,tab.url,!pinned).catch(toast)},
-      {label:tab.detached?'Return to chat':'Open in separate window',icon:PanelRightOpen,disabled:tab.loading,
+      {label:tab.detached?uiText("Return to chat"):uiText("Open in separate window"),icon:PanelRightOpen,disabled:tab.loading,
        action:()=>void browserCommand({action:tab.detached?'return':'detach',id:tab.id}).catch(toast)}
       ]:[]),
     ...(botBrowser&&loaded&&tab.url.startsWith('https://')&&!tab.detached&&!tab.sharing&&!readOnly?[{
-      label:'Fill saved login…',icon:KeyRound,disabled:tab.loading||!tab.document,
+      label:uiText("Fill saved login…"),icon:KeyRound,disabled:tab.loading||!tab.document,
       action:()=>chooseLogin({id:tab.id,origin:new URL(tab.url).origin,document:tab.document!})}]:[]),
     ...(botBrowser&&owner.sid&&loaded&&!tab.privateApp&&!tab.detached&&!readOnly?[{
       label:tab.sharing?'Stop sharing page':'Share page with '+bot.name+'…',icon:tab.sharing?EyeOff:Eye,disabled:tab.loading||(!tab.sharing&&tab.document===undefined),
       action:()=>tab.sharing?stop():consent({id:tab.id,url:tab.url,document:tab.document,scope,botId:bot.id})}]:[]),
-    ...(pins.length?[{label:'Pinned pages',icon:Pin,sub:pins.map(url=>({label:url,action:()=>newTab(scope,url)}))}]:[]),
-    {label:'Clear website data…',divider:true,icon:Trash2,danger:true,action:()=>confirmSignOut(true)},
-    {label:'Clear chat tabs…',icon:Trash2,danger:true,action:()=>confirm(true)}
+    ...(pins.length?[{label:uiText("Pinned pages"),icon:Pin,sub:pins.map(url=>({label:url,action:()=>newTab(scope,url)}))}]:[]),
+    {label:uiText("Clear website data…"),divider:true,icon:Trash2,danger:true,action:()=>confirmSignOut(true)},
+    {label:uiText("Clear chat tabs…"),icon:Trash2,danger:true,action:()=>confirm(true)}
   ]
   return (
-    <aside className="inspector browser-pane" aria-label="Browser">
+    <aside className="inspector browser-pane" aria-label={uiText("Browser")}>
       <header className="info-header window-drag">
-        <h2>{tab.privateApp?'SSH preview':'Browser'}</h2>
+        <h2>{tab.privateApp?'SSH preview':uiText("Browser")}</h2>
         {loaded && (
           <>
             <button
               type="button"
               className="pill small browser-ask"
-              title="Add this page to your draft"
+              title={uiText("Add this page to your draft")}
               onClick={ask}
               disabled={tab.loading || draftReadOnly}
             >
@@ -334,17 +335,17 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
             {!tab.privateApp&&<Button
               plain
               icon={ExternalLink}
-              label="Open in default browser"
+              label={uiText("Open in default browser")}
               onClick={() => void window.hq.call('external', { url: tab.url }).catch(toast)}
             />}
           </>
         )}
-        <Button plain label="Browser options" icon={MoreHorizontal} aria-haspopup="menu" aria-expanded={!!actions} onClick={e=>menu(actions ? undefined : anchor(e,false,true))}/>
-        <Button plain label="New tab" icon={Plus} onClick={() => newTab(scope)} />
-        <Button plain label="Close browser" icon={X} onClick={closeBrowser} />
+        <Button plain label={uiText("Browser options")} icon={MoreHorizontal} aria-haspopup="menu" aria-expanded={!!actions} onClick={e=>menu(actions ? undefined : anchor(e,false,true))}/>
+        <Button plain label={uiText("New tab")} icon={Plus} onClick={() => newTab(scope)} />
+        <Button plain label={uiText("Close browser")} icon={X} onClick={closeBrowser} />
       </header>
       {(tabs.length > 1 || tab.url) && (
-        <div className="browser-tabs" role="tablist" aria-label="Browser tabs">
+        <div className="browser-tabs" role="tablist" aria-label={uiText("Browser tabs")}>
           {tabs.map((item, index) => {
             const name = tabName(item)
             return (
@@ -379,7 +380,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
                     document.querySelector<HTMLElement>('.browser-tab [aria-selected=true]')?.focus()
                   }}
                 >
-                  {item.loading ? <Spinner size={13} /> : pins.includes(item.url)?<Pin size={13} aria-label="Pinned"/>:<Globe size={13} aria-hidden="true" />}
+                  {item.loading ? <Spinner size={13} /> : pins.includes(item.url)?<Pin size={13} aria-label={uiText("Pinned")}/>:<Globe size={13} aria-hidden="true" />}
                   <span className="ellipsis">{name}</span>
                 </button>
                 <Button
@@ -395,33 +396,33 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
         </div>
       )}
       <form className="browser-toolbar" onSubmit={submit}>
-        <Button plain label="Back" icon={ArrowLeft} disabled={!tab.back} onClick={() => control('back')} />
+        <Button plain label={uiText("Back")} icon={ArrowLeft} disabled={!tab.back} onClick={() => control('back')} />
         <Button
           plain
-          label="Forward"
+          label={uiText("Forward")}
           icon={ArrowRight}
           disabled={!tab.forward}
           onClick={() => control('forward')}
         />
         <Button
           plain
-          label={tab.loading ? 'Stop loading' : 'Reload'}
+          label={tab.loading ? uiText("Stop loading") : uiText("Reload")}
           icon={tab.loading ? X : RotateCw}
           size={16}
           disabled={!tab.url}
           onClick={() => control(tab.loading ? 'stop' : 'reload')}
         />
         {loaded && !tab.privateApp && !tab.detached && !readOnly &&
-          <Button plain type="button" label="Add screenshot to draft" icon={Camera} size={16}
+          <Button plain type="button" label={uiText("Add screenshot to draft")} icon={Camera} size={16}
             disabled={tab.loading || !tab.document} onClick={()=>capture(false)} />}
         <div className="browser-address">
           <input
             id="browser-address"
             ref={address}
-            aria-label="Address or search"
+            aria-label={uiText("Address or search")}
             aria-invalid={invalid}
             value={draft ?? tab.url}
-            placeholder="Enter URL or search…"
+            placeholder={uiText("Enter URL or search…")}
             autoCapitalize="off"
             spellCheck={false}
             autoComplete="off"
@@ -442,7 +443,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
             }}
           />
           {loaded && draft === undefined && (
-            <Button plain size={14} icon={Copy} label="Copy link" onClick={() => void copy(tab.url)} />
+            <Button plain size={14} icon={Copy} label={uiText("Copy link")} onClick={() => void copy(tab.url)} />
           )}
         </div>
       </form>
@@ -455,7 +456,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
       {actions&&<Menu at={actions} items={items} close={()=>menu(undefined)}/>}
       {tab.sharing&&<div className="browser-sharing" role="status">
         <Eye size={15}/><span className="ellipsis">Sharing with {bot.name}</span>
-        <button className="pill small" onClick={stop}>Stop sharing</button>
+        <button className="pill small" onClick={stop}>{uiText("Stop sharing")}</button>
       </div>}
       {login && login.id === tab.id && login.document === tab.document && !readOnly && <LoginChooser target={login} profile={owner.profile} onClose={()=>chooseLogin(undefined)}/>}
       {share &&
@@ -468,33 +469,33 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
         owner.sid &&
         !readOnly && (
           <Dialog label={'Share with '+bot.name+'?'} header onClose={()=>consent(undefined)} footer={<>
-            <button className="secondary" onClick={()=>consent(undefined)}>Cancel</button>
+            <button className="secondary" onClick={()=>consent(undefined)}>{uiText("Cancel")}</button>
             <button className="pill" onClick={()=>{
               const chosen=share
               consent(undefined)
               if(!readOnly&&chosen.id===tab.id&&chosen.url===tab.url&&typeof chosen.document==='number'&&chosen.document===tab.document)
                 void browserCommand({action:'share',id:chosen.id,url:chosen.url,document:chosen.document,enabled:true}).catch(toast)
-            }}>Share page</button>
+            }}>{uiText("Share page")}</button>
           </>}><div className="dialog-body">{bot.name} can read visible text, the address and controls on <strong>{new URL(share.url).host}</strong>, scroll and highlight items. You’ll be asked before clicks or typing. Sharing ends when you leave this page.</div></Dialog>
         )}
-      {signOut&&<Dialog label="Clear website data?" header onClose={()=>confirmSignOut(false)} footer={<>
-        <button className="secondary" onClick={()=>confirmSignOut(false)}>Cancel</button>
-        <button className="pill" onClick={()=>{confirmSignOut(false);void clearSiteData(scope).catch(toast)}}>Clear data</button>
-      </>}><div className="dialog-body">Close {bot.name}’s browser tabs and clear website sign-ins and cached data on this device. Saved addresses, pins and Vault items stay in place.</div></Dialog>}
-      {forget&&<Dialog label="Clear chat tabs?" header onClose={()=>confirm(false)} footer={<>
-        <button className="secondary" onClick={()=>confirm(false)}>Cancel</button>
-        <button className="pill" onClick={()=>{confirm(false);void forgetPages(scope).catch(toast)}}>Clear tabs</button>
-      </>}><div className="dialog-body">Close all pages for this chat and forget their addresses. Pinned pages and website sign-ins stay on this device.</div></Dialog>}
+      {signOut&&<Dialog label={uiText("Clear website data?")} header onClose={()=>confirmSignOut(false)} footer={<>
+        <button className="secondary" onClick={()=>confirmSignOut(false)}>{uiText("Cancel")}</button>
+        <button className="pill" onClick={()=>{confirmSignOut(false);void clearSiteData(scope).catch(toast)}}>{uiText("Clear data")}</button>
+      </>}><div className="dialog-body">{uiText("Close")} {bot.name}’s browser tabs and clear website sign-ins and cached data on this device. Saved addresses, pins and Vault items stay in place.</div></Dialog>}
+      {forget&&<Dialog label={uiText("Clear chat tabs?")} header onClose={()=>confirm(false)} footer={<>
+        <button className="secondary" onClick={()=>confirm(false)}>{uiText("Cancel")}</button>
+        <button className="pill" onClick={()=>{confirm(false);void forgetPages(scope).catch(toast)}}>{uiText("Clear tabs")}</button>
+      </>}><div className="dialog-body">{uiText("Close all pages for this chat and forget their addresses. Pinned pages and website sign-ins stay on this device.")}</div></Dialog>}
       {tab.detached?<div className="browser-start">
-        <PanelRightOpen size={32}/><h3>Open in a separate window</h3>
-        <button className="pill" onClick={()=>void browserCommand({action:'return',id:tab.id}).catch(toast)}>Return to chat</button>
+        <PanelRightOpen size={32}/><h3>{uiText("Open in a separate window")}</h3>
+        <button className="pill" onClick={()=>void browserCommand({action:'return',id:tab.id}).catch(toast)}>{uiText("Return to chat")}</button>
       </div>:tab.error ? (
         <div className="browser-start">
           <Globe size={34} />
-          <h3>Page unavailable</h3>
+          <h3>{uiText("Page unavailable")}</h3>
           <p role="alert">{tab.error}</p>
           <button type="button" className="pill" onClick={() => visit(tab.url)}>
-            Try again
+            {uiText("Try again")}
           </button>
         </div>
       ) : tab.url ? (
@@ -502,7 +503,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
       ) : (
         <div className="browser-start">
           <Globe size={36} aria-hidden="true" />
-          <h3>Browse beside your chat</h3>
+          <h3>{uiText("Browse beside your chat")}</h3>
           <p>
             Open a page, then use <strong>{actionName}</strong> to add its title and link to your draft.
           </p>

@@ -1,4 +1,7 @@
+import { uiText } from '../shared/localization'
 import { WhatsNew } from './WhatsNew'
+import {storedId} from '../shared/identity'
+import {reviewStamp} from '../shared/sessionReview'
 import {RenameChat} from './RenameChat'
 import type { Bot } from '../shared/types'
 import { lazy, memo, Suspense } from 'react'
@@ -77,8 +80,8 @@ function ActiveModal({
   if (!t) return null
   if ((view==='voice'||view==='voiceMemo')&&(!recordingAllowed||t.readonly||bot.members))
     return (
-      <Dialog header label="Voice input">
-        <div className="dialog-body">Open a writable Bot chat. For a remote gateway, enable gateway transcription in Read aloud settings.</div>
+      <Dialog header label={uiText("Voice input")}>
+        <div className="dialog-body">{uiText("Open a writable Bot chat. For a remote gateway, enable gateway transcription in Read aloud settings.")}</div>
       </Dialog>
     )
   const content = (() => {
@@ -112,6 +115,8 @@ function ActiveModal({
       return <DeleteBot key={profile.id} bot={profile}/>
     case 'section':
       return <SectionEditor />
+    case 'renameGatewayChat':
+      return <GatewayRename />
     case 'renameChat':
       return <RenameChat t={t} />
     case 'group':
@@ -140,7 +145,7 @@ function ActiveModal({
       return (
         <Suspense
           fallback={
-            <Dialog label="Settings" className="agent-dialog settings-dialog">
+            <Dialog label={uiText("Settings")} className="agent-dialog settings-dialog">
               <div className="progress">
                 <Spinner />
               </div>
@@ -168,7 +173,7 @@ function ActiveModal({
       return <Screen bot={profile} />
     case 'computer':
       return (
-        <Dialog header label="Bot’s computer" className="computer-dialog">
+        <Dialog header label={uiText("Bot’s computer")} className="computer-dialog">
           <div className="dialog-body">
             <Computer bot={profile} full />
           </div>
@@ -176,7 +181,7 @@ function ActiveModal({
       )
     case 'library':
       return (
-        <Dialog header label="Library" className="library-dialog">
+        <Dialog header label={uiText("Library")} className="library-dialog">
           <div className="dialog-body">
             <Library t={t} expanded />
           </div>
@@ -187,4 +192,12 @@ function ActiveModal({
   }
   })()
   return <Suspense fallback={null}>{content}</Suspense>
+}
+
+function GatewayRename() {
+  const edit = useHQ(s=>s.gatewayRename)
+  if (!edit) return null
+  const {row,profile} = edit
+  const sid = storedId(row)
+  return <RenameChat t={{profile,sid,requested:sid,title:row.title}} listed={reviewStamp(row)}/>
 }

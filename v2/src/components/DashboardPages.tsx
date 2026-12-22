@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import type { DashboardPage } from '../../electron/dashboard'
 import { useHQ, modal } from '../store'
@@ -25,6 +26,7 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
     return { state: 'disabled' as const, plugin, key }
   }, [profile, gbrain])
   const refresh = () => {
+    window.dispatchEvent(new Event('hq-gbrain-changed'))
     list.reload()
     installed.reload()
     confirm(false)
@@ -67,10 +69,10 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
   const ready = gbrain ? state === 'enabled' || (state === 'install' && pages.length > 0) : true
   return (
     <>
-      {!gbrain && <AgentSearch label="Search plugin pages" value={search} change={type} />}
+      {!gbrain && <AgentSearch label={uiText("Search plugin pages")} value={search} change={type} />}
       <Section
         title={(gbrain ? 'GBrain' : 'Plugin pages') + ' · @' + profile}
-        action={<Refresh label="plugin pages" refresh={refresh} />}
+        action={<Refresh label={uiText("plugin pages")} refresh={refresh} />}
       >
         {action.feedback}
         <Feedback {...list} />
@@ -94,22 +96,22 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
               }
               detail={[p.description, p.version, p.name].filter(Boolean).join(' · ')}
             >
-              Open {p.label}
+              {uiText("Open")} {p.label}
             </Row>
           ))}
         {gbrain && state === 'install' && !pages.length && list.value && (
           <>
-            <Row detail="Install and initialize GBrain on the Hermes host, then add the HQ plugin. Bot writes and automatic recall start off.">
+            <Row detail={uiText("Install and initialize GBrain on the Hermes host, then add the HQ plugin. Bot writes and automatic recall start off.")}>
               Set up GBrain
             </Row>
             {!readonly && (
-              <InstallPlugin source={source} profile={profile} label="Review GBrain plugin" done={refresh} />
+              <InstallPlugin source={source} profile={profile} label={uiText("Review GBrain plugin")} done={refresh} />
             )}
           </>
         )}
         {gbrain && installed.value?.state === 'disabled' && (
           <>
-            <Row detail="This plugin is installed and turned off.">GBrain is disabled</Row>
+            <Row detail={uiText("This plugin is installed and turned off.")}>{uiText("GBrain is disabled")}</Row>
             {!readonly && installed.value.plugin.available && (
               <button
                 className="secondary"
@@ -121,7 +123,7 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
             )}
             {review && (
               <button className="secondary" onClick={() => confirm(false)}>
-                Cancel
+                {uiText("Cancel")}
               </button>
             )}
           </>
@@ -148,7 +150,7 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
         )}
       </Section>
       {readonly ? (
-        <p>Read-only connection. Plugin writes, installation and rescans are disabled.</p>
+        <p>{uiText("Read-only connection. Plugin writes, installation and rescans are disabled.")}</p>
       ) : (
         <>
           <p>

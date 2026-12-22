@@ -21,10 +21,10 @@ test('viewing leases renew only an exact chat and withdraw an in-flight PUT befo
       if (calls.length === 1) await waiting
       return { ok: true }
     },
-    () => true,
+    () => true, () => 'owner',
   )
-  await lease.update({ ...chat, session: '*' })
-  void lease.update(chat)
+  assert.throws(() => lease.update([{ ...chat, session: '*' }]))
+  void lease.update([chat])
   await Promise.resolve()
   const clear = lease.update()
   resolve()
@@ -36,8 +36,8 @@ test('viewing leases renew only an exact chat and withdraw an in-flight PUT befo
   assert.equal(calls[0].path, calls[1].path)
   assert.deepEqual(calls[0].body, { ...chat, ttl: 45 })
   assert.equal(calls[1].body, undefined)
-  await lease.update(chat)
-  await lease.update(chat)
+  await lease.update([chat])
+  await lease.update([chat])
   assert.equal(calls.length, 4)
 })
 
@@ -50,14 +50,14 @@ test('a legacy add-on is remembered and unsupported routes back off', async () =
       if (!supported || !q.path.includes('/dispatch-push/')) throw new GatewayHttpError(404)
       return {}
     },
-    () => true,
+    () => true, () => 'owner',
   )
-  await lease.update(chat)
+  await lease.update([chat])
   await lease.update()
   assert.equal(paths[1], paths[2])
   supported = false
-  await lease.update(chat)
-  await lease.update(chat)
+  await lease.update([chat])
+  await lease.update([chat])
   assert.equal(paths.length, 5)
 })
 
@@ -119,21 +119,21 @@ test('blur during the primary route lookup cannot start a fallback PUT', async (
       active = false
       throw new GatewayHttpError(404)
     },
-    () => active,
+    () => active, () => 'owner',
   )
-  await lease.update(chat)
+  await lease.update([chat])
   assert.equal(calls.length, 1)
 })
 
-test('only the visible stored chat reports presence, including a foreground side chat', async () => {
-  const { viewingChat } = await import('../src/viewing')
-  const state = {
-    status:'online', host:{platform:'darwin'}, key:'main', bots:[{id:'ivy'}],
-    threads:{ main:{profile:'ivy',sid:'chat-1',draft:'private'}, other:{profile:'ivy',sid:'side'} },
-  } as unknown as import('../src/store').State
-  assert.deepEqual(viewingChat(state,true), chat)
-  assert.equal(viewingChat(state,false),undefined)
-  assert.equal(viewingChat({...state,gatewayOpen:true},true),undefined)
-  assert.deepEqual(viewingChat({...state,reply:{key:'other'} as typeof state.reply},true),{...chat,session:'side'})
-  assert.equal(viewingChat({...state,threads:{}},true),undefined)
+test('a reply overlay keeps its device when it covers the main chat', async () => {
+  const calls: HttpRequest[] = []
+  const lease = new ViewingLease(async q => { calls.push(q); return {} }, () => true, () => 'owner')
+  const side = { ...chat, session: 'side' }
+  await lease.update([chat, side])
+  await lease.update([side, side])
+  assert.deepEqual(calls.map(q => q.method), ['PUT', 'PUT', 'DELETE', 'PUT'])
+  assert.equal(calls[0].path, calls[2].path)
+  assert.equal(calls[1].path, calls[3].path)
+  await lease.retire()
+  assert.equal(calls.at(-1)?.path, calls[1].path)
 })

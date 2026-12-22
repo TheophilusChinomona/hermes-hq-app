@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { sessionOrderKey } from '../shared/sessionVisibility'
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ListFilter } from 'lucide-react'
@@ -106,7 +107,7 @@ export function useSessionFilters<T extends Entry>(source: T[], loading = false)
   const count = states.length + folders.length
   const filters: Action[] = [
     {
-      label: 'Status filter',
+      label: uiText("Status filter"),
       divider: true,
       sub: statuses.map((label) => ({
         label,
@@ -116,7 +117,7 @@ export function useSessionFilters<T extends Entry>(source: T[], loading = false)
       })),
     },
     {
-      label: 'Folder filter',
+      label: uiText("Folder filter"),
       disabled: loading || !choices.length,
       sub: choices.map((label) => ({
         label,
@@ -125,7 +126,7 @@ export function useSessionFilters<T extends Entry>(source: T[], loading = false)
         action: () => pref({ sessionFilters: { states, folders: toggle(folders, label) } }),
       })),
     },
-    { label: 'Clear filters', disabled: !count, action: () => pref({ sessionFilters: undefined }) },
+    { label: uiText("Clear filters"), disabled: !count, action: () => pref({ sessionFilters: undefined }) },
   ]
   return {
     filtered,
@@ -159,7 +160,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
   )
   const items: Action[] = [
     {
-      label: 'Sort by',
+      label: uiText("Sort by"),
       sub: options(
         'sortBy',
         [
@@ -173,7 +174,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
       ),
     },
     {
-      label: 'Group by',
+      label: uiText("Group by"),
       sub: [
         ...options(
           'groupBy',
@@ -186,7 +187,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
           flat ? '' : (p.groupBy ?? 'date'),
         ),
         {
-          label: 'Flat list',
+          label: uiText("Flat list"),
           choice: 'radio' as const,
           checked: !!flat,
           action: () => pref({ flatSessions: true }),
@@ -194,7 +195,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
       ],
     },
     {
-      label: 'Row detail',
+      label: uiText("Row detail"),
       sub: [
         ...[['updated', 'Time'], ['preview', 'Preview'], ...available].map(([key, label]) => ({
           label,
@@ -205,7 +206,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
             : {rowDetail: toggle(baseDetails(p), key)}),
         })),
         {
-          label: 'Bot faces',
+          label: uiText("Bot faces"),
           choice: 'checkbox' as const,
           checked: faces,
           action: () => pref({ sessionFaces: !faces }),
@@ -213,23 +214,23 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
       ],
     },
     {
-      label: 'Include in All chats',
+      label: uiText("Include in All chats"),
       divider: true,
       sub: [
         {
-          label: 'Other apps',
+          label: uiText("Other apps"),
           choice: 'checkbox' as const,
           checked: sources?.outside !== false,
           action: () => pref({ sessionSources: { ...sources, outside: sources?.outside === false } }),
         },
         {
-          label: 'Background runs',
+          label: uiText("Background runs"),
           choice: 'checkbox' as const,
           checked: !!sources?.runs,
           action: () => pref({ sessionSources: { ...sources, runs: !sources?.runs } }),
         },
         {
-          label: 'Archived chats',
+          label: uiText("Archived chats"),
           choice: 'checkbox' as const,
           checked: !!sources?.archive,
           action: () => pref({ sessionSources: { ...sources, archive: !sources?.archive } }),
@@ -240,13 +241,13 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
       ? []
       : [
           {
-            label: 'Show Projects tab',
+            label: uiText("Show Projects tab"),
             choice: 'checkbox' as const,
             checked: showProjects,
             action: () => pref({ hideSessionProjects: showProjects }),
           },
           {
-            label: 'Project chats in Recent',
+            label: uiText("Project chats in Recent"),
             choice: 'checkbox' as const,
             checked: includeProjects,
             action: () => pref({ projectsInRecent: !includeProjects }),
@@ -254,7 +255,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
         ]),
     ...filters,
     {
-      label: 'Reset list settings',
+      label: uiText("Reset list settings"),
       divider: true,
       action: () => {
         saveView({ sortBy: 'updated', groupBy: 'date', recentPreview: true, rowDetail: ['updated', 'preview'] })
@@ -275,7 +276,7 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
         plain
         size={16}
         icon={ListFilter}
-        label={count ? 'Sort and group chats, ' + count + ' filters' : 'Sort and group chats'}
+        label={count ? 'Sort and group chats, ' + count + ' filters' : uiText("Sort and group chats")}
         aria-haspopup="menu"
         aria-expanded={!!menu}
         onClick={(e) => show(menu ? undefined : { at: anchor(e, false, true), trigger: e.currentTarget })}

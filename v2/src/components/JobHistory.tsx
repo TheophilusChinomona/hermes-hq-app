@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { selectBot } from '../store'
 import { Feedback, Spinner, useResource } from './ui'
@@ -12,9 +13,9 @@ export function JobHistory({ profile, id }: { profile: string; id: string }) {
   const doc=opened?.profile===profile&&opened.job===id?opened:undefined
   const action = useAction()
   return (
-    <section aria-label="Job history" className="job-history">
+    <section aria-label={uiText("Job history")} className="job-history">
       <div className="job-template">
-        <strong>Run history</strong>
+        <strong>{uiText("Run history")}</strong>
         <button
           className="secondary"
           disabled={history.loading}
@@ -23,23 +24,23 @@ export function JobHistory({ profile, id }: { profile: string; id: string }) {
             history.reload()
           }}
         >
-          Refresh history
+          {uiText("Refresh history")}
         </button>
       </div>
       <Feedback {...history} />
       {action.feedback}
-      {!history.loading && history.value && !history.value.runs?.length && <small>No runs yet.</small>}
+      {!history.loading && history.value && !history.value.runs?.length && <small>{uiText("No runs yet.")}</small>}
       {history.value?.runs?.map((run) => (
         <div key={run.id}>
           <small>
-            {run.started?new Date(run.started * 1000).toLocaleString():'Time unavailable'}
+            {run.started?new Date(run.started * 1000).toLocaleString():uiText("Time unavailable")}
             {run.state && ' · ' + run.state}
           </small>
-          <p>{run.title || run.preview || 'Saved result'}</p>
+          <p>{run.title || run.preview || uiText("Saved result")}</p>
           {run.preview && run.title !== run.preview && <small>{run.preview}</small>}
           {run.session && (
             <button className="secondary" onClick={() => void selectBot(profile, run.id)}>
-              Open run chat
+              {uiText("Open run chat")}
             </button>
           )}
           {run.output && (
@@ -59,7 +60,7 @@ export function JobHistory({ profile, id }: { profile: string; id: string }) {
                 })
               }
             >
-              {action.busy ? <Spinner /> : doc?.id === run.id ? 'Hide output' : 'View output'}
+              {action.busy ? <Spinner /> : doc?.id === run.id ? uiText("Hide output") : uiText("View output")}
             </button>
           )}
           {doc?.id === run.id && <pre>{doc.text}</pre>}

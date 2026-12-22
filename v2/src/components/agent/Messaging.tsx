@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { validDestination, webhookChoices } from '../../shared/delivery'
 import { isRemote } from '../../shared/availability'
 import { useHQ } from '../../store'
@@ -58,7 +59,7 @@ export function Pairing({ bot, go, invalidate }: FeatureProps) {
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('channels')}>
           <ArrowLeft size={14} />
-          Channels
+          {uiText("Channels")}
         </button>
         <span className="spacer" />
         {!remote && <button className="secondary" onClick={() => go('console', 'pairing')}>
@@ -66,7 +67,7 @@ export function Pairing({ bot, go, invalidate }: FeatureProps) {
           Pairing commands
         </button>}
         <Refresh
-          label="pairing"
+          label={uiText("pairing")}
           refresh={() => {
             action.reset()
             receive(undefined)
@@ -75,7 +76,7 @@ export function Pairing({ bot, go, invalidate }: FeatureProps) {
           }}
         />
       </div>
-      <h3 className="agent-heading">Direct message pairing</h3>
+      <h3 className="agent-heading">{uiText("Direct message pairing")}</h3>
       <p className="agent-note">
         Review who can reach <strong>@{profile}</strong> over messaging platforms. Approve only people whose
         account ID you recognize.
@@ -105,7 +106,7 @@ export function Pairing({ bot, go, invalidate }: FeatureProps) {
               </p>
               <div className="agent-actions">
                 <button className="secondary" disabled={action.busy} onClick={() => select(undefined)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button className="primary" disabled={action.busy || data.locked} onClick={apply}>
                   {action.busy ? <Spinner /> : 'Confirm ' + (selected.pending ? 'approval' : 'revocation')}
@@ -114,7 +115,7 @@ export function Pairing({ bot, go, invalidate }: FeatureProps) {
             </div>
           ) : (
             <>
-              <AgentSearch label="Search messaging accounts" value={q} change={type} />
+              <AgentSearch label={uiText("Search messaging accounts")} value={q} change={type} />
               {[true, false].map((pending) => {
                 const items = rows.filter((r) => r.pending === pending)
                 return (
@@ -147,7 +148,7 @@ export function Pairing({ bot, go, invalidate }: FeatureProps) {
                                 action.reset()
                               }}
                             >
-                              {pending ? 'Approve' : 'Revoke'}
+                              {pending ? uiText("Approve") : 'Revoke'}
                             </button>
                           ) : (
                             <small>{remote ? 'Review on the gateway' : 'Use pairing commands'}</small>
@@ -292,7 +293,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('channels')}>
           <ArrowLeft size={14} />
-          Channels
+          {uiText("Channels")}
         </button>
         <span className="spacer" />
         {!remote && <button className="secondary" onClick={() => go('console', 'webhook')}>
@@ -301,7 +302,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
         </button>}
         {!edit && (
           <Refresh
-            label="webhooks"
+            label={uiText("webhooks")}
             refresh={() => {
               receive(undefined)
               source.reload()
@@ -310,11 +311,11 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
           />
         )}
       </div>
-      <h3 className="agent-heading">Webhooks</h3>
+      <h3 className="agent-heading">{uiText("Webhooks")}</h3>
       {receipt && <Section title={'Signing secret · @' + profile}>
-        <p>Save this secret at the sender. You can’t retrieve it after closing.</p>
-        <input className="field" aria-label="One-time signing secret" readOnly value={receipt} onFocus={e => e.target.select()} />
-        <button className="secondary" onClick={() => reveal('')}>Done</button>
+        <p>{uiText("Save this secret at the sender. You can’t retrieve it after closing.")}</p>
+        <input className="field" aria-label={uiText("One-time signing secret")} readOnly value={receipt} onFocus={e => e.target.select()} />
+        <button className="secondary" onClick={() => reveal('')}>{uiText("Done")}</button>
       </Section>}
       <p className="agent-note">
         Incoming events for <strong>@{profile}</strong>.{' '}
@@ -334,9 +335,9 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
             {creating && (
               <fieldset className="agent-fields webhook-new" disabled={review || action.busy}>
                 <label>
-                  Name
+                  {uiText("Name")}
                   <input
-                    aria-label="Webhook name"
+                    aria-label={uiText("Webhook name")}
                     className="field"
                     placeholder="build-finished"
                     value={name}
@@ -349,7 +350,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                   in use.
                 </small>
                 <label>
-                  Description
+                  {uiText("Description")}
                   <input
                     className="field"
                     maxLength={300}
@@ -360,7 +361,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                 <label>
                   Signature
                   <Select
-                    label="Signature format"
+                    label={uiText("Signature format")}
                     value={signature}
                     change={choose}
                     options={['generic', 'github', 'gitlab', 'linear']}
@@ -373,7 +374,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                     ref={secret}
                     defaultValue={generated}
                     className="field"
-                    aria-label="Webhook signing secret"
+                    aria-label={uiText("Webhook signing secret")}
                     autoComplete="new-password"
                     spellCheck={false}
                     onChange={(e) => { generate(''); entered(!!e.currentTarget.value.trim()) }}
@@ -384,16 +385,16 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                   Event names
                   <input
                     className="field"
-                    placeholder="Comma-separated, blank for all"
+                    placeholder={uiText("Comma-separated, blank for all")}
                     value={events}
                     maxLength={4096}
                     onChange={(e) => watch(e.target.value)}
                   />
                 </label>
                 <label>
-                  Delivery
+                  {uiText("Delivery")}
                   <Select
-                    label="Webhook delivery"
+                    label={uiText("Webhook delivery")}
                     value={delivery}
                     options={webhookChoices.filter(([id]) => !data.immediate || id !== 'github_comment')}
                     change={(value) => {
@@ -420,13 +421,13 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                       />
                     </label>
                     <label>
-                      Message
+                      {uiText("Message")}
                       <Select
-                        label="Webhook message"
+                        label={uiText("Webhook message")}
                         value={direct ? 'direct' : 'reply'}
                         options={[
-                          ['reply', 'Bot reply'],
-                          ['direct', 'Send template directly'],
+                          ['reply', uiText("Bot reply")],
+                          ['direct', uiText("Send template directly")],
                         ]}
                         change={(v) => forward(v === 'direct')}
                       />
@@ -439,13 +440,13 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                       Skill names
                       <input
                         className="field"
-                        placeholder="Optional, separated by commas"
+                        placeholder={uiText("Optional, separated by commas")}
                         value={skills}
                         maxLength={2020}
                         onChange={(e) => assign(e.target.value)}
                       />
                     </label>
-                    <small>Only add skills you trust with incoming data.</small>
+                    <small>{uiText("Only add skills you trust with incoming data.")}</small>
                   </>
                 ) : (
                   <small>
@@ -454,7 +455,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                   </small>
                 )}
                 <label>
-                  {direct ? 'Message template' : 'Bot instructions'}
+                  {direct ? 'Message template' : uiText("Bot instructions")}
                   <textarea
                     className="field"
                     rows={3}
@@ -501,7 +502,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                   action.reset()
                 }}
               >
-                {review && creating ? 'Back' : 'Cancel'}
+                {review && creating ? uiText("Back") : uiText("Cancel")}
               </button>
               <button
                 className="primary"
@@ -547,10 +548,10 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                   } })
                   receive(next)
                   invalidate()
-                })}>Turn On Webhooks</button>}>Receive signed events</Row>}
+                })}>{uiText("Turn On Webhooks")}</button>}>{uiText("Receive signed events")}</Row>}
             </Section>
             <div className="agent-filters">
-              <AgentSearch label="Search webhooks" value={query} change={type} />
+              <AgentSearch label={uiText("Search webhooks")} value={query} change={type} />
               <button
                 className="secondary"
                 onClick={() => begin('create')}
@@ -565,7 +566,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                 <details key={row.name} className="agent-disclosure">
                   <summary>
                     {row.name}
-                    <small>{row.enabled ? 'Enabled' : 'Disabled'}</small>
+                    <small>{row.enabled ? uiText("Enabled") : uiText("Disabled")}</small>
                   </summary>
                   <p>{row.description}</p>
                   <p>
@@ -583,7 +584,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                     <code>{row.url}</code>{' '}
                     <Button
                       plain
-                      label="Copy webhook URL"
+                      label={uiText("Copy webhook URL")}
                       icon={Copy}
                       size={14}
                       onClick={() => void copy(row.url)}
@@ -595,15 +596,15 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                       disabled={data.locked || (!row.enabled && (!row.signed || !data.enabled))}
                       onClick={() => begin(row.enabled ? 'disable' : 'enable', row)}
                     >
-                      {row.enabled ? 'Disable' : 'Enable'}
+                      {row.enabled ? uiText("Disable") : uiText("Enable")}
                     </button>
                     <button className="secondary" disabled={data.locked} onClick={() => begin('remove', row)}>
-                      Remove
+                      {uiText("Remove")}
                     </button>
                   </div>
                 </details>
               ))}
-              {!rows.length && <Row>No matching webhooks.</Row>}
+              {!rows.length && <Row>{uiText("No matching webhooks.")}</Row>}
             </Section>
           </>
         ))}

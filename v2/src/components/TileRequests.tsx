@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { windowHidden } from '../windowVisibility'
 import { threadList } from '../threadViews'
 import {fileLinks} from '../shared/messages'
@@ -120,9 +121,9 @@ export function TileRequests(props:Props) {
     for(const item of pending)if(item.sid&&!acknowledged.has(item.id)&&Date.now()-item.at<86400000)void share(item)
   },[remote.value])
   if(!values.length&&!remote.error)return null
-  return <section className="tile-requests" aria-label="Tile requests">
+  return <section className="tile-requests" aria-label={uiText("Tile requests")}>
     {remote.error&&<div className="tile-actions"><span>{values.length?'Showing requests saved on this device':'Could not check tile requests'}</span>
-      <Button label="Retry tile request sync" plain icon={RefreshCw} onClick={remote.reload}/></div>}
+      <Button label={uiText("Retry tile request sync")} plain icon={RefreshCw} onClick={remote.reload}/></div>}
     {values.map(req=><RequestRow key={req.id} req={req} {...props}/>)}
   </section>
 }
@@ -168,8 +169,8 @@ function RequestRow({req,board,save,busy,refresh,revision}:Props&{req:Request}) 
       <div><strong>{kind} · {bot?.name||profile}</strong>
         <small>{status}{item?' · '+item.name:''}</small>
       </div>
-      {files.length>1&&<Select label="Tile result" value={chosen} change={choose}
-        options={[['','Choose the file'],...files.map(f=>[f.path,f.path] as [string,string])]}/>}
+      {files.length>1&&<Select label={uiText("Tile result")} value={chosen} change={choose}
+        options={[['',uiText("Choose the file")],...files.map(f=>[f.path,f.path] as [string,string])]}/>}
       {files.length>1&&files.length<=12&&sid&&bot&&writable&&req.kind==='new'&&!live&&!saved.error&&
         <details><summary>Review all {files.length} tiles</summary>
           {files.map(f=><div key={f.path}>{f.name}</div>)}
@@ -182,7 +183,7 @@ function RequestRow({req,board,save,busy,refresh,revision}:Props&{req:Request}) 
         <button className="secondary" disabled={busy||saved.loading} title={item.path} onClick={async()=>{
           if(await save({action:'pin',profile,sessionId:sid,sessionTitle:thread?.title||'Tile request',
             value:item.path,link:false,page,size:req.size,title:''}))void forget(req)
-        }}>Add tile</button>}
+        }}>{uiText("Add tile")}</button>}
       {req.kind==='change'&&original&&bot&&result.responded&&!result.mismatch&&!live&&!result.stopped&&!result.failed&&
         <button disabled={busy||saved.loading||!!saved.error} className="secondary" onClick={async()=>{
           // Only a matching delivered file may move Show in chat to the new conversation.
@@ -191,11 +192,11 @@ function RequestRow({req,board,save,busy,refresh,revision}:Props&{req:Request}) 
               sessionId: sid, sessionTitle: thread?.title || 'Tile change' })) return
           } else refresh()
           void forget(req)
-        }}>Refresh tile</button>}
+        }}>{uiText("Refresh tile")}</button>}
       {stopping&&writable&&<button className="secondary" disabled={busy} onClick={()=>{
         const t=get().threads[key!]
         if(t?.sid===sid&&t.turn?.id===started?.run&&t.running)void interrupt(key!)
-      }}>Stop request</button>}
+      }}>{uiText("Stop request")}</button>}
       {bot && (
         <button
           className="secondary"
@@ -205,7 +206,7 @@ function RequestRow({req,board,save,busy,refresh,revision}:Props&{req:Request}) 
         </button>
       )}
       {sid && !inMemory && bot && (
-        <Button label="Check for reply" icon={RefreshCw} disabled={saved.loading} onClick={saved.reload} />
+        <Button label={uiText("Check for reply")} icon={RefreshCw} disabled={saved.loading} onClick={saved.reload} />
       )}
       <Button plain label={'Dismiss ' + kind} icon={X} onClick={() => void forget(req)} />
     </div>

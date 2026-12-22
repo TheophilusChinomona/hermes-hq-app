@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { CompressionReview } from './CompressionReview'
 import { windowHidden } from '../../windowVisibility'
 import { useEffect, useState } from 'react'
@@ -41,9 +42,9 @@ export function Conversation({ activity, ...props }: FeatureProps & { activity?:
             : 'Open a conversation with ' + bot.name + ' to see its details.'}
         </p>
         <button className="secondary" onClick={() => leave(() => void selectBot(bot.id))}>
-          Open main chat
+          {uiText("Open main chat")}
         </button>
-        <button onClick={() => leave(() => set({ modal: 'sessions', target: bot.id }))}>Chat history</button>
+        <button onClick={() => leave(() => set({ modal: 'sessions', target: bot.id }))}>{uiText("Chat history")}</button>
       </div>
     )
   return activity ? (
@@ -85,17 +86,17 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
     <>
       <div className="agent-actions">
         <small>
-          {t.title || 'Bot Chat'} · {bot.name}
+          {t.title || uiText("Bot Chat")} · {bot.name}
         </small>
         <button className="secondary" onClick={() => go('activity')}>
           <Pulse size={14} />
-          View activity
+          {uiText("View activity")}
         </button>
-        <Refresh label="conversation" refresh={refresh} />
+        <Refresh label={uiText("conversation")} refresh={refresh} />
       </div>
       {action.feedback}
       <ModelTarget bot={bot} t={t} action={() => leave(() => modal('model'))} />
-      <Section title="This conversation">
+      <Section title={uiText("This conversation")}>
         <Row
           icon={Brain}
           right={
@@ -103,7 +104,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
               <small tabIndex={-1} data-setting-focus="Conversation reasoning">{effortLabel(t.reasoning)}</small>
             ) : (
               <Select
-                label="Conversation reasoning"
+                label={uiText("Conversation reasoning")}
                 value={t.reasoning || ''}
                 options={effortOptions().map(([v, , label]) => [v, label])}
                 change={(effort) =>
@@ -116,13 +117,13 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
             )
           }
         >
-          Reasoning effort
+          {uiText("Reasoning effort")}
         </Row>
-        {t.tier && <Row right={<small>{pretty(t.tier)}</small>}>Service tier</Row>}
-        {t.approvalMode && <Row right={<small tabIndex={-1} data-setting-focus="Approvals">{pretty(t.approvalMode)}</small>}>Approvals</Row>}
+        {t.tier && <Row right={<small>{pretty(t.tier)}</small>}>{uiText("Service tier")}</Row>}
+        {t.approvalMode && <Row right={<small tabIndex={-1} data-setting-focus="Approvals">{pretty(t.approvalMode)}</small>}>{uiText("Approvals")}</Row>}
         <Row
           icon={FolderOpen}
-          detail={t.cwd || 'Hermes default'}
+          detail={t.cwd || uiText("Hermes default")}
           right={
             !remote && (
               <button
@@ -138,37 +139,37 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
                   })
                 }
               >
-                Change folder
+                {uiText("Change folder")}
               </button>
             )
           }
         >
-          Working folder
+          {uiText("Working folder")}
         </Row>
       </Section>
       {t.running && (
-        <p className="agent-copy">Wait until the reply finishes to change conversation settings.</p>
+        <p className="agent-copy">{uiText("Wait until the reply finishes to change conversation settings.")}</p>
       )}
       <Section
-        title={<span tabIndex={-1} data-setting-focus="Context window">Context window</span>}
+        title={<span tabIndex={-1} data-setting-focus="Context window">{uiText("Context window")}</span>}
         action={
-          !remote && <button onClick={() => go('settings', 'model_context_length')}>Profile limit</button>
+          !remote && <button onClick={() => go('settings', 'model_context_length')}>{uiText("Profile limit")}</button>
         }
       >
         <Feedback {...detail} />
         <Row
-          detail={ctx?.context_estimated ? 'Estimated by Hermes' : undefined}
+          detail={ctx?.context_estimated ? uiText("Estimated by Hermes") : undefined}
           right={
             <small>
               {count(used)} / {count(max)}
             </small>
           }
         >
-          Tokens in use
+          {uiText("Tokens in use")}
         </Row>
         {max != null && max > 0 && (
           <div className="context-track">
-            <progress value={used || 0} max={max} aria-label="Context usage" />
+            <progress value={used || 0} max={max} aria-label={uiText("Context usage")} />
           </div>
         )}
         {ctx?.categories?.map((c) => (
@@ -188,7 +189,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
         ))}
         <Row
           icon={Layers}
-          detail="Review a summary plan before compacting earlier turns."
+          detail={uiText("Review a summary plan before compacting earlier turns.")}
           right={
             <button
               className="secondary"
@@ -197,15 +198,15 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
                 toggle(!compress)
               }}
             >
-              {compress ? 'Cancel' : 'Compress'}
+              {compress ? uiText("Cancel") : uiText("Compress")}
             </button>
           }
         >
-          Compress context
+          {uiText("Compress context")}
         </Row>
       </Section>
       {compress && <CompressionReview key={sid} t={t} action={action} done={()=>{toggle(false);refresh()}}/>}
-      <Section title="Token and performance details">
+      <Section title={uiText("Token and performance details")}>
         <Feedback {...stats} />
         {s &&
           (
@@ -228,7 +229,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
       </Section>
       <Section>
         <Row icon={History} action={() => show(!checkpoints)}>
-          {checkpoints ? 'Hide checkpoints' : 'View checkpoints'}
+          {checkpoints ? uiText("Hide checkpoints") : uiText("View checkpoints")}
         </Row>
       </Section>
       {checkpoints && <Checkpoints sid={sid} profile={profile} />}
@@ -250,7 +251,7 @@ function Checkpoints({ profile, sid }: { profile: string; sid: string }) {
           <div className="agent-actions left">
             <button className="secondary" onClick={() => choose('')}>
               <ArrowLeft size={14} />
-              Checkpoints
+              {uiText("Checkpoints")}
             </button>
           </div>
           <Feedback {...diff} />
@@ -262,7 +263,7 @@ function Checkpoints({ profile, sid }: { profile: string; sid: string }) {
         </div>
       ) : (
         list.value && (
-          <Section title="File checkpoints">
+          <Section title={uiText("File checkpoints")}>
             {list.value.checkpoints?.map((c, i) => (
               <Row key={i} action={c.hash ? () => choose(c.hash!) : undefined} detail={c.timestamp}>
                 {c.message || c.hash}
@@ -333,13 +334,13 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
   return (
     <>
       <div className="agent-actions">
-        <small>{t.running ? 'Turn in progress' : 'Latest activity in this chat'}</small>
+        <small>{t.running ? 'Turn in progress' : uiText("Latest activity in this chat")}</small>
         {!remote && (
           <button className="secondary" onClick={() => go('settings', '#delegation')}>
-            Delegation settings
+            {uiText("Delegation settings")}
           </button>
         )}
-        <Button plain icon={RefreshCw} label="Refresh activity" onClick={update} />
+        <Button plain icon={RefreshCw} label={uiText("Refresh activity")} onClick={update} />
       </div>
       {task.feedback}
       {stop && (
@@ -348,7 +349,7 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
           <p>Work in progress may be lost. This targets {stop.id}.</p>
           <div className="agent-actions">
             <button className="secondary" disabled={task.busy} onClick={() => confirm(undefined)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="primary"
@@ -374,16 +375,16 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
                 }, 'Stop requested.')
               }
             >
-              Confirm stop
+              {uiText("Confirm stop")}
             </button>
           </div>
         </div>
       )}
       {!c && <Feedback {...control} />}
       {c && <Ongoing profile={profile} sid={sid} current={c} refresh={update} go={go} />}
-      <Section title="Subagents">
+      <Section title={uiText("Subagents")}>
         <Feedback {...children} />
-        {children.value && !subs.length && !failures.length && <Row>No subagents in this conversation.</Row>}
+        {children.value && !subs.length && !failures.length && <Row>{uiText("No subagents in this conversation.")}</Row>}
         {subs.map((x) => (
           <div key={x.subagent_id}>
             <Row
@@ -402,12 +403,12 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
             {target === x.subagent_id && (
               <div className="agent-form">
                 <Feedback {...tail} />
-                {tail.value && <pre className="agent-pre">{tail.value.text || 'No live output yet.'}</pre>}
+                {tail.value && <pre className="agent-pre">{tail.value.text || uiText("No live output yet.")}</pre>}
                 {x.accepting_steer && (
                   <textarea
-                    aria-label="Subagent guidance"
+                    aria-label={uiText("Subagent guidance")}
                     className="field"
-                    placeholder="Send guidance"
+                    placeholder={uiText("Send guidance")}
                     value={text}
                     onChange={(e) => type(e.target.value)}
                   />
@@ -419,7 +420,7 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
                       onClick={() => confirm({ type: 'child', id: x.subagent_id })}
                     >
                       <Square size={13} />
-                      Stop subagent
+                      {uiText("Stop subagent")}
                     </button>
                   )}
                   {x.accepting_steer && (
@@ -453,9 +454,9 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
           </Row>
         ))}
       </Section>
-      <Section title="Processes">
+      <Section title={uiText("Processes")}>
         <Feedback {...processes} />
-        {processes.value && !workers.length && <Row>No processes in this conversation.</Row>}
+        {processes.value && !workers.length && <Row>{uiText("No processes in this conversation.")}</Row>}
         {workers.map((p) => (
           <Row
             icon={Terminal}
@@ -464,7 +465,7 @@ function Activity({ bot, sid, t, go }: ActiveProps) {
             right={
               p.status === 'running' && (
                 <button className="secondary" onClick={() => confirm({ type: 'process', id: p.session_id })}>
-                  Stop process
+                  {uiText("Stop process")}
                 </button>
               )
             }

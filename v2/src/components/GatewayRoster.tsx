@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, MoreHorizontal, Server } from 'lucide-react'
 import { pref, set, toast, useHQ } from '../store'
@@ -100,10 +101,10 @@ function OtherGateways() {
                     icon: Server,
                     action: focus,
                   },
-                  { label: 'Refresh gateways', action: result.reload },
-                  { label: 'Move up', icon: ArrowUp, disabled: i === 0, action: () => move(i, -1) },
+                  { label: uiText("Refresh gateways"), action: result.reload },
+                  { label: uiText("Move up"), icon: ArrowUp, disabled: i === 0, action: () => move(i, -1) },
                   {
-                    label: 'Move down',
+                    label: uiText("Move down"),
                     icon: ArrowDown,
                     disabled: i === names.length - 1,
                     action: () => move(i, 1),
@@ -139,9 +140,9 @@ function OtherGateways() {
                         <span className="bot-name">{bot.name}</span>
                         <small>
                           {bot.attention
-                            ? 'Needs you'
+                            ? uiText("Needs you")
                             : bot.working
-                              ? 'Working'
+                              ? uiText("Working")
                               : bot.unread
                                 ? bot.unread + ' unread'
                                 : group.engine === 'openclaw'

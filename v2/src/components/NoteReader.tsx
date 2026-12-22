@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -98,13 +99,13 @@ export function NoteReader({root,dirty,changed,busy,wait}:Props){
   const blocked = (href: string) => dirty && !/^(?:https?:\/\/|#)/i.test(href)
   return <div className="file-note">
     <div className="file-tools">
-      {!!stack.length&&<button className="secondary" disabled={busy||dirty} onClick={back}><ArrowLeft size={15}/>Back to note</button>}
-      {!raw&&!!titles.length&&<select className="field" aria-label="Jump to heading" value="" onChange={e=>jump(Number(e.target.value))}>
-        <option value="" disabled>Jump to heading</option>
+      {!!stack.length&&<button className="secondary" disabled={busy||dirty} onClick={back}><ArrowLeft size={15}/>{uiText("Back to note")}</button>}
+      {!raw&&!!titles.length&&<select className="field" aria-label={uiText("Jump to heading")} value="" onChange={e=>jump(Number(e.target.value))}>
+        <option value="" disabled>{uiText("Jump to heading")}</option>
         {titles.map((title,i)=><option key={i} value={i}>{title}</option>)}
       </select>}
-      <button className="secondary" disabled={busy} onClick={()=>toggle(!raw)}>{raw?'Show note':'Show text'}</button>
-      <button className="secondary" onClick={()=>void copy(current.data||'')}>Copy note</button>
+      <button className="secondary" disabled={busy} onClick={()=>toggle(!raw)}>{raw?uiText("Show note"):uiText("Show text")}</button>
+      <button className="secondary" onClick={()=>void copy(current.data||'')}>{uiText("Copy note")}</button>
     </div>
     {problem&&<p className="error" role="alert">{problem}</p>}
     {raw?<pre>{current.data}</pre>:<article className="markdown" ref={content}>
@@ -112,7 +113,7 @@ export function NoteReader({root,dirty,changed,busy,wait}:Props){
         a:({href,children})=>href?<button className="link" disabled={busy||blocked(href)}
           title={blocked(href)?'Add your question to the draft or clear it before opening another note.':undefined}
           onClick={()=>void open(href)}>{children}</button>:<>{children}</>,
-        img:({alt})=><span>{alt||'Image'}</span>
+        img:({alt})=><span>{alt||uiText("Image")}</span>
       }}>{current.data||''}</Markdown>
     </article>}
   </div>

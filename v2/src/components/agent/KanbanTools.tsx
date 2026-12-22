@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
 import { useEffect, useState } from 'react'
 import { matchWords, type BoardCreate, type BoardEdit, type BoardInfo } from '../../shared/agent'
@@ -167,12 +168,12 @@ export function BoardManager({
   }
   return (
     <div className="agent-form">
-      <h3>Manage boards</h3>
-      <AgentSearch label="Find a board" value={q} change={search} />
-      <Section title="Shared boards">
+      <h3>{uiText("Manage boards")}</h3>
+      <AgentSearch label={uiText("Find a board")} value={q} change={search} />
+      <Section title={uiText("Shared boards")}>
         {!matches.length && (
           <Row>
-            <span role="status">No matching boards.</span>
+            <span role="status">{uiText("No matching boards.")}</span>
           </Row>
         )}
         {matches.map((b) => (
@@ -180,14 +181,14 @@ export function BoardManager({
             key={b.slug}
             detail={b.slug}
             action={!dirty && !action.busy && b.slug !== board ? () => done(b.slug) : undefined}
-            right={b.slug === board ? <small>Selected</small> : undefined}
+            right={b.slug === board ? <small>{uiText("Selected")}</small> : undefined}
           >
             {b.name}
           </Row>
         ))}
       </Section>
       <label>
-        Board name
+        {uiText("Board name")}
         <input
           className="field"
           maxLength={90}
@@ -197,20 +198,20 @@ export function BoardManager({
         />
       </label>
       {board === 'default' ? (
-        <p>The default board always stays available.</p>
+        <p>{uiText("The default board always stays available.")}</p>
       ) : !writable ? (
-        <p>This board is read only.</p>
+        <p>{uiText("This board is read only.")}</p>
       ) : removing ? (
         <>
           <p>
-            {removing.action === 'archive' ? 'Archive' : 'Permanently delete'} “{original}” and its{' '}
-            {removing.count.toLocaleString()} {removing.count === 1 ? 'task' : 'tasks'} for every profile.{' '}
+            {removing.action === 'archive' ? uiText("Archive") : 'Permanently delete'} “{original}” and its{' '}
+            {removing.count.toLocaleString()} {removing.count === 1 ? uiText("task") : 'tasks'} for every profile.{' '}
             {removing.action === 'archive'
               ? 'Hermes keeps an archived copy with the evidence.'
               : 'This also deletes the evidence.'}
           </p>
           <label>
-            Type {board} to confirm
+            {uiText("Type")} {board} to confirm
             <input
               className="field"
               autoFocus
@@ -222,19 +223,19 @@ export function BoardManager({
         </>
       ) : null}
       {action.feedback}
-      {action.busy && <p role="status">Checking board…</p>}
+      {action.busy && <p role="status">{uiText("Checking board…")}</p>}
       <div className="agent-actions">
         {!removing && board !== 'default' && writable && (
           <>
             <button className="secondary" disabled={dirty || action.busy} onClick={() => review('archive')}>
-              Archive board
+              {uiText("Archive board")}
             </button>
             <button
               className="secondary danger"
               disabled={dirty || action.busy}
               onClick={() => review('remove')}
             >
-              Delete board
+              {uiText("Delete board")}
             </button>
           </>
         )}
@@ -249,7 +250,7 @@ export function BoardManager({
             } else done()
           }}
         >
-          Cancel
+          {uiText("Cancel")}
         </button>
         {removing && writable ? (
           <button
@@ -257,7 +258,7 @@ export function BoardManager({
             disabled={action.busy || confirm !== board}
             onClick={() => submit({ action: removing.action, confirm, revision: removing.revision })}
           >
-            {removing.action === 'archive' ? 'Confirm archive' : 'Permanently delete board'}
+            {removing.action === 'archive' ? uiText("Confirm archive") : uiText("Permanently delete board")}
           </button>
         ) : (
           <button
@@ -265,7 +266,7 @@ export function BoardManager({
             disabled={!writable || action.busy || !name.trim() || name.trim() === original}
             onClick={() => submit({ action: 'rename', revision, name })}
           >
-            Save name
+            {uiText("Save name")}
           </button>
         )}
       </div>
@@ -291,37 +292,37 @@ export function KanbanRouting({
     <>
       <div className="kanban-routing">
         <div>
-          Starting stage
+          {uiText("Starting stage")}
           <Select
-            label="Starting stage"
+            label={uiText("Starting stage")}
             value={task.lane || 'blocked'}
             change={(v) => edit({ ...task, lane: v as BoardCreate['lane'] })}
             options={[
-              ['blocked', 'Blocked'],
-              ['triage', 'Triage'],
-              ['ready', 'Ready'],
+              ['blocked', uiText("Blocked")],
+              ['triage', uiText("Triage")],
+              ['ready', uiText("Ready")],
             ]}
           />
         </div>
         <div>
-          Assignee
+          {uiText("Assignee")}
           <Select
-            label="New task assignee"
+            label={uiText("New task assignee")}
             value={task.assignee || ''}
             change={(assignee) => edit({ ...task, assignee })}
             options={[
-              ['', 'Unassigned'],
+              ['', uiText("Unassigned")],
               ...bots.filter((b) => !b.members).map((b): [string, string] => [b.id, b.name + ' · @' + b.id]),
             ]}
           />
         </div>
         <label>
-          Priority <small>(higher first)</small>
+          {uiText("Priority")} <small>{uiText("(higher first)")}</small>
           <input
             className="field"
             type="number"
-            aria-label="Priority"
-            title="Higher numbers go first"
+            aria-label={uiText("Priority")}
+            title={uiText("Higher numbers go first")}
             min="-99999"
             max="99999"
             step="1"
@@ -330,10 +331,10 @@ export function KanbanRouting({
           />
         </label>
         <label>
-          Skills
+          {uiText("Skills")}
           <input
             className="field"
-            placeholder="Comma-separated names"
+            placeholder={uiText("Comma-separated names")}
             value={skills}
             maxLength={1400}
             onChange={(e) => {
@@ -354,13 +355,13 @@ export function KanbanRouting({
         </label>
         {dependencies.length > 0 && (
           <div>
-            Wait for
+            {uiText("Wait for")}
             <Select
-              label="Wait for task"
+              label={uiText("Wait for task")}
               value={task.parents?.[0] || ''}
               change={(v) => edit({ ...task, parents: v ? [v] : [] })}
               options={[
-                ['', 'No dependency'],
+                ['', uiText("No dependency")],
                 ...dependencies.map(({ id, title }): [string, string] => [
                   id,
                   titles.get(title) === 1 ? title : title + ' · ' + id,
@@ -375,10 +376,10 @@ export function KanbanRouting({
             checked={!!task.goalMode}
             onChange={(e) => edit({ ...task, goalMode: e.target.checked })}
           />{' '}
-          Goal mode
+          {uiText("Goal mode")}
         </label>
       </div>
-      {task.goalMode && <p>Hermes can take multiple turns to reach the goal.</p>}
+      {task.goalMode && <p>{uiText("Hermes can take multiple turns to reach the goal.")}</p>}
       <p>
         {task.lane === 'ready'
           ? task.parents?.length

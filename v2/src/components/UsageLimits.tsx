@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import { usageSource } from '../gatewayUsage'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -140,7 +141,7 @@ function RailMeters({ groups, loading, reload, failed, refreshing, delayed }: {
           ? 'Provider is refreshing usage limits. Refresh usage limits.'
           : 'No limits reported. Refresh usage limits.'
   return (
-    <section ref={rail} className="rail-limits" aria-label="Usage limits">
+    <section ref={rail} className="rail-limits" aria-label={uiText("Usage limits")}>
       {groups.length ? (
         <>
           <MeterList groups={groups} reload={reload} loading={loading} />
@@ -148,7 +149,7 @@ function RailMeters({ groups, loading, reload, failed, refreshing, delayed }: {
             <>
               <Button
                 icon={RefreshCw}
-                label="Refresh usage limits"
+                label={uiText("Refresh usage limits")}
                 busy={loading}
                 aria-disabled={loading}
                 title={title}
@@ -164,7 +165,7 @@ function RailMeters({ groups, loading, reload, failed, refreshing, delayed }: {
         <>
           <Button
             icon={RefreshCw}
-            label="Refresh usage limits"
+            label={uiText("Refresh usage limits")}
             busy={loading}
             aria-disabled={loading}
             onFocus={() => { restore.current = true }}

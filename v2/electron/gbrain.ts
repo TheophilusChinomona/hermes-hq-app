@@ -71,6 +71,7 @@ function status(r: Record<string, unknown>, locked: boolean): GBrainData {
   const canSave = ready && !locked && r.supports_private_facts === true
   return {
     ...empty(),
+    installed: r.installed === true ? true : r.installed === false ? false : undefined,
     ready,
     enabled: settings.enabled === true,
     autoRecall: settings.auto_recall === true,
@@ -118,27 +119,23 @@ export function gbrainService(
       if (r.ok === false) throw Error('GBrain could not complete this request. Check the host and try again.')
       return r
     }
+    // Discovery must use the authenticated server route, not a local manifest.
+    if (action === 'status') {
+      try {
+        return status(await request('/status'), locked())
+      } catch (e) {
+        if (e instanceof GatewayHttpError && e.status === 404)
+          return { ...empty(), installed: false, error: 'Set up GBrain for this Bot.' }
+        throw e
+      }
+    }
     const installed = (await plugins(profile)).plugins.find(
       (p) => p.name === brainPlugin || p.key === brainPlugin,
     )
     current()
     if (!installed?.enabled) {
       const error = installed ? 'GBrain is disabled for this Bot.' : 'Set up GBrain for this Bot.'
-      if (action === 'status') return { ...empty(), error }
       throw Error(error)
-    }
-    if (action === 'status') {
-      try {
-        return status(await request('/status'), locked())
-      } catch (e) {
-        if (e instanceof GatewayHttpError && e.status === 404)
-          return {
-            ...empty(),
-            error:
-              'The GBrain service is missing. Check the plugin version and restart the gateway if needed.',
-          }
-        throw e
-      }
     }
     if (action === 'pages' || action === 'facts' || action === 'ask') {
       const term = q.q === '' && action !== 'ask' ? '' : input(q.q, 1000)

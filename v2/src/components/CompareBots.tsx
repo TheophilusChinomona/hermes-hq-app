@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { Bot } from '../shared/types'
 import { useHQ } from '../store'
@@ -33,8 +34,8 @@ async function inspect(id: string) {
 }
 
 function Values({ items }: { items?: string[] }) {
-  if (!items) return <>Unavailable</>
-  if (!items.length) return <>None</>
+  if (!items) return <>{uiText("Unavailable")}</>
+  if (!items.length) return <>{uiText("None")}</>
   return (
     <ul>
       {items.map((text, i) => (
@@ -60,14 +61,14 @@ function Comparison({ bots, back }: { bots: [Bot, Bot]; back: () => void }) {
   return (
     <>
       <button ref={ref} className="link" onClick={back}>
-        Choose another Bot
+        {uiText("Choose another Bot")}
       </button>
       <Feedback {...result} />
       {info && (
-        <table aria-label="Bot profiles">
+        <table aria-label={uiText("Bot profiles")}>
           <thead>
             <tr>
-              <th scope="col">Profile</th>
+              <th scope="col">{uiText("Profile")}</th>
               {bots.map((bot) => (
                 <th key={bot.id} scope="col">
                   <Face bot={bot} size={32} still />
@@ -79,16 +80,16 @@ function Comparison({ bots, back }: { bots: [Bot, Bot]; back: () => void }) {
           </thead>
           <tbody>
             <tr>
-              <th scope="row">Description</th>
+              <th scope="row">{uiText("Description")}</th>
               {bots.map((bot) => (
-                <td key={bot.id}>{bot.description || 'None'}</td>
+                <td key={bot.id}>{bot.description || uiText("None")}</td>
               ))}
             </tr>
             <tr>
-              <th scope="row">Model</th>
+              <th scope="row">{uiText("Model")}</th>
               {bots.map((bot, i) => (
                 <td key={bot.id}>
-                  {info[i].model || bot.model || 'Default'}
+                  {info[i].model || bot.model || uiText("Default")}
                   <small>{info[i].provider || bot.provider}</small>
                 </td>
               ))}
@@ -137,19 +138,19 @@ export function CompareBots({ owner }: { owner: Bot }) {
   }, [other?.id])
   if ((target && target !== owner.id) || owner.members)
     return (
-      <Dialog label="Compare Bots" header>
-        <div className="dialog-body" role="alert">This Bot is no longer available. Choose another Bot.</div>
+      <Dialog label={uiText("Compare Bots")} header>
+        <div className="dialog-body" role="alert">{uiText("This Bot is no longer available. Choose another Bot.")}</div>
       </Dialog>
     )
   return (
-    <Dialog label="Compare Bots" className="compare-bots" header>
+    <Dialog label={uiText("Compare Bots")} className="compare-bots" header>
       <div className="dialog-body">
         {other ? (
           <Comparison key={other.id} bots={[owner, other]} back={() => choose('')} />
         ) : (
           <>
             <label className="field-label" htmlFor="bot-comparison-search">
-              Compare {owner.name}{repeated ? ' (@' + owner.id + ')' : ''} with
+              {uiText("Compare")} {owner.name}{repeated ? ' (@' + owner.id + ')' : ''} with
             </label>
             <input
               className="field"
@@ -157,7 +158,7 @@ export function CompareBots({ owner }: { owner: Bot }) {
               data-focus
               type="search"
               ref={search}
-              placeholder="Search Bots, handles or models"
+              placeholder={uiText("Search Bots, handles or models")}
               value={query}
               onChange={(e) => type(e.target.value)}
               onKeyDown={(e) => {
@@ -168,7 +169,7 @@ export function CompareBots({ owner }: { owner: Bot }) {
               }}
             />
             {matches.length ? (
-              <Section title="On this gateway">
+              <Section title={uiText("On this gateway")}>
                 {matches.map((bot) => (
                   <Row key={bot.id} action={() => choose(bot.id)} detail={'@' + bot.id}>
                     <span className="comparison-name">
@@ -180,7 +181,7 @@ export function CompareBots({ owner }: { owner: Bot }) {
               </Section>
             ) : (
               <p role="status">
-                {candidates.length ? 'No matching Bots.' : 'There are no other visible Bots on this gateway.'}
+                {candidates.length ? uiText("No matching Bots.") : 'There are no other visible Bots on this gateway.'}
               </p>
             )}
           </>

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import type { ModelChange } from '../shared/modelPreferences'
 import { Row } from './ui'
 
@@ -38,12 +39,12 @@ export function ApprovalReview({
         {approval
           ? 'Set ' + name + ' to ' + review.mode + '?'
           : allow
-            ? 'Allow full access in this chat?'
+            ? uiText("Allow full access in this chat?")
             : 'Turn off full access in this chat?'}
       </Row>
-      <Row action={cancel}>Keep current settings</Row>
+      <Row action={cancel}>{uiText("Keep current settings")}</Row>
       <Row action={disabled ? undefined : apply}>
-        {approval ? 'Apply to ' + name : allow ? 'Allow full access' : 'Turn off full access'}
+        {approval ? 'Apply to ' + name : allow ? uiText("Allow full access") : 'Turn off full access'}
       </Row>
     </>
   )

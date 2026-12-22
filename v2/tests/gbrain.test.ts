@@ -28,12 +28,13 @@ test('GBrain readiness distinguishes empty, uninitialized, disabled and unavaila
   assert.match(offline.error!, /database/)
   assert.ok(!offline.canSave)
   const disabled = gbrainService(
-    async () => assert.fail(),
+    async () => ({ installed: false, ready: false }),
     () => profile,
     async () => ({ plugins: [] }),
     () => false,
   )
-  assert.match((await disabled({ profile, action: 'status' })).error!, /Set up/)
+  assert.match((await disabled({ profile, action: 'status' })).error!, /Install/)
+  assert.equal((await disabled({ profile, action: 'status' })).installed, false)
   await assert.rejects(disabled(save))
   await assert.rejects(run(async () => assert.fail())({ ...save, profile: 'all' }))
   await assert.rejects(run(async () => assert.fail())({ ...save, profile: 'unknown' }))

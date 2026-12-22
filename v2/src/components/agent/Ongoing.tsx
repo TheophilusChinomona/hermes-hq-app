@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import { Check, Clock3, Target, Trash2, Repeat2, Activity } from 'lucide-react'
 import type {
@@ -53,7 +54,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
               )
             }
           >
-            {paused ? 'Resume ' : 'Pause '}
+            {paused ? uiText("Resume") + " " : uiText("Pause") + " "}
             {kind}
           </button>
         )}
@@ -110,7 +111,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
           </h3>
           {change.summary && <p>{change.summary}</p>}
           {c.revision !== change.revision ? (
-            <p className="danger">Activity changed. Cancel and review the current state first.</p>
+            <p className="danger">{uiText("Activity changed. Cancel and review the current state first.")}</p>
           ) : (
             <p>
               {change.action.endsWith('.resume') || change.action === 'goal.unwait'
@@ -127,7 +128,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
                 task.reset()
               }}
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="primary"
@@ -140,7 +141,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
         </div>
       )}
       <fieldset disabled={!!change || task.busy} className="agent-fields">
-        <Section title="Goals and ongoing work">
+        <Section title={uiText("Goals and ongoing work")}>
           {goal && (
             <>
               <Row
@@ -152,7 +153,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
                   </small>
                 }
               >
-                Goal
+                {uiText("Goal")}
               </Row>
               <div className="work-info">
                 {Object.entries(goal.contract || {}).map(
@@ -167,7 +168,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
                 {goal.paused_reason && <p>{goal.paused_reason}</p>}
                 {goal.wait_barrier && (
                   <p>
-                    Waiting{' '}
+                    {uiText("Waiting")}{' '}
                     {goal.wait_barrier.type === 'until'
                       ? 'until ' + time(goal.wait_barrier.until_at)
                       : 'for ' + goal.wait_barrier.type + ' ' + goal.wait_barrier.target}{' '}
@@ -197,10 +198,10 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
                 <div className="agent-actions left">
                   <input
                     className="field"
-                    aria-label="New subgoal"
+                    aria-label={uiText("New subgoal")}
                     value={subgoal}
                     maxLength={4000}
-                    placeholder="Add a subgoal"
+                    placeholder={uiText("Add a subgoal")}
                     onChange={(e) => type(e.target.value)}
                   />
                   <button
@@ -269,7 +270,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
               </div>
             </>
           )}
-          {!goal && !loop && !beat && <Row>No active goals, loops, or heartbeats.</Row>}
+          {!goal && !loop && !beat && <Row>{uiText("No active goals, loops, or heartbeats.")}</Row>}
           {!remote && (
             <Row
               action={() => go('setup', 'resume')}

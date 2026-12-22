@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useRef, useState } from 'react'
 import { Download, Upload, RotateCcw } from 'lucide-react'
 import {
@@ -101,19 +102,19 @@ export function Backup() {
   }
   return (
     <>
-      <Row action={() => show(true)} detail="Export, import or reset these preferences on this Mac.">
+      <Row action={() => show(true)} detail={uiText("Export, import or reset these preferences on this Mac.")}>
         Back up appearance, layout and pins
       </Row>
       {open && (
         <Dialog
-          label="Backup"
+          label={uiText("Backup")}
           header
           onClose={close}
           footer={
             preview ? (
               <>
                 <button className="secondary" disabled={busy} onClick={clear}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   className={reset ? 'secondary danger' : 'primary'}
@@ -138,7 +139,7 @@ export function Backup() {
               permissions stay as they are.
             </p>
             {preview ? (
-              <Section title={reset ? 'Review defaults' : 'Review import'}>
+              <Section title={reset ? 'Review defaults' : uiText("Review import")}>
                 {groups
                   .filter((k) => Object.keys(preview[k] ?? {}).length && (k !== 'shortcut' || get().host?.platform === 'darwin'))
                   .map((k) => (
@@ -158,7 +159,7 @@ export function Backup() {
                   ))}
               </Section>
             ) : (
-              <Section title="Local settings">
+              <Section title={uiText("Local settings")}>
                 <Row
                   icon={Download}
                   action={() =>
@@ -180,14 +181,14 @@ export function Backup() {
                   action={() => {
                     if (!busy) file.current?.click()
                   }}
-                  detail="Choose an HQ Bot backup or a JSON list of HQ destination IDs."
+                  detail={uiText("Choose an HQ Bot backup or a JSON list of HQ destination IDs.")}
                 >
-                  Import settings
+                  {uiText("Import settings")}
                 </Row>
                 <input
                   hidden
                   type="file"
-                  aria-label="Settings file"
+                  aria-label={uiText("Settings file")}
                   accept=".json,application/json"
                   ref={file}
                   onChange={(e) => {
@@ -222,7 +223,7 @@ export function Backup() {
             )}
             {busy && (
               <p className="hint" role="status">
-                Working…
+                {uiText("Working…")}
               </p>
             )}
           </div>

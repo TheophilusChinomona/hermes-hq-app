@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useState} from 'react'
 import {syncLabels,syncNames,type SyncName} from '../shared/sync'
 import {syncNow} from '../sync'
@@ -21,21 +22,21 @@ export function SyncSettings(){
   bots:'Other devices will see the same Bot and section order.'
  }
  const switchValue=(k:SyncName)=>{pref({synced:toggle(enabled,k)});show(undefined)}
- return <Section title="Sync with this gateway">
-   <p className="settings-note">Choose what to share through {host?.gatewayName||'Local Hermes'}. Turning a category off keeps both copies. Drafts, passwords and notification permissions stay on this Mac.</p>
+ return <Section title={uiText("Sync with this gateway")}>
+   <p className="settings-note">Choose what to share through {host?.gatewayName||uiText("Local Hermes")}. Turning a category off keeps both copies. Drafts, passwords and notification permissions stay on this Mac.</p>
    {syncNames.map(k=><div key={k}>
      <Row right={<Toggle label={syncLabels[k]} on={enabled.includes(k)} disabled={status?.busy || !enabled.includes(k) && !!host?.readOnly}
        change={on=>on?show(k):switchValue(k)}/>}>{syncLabels[k]}</Row>
      {review===k && <div className="sync-review" role="group" aria-label={'Confirm '+syncLabels[k]}>
        <p>{notes[k]} On first sync, lists merge and existing gateway preferences take priority.</p>
-       <div><button className="secondary" onClick={()=>show(undefined)}>Cancel</button>
-        <button className="primary" disabled={!!host?.readOnly||status?.busy} onClick={()=>switchValue(k)}>Enable sync</button></div>
+       <div><button className="secondary" onClick={()=>show(undefined)}>{uiText("Cancel")}</button>
+        <button className="primary" disabled={!!host?.readOnly||status?.busy} onClick={()=>switchValue(k)}>{uiText("Enable sync")}</button></div>
      </div>}
    </div>)}
    <Row detail={'Share favorite models, folded providers, presets and visibility with ' +
      (host?.gatewayName ? 'the Hermes web app on this gateway.' : 'Hermes Desktop on this Mac.')}
-     right={<Toggle label="Sync Hermes Desktop models" on={desktop} disabled={status?.busy || !desktop && !!host?.readOnly}
-       change={desktopModels=>pref({desktopModels})}/>}>Sync Hermes Desktop models</Row>
+     right={<Toggle label={uiText("Sync Hermes Desktop models")} on={desktop} disabled={status?.busy || !desktop && !!host?.readOnly}
+       change={desktopModels=>pref({desktopModels})}/>}>{uiText("Sync Hermes Desktop models")}</Row>
    {(desktop || !!enabled.length) && <Row action={connected && !host?.readOnly && !status?.busy?syncNow:undefined}
      detail={host?.readOnly?'Paused in read-only mode.':!connected?'Waiting for a connection.':status?.message|| (status?.at?'Last synced '+new Date(status.at).toLocaleString():'Waiting for first sync.')}>
      {status?.busy?'Syncing…':'Sync now'}

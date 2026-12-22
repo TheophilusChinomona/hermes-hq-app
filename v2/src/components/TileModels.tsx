@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useEffect,useState} from 'react'
 import {RefreshCw} from 'lucide-react'
 import {useHQ} from '../store'
@@ -72,15 +73,15 @@ export function TileModelEditor({profile,rows,single,protect,cancel,refresh}:Inp
    })
  }
  return <div className="tile-models">
-  {review?<><Section title="Review tile models">
+  {review?<><Section title={uiText("Review tile models")}>
     {review.items.map(item=><Row key={item.key} detail={item.error||item.message+(item.unsupported?' · This scheduler cannot set a separate fallback.':'')}>
       {item.pin.profile} · {tileName(item.pin)}
     </Row>)}
-    {!rows.length&&<Row>Save these choices for future tile schedules.</Row>}
+    {!rows.length&&<Row>{uiText("Save these choices for future tile schedules.")}</Row>}
   </Section>
-  <p className="hint">Changes apply everywhere these jobs run. Script-only jobs keep their scripts.</p>
+  <p className="hint">{uiText("Changes apply everywhere these jobs run. Script-only jobs keep their scripts.")}</p>
   <div className="tile-actions">
-    <button className="secondary" disabled={action.busy} onClick={()=>{inspect(undefined);action.reset()}}>Back</button>
+    <button className="secondary" disabled={action.busy} onClick={()=>{inspect(undefined);action.reset()}}>{uiText("Back")}</button>
     <button className="primary" disabled={!!readOnly||action.busy} onClick={save}>
       {count?'Apply to '+count+(count===1?' job':' jobs'):'Save choices'}</button>
   </div></>:<>
@@ -92,10 +93,10 @@ export function TileModelEditor({profile,rows,single,protect,cancel,refresh}:Inp
     <p className="hint">{single?'This choice takes priority over '+(initial.primary?modelTitle(initial.primary):'the Bot’s model')+
       ' and applies to every tile using this job.':'New schedules start with this default. Existing manual models and individual tile choices stay in place.'}</p>
     {fallback&&<p className="hint">If a selected model fails, supported schedulers can try {modelTitle(fallback)}. Jobs using the Bot default follow its fallback settings.</p>}
-    {duplicate&&<p role="alert" className="danger">Choose a different fallback model.</p>}
+    {duplicate&&<p role="alert" className="danger">{uiText("Choose a different fallback model.")}</p>}
     <div className="tile-actions">
-      {cancel&&<button className="secondary" disabled={action.busy} onClick={cancel}>Cancel</button>}
-      {!readOnly&&<button className="secondary" disabled={action.busy||duplicate} onClick={preview}>Review model changes</button>}
+      {cancel&&<button className="secondary" disabled={action.busy} onClick={cancel}>{uiText("Cancel")}</button>}
+      {!readOnly&&<button className="secondary" disabled={action.busy||duplicate} onClick={preview}>{uiText("Review model changes")}</button>}
     </div>
   </>}
   {result&&<p role="status" className="hint">{result}</p>}
@@ -123,11 +124,11 @@ export function TileModelSettings({bot,protect}:FeatureProps){
  const extra=[info.scripts&&info.scripts+' script only',info.failed&&info.failed+' need attention',
    info.unknown&&info.unknown+' with unknown frequency'].filter(Boolean).join(' · ')
  return <>
-   <Section title="Scheduled tiles" action={<Button label="Refresh tile activity" plain icon={RefreshCw}
+   <Section title={uiText("Scheduled tiles")} action={<Button label={uiText("Refresh tile activity")} plain icon={RefreshCw}
      onClick={data.reload} disabled={data.loading}/>}>
      {loaded&&<Row detail={extra||undefined}>{info.active} active · {info.paused} paused
        {info.daily>0&&' · About '+info.daily+' model runs a day'}</Row>}
-     {loaded&&loaded.linked.length>0&&!readOnly&&<Row action={()=>manage(true)}>Manage all tile updates</Row>}
+     {loaded&&loaded.linked.length>0&&!readOnly&&<Row action={()=>manage(true)}>{uiText("Manage all tile updates")}</Row>}
    </Section>
    <Feedback {...data}/>
    {!!loaded?.missing.length&&<p role="alert" className="hint">Unavailable schedules · {loaded.missing.join(', ')}</p>}

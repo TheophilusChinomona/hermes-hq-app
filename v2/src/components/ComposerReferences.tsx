@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {
   useEffect,
   useId,
@@ -460,13 +461,13 @@ export function useMentions(
     dialog: panel && (
       <Dialog
         header
-        label="Review reference"
+        label={uiText("Review reference")}
         className="reference-preview"
         onClose={close}
         footer={
           <>
             <button data-focus className="secondary" onClick={close}>
-              {panel.attach ? 'Cancel' : 'Close'}
+              {panel.attach ? uiText("Cancel") : uiText("Close")}
             </button>
             {panel.attach ? (
               <button
@@ -487,7 +488,7 @@ export function useMentions(
                   close()
                 }}
               >
-                Remove
+                {uiText("Remove")}
               </button>
             )}
           </>
@@ -498,14 +499,14 @@ export function useMentions(
           {panel.preview ? (
             <>
               <p className="hint">
-                {bot.name} · {panel.preview.remote ? 'Gateway' : 'This Mac'} · {panel.preview.root}
+                {bot.name} · {panel.preview.remote ? uiText("Gateway") : uiText("This Mac")} · {panel.preview.root}
               </p>
               <pre tabIndex={0}>{panel.preview.text}</pre>
             </>
           ) : panel.error ? (
             <p role="alert">{panel.error}</p>
           ) : (
-            <p role="status">Checking reference…</p>
+            <p role="status">{uiText("Checking reference…")}</p>
           )}
         </div>
       </Dialog>

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { projectIcons, projectStyles, styleNames, type ProjectStyle } from '../icons/projects'
 import { record, string } from '../shared/identity'
@@ -30,8 +31,8 @@ function useProjectIcon(id: string) {
 function ProjectColor({ id }: { id: string }) {
   const { color, changeColor } = useProjectIcon(id)
   return (
-    <Select label="Project color" value={typeof color === 'number' ? String(color) : ''}
-      options={[['', 'No color'], ...colors.map((c, i) => [String(i), c] as [string, string])]}
+    <Select label={uiText("Project color")} value={typeof color === 'number' ? String(color) : ''}
+      options={[['', uiText("No color")], ...colors.map((c, i) => [String(i), c] as [string, string])]}
       change={changeColor} />
   )
 }
@@ -40,9 +41,9 @@ function CustomEmoji({ id }: { id: string }) {
   const { emoji, changeIcon } = useProjectIcon(id)
   return (
     <Row right={
-      <input className="field project-emoji" aria-label="Custom project emoji" size={4} maxLength={64}
+      <input className="field project-emoji" aria-label={uiText("Custom project emoji")} size={4} maxLength={64}
         value={emoji} onChange={(e) => changeIcon(projectEmoji(e.target.value, emoji), 'Emoji')} />
-    }>Custom emoji</Row>
+    }>{uiText("Custom emoji")}</Row>
   )
 }
 
@@ -91,23 +92,23 @@ function ProjectIconPicker({ id, name, close }: Project & { close: () => void })
   const selected = icon.emoji || icon.symbol
   const [style, browse] = useState<ProjectStyle>(icon.style)
   return (
-    <Dialog header label="Project icon" className="project-icon-picker" onClose={close}>
+    <Dialog header label={uiText("Project icon")} className="project-icon-picker" onClose={close}>
       <div className="dialog-body">
         <div className="project-icon-preview">
           <ProjectLook id={id} />
           <strong className="ellipsis" title={name}>{name}</strong>
           <ProjectColor id={id} />
           <button type="button" className="secondary" disabled={!selected}
-            onClick={() => icon.changeIcon('', style)}>Use folder</button>
+            onClick={() => icon.changeIcon('', style)}>{uiText("Use folder")}</button>
         </div>
-        <Choices styles label="Icon style" items={styleNames.map((name) => ({ name, label: name }))}
+        <Choices styles label={uiText("Icon style")} items={styleNames.map((name) => ({ name, label: name }))}
           selected={style} choose={(name) => browse(name as ProjectStyle)}
           render={(name) => <>
             <ProjectGlyph name={name === 'Emoji' ? '⭐' : projectStyles[name as ProjectStyle][0].name} />
             {name}
           </>} />
         <div style={{ color: sessionColor(icon.color) }}>
-          <Choices key={style} label="Project icons" items={projectStyles[style]} selected={selected}
+          <Choices key={style} label={uiText("Project icons")} items={projectStyles[style]} selected={selected}
             render={(name) => <ProjectGlyph name={name} />}
             choose={(name) => icon.changeIcon(name === selected ? '' : name, style)} />
         </div>
@@ -121,10 +122,10 @@ export function ProjectIconButton({ id, name, row = false }: Project & { row?: b
   const [open, show] = useState(false)
   return <>
     {row ? (
-      <Row label="Project icon" leading={<ProjectLook id={id} />} action={() => show(true)}>Project icon</Row>
+      <Row label={uiText("Project icon")} leading={<ProjectLook id={id} />} action={() => show(true)}>{uiText("Project icon")}</Row>
     ) : (
-      <button type="button" className="icon-button project-icon-edit" aria-label="Change project icon"
-        title="Change project icon" aria-haspopup="dialog" onClick={() => show(true)}>
+      <button type="button" className="icon-button project-icon-edit" aria-label={uiText("Change project icon")}
+        title={uiText("Change project icon")} aria-haspopup="dialog" onClick={() => show(true)}>
         <ProjectLook id={id} />
       </button>
     )}
@@ -136,6 +137,6 @@ export function ProjectAppearance({ id, name }: Project) {
   return <>
     <ProjectIconButton id={id} name={name} row />
     <CustomEmoji id={id} />
-    <Row right={<ProjectColor id={id} />}>Color</Row>
+    <Row right={<ProjectColor id={id} />}>{uiText("Color")}</Row>
   </>
 }

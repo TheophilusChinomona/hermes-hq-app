@@ -60,6 +60,142 @@ function fixture(handler: (method: string, p: Params) => unknown) {
     service.profiles.rows.set(name, { name, path: '/profiles/' + name })
   return { service, clients, events }
 }
+test('model options survive a strict legacy gateway and remember the rejected parameter', async () => {
+  const catalog = { providers: [{ slug: 'fixture', models: ['fixture-model'] }] }
+  const { service, clients } = fixture((method, params) => {
+    assert.equal(method, 'model.options')
+    const accepted = new Set(['session_id', 'explicit_only', 'include_unconfigured', 'refresh'])
+    if (Object.keys(params).some(key => !accepted.has(key)))
+      throw new JsonRpcGatewayError('invalid_params', { code: 4001, data: { error_code: 'invalid_params' } })
+    return catalog
+  })
+  try {
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: false, session_id: 'chat', include_unconfigured: false }), catalog)
+    assert.equal(clients[0].calls.length, 2)
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: false, include_unconfigured: true }), catalog)
+    assert.equal(clients[0].calls.length, 3)
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: true }), { providers: [] })
+    assert.equal(clients[0].calls.filter(call => 'picker_usage' in call.params).length, 1)
+    assert.deepEqual(clients[0].calls[1].params, { session_id: 'chat', include_unconfigured: false })
+  } finally { service.close() }
+})
+
+test('model options do not retry unrelated errors or invalid params without picker usage', async () => {
+  for (const error of [new Error('offline'), new JsonRpcGatewayError('permission denied', { code: 4003 })]) {
+    const { service, clients } = fixture(() => { throw error })
+    try {
+      await assert.rejects(service.rpc('default', 'model.options', { picker_usage: false }), e => e === error)
+      assert.equal(clients[0].calls.length, 1)
+    } finally { service.close() }
+  }
+  const error = new JsonRpcGatewayError('invalid_params', { code: 4001 })
+  const { service, clients } = fixture(() => { throw error })
+  try {
+    await assert.rejects(service.rpc('default', 'model.options', {}), e => e === error)
+    assert.equal(clients[0].calls.length, 1)
+  } finally { service.close() }
+})
+
+test('model options compatibility is isolated by profile and reset on reconnect or replacement', async () => {
+  const catalog = { providers: [{ slug: 'fixture', models: ['fixture-model'] }] }
+  let modern = false
+  const { service, clients } = fixture((_method, params) => {
+    if (!modern && Object.hasOwn(params, 'picker_usage')) throw new Error('Extra inputs are not permitted')
+    return catalog
+  })
+  try {
+    await service.rpc('default', 'model.options', { picker_usage: false })
+    await service.rpc('other', 'model.options', { picker_usage: false })
+    assert.deepEqual(clients.map(c => c.calls.length), [2, 2])
+    modern = true
+    clients[0].emit('exit')
+    await service.rpc('default', 'model.options', { picker_usage: false })
+    assert.deepEqual(clients[0].calls.at(-1)?.params, { picker_usage: false })
+    service.close()
+    await service.rpc('default', 'model.options', { picker_usage: true })
+    assert.deepEqual(clients[2].calls[0].params, { picker_usage: true })
+  } finally { service.close() }
+})
+
+test('concurrent model options share the legacy probe and usage degrades to empty', async () => {
+  const catalog = { providers: [{ slug: 'fixture', models: ['fixture-model'] }] }
+  let reject!: (error: Error) => void
+  const { service, clients } = fixture((_method, params) => {
+    if (Object.hasOwn(params, 'picker_usage')) return new Promise((_resolve, fail) => { reject = fail })
+    return catalog
+  })
+  try {
+    const usage = service.rpc('default', 'model.options', { picker_usage: true })
+    const models = service.rpc('default', 'model.options', { picker_usage: false })
+    assert.equal(clients[0].calls.length, 1)
+    reject(new JsonRpcGatewayError('Invalid params', { code: -32602 }))
+    assert.deepEqual(await usage, { providers: [] })
+    assert.deepEqual(await models, catalog)
+    assert.equal(clients[0].calls.length, 3)
+    assert.equal(clients[0].calls.filter(c => Object.hasOwn(c.params, 'picker_usage')).length, 1)
+  } finally { service.close() }
+})
+
+test('a stale model options refusal cannot retry on a new connection', async () => {
+  let reject!: (error: Error) => void
+  const { service, clients } = fixture(() => new Promise((_resolve, fail) => { reject = fail }))
+  try {
+    const pending = service.rpc('default', 'model.options', { picker_usage: false })
+    clients[0].emit('exit')
+    reject(new JsonRpcGatewayError('invalid_params', { code: 4001 }))
+    await assert.rejects(pending, /invalid_params/)
+    assert.equal(clients[0].calls.length, 1)
+  } finally { service.close() }
+})
+
+test('modern model options retain picker usage and a failed fallback is never retried again', async () => {
+  const params = { picker_usage: true, session_id: 'chat' }
+  const usage = { providers: [{ slug: 'fixture', usage: { remaining: 0.5 } }] }
+  const modern = fixture(() => usage)
+  try {
+    assert.deepEqual(await modern.service.rpc('default', 'model.options', params), usage)
+    assert.equal(modern.clients[0].calls.length, 1)
+    assert.deepEqual(modern.clients[0].calls[0].params, params)
+  } finally { modern.service.close() }
+  const legacy = fixture(() => { throw new JsonRpcGatewayError('invalid_params', { code: 4001 }) })
+  try {
+    await assert.rejects(legacy.service.rpc('default', 'model.options', params), /invalid_params/)
+    assert.equal(legacy.clients[0].calls.length, 2)
+    assert.deepEqual(params, { picker_usage: true, session_id: 'chat' })
+  } finally { legacy.service.close() }
+})
+
+test('model options leave unrelated session refusals alone and recover from a failed fallback', async () => {
+  const missing = new JsonRpcGatewayError('session not found', { code: 4001 })
+  const usage = { providers: [{ slug: 'fixture', usage: { remaining: 0.25 } }] }
+  const { service, clients } = fixture((_method, params) => {
+    if (params.session_id === 'missing') throw missing
+    if (params.session_id === 'bad') throw new JsonRpcGatewayError('Invalid params', { code: -32602 })
+    return params.picker_usage === true ? usage : { providers: [] }
+  })
+  try {
+    await assert.rejects(service.rpc('default', 'model.options', { session_id: 'missing', picker_usage: false }), e => e === missing)
+    assert.equal(clients[0].calls.length, 1)
+    await assert.rejects(service.rpc('default', 'model.options', { session_id: 'bad', picker_usage: false }), /Invalid params/)
+    assert.equal(clients[0].calls.length, 3)
+    assert.deepEqual(await service.rpc('default', 'model.options', { picker_usage: true }), usage)
+  } finally { service.close() }
+})
+
+test('model options on a known modern connection do not serialize unrelated reads', async () => {
+  let finish!: (result: unknown) => void
+  const { service, clients } = fixture((_method, params) =>
+    params.picker_usage ? new Promise(resolve => { finish = resolve }) : { providers: [] })
+  try {
+    await service.rpc('default', 'model.options', { picker_usage: false })
+    const usage = service.rpc('default', 'model.options', { picker_usage: true })
+    const catalog = service.rpc('default', 'model.options', { picker_usage: false, session_id: 'chat' })
+    assert.equal(clients[0].calls.length, 3)
+    finish({ providers: [] })
+    await Promise.all([usage, catalog])
+  } finally { service.close() }
+})
+
 test('the Bot preview reads across a page boundary before showing a reply to another Bot', async () => {
   const { service } = fixture((method, params) => {
     if (method === 'session.list') return { sessions: [{ title: 'Bot Chat', id: 'main', message_count: 4 }] }
@@ -71,7 +207,7 @@ test('the Bot preview reads across a page boundary before showing a reply to ano
     return { rows: [
       { role: 'user', row_id: 1, timestamp: 10, text: 'Question' },
       { role: 'assistant', row_id: 2, timestamp: 20, text: 'Visible reply' },
-      { role: 'user', row_id: 3, timestamp: 30, text: "Message from agent 'ivy': Internal request" },
+      { role: 'user', display_kind: 'internal_notification', row_id: 3, timestamp: 30, text: "Message from agent 'ivy': Internal request" },
     ] }
   })
   try {
@@ -1518,7 +1654,7 @@ test('unread work follows what the chat shows, independently of the last activit
     ['person', [{ role: 'user', text: 'NO_REPLY' }], 30000],
     ['helper', [{ role: 'user', display_kind: 'async_delegation_complete', text: 'Background update' }], 20000],
     ['wake', [{ role: 'user', text: '[Scheduled wake: daily-check]\nCheck lights.' }], 20000],
-    ['bot', [{ role: 'user', text: "Message from agent 'ivy': Internal request" },
+    ['bot', [{ role: 'user', display_kind: 'internal_notification', text: "Message from agent 'ivy': Internal request" },
       { role: 'assistant', text: 'All clear, Ivy.' }], 20000],
     ['job', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nOpen the window.' }], 30000],
     ['normal', [{ role: 'assistant', text: 'Visible reply' }], 30000],
@@ -1618,8 +1754,9 @@ test('Bot Chat completions use the audience of the sending gateway, even with id
         const service = history(text, reply)
         try {
           const bot = await service.preview('default')
-          assert.equal(bot.unreadAt, i < 5 ? 20000 : 40000, kind + ' ' + reply)
-          if (i < 5) assert.equal(bot.preview, 'Earlier reply')
+          const quiet = kind !== undefined && i < 5
+          assert.equal(bot.unreadAt, quiet ? 20000 : kind === undefined && (i === 3 || i === 4) ? 30000 : 40000, kind + ' ' + reply)
+          if (quiet) assert.equal(bot.preview, 'Earlier reply')
         } finally { service.close() }
       }
       const other = history(text.replace('dm ivy', 'dm otto').replace('--target ivy', '--target otto'), replies[0])
@@ -1630,7 +1767,7 @@ test('Bot Chat completions use the audience of the sending gateway, even with id
   }
 })
 
-test('Bot Chat completions without display metadata stay quiet, but quoting the marker is ordinary text', async () => {
+test('an unclassified Bot sender header stays ordinary assistant text, including quoted examples', async () => {
   for (const text of [completion, 'Message from 🤖 Ivy (@ivy): Demo check complete.', "Message from agent 'ivy': Demo."]) {
     const { service } = fixture((method) => method === 'session.list'
       ? { sessions: [{ title: 'Bot Chat', id: 'main', message_count: 2, last_active_at: 20 }] }
@@ -1640,7 +1777,7 @@ test('Bot Chat completions without display metadata stay quiet, but quoting the 
       ] })
     try {
       const bot = await service.preview('default')
-      assert.equal(bot.unreadAt, 10000)
+      assert.equal(bot.unreadAt, text === completion ? 10000 : 20000)
       assert.match(bot.preview!, /^Example/)
     } finally { service.close() }
   }

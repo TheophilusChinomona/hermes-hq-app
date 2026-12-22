@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useEffect,useRef,useState} from 'react'
 import {Check,Circle,Clock3,ClipboardList,Play,RefreshCw,Terminal,Users,X} from 'lucide-react'
 import {progressCard,teammateRows,workRows,rememberDismissals,type TeammateWait} from '../shared/chatActivity'
@@ -25,15 +26,15 @@ function ProgressView({t,initial,close}:{t:Thread;initial:Card;close:()=>void}){
  const p=current&&same?current:initial
  const canRead=useHQ(s=>s.status==='online')
  const [error,fail]=useState('')
- return <Dialog header label="Task progress" className="chat-work" onClose={close}
+ return <Dialog header label={uiText("Task progress")} className="chat-work" onClose={close}
     footer={<>
-     {same&&p.active&&<button className="secondary" onClick={()=>{dismiss(p.key);close()}}>Hide from chat</button>}
-     <button className="primary" onClick={close}>Done</button>
+     {same&&p.active&&<button className="secondary" onClick={()=>{dismiss(p.key);close()}}>{uiText("Hide from chat")}</button>}
+     <button className="primary" onClick={close}>{uiText("Done")}</button>
     </>}>
   <div className="dialog-body">
     <Section title={p.steps.length?p.done+' of '+p.steps.length+' complete':'Progress'} action={
       <Button icon={RefreshCw} plain size={15} disabled={busy||!canRead||!!t.submitting||!same}
-       label="Refresh progress" onClick={async()=>{
+       label={uiText("Refresh progress")} onClick={async()=>{
          if(get().threads[key]?.sid!==t.sid)return
          working(true)
          await loadChat(key,true)
@@ -41,17 +42,17 @@ function ProgressView({t,initial,close}:{t:Thread;initial:Card;close:()=>void}){
          fail(get().threads[key]?.error||'')
        }}/>
     }>
-      {!same&&<p role="status">This update has ended. Reopen progress to see the latest work.</p>}
+      {!same&&<p role="status">{uiText("This update has ended. Reopen progress to see the latest work.")}</p>}
       {busy&&<Spinner/>}{error&&<p role="alert">{error}</p>}
       {p.summary&&<p>{p.summary}</p>}
-      {p.updated>0&&<small>Updated {new Date(p.updated).toLocaleString()}</small>}
+      {p.updated>0&&<small>{uiText("Updated")} {new Date(p.updated).toLocaleString()}</small>}
       {p.steps.map((s,i)=><Row key={i} icon={s.state==='completed'?Check:s.state==='in_progress'?Play:Circle}
          detail={[s.state==='completed'?'Done':s.state==='in_progress'?'In progress':s.state==='cancelled'?'Cancelled':'Not started',s.note].filter(Boolean).join(' · ')}>
           {s.title}
        </Row>)}
     </Section>
-    {p.notes&&<Section title="Notes"><p>{p.notes}</p></Section>}
-    {!!p.timeline.length&&<Section title="Steps and notes">
+    {p.notes&&<Section title={uiText("Notes")}><p>{p.notes}</p></Section>}
+    {!!p.timeline.length&&<Section title={uiText("Steps and notes")}>
       {p.timeline.map(m=>m.role==='tool'?<StepDisclosure key={m.id} call={m}/>:<p key={m.id}>{m.text}</p>)}
     </Section>}
     <small>Revision {p.revision}{p.run?' · Run '+p.run:''}</small>
@@ -63,11 +64,11 @@ export function SavedProgress({t}:{t:Thread}){
  const [item,open]=useState<Card>()
  const p=progressCard(t)
  return <>
-   {p&&<Section title="Tasks" action={<button className="link" onClick={()=>open(p)}>Progress details</button>}>
+   {p&&<Section title={uiText("Tasks")} action={<button className="link" onClick={()=>open(p)}>{uiText("Progress details")}</button>}>
      {p.steps.length>0&&<small>{p.done} of {p.steps.length}</small>}
      {p.steps.map((step,i)=><Row key={i} icon={step.state==='completed'?Check:step.state==='in_progress'?Play:Clock3}
        className={step.state==='completed'?'task-done':''}>{step.title}</Row>)}
-     {!p.steps.length&&<Row detail={p.summary||p.notes}>Task progress</Row>}
+     {!p.steps.length&&<Row detail={p.summary||p.notes}>{uiText("Task progress")}</Row>}
    </Section>}
    {item&&<ProgressView initial={item} t={t} close={()=>open(undefined)}/>}
  </>
@@ -79,27 +80,27 @@ function Teammates({rows,stale,close}:{rows:TeammateWait[];stale:boolean;close:(
    dismiss(...items.map(r=>r.key))
    if(items.length===rows.length)close()
  }
- return <Dialog header label="Waiting on teammates" className="chat-work" onClose={close}
+ return <Dialog header label={uiText("Waiting on teammates")} className="chat-work" onClose={close}
    footer={<>
-      {rows.length>1&&<button className="secondary" onClick={()=>hide(rows)}>Dismiss all</button>}
-      <button className="primary" onClick={close}>Done</button>
+      {rows.length>1&&<button className="secondary" onClick={()=>hide(rows)}>{uiText("Dismiss all")}</button>}
+      <button className="primary" onClick={close}>{uiText("Done")}</button>
    </>}>
    <div className="dialog-body">
-    {stale&&<p role="status">Couldn’t refresh. Showing the last known status.</p>}
-    {!rows.length&&<p>Nothing waiting.</p>}
+    {stale&&<p role="status">{uiText("Couldn’t refresh. Showing the last known status.")}</p>}
+    {!rows.length&&<p>{uiText("Nothing waiting.")}</p>}
     {rows.map(row=>{
       const bot=bots.find(b=>!b.members&&!b.hidden&&b.id===row.target)??
         bots.find(b=>!b.members&&!b.hidden&&b.id.toLowerCase()===row.target.toLowerCase())
       const name=bot?.name||row.name
       return <Section key={row.id} title={name} action={<Button icon={X} label={'Dismiss '+name} size={15} plain onClick={()=>hide([row])}/>}>
         <Row detail={row.preview} right={<button className="secondary" aria-label={'Open '+name} disabled={!bot}
-         onClick={()=>{if(bot){close();void selectBot(bot.id)}}}>Open chat</button>}>
+         onClick={()=>{if(bot){close();void selectBot(bot.id)}}}>{uiText("Open chat")}</button>}>
           {row.detail}
         </Row>
-        {row.time>0&&<small>Updated {new Date(row.time).toLocaleString()}</small>}
+        {row.time>0&&<small>{uiText("Updated")} {new Date(row.time).toLocaleString()}</small>}
       </Section>
     })}
-    <small>Dismissal hides this status. If the status changes it appears again. Nothing is resent automatically.</small>
+    <small>{uiText("Dismissal hides this status. If the status changes it appears again. Nothing is resent automatically.")}</small>
    </div>
  </Dialog>
 }
@@ -127,26 +128,26 @@ function Background({jobs,stale,close,refresh,t,sid}:{jobs:Job[];stale:boolean;c
    }catch(e){fail(errorText(e))}
    finally{working(false);refresh()}
  }
- return <Dialog header label="Background tasks" className="chat-work" onClose={close}
+ return <Dialog header label={uiText("Background tasks")} className="chat-work" onClose={close}
    footer={<>
-     {activity&&<button className="secondary" onClick={()=>{close();openAgent('activity',undefined,t.profile)}}>View activity</button>}
-     <button className="primary" onClick={close}>Done</button>
+     {activity&&<button className="secondary" onClick={()=>{close();openAgent('activity',undefined,t.profile)}}>{uiText("View activity")}</button>}
+     <button className="primary" onClick={close}>{uiText("Done")}</button>
    </>}>
   <div className="dialog-body">
-    {stale&&<p role="status">Couldn’t refresh. Showing the last known tasks.</p>}
+    {stale&&<p role="status">{uiText("Couldn’t refresh. Showing the last known tasks.")}</p>}
     {error&&<p role="alert">{error}</p>}
-    {!jobs.length&&<p>No tasks running.</p>}
+    {!jobs.length&&<p>{uiText("No tasks running.")}</p>}
     {jobs.map(job=><Section key={job.id} title={job.title}>
       <small>{[job.folder,job.pid?'PID '+job.pid:'',job.seconds!=null?'Running for '+job.seconds+'s':'Running'].filter(Boolean).join(' · ')}</small>
       {job.command!==job.title&&<pre>{job.command}</pre>}
-      {job.tail?<pre tabIndex={0}>{job.tail}</pre>:<p>No output yet.</p>}
-      {live?.id===job.id?<div role="alertdialog" aria-label="Stop this task?">
-        <p>Stop this task? Any unsaved work in this process may be lost.</p>
+      {job.tail?<pre tabIndex={0}>{job.tail}</pre>:<p>{uiText("No output yet.")}</p>}
+      {live?.id===job.id?<div role="alertdialog" aria-label={uiText("Stop this task?")}>
+        <p>{uiText("Stop this task? Any unsaved work in this process may be lost.")}</p>
         <div className="work-buttons">
-          <button className="secondary" disabled={busy} onClick={()=>ask(undefined)}>Cancel</button>
-          <button className="primary" disabled={!allowed||busy||stale||!!t.readonly} onClick={()=>void stop()}>Confirm stop</button>
+          <button className="secondary" disabled={busy} onClick={()=>ask(undefined)}>{uiText("Cancel")}</button>
+          <button className="primary" disabled={!allowed||busy||stale||!!t.readonly} onClick={()=>void stop()}>{uiText("Confirm stop")}</button>
         </div>
-      </div>:<button className="link" disabled={!allowed||busy||stale||!!t.readonly} onClick={()=>ask(job)}>Stop task</button>}
+      </div>:<button className="link" disabled={!allowed||busy||stale||!!t.readonly} onClick={()=>ask(job)}>{uiText("Stop task")}</button>}
     </Section>)}
   </div>
  </Dialog>
@@ -238,14 +239,14 @@ export function WorkShelf({t,sid,chatKey}:{t:Thread;sid:string;chatKey:string}){
  const showProgress=p?.active&&(!Array.isArray(dismissed)||!dismissed.includes(p.key))
  if(!rows.length&&!tasks.length&&!dialog&&!showProgress)return null
  const close=()=>open(undefined)
- return <div className="work-shelf" role="group" aria-label="Chat activity">
+ return <div className="work-shelf" role="group" aria-label={uiText("Chat activity")}>
     {!!rows.length&&<button onClick={()=>open('mates')} aria-label={'Waiting on teammates, '+rows.length}>
       <Users size={14}/><span className="ellipsis">{rows.some(r=>r.attention)?'Needs you · '+rows.filter(r=>r.attention).length:count(rows.length,'teammate')}</span>
     </button>}
     {!!tasks.length&&<button onClick={()=>open('processes')} aria-label={'Background tasks, '+tasks.length}>
       <Terminal size={14}/><span className="ellipsis">{count(tasks.length,'task')} running</span>
     </button>}
-    {showProgress&&p&&<button onClick={()=>open(p)} aria-label="Task progress">
+    {showProgress&&p&&<button onClick={()=>open(p)} aria-label={uiText("Task progress")}>
       <ClipboardList size={14}/><span className="ellipsis">{p.done} of {p.steps.length} · {p.active?.title}</span>
     </button>}
     {dialog==='mates'?<Teammates rows={rows} stale={waitStale||!online} close={close}/>:

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { toast } from '../store'
 import { useId, useState } from 'react'
 import type { TaskFields, TaskList, HQTask } from '../shared/tasks'
@@ -71,10 +72,10 @@ export function TaskSelection({
   return (
     <div className="task-panel">
       <div className="task-inline">
-        <strong>{items.length} selected</strong>
+        <strong>{items.length} {uiText("selected")}</strong>
         <select
           className="field"
-          aria-label="Bulk action"
+          aria-label={uiText("Bulk action")}
           disabled={busy}
           value={action}
           onChange={(e) => {
@@ -83,18 +84,18 @@ export function TaskSelection({
             setConflict(undefined)
           }}
         >
-          <option value="complete">Complete</option>
-          <option value="open">Reopen</option>
-          <option value="date">Reschedule</option>
-          {list.fields && <option value="priority">Change priority</option>}
-          {list.sections && <option value="move">Move to list</option>}
-          <option value="delete">Delete</option>
+          <option value="complete">{uiText("Complete")}</option>
+          <option value="open">{uiText("Reopen")}</option>
+          <option value="date">{uiText("Reschedule")}</option>
+          {list.fields && <option value="priority">{uiText("Change priority")}</option>}
+          {list.sections && <option value="move">{uiText("Move to list")}</option>}
+          <option value="delete">{uiText("Delete")}</option>
         </select>
         {action === 'date' && (
           <input
             className="field"
             type="date"
-            aria-label="Reschedule to"
+            aria-label={uiText("Reschedule to")}
             aria-invalid={!!blocked}
             aria-describedby={blocked ? messageId : undefined}
             disabled={busy}
@@ -110,7 +111,7 @@ export function TaskSelection({
           <select
             className="field"
             value={priority}
-            aria-label="New priority"
+            aria-label={uiText("New priority")}
             onChange={(e) => assign(Number(e.target.value))}
           >
             {['None', 'High', 'Medium', 'Low'].map((key, i) => (
@@ -124,10 +125,10 @@ export function TaskSelection({
           <select
             className="field"
             value={moveTo}
-            aria-label="Move to list"
+            aria-label={uiText("Move to list")}
             onChange={(e) => move(e.target.value)}
           >
-            <option value="">No list</option>
+            <option value="">{uiText("No list")}</option>
             {list.sections?.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
@@ -136,10 +137,10 @@ export function TaskSelection({
           </select>
         )}
         {confirm && (
-          <span role="alert">Permanently remove the selected tasks and their attached files from HQ?</span>
+          <span role="alert">{uiText("Permanently remove the selected tasks and their attached files from HQ?")}</span>
         )}
         <button type="button" disabled={busy} className="secondary" onClick={close}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button
           type="button"
@@ -147,7 +148,7 @@ export function TaskSelection({
           className="primary"
           onClick={() => void save().catch(toast)}
         >
-          {confirm ? 'Delete selected tasks' : 'Apply'}
+          {confirm ? uiText("Delete selected tasks") : uiText("Apply")}
         </button>
       </div>
       {blocked && (

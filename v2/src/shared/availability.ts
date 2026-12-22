@@ -74,5 +74,6 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
 export function canOpenWork(host: HostInfo | undefined, page: Destination | 'sessions') {
   if (page === 'sessions') return true
   if (isOpenClaw(host)) return false
+  if (page === 'tasks' && isRemote(host)) return host?.remoteTasks !== false
   return !isRemote(host) || page !== 'memory'
 }

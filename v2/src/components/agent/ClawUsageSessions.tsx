@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {useState,type ReactNode} from 'react'
 import {Pin,PinOff,Search} from 'lucide-react'
 import {noCriteria,detailJSON,type Analytics,type SessionCriteria,type ReportSession} from '../../shared/clawAnalytics'
@@ -25,7 +26,7 @@ function SessionDetail({profile,session:s,token,close}:{profile:string;session:R
   const detail=useResource(()=>window.hq.call('clawUsageDetail',{profile,token,id:s.id}),[profile,token,s.id])
   const data=detail.value
   const [metric,change]=useState<'tokens'|'cumulativeTokens'|'cost'>('tokens')
-  return <Dialog header label="Session usage" className="claw-usage-dialog" onClose={close}>
+  return <Dialog header label={uiText("Session usage")} className="claw-usage-dialog" onClose={close}>
     <div className="dialog-body gateway-report">
       <Section title={s.label}>
         <Row detail={['@'+s.agent,s.channel,s.provider,s.model].filter(Boolean).join(' · ')}>{s.key}</Row>
@@ -35,28 +36,28 @@ function SessionDetail({profile,session:s,token,close}:{profile:string;session:R
         {(s.first||s.recent)&&<Row detail={s.recent?new Date(s.recent).toLocaleString():undefined}>
           {s.first?'Started '+new Date(s.first).toLocaleString():'Last active'}
         </Row>}
-        {s.historical!=null&&s.historical>1&&<Row detail="The turn chart and messages describe the current conversation.">{s.historical} historical sessions</Row>}
-        {s.contextTokens!=null&&<Row detail="Approximation from prompt, tools, skills and workspace files">About {amount(s.contextTokens)} context tokens</Row>}
-        {!!s.tools.length&&<Row detail={s.tools.join(', ')}>Tools</Row>}
+        {s.historical!=null&&s.historical>1&&<Row detail={uiText("The turn chart and messages describe the current conversation.")}>{s.historical} historical sessions</Row>}
+        {s.contextTokens!=null&&<Row detail={uiText("Approximation from prompt, tools, skills and workspace files")}>{uiText("About")} {amount(s.contextTokens)} context tokens</Row>}
+        {!!s.tools.length&&<Row detail={s.tools.join(', ')}>{uiText("Tools")}</Row>}
       </Section>
       <Feedback {...detail}/>
       {data&&<>
-        <Section title="Activity by turn" action={<Select label="Turn measure" value={metric} change={v=>change(v as typeof metric)}
-          options={[['tokens','Tokens'],['cumulativeTokens','Cumulative tokens'],['cost','Cost']]}/>}>
+        <Section title={uiText("Activity by turn")} action={<Select label={uiText("Turn measure")} value={metric} change={v=>change(v as typeof metric)}
+          options={[['tokens',uiText("Tokens")],['cumulativeTokens',uiText("Cumulative tokens")],['cost',uiText("Cost")]]}/>}>
           {data.turns.some(t=>t[metric]!=null)?<UsageChart name="Activity by turn" points={data.turns.map(t=>({
             key:String(t.turn),label:'Turn '+t.turn,description:'Turn '+t.turn+' · '+amount(t.tokens)+' tokens · '+amount(t.cumulativeTokens)+' cumulative · '+money(t.cost),
             parts:[t[metric]],
-          }))}/>:<p className="settings-note">No turn data available for this measure.</p>}
+          }))}/>:<p className="settings-note">{uiText("No turn data available for this measure.")}</p>}
           {data.limited&&<p className="settings-note">Showing the first {amount(data.turns.length)} turns.</p>}
         </Section>
-        <Section title="Recent messages">
+        <Section title={uiText("Recent messages")}>
           {data.logs.map((entry,i)=><Row key={i} detail={<span className="usage-message">{entry.content}</span>}>
-            {entry.role==='user'?'You':'Bot'}{entry.tokens!=null?' · '+units(entry.tokens,'token'):''}{entry.cost!=null?' · '+money(entry.cost):''}
+            {entry.role==='user'?uiText("You"):uiText("Bot")}{entry.tokens!=null?' · '+units(entry.tokens,'token'):''}{entry.cost!=null?' · '+money(entry.cost):''}
           </Row>)}
-          {!data.logs.length&&<p className="settings-note">No visible messages available.</p>}
+          {!data.logs.length&&<p className="settings-note">{uiText("No visible messages available.")}</p>}
         </Section>
         <div className="agent-actions left">
-          <UsageExport name="openclaw-session-usage.json" build={()=>detailJSON(s,data)}>Save session with messages…</UsageExport>
+          <UsageExport name="openclaw-session-usage.json" build={()=>detailJSON(s,data)}>{uiText("Save session with messages…")}</UsageExport>
         </div>
       </>}
     </div>
@@ -82,9 +83,9 @@ export function UsageSessions({profile,report,criteria,filtered,change,pins,pin,
   return <>
     <div className="agent-filters">
       <label className="search-field"><Search size={15}/>
-        <input type="search" value={criteria.search} maxLength={500} placeholder="Find a session" aria-label="Find a usage session"
+        <input type="search" value={criteria.search} maxLength={500} placeholder={uiText("Find a session")} aria-label={uiText("Find a usage session")}
           onChange={e=>update({search:e.target.value})}/></label>
-      <Select label="Session list" value={criteria.list} options={[['recent','Recent'],['viewed','Recently viewed'],['pinned','Pinned']]}
+      <Select label={uiText("Session list")} value={criteria.list} options={[['recent',uiText("Recent")],['viewed',uiText("Recently viewed")],['pinned',uiText("Pinned")]]}
         change={v=>update({list:v as SessionCriteria['list']})}/>
     </div>
     <div className="agent-filters">
@@ -92,18 +93,18 @@ export function UsageSessions({profile,report,criteria,filtered,change,pins,pin,
         value={criteria[field]} options={options(criteria[field],field==='tool'?sessions.flatMap(s=>s.tools):sessions.map(s=>s[field]),field+'s')}
         change={v=>update({[field]:v})}/>)}
       {criteria.day&&<button className="secondary" onClick={()=>update({day:''})}>{date(criteria.day,true)} ×</button>}
-      {hasFilters&&<button className="secondary" onClick={()=>update(noCriteria)}>Clear filters</button>}
+      {hasFilters&&<button className="secondary" onClick={()=>update(noCriteria)}>{uiText("Clear filters")}</button>}
     </div>
-    <details className="usage-help"><summary>Search options</summary>
+    <details className="usage-help"><summary>{uiText("Search options")}</summary>
       <p>Combine words and filters such as <code>agent:main model:writer* tool:review has:errors mintokens:100</code>. You can also filter by key, provider and channel.</p>
     </details>
-    {report.limited&&<p className="agent-note">Showing up to 1,000 sessions. Choose fewer days to narrow the list.</p>}
-    {report.omitted&&<p className="agent-note">Duplicate or unavailable sessions have been left out.</p>}
+    {report.limited&&<p className="agent-note">{uiText("Showing up to 1,000 sessions. Choose fewer days to narrow the list.")}</p>}
+    {report.omitted&&<p className="agent-note">{uiText("Duplicate or unavailable sessions have been left out.")}</p>}
     <Section title={'Sessions · '+amount(filtered.length)} action={<div className="report-buttons">
-      <Select label="Sort usage sessions" value={criteria.sort} change={v=>update({sort:v as SessionCriteria['sort']})}
-        options={[['recent','Recent'],['tokens','Tokens'],['cost','Cost'],['messages','Messages'],['errors','Errors']]}/>
-      <Select label="Sort direction" value={criteria.ascending?'up':'down'} change={v=>update({ascending:v==='up'})}
-        options={[['down','Descending'],['up','Ascending']]}/>
+      <Select label={uiText("Sort usage sessions")} value={criteria.sort} change={v=>update({sort:v as SessionCriteria['sort']})}
+        options={[['recent',uiText("Recent")],['tokens',uiText("Tokens")],['cost',uiText("Cost")],['messages',uiText("Messages")],['errors',uiText("Errors")]]}/>
+      <Select label={uiText("Sort direction")} value={criteria.ascending?'up':'down'} change={v=>update({ascending:v==='up'})}
+        options={[['down',uiText("Descending")],['up',uiText("Ascending")]]}/>
     </div>}>
       {filtered.slice(0,shown).map(s=>{
         const pinned=pins.includes(s.id)
@@ -115,7 +116,7 @@ export function UsageSessions({profile,report,criteria,filtered,change,pins,pin,
         </div>
       })}
       {!filtered.length&&<p className="settings-note">{hasFilters?'No sessions match these filters.':'No sessions reported for these dates.'}</p>}
-      {filtered.length>shown&&<Row action={()=>show(shown+20)}>Show more sessions</Row>}
+      {filtered.length>shown&&<Row action={()=>show(shown+20)}>{uiText("Show more sessions")}</Row>}
     </Section>
     {selected&&<SessionDetail profile={profile} token={report.token} session={selected} close={()=>inspect(undefined)}/>}
   </>

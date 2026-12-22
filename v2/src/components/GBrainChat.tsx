@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { lazy, Suspense, useRef, useState, type ReactNode } from 'react'
 import { BookmarkCheck, FileText, Search } from 'lucide-react'
 import type { Thread } from '../shared/types'
@@ -107,7 +108,7 @@ type Source = Pick<GBrainItem, 'slug' | 'sourceId'>
 
 function SourceDialog({ profile, source, onClose }: Context & { source: Source }) {
   return (
-    <Dialog header label="GBrain source" className="gbrain-chat" onClose={onClose}>
+    <Dialog header label={uiText("GBrain source")} className="gbrain-chat" onClose={onClose}>
       <div className="dialog-body">
         <Suspense fallback={<Spinner />}>
           <GBrainPage profile={profile} slug={source.slug} sourceId={source.sourceId} back={onClose} />
@@ -168,7 +169,7 @@ function Sources({ profile, q }: { profile: string; q: string }) {
         </p>
       )}
       {facts.length > 0 && (
-        <Section title="Shared facts">
+        <Section title={uiText("Shared facts")}>
           {facts.map((f, i) => (
             <Row key={i} detail={f.provenance}>
               {f.text}
@@ -177,7 +178,7 @@ function Sources({ profile, q }: { profile: string; q: string }) {
         </Section>
       )}
       {pages.length > 0 && (
-        <Section title="Sources in GBrain">
+        <Section title={uiText("Sources in GBrain")}>
           {pages.map((p, i) => (
             <Row key={i} label={p.title} icon={FileText} action={() => open(p)} detail={p.text}>
               {p.title}
@@ -225,13 +226,13 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
   return (
     <Dialog
       header
-      label="Ask GBrain"
+      label={uiText("Ask GBrain")}
       className="gbrain-chat"
       onClose={onClose}
       footer={
         <>
           <button className="secondary" onClick={onClose}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           {!access.readonly && (
             <button
@@ -239,7 +240,7 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
               onClick={ask}
               disabled={!text || !access.ready || !idle}
             >
-              Add to draft
+              {uiText("Add to draft")}
             </button>
           )}
         </>
@@ -257,7 +258,7 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
               data-focus
               maxLength={1000}
               value={question}
-              placeholder="What did we decide about the launch?"
+              placeholder={uiText("What did we decide about the launch?")}
               autoComplete="off"
               onChange={(e) => {
                 edit(e.target.value)
@@ -287,10 +288,10 @@ export function GBrainAsk(props: Context & { chatKey: string }) {
         </p>
         {access.feedback}
         {access.ready && !canFind && (
-          <p className="hint">Update the GBrain plugin to preview sources here.</p>
+          <p className="hint">{uiText("Update the GBrain plugin to preview sources here.")}</p>
         )}
         {access.ready && !idle && !access.readonly && (
-          <p className="hint">Finish pending chat actions before asking your Bot.</p>
+          <p className="hint">{uiText("Finish pending chat actions before asking your Bot.")}</p>
         )}
         {canFind && query && <Sources key={query} profile={profile} q={query} />}
       </div>
@@ -333,7 +334,7 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
   return (
     <Dialog
       header
-      label="Save to GBrain"
+      label={uiText("Save to GBrain")}
       className="gbrain-chat"
       onClose={() => {
         if (!busy) onClose()
@@ -341,19 +342,19 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
       footer={
         saved ? (
           <button className="primary" autoFocus onClick={onClose}>
-            Done
+            {uiText("Done")}
           </button>
         ) : (
           <>
             <button className="secondary" disabled={busy} onClick={onClose}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="primary"
               disabled={!access.ready || !fact || tooLong || busy}
               onClick={() => void save()}
             >
-              {busy ? 'Saving…' : shared ? 'Save and share' : 'Save privately'}
+              {busy ? uiText("Saving…") : shared ? 'Save and share' : 'Save privately'}
             </button>
           </>
         )
@@ -376,7 +377,7 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
         ) : (
           <>
             <label className="field-label" htmlFor="gbrain-fact">
-              Fact
+              {uiText("Fact")}
             </label>
             <textarea
               id="gbrain-fact"
@@ -385,7 +386,7 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
               value={text}
               rows={4}
               disabled={busy}
-              placeholder="What would you like to remember?"
+              placeholder={uiText("What would you like to remember?")}
               onChange={(e) => {
                 edit(e.target.value)
                 fail('')
@@ -399,17 +400,17 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
             )}
             <p className="hint">Saving to the knowledge base connected to @{profile}.</p>
             <fieldset className="gbrain-visibility" disabled={busy}>
-              <legend>Who can recall this?</legend>
+              <legend>{uiText("Who can recall this?")}</legend>
               <label>
                 <input
                   type="radio"
                   name="gbrain-visibility"
                   checked={!shared}
-                  aria-label="Private"
+                  aria-label={uiText("Private")}
                   onChange={() => share(false)}
                 />
                 <span>
-                  Private<small>You can find it in GBrain. Bots can’t recall it.</small>
+                  {uiText("Private")}<small>{uiText("You can find it in GBrain. Bots can’t recall it.")}</small>
                 </span>
               </label>
               <label>
@@ -417,11 +418,11 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
                   type="radio"
                   name="gbrain-visibility"
                   checked={shared}
-                  aria-label="Shared with connected agents"
+                  aria-label={uiText("Shared with connected agents")}
                   onChange={() => share(true)}
                 />
                 <span>
-                  Shared with connected agents
+                  {uiText("Shared with connected agents")}
                   <small>@{profile} and other agents using this brain can recall it.</small>
                 </span>
               </label>

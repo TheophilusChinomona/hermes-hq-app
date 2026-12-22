@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {
   liveSources,
   nativeFormats,
@@ -256,7 +257,7 @@ export function TileEditor({
       footer={
         <>
           <button className="secondary" disabled={busy} onClick={close}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             className={remove ? 'secondary danger' : 'primary'}
@@ -269,7 +270,7 @@ export function TileEditor({
       }
     >
       {form.kind === 'new' && (
-        <div className="tile-options tile-tabs" role="group" aria-label="Tile source">
+        <div className="tile-options tile-tabs" role="group" aria-label={uiText("Tile source")}>
           {sources.map((item) => (
             <button
               key={item}
@@ -314,13 +315,13 @@ export function TileEditor({
               }}
             />
             <div className="tile-choice">
-              <span>Icon</span>
+              <span>{uiText("Icon")}</span>
               <Select
-                label="Page icon"
+                label={uiText("Page icon")}
                 value={symbol}
                 change={icon}
                 options={[
-                  ['', 'None'],
+                  ['', uiText("None")],
                   ...(symbol && !Object.hasOwn(tileSymbols, symbol)
                     ? [[symbol, 'Current icon'] as [string, string]]
                     : []),
@@ -333,7 +334,7 @@ export function TileEditor({
           <>
             {varying && pin && (
               <>
-                {!ownerProfile && <p className="error" role="alert">Bot unavailable</p>}
+                {!ownerProfile && <p className="error" role="alert">{uiText("Bot unavailable")}</p>}
                 <p className="hint">
                   {form.kind === 'change'
                     ? 'Ask the Bot to edit this file in place. Save a version first to keep the current design.'
@@ -365,8 +366,8 @@ export function TileEditor({
                       id="tile-ask"
                       className="field"
                       rows={2}
-                      aria-label="What should this tile show?"
-                      placeholder="What should it show?"
+                      aria-label={uiText("What should this tile show?")}
+                      placeholder={uiText("What should it show?")}
                       value={ask}
                       onChange={(e) => describe(e.target.value)}
                     />
@@ -376,7 +377,7 @@ export function TileEditor({
                   </>
                 ) : live ? (
                   <>
-                    <div className="tile-options" role="group" aria-label="Live data source">
+                    <div className="tile-options" role="group" aria-label={uiText("Live data source")}>
                       {Object.entries(liveSources).map(([id, name]) => (
                         <button
                           key={id}
@@ -393,7 +394,7 @@ export function TileEditor({
                     </p>
                   </>
                 ) : (
-                  <div className="tile-options" role="group" aria-label="File source">
+                  <div className="tile-options" role="group" aria-label={uiText("File source")}>
                     {fileSources.map((item) => (
                       <button
                         key={item}
@@ -408,8 +409,8 @@ export function TileEditor({
                     ))}
                   </div>
                 )}
-                <span className="field-label">{asking ? 'Made By' : 'Bot'}</span>
-                <div className="tile-makers" role="group" aria-label="Tile Bot">
+                <span className="field-label">{asking ? 'Made By' : uiText("Bot")}</span>
+                <div className="tile-makers" role="group" aria-label={uiText("Tile Bot")}>
                   {bots.map((bot) => (
                     <button
                       key={bot.id}
@@ -424,7 +425,7 @@ export function TileEditor({
                       <span>{bot.name}</span>
                     </button>
                   ))}
-                  {!bots.length && <p className="hint">Connect a Bot to add a tile.</p>}
+                  {!bots.length && <p className="hint">{uiText("Connect a Bot to add a tile.")}</p>}
                 </div>
                 {asking ? (
                   <>
@@ -442,9 +443,9 @@ export function TileEditor({
                       />
                     )}
                     <div className="tile-choice">
-                      <span>Format</span>
+                      <span>{uiText("Format")}</span>
                       <Select
-                        label="Tile format"
+                        label={uiText("Tile format")}
                         value={format}
                         options={Object.entries(nativeFormats)}
                         change={(value) => {
@@ -460,7 +461,7 @@ export function TileEditor({
                 ) : live ? null : fromLink ? (
                   <>
                     <label className="field-label" htmlFor="tile-link">
-                      Web address
+                      {uiText("Web address")}
                     </label>
                     <input
                       id="tile-link"
@@ -472,26 +473,26 @@ export function TileEditor({
                       onChange={(e) => changeLink(e.target.value)}
                     />
                     {link && !webLink(link) && (
-                      <p className="hint">Use an http or https link without a username or password.</p>
+                      <p className="hint">{uiText("Use an http or https link without a username or password.")}</p>
                     )}
                   </>
                 ) : fromChat ? (
                   <div className="tile-choice">
                     {choices.length ? (
                       <>
-                        <span>Chat file</span>
+                        <span>{uiText("Chat file")}</span>
                         <Select
-                          label="Chat file"
+                          label={uiText("Chat file")}
                           value={path}
                           change={select}
                           options={[
-                            ['', 'Choose a file'],
+                            ['', uiText("Choose a file")],
                             ...choices.map((c): [string, string] => [c.path, c.name + ' · ' + c.title]),
                           ]}
                         />
                       </>
                     ) : (
-                      <small>Open a chat with a shared file to find it here.</small>
+                      <small>{uiText("Open a chat with a shared file to find it here.")}</small>
                     )}
                   </div>
                 ) : (
@@ -514,20 +515,20 @@ export function TileEditor({
                   className="field"
                   value={name}
                   maxLength={120}
-                  placeholder={pin ? tileName({ ...pin, title: undefined }) : 'Automatic'}
+                  placeholder={pin ? tileName({ ...pin, title: undefined }) : uiText("Automatic")}
                   onChange={(e) => rename(e.target.value)}
                 />
               </>
             )}
             <div className="tile-choice">
-              <span>Size</span>
-              <Select label="Tile size" value={size} options={sizes} change={(v) => resize(v as TileSize)} />
+              <span>{uiText("Size")}</span>
+              <Select label={uiText("Tile size")} value={size} options={sizes} change={(v) => resize(v as TileSize)} />
             </div>
             {!varying && (pin || pages.length > 1) && (
               <div className="tile-choice">
-                <span>Page</span>
+                <span>{uiText("Page")}</span>
                 <Select
-                  label="Tile page"
+                  label={uiText("Tile page")}
                   value={page}
                   options={pages.map((p) => [p.id, p.name])}
                   change={move}

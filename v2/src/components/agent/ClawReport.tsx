@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import type { ClawRow } from '../../shared/clawTools'
 import { ChatTable } from '../ChatTable'
@@ -92,7 +93,7 @@ export function ReportChart({ chart, title }: { chart: NonNullable<ClawRow['char
       />
       <span>{value}</span>
       <details>
-        <summary>Chart data</summary>
+        <summary>{uiText("Chart data")}</summary>
         <ReportTable
           table={{ columns: ['Label', 'Value'], rows: points.map((d) => [d.label, String(d.value)]) }}
         />

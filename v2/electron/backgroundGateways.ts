@@ -1,11 +1,11 @@
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
-import type { GatewayMarker, GatewayPresence } from '../src/shared/gateways'
+import { safePresence, type GatewayMarker, type GatewayPresence } from '../src/shared/gateways'
 import { DirectoryReader } from './gatewayDirectory'
 
 type Watch = {
   asleep?: boolean
   markers: GatewayMarker[]
-  reader: DirectoryReader
+  reader: Pick<DirectoryReader, 'read' | 'close'>
   last?: GatewayPresence
   timer?: ReturnType<typeof setTimeout>
   running?: Promise<GatewayPresence>
@@ -20,7 +20,7 @@ export class BackgroundGateways {
   constructor(
     private connect: (id: string) => (profile: string) => GatewayClient,
     private changed: () => void,
-    private directory?: (id: string, markers: ReadonlyMap<string, GatewayMarker>) => DirectoryReader,
+    private directory?: (id: string, markers: ReadonlyMap<string, GatewayMarker>) => Pick<DirectoryReader, 'read' | 'close'>,
   ) {}
 
   option(id: string, enabled?: boolean) {
@@ -46,6 +46,13 @@ export class BackgroundGateways {
     return this.watching.get(id)?.last
   }
 
+  report(id: string, value: GatewayPresence) {
+    const watch = this.watching.get(id)
+    if (!watch) return
+    watch.last = safePresence(value)
+    this.changed()
+  }
+
   get unread() {
     let count = 0
     for (const watch of this.watching.values()) for (const bot of watch.last?.bots ?? []) count += bot.unread
@@ -60,7 +67,7 @@ export class BackgroundGateways {
     return (watch.running ??= watch.reader.read().then((result) => {
       if (this.watching.get(id) === watch && !watch.asleep) {
         watch.running = undefined
-        watch.last = result
+        watch.last = safePresence(result)
         watch.timer = setTimeout(() => void this.refresh(id), 60_000)
         this.changed()
         return result

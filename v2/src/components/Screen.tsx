@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import type RFB from '@novnc/novnc'
 import { ClipboardPaste, Eye, Hand, Monitor, RefreshCw, ZoomIn, ZoomOut, Keyboard } from 'lucide-react'
@@ -175,13 +176,13 @@ export function Screen({ bot }: { bot: Bot }) {
           className="display-scroll"
           ref={scroller}
           tabIndex={zoom > 1 ? 0 : undefined}
-          aria-label="Pan screen"
+          aria-label={uiText("Pan screen")}
           role="region"
         >
           <div
             className="screen-viewport"
             style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}
-            aria-label="Live computer screen"
+            aria-label={uiText("Live computer screen")}
             role="img"
             ref={viewport}
           />
@@ -193,19 +194,19 @@ export function Screen({ bot }: { bot: Bot }) {
                 <Monitor size={32} />
                 <span>{error}</span>
                 <button className="secondary" onClick={() => showHistory(true)}>
-                  Latest screenshots
+                  {uiText("Latest screenshots")}
                 </button>
                 <button className="secondary" onClick={() => void computer().catch(toast)}>
-                  Bot’s computer
+                  {uiText("Bot’s computer")}
                 </button>
                 <button className="secondary" onClick={() => reload((v) => v + 1)}>
-                  Reconnect
+                  {uiText("Reconnect")}
                 </button>
               </>
             ) : (
               <>
                 <Spinner size={22} />
-                Connecting…
+                {uiText("Connecting…")}
               </>
             )}
           </div>
@@ -214,13 +215,13 @@ export function Screen({ bot }: { bot: Bot }) {
       {history && <Gallery profile={bot.id} close={() => showHistory(false)} />}
       {ready && owner === 'another' && force && (
         <Dialog
-          label="Force hand-back?"
+          label={uiText("Force hand-back?")}
           header
           onClose={() => confirmForce(false)}
           footer={
             <>
               <button className="secondary" onClick={() => confirmForce(false)}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button
                 className="primary"
@@ -239,13 +240,13 @@ export function Screen({ bot }: { bot: Bot }) {
       )}
       {ready && owner === 'you' && paste !== undefined && (
         <Dialog
-          label="Review paste"
+          label={uiText("Review paste")}
           header
           onClose={() => reviewPaste(undefined)}
           footer={
             <>
               <button className="secondary" onClick={() => reviewPaste(undefined)}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button className="primary" onClick={() => sendPaste(paste)}>
                 Paste on computer
@@ -259,7 +260,7 @@ export function Screen({ bot }: { bot: Bot }) {
                 ? 'Replace the remote clipboard and paste into the active window.'
                 : 'Send these keystrokes to the active window. Line breaks press Return.'}
             </p>
-            <textarea className="display-paste" readOnly aria-label="Text to paste" rows={6} value={paste} />
+            <textarea className="display-paste" readOnly aria-label={uiText("Text to paste")} rows={6} value={paste} />
           </div>
         </Dialog>
       )}
@@ -283,7 +284,7 @@ export function Screen({ bot }: { bot: Bot }) {
         {owner === 'you' && ready && (
           <Button
             plain
-            label="Paste"
+            label={uiText("Paste")}
             icon={ClipboardPaste}
             disabled={busy}
             onClick={() => void clipboard()}
@@ -292,7 +293,7 @@ export function Screen({ bot }: { bot: Bot }) {
         {owner === 'you' && ready && (
           <Button
             plain
-            label="Screen keyboard"
+            label={uiText("Screen keyboard")}
             icon={Keyboard}
             aria-pressed={keys}
             onClick={() => keyboard(!keys)}
@@ -301,7 +302,7 @@ export function Screen({ bot }: { bot: Bot }) {
         <Button
           plain
           icon={ZoomOut}
-          label="Zoom out"
+          label={uiText("Zoom out")}
           size={16}
           disabled={!ready || zoom <= 1}
           onClick={() => magnify(zoom - 0.5)}
@@ -309,16 +310,16 @@ export function Screen({ bot }: { bot: Bot }) {
         <button
           type="button"
           className="display-zoom"
-          aria-label="Fit screen"
+          aria-label={uiText("Fit screen")}
           disabled={!ready || zoom === 1}
           onClick={() => magnify(1)}
         >
-          {zoom === 1 ? 'Fit' : zoom * 100 + '%'}
+          {zoom === 1 ? uiText("Fit") : zoom * 100 + '%'}
         </button>
         <Button
           plain
           icon={ZoomIn}
-          label="Zoom in"
+          label={uiText("Zoom in")}
           size={16}
           disabled={!ready || zoom >= 4}
           onClick={() => magnify(zoom + 0.5)}
@@ -326,7 +327,7 @@ export function Screen({ bot }: { bot: Bot }) {
         <Button
           plain
           icon={RefreshCw}
-          label="Reconnect screen"
+          label={uiText("Reconnect screen")}
           size={15}
           onClick={() => reload((v) => v + 1)}
         />

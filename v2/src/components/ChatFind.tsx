@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 import { set } from '../store'
@@ -69,13 +70,13 @@ export function ChatFind({
     document.getElementById('composer')?.focus({ preventScroll: true })
   }
   return (
-    <div className="find-bar" role="search" aria-label="Find in chat">
+    <div className="find-bar" role="search" aria-label={uiText("Find in chat")}>
       <Search size={16} />
       <input
         ref={field}
-        aria-label="Find in chat"
+        aria-label={uiText("Find in chat")}
         value={query}
-        placeholder="Find in chat"
+        placeholder={uiText("Find in chat")}
         onChange={(e) => {
           index.current?.cancelPage()
           search(e.target.value)
@@ -93,21 +94,21 @@ export function ChatFind({
         <button
           className="link"
           disabled={paging}
-          title="Search earlier messages"
+          title={uiText("Search earlier messages")}
           onClick={() => void load()}
         >
-          Earlier
+          {uiText("Earlier")}
         </button>
       )}
       <Button
         plain
         disabled={count === '0'}
         icon={ChevronUp}
-        label="Previous match"
+        label={uiText("Previous match")}
         onClick={() => move(-1)}
       />
-      <Button plain disabled={count === '0'} icon={ChevronDown} label="Next match" onClick={() => move(1)} />
-      <Button plain icon={X} label="Close find" onClick={close} />
+      <Button plain disabled={count === '0'} icon={ChevronDown} label={uiText("Next match")} onClick={() => move(1)} />
+      <Button plain icon={X} label={uiText("Close find")} onClick={close} />
     </div>
   )
 }

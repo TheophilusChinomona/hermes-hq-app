@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowLeft,
@@ -30,9 +31,9 @@ export function EmptyChat({ docked }: { docked: boolean }) {
   return (
     <div className="empty-state">
       <Bots size={36} />
-      <h2>Select a Bot</h2>
+      <h2>{uiText("Select a Bot")}</h2>
       <button className="secondary" onClick={() => (docked ? modal('search') : command('compact'))}>
-        {docked ? 'Search Bots' : 'Show Bots'}
+        {docked ? uiText("Search Bots") : 'Show Bots'}
       </button>
     </div>
   )
@@ -173,7 +174,7 @@ export const WindowTabs = memo(function WindowTabs() {
     void editWindowBook((book) => ({ ...book, tabs: moveWindowTab(book.tabs, source.id, target.id) }))
   }
   const closeAll: Action = {
-    label: 'Close all tabs',
+    label: uiText("Close all tabs"),
     icon: X,
     divider: true,
     danger: true,
@@ -196,21 +197,21 @@ export const WindowTabs = memo(function WindowTabs() {
         },
       },
       {
-        label: 'Move tab left',
+        label: uiText("Move tab left"),
         icon: ArrowLeft,
         disabled: items[index - 1]?.side !== side,
         action: () => move(index, index - 1),
       },
       {
-        label: 'Move tab right',
+        label: uiText("Move tab right"),
         icon: ArrowRight,
         disabled: items[index + 1]?.side !== side,
         action: () => move(index, index + 1),
       },
-      { label: 'Close tab', icon: X, divider: true, action: () => close(index) },
-      ...(items.length > 1 ? [{ label: 'Close other tabs', divider: true, action: () => close(index, 'others') }] : []),
+      { label: uiText("Close tab"), icon: X, divider: true, action: () => close(index) },
+      ...(items.length > 1 ? [{ label: uiText("Close other tabs"), divider: true, action: () => close(index, 'others') }] : []),
       ...(index < items.length - 1
-        ? [{ label: 'Close tabs to the right', action: () => close(index, 'right') }]
+        ? [{ label: uiText("Close tabs to the right"), action: () => close(index, 'right') }]
         : []),
       ...(items.length > 1 ? [{ ...closeAll, divider: false }] : []),
     ]
@@ -242,8 +243,8 @@ export const WindowTabs = memo(function WindowTabs() {
       <Button
         plain
         icon={ChevronLeft}
-        label="Go back"
-        title="Go back (⌘[)"
+        label={uiText("Go back")}
+        title={uiText("Go back (⌘[)")}
         data-tab-back
         disabled={!back}
         onClick={back}
@@ -251,13 +252,13 @@ export const WindowTabs = memo(function WindowTabs() {
       <Button
         plain
         icon={ChevronRight}
-        label="Go forward"
-        title="Go forward (⌘])"
+        label={uiText("Go forward")}
+        title={uiText("Go forward (⌘])")}
         data-tab-forward
         disabled={!forward}
         onClick={forward}
       />
-      <div ref={track} className="window-tabs" role="tablist" aria-label="Open chats" {...trackProps}>
+      <div ref={track} className="window-tabs" role="tablist" aria-label={uiText("Open chats")} {...trackProps}>
         {items.map(({ tab, id, side, name, owner, status }, index) => {
           const active = selected === index
           const Icon = tab.pinned ? Pin : side ? MessageCircle : navigationIcons.bots
@@ -291,7 +292,7 @@ export const WindowTabs = memo(function WindowTabs() {
                 <span
                   className="window-close"
                   aria-hidden="true"
-                  title={'Close tab for ' + name}
+                  title={uiText('Close tab for %@').replace('%@', () => name)}
                   onClick={(e) => {
                     e.stopPropagation()
                     close(index)
@@ -310,8 +311,8 @@ export const WindowTabs = memo(function WindowTabs() {
         <Button
           icon={Plus}
           plain
-          label="Start chat in a tab"
-          title="New chat (⌘N)"
+          label={uiText("Start chat in a tab")}
+          title={uiText("New chat (⌘N)")}
           onClick={() => openNewChat()}
         />
       )}
@@ -319,9 +320,9 @@ export const WindowTabs = memo(function WindowTabs() {
         <button
           type="button"
           className="icon-button plain window-overflow"
-          aria-label="All open tabs"
+          aria-label={uiText("All open tabs")}
           aria-description={hiddenCount ? hiddenCount + ' more tabs' : undefined}
-          title={hiddenCount ? 'All open tabs · ' + hiddenCount + ' more' : 'All open tabs'}
+          title={hiddenCount ? 'All open tabs · ' + hiddenCount + ' more' : uiText("All open tabs")}
           aria-haspopup="menu"
           aria-expanded={!!menu && !menu.key}
           onClick={(e) => showMenu(menu && !menu.key ? undefined : { at: anchor(e, false, true) })}
@@ -348,7 +349,7 @@ export const WindowTabs = memo(function WindowTabs() {
                     action: () => activate(tab),
                   })),
                   ...(items.length > 1
-                    ? [{ label: 'Close inactive tabs', divider: true, action: () => close(-1, 'inactive') }]
+                    ? [{ label: uiText("Close inactive tabs"), divider: true, action: () => close(-1, 'inactive') }]
                     : []),
                   closeAll,
                 ]

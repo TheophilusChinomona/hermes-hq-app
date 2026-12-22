@@ -148,7 +148,7 @@ struct SetupGuideHeading: View {
             } else {
                 SetupPortrait(size: dp(46))
             }
-            Text(title)
+            Text(hqText(title))
                 .font(Font.hq(.title, weight: .hqBold))
                 .tracking(-0.5)
                 .foregroundStyle(Color.hqLabel)

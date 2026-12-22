@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useId, type ReactNode } from 'react'
 import { tileTones } from '../icons/catalog'
 import { cardSummary, type Card, type Dashboard, type EmailList } from '../shared/dashboard'
@@ -87,7 +88,7 @@ function Content({ card: c, full }: { card: Card; full: boolean }) {
           <Plot points={c.points} labels={c.labels} bars={c.style === 'bar'} />
           {full && (
             <details>
-              <summary>Chart values</summary>
+              <summary>{uiText("Chart values")}</summary>
               <dl>
                 {c.points.map((n, i) => (
                   <div key={i}>
@@ -171,7 +172,7 @@ export function NativeTile({
                 onClick={() => comment(card.title)}
                 aria-label={'Comment on ' + card.title}
               >
-                Comment
+                {uiText("Comment")}
               </button>
             )}
           </header>
@@ -181,7 +182,7 @@ export function NativeTile({
                 {card.mailbox} · {card.items.length === 1 ? '1 email' : card.items.length + ' emails'}
               </small>
               {!card.items.length ? (
-                <p>No emails to review.</p>
+                <p>{uiText("No emails to review.")}</p>
               ) : full && email ? (
                 email(card, i)
               ) : (
@@ -193,7 +194,7 @@ export function NativeTile({
           )}
           {card.caption && <small>{card.caption}</small>}
           {!full && data.cards.length > 1 && (
-            <small className="tile-count">+ {data.cards.length - 1} more</small>
+            <small className="tile-count">+ {data.cards.length - 1} {uiText("more")}</small>
           )}
         </section>
       ))}

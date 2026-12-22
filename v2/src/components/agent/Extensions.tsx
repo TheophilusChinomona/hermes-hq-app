@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {ToolPolicies} from './ToolPolicies'
 import {ServerOptions} from './ServerOptions'
 import {ServerAccountButton} from './Shopping'
@@ -63,10 +64,10 @@ function Option({
           keys ? (
             <button className="secondary" onClick={keys}>
               <KeyRound size={14} />
-              {f.present ? 'Configured' : 'Set up'}
+              {f.present ? uiText("Configured") : uiText("Set up")}
             </button>
           ) : (
-            <small>{f.present ? 'Configured' : 'Managed on the gateway'}</small>
+            <small>{f.present ? uiText("Configured") : uiText("Managed on the gateway")}</small>
           )
         ) : f.type === 'enum' ? (
           <Select
@@ -120,7 +121,7 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
       <div className="agent-actions left">
         <button className="secondary" onClick={() => go('extensions')}>
           <ArrowLeft size={14} />
-          All extensions
+          {uiText("All extensions")}
         </button>
       </div>
       <Feedback {...read} />
@@ -144,7 +145,7 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
                   ? (pending.enable ? 'Enable' : 'Disable') + ' ' + data.name + '?'
                   : 'Save settings for ' + data.name + '?'}
               </h3>
-              {pending.action === 'settings' && <p>Update {Object.keys(pending.values).join(', ')}.</p>}
+              {pending.action === 'settings' && <p>{uiText("Update")} {Object.keys(pending.values).join(', ')}.</p>}
               <p>
                 The change applies to @{profile} and may reload the plugin, its commands, or its servers.
                 Enable only plugins you trust.
@@ -158,10 +159,10 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
                     action.reset()
                   }}
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button className="primary" disabled={action.busy} onClick={apply}>
-                  {action.busy ? <Spinner /> : 'Confirm plugin change'}
+                  {action.busy ? <Spinner /> : uiText("Confirm plugin change")}
                 </button>
               </div>
             </div>
@@ -180,21 +181,21 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
                         review({ action: 'toggle', enable: !data.enabled, revision: data.revision })
                       }}
                     >
-                      {data.enabled ? 'Disable plugin' : 'Enable plugin'}
+                      {data.enabled ? uiText("Disable plugin") : uiText("Enable plugin")}
                     </button>
                   }
                 >
-                  {data.enabled ? 'Enabled' : 'Disabled'}
+                  {data.enabled ? uiText("Enabled") : uiText("Disabled")}
                 </Row>
-                {!!data.tools.length && <Row detail={data.tools.join(', ')}>Tools</Row>}
+                {!!data.tools.length && <Row detail={data.tools.join(', ')}>{uiText("Tools")}</Row>}
                 {!remote && (
                   <Row icon={SquareTerminal} action={() => go('console', 'plugins')}>
-                    {data.updateAvailable ? 'Update available' : 'Manage installation'}
+                    {data.updateAvailable ? uiText("Update available") : uiText("Manage installation")}
                   </Row>
                 )}
               </Section>
-              <Section title="Plugin settings">
-                {!data.fields.length && <Row>This plugin declares no settings.</Row>}
+              <Section title={uiText("Plugin settings")}>
+                {!data.fields.length && <Row>{uiText("This plugin declares no settings.")}</Row>}
                 {data.fields.map((f) => (
                   <Option
                     key={f.key}
@@ -214,7 +215,7 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
               {!!count && (
                 <div className="agent-actions">
                   <button className="secondary" onClick={() => edit({})}>
-                    Discard
+                    {uiText("Discard")}
                   </button>
                   <button
                     className="primary"
@@ -223,7 +224,7 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
                       document.querySelector('.agent-scroll')?.scrollTo(0, 0)
                     }}
                   >
-                    Review plugin settings
+                    {uiText("Review plugin settings")}
                   </button>
                 </div>
               )}
@@ -243,8 +244,8 @@ type ServiceEdit = {
 function ConnectorDiagnostics({ profile, name }: { profile: string; name: string }) {
   const [page, show] = useState<'configuration' | 'logs'>()
   return <>
-    <button className="secondary" onClick={() => show('configuration')}>Masked configuration</button>
-    <button className="secondary" onClick={() => show('logs')}>Live logs</button>
+    <button className="secondary" onClick={() => show('configuration')}>{uiText("Masked configuration")}</button>
+    <button className="secondary" onClick={() => show('logs')}>{uiText("Live logs")}</button>
     {page && <Dialog header label={name + ' · @' + profile} onClose={() => show(undefined)}>
       <ConnectorReadout profile={profile} name={name} action={page} />
     </Dialog>}
@@ -363,16 +364,16 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('extensions')}>
           <ArrowLeft size={14} />
-          Extensions
+          {uiText("Extensions")}
         </button>
         <span className="spacer" />
         {!edit && (
           <>
-            <Refresh label="MCP servers" refresh={refresh} />
-            <button className="secondary" onClick={()=>change({kind:'command',name:''})}>Add command server</button>
+            <Refresh label={uiText("MCP servers")} refresh={refresh} />
+            <button className="secondary" onClick={()=>change({kind:'command',name:''})}>{uiText("Add command server")}</button>
             <button className="primary" onClick={() => change({ kind: 'url', name: '' })}>
               <Plus size={14} />
-              Add server URL
+              {uiText("Add server URL")}
             </button>
           </>
         )}
@@ -383,9 +384,9 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
           <h3>
             {edit.kind === 'tiles'
               ? 'Add Tile tools for this Bot?'
-              :edit.kind==='command'?'Add a command server'
+              :edit.kind==='command'?uiText("Add a command server")
               : edit.kind === 'url'
-                ? 'Add a remote MCP server'
+                ? uiText("Add a remote MCP server")
                 : edit.kind === 'add'
                   ? 'Add ' + edit.name + ' from the catalog?'
                   : edit.kind === 'remove'
@@ -397,9 +398,9 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
           {(edit.kind === 'url'||edit.kind==='command') && (
             <>
               <label>
-                Server name
+                {uiText("Server name")}
                 <input
-                  aria-label="Server name"
+                  aria-label={uiText("Server name")}
                   autoFocus
                   className="field"
                   value={name}
@@ -422,7 +423,7 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
               <label>
                 URL
                 <input
-                  aria-label="Server URL"
+                  aria-label={uiText("Server URL")}
                   className="field"
                   value={url}
                   onChange={(e) => {
@@ -432,12 +433,12 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
                   placeholder="https://example.org/mcp"
                 />
               </label>
-              <p>Use HTTPS or local HTTP. Keep credentials out of the URL.</p>
-              {remote && <p>Local addresses refer to the gateway. Open Server account to sign in after saving.</p>}
+              <p>{uiText("Use HTTPS or local HTTP. Keep credentials out of the URL.")}</p>
+              {remote && <p>{uiText("Local addresses refer to the gateway. Open Server account to sign in after saving.")}</p>}
               <div className="agent-actions left">
-                <span>Authentication</span>
+                <span>{uiText("Authentication")}</span>
                 <Select
-                  label="Server authentication"
+                  label={uiText("Server authentication")}
                   value={auth}
                   change={(v) => {
                     if(v==='bearer')fields([])
@@ -447,9 +448,9 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
                     entered(false)
                   }}
                   options={[
-                    ['none', 'None'],
+                    ['none', uiText("None")],
                     ['oauth', 'OAuth'],
-                    ['bearer', 'Bearer token'],
+                    ['bearer', uiText("Bearer token")],
                   ]}
                 />
               </div>
@@ -460,10 +461,10 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
             <ServerOptions command={edit.kind==='command'} auth={auth} values={pairs} change={p=>{fields(p);agree(false)}}
                cwd={cwd} setCwd={v=>{folder(v);agree(false)}} client={client} identify={v=>{identify(v);agree(false)}}
                scope={scope} setScope={v=>{setScope(v);agree(false)}}/>
-            <Row right={<Select label="Tool registration" value={mode} options={[[ 'all','All tools'],['include','Only named tools'],['exclude','Except named tools']]}
-               change={value=>{setMode(value);agree(false)}}/>}>Tool registration</Row>
+            <Row right={<Select label={uiText("Tool registration")} value={mode} options={[[ 'all',uiText("All tools")],['include',uiText("Only named tools")],['exclude',uiText("Except named tools")]]}
+               change={value=>{setMode(value);agree(false)}}/>}>{uiText("Tool registration")}</Row>
             {mode!=='all'&&<label>Tool names
-              <input className="field" value={names} placeholder="Separated by commas" onChange={e=>{setNames(e.target.value);agree(false)}}/>
+              <input className="field" value={names} placeholder={uiText("Separated by commas")} onChange={e=>{setNames(e.target.value);agree(false)}}/>
             </label>}
           </>}
           {(auth === 'bearer' || edit.kind === 'key') && (
@@ -472,8 +473,8 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
               className="field"
               type="password"
               autoComplete="new-password"
-              aria-label="Server credential"
-              placeholder="Enter credential"
+              aria-label={uiText("Server credential")}
+              placeholder={uiText("Enter credential")}
               spellCheck={false}
               onChange={(e) => {
                 entered(!!e.target.value.trim())
@@ -483,9 +484,9 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
           )}
           {edit.kind === 'remove' && (
             <label>
-              Type <strong>{edit.name}</strong> to confirm
+              {uiText("Type")} <strong>{edit.name}</strong> to confirm
               <input
-                aria-label="Confirm server name"
+                aria-label={uiText("Confirm server name")}
                 className="field"
                 value={name}
                 onChange={(e) => title(e.target.value)}
@@ -499,7 +500,7 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
               update its managed Tile files, including files you unpin. You choose what to pin.
             </p>
           )}
-          {!!edit.requires?.length && <p>Requires {edit.requires.join(', ')}</p>}
+          {!!edit.requires?.length && <p>{uiText("Requires")} {edit.requires.join(', ')}</p>}
           <p>
             {edit.kind === 'remove'
               ? 'This removes the server configuration and its tools.'
@@ -515,7 +516,7 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
           </label>
           <div className="agent-actions">
             <button className="secondary" disabled={action.busy} onClick={() => change()}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" onClick={submit} disabled={action.busy || !valid}>
               {action.busy ? (
@@ -546,11 +547,11 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
               ))}
             </div>
           )}
-          <AgentSearch label="Find an MCP server" value={q} change={type} />
+          <AgentSearch label={uiText("Find an MCP server")} value={q} change={type} />
           <Feedback {...list} />
-          <Section title="Installed" action={<button className="link" aria-pressed={issues} onClick={()=>onlyIssues(!issues)}>{issues?'Show all':'Needs attention'}</button>}>
+          <Section title={uiText("Installed")} action={<button className="link" aria-pressed={issues} onClick={()=>onlyIssues(!issues)}>{issues?uiText("Show all"):uiText("Needs attention")}</button>}>
             {!existing.length && list.value && (
-              <Row>{issues?'No matching issues.':q ? 'No matching servers.' : 'No servers installed.'}</Row>
+              <Row>{issues?uiText("No matching issues."):q ? uiText("No matching servers.") : uiText("No servers installed.")}</Row>
             )}
             {existing.map((s) => (
               <details key={s.name} className="agent-disclosure" open={selected===s.name||undefined}>
@@ -574,22 +575,22 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
                   <ServerAccountButton profile={profile} name={s.name} changed={refresh}/>
                   <button className="secondary" onClick={() => change({ kind: 'test', name: s.name })}>
                     <Search size={14} />
-                    Test connection
+                    {uiText("Test connection")}
                   </button>
                   {!remote && (
                     <button className="secondary" onClick={() => go('setup', 'mcp-login')}>
                       <KeyRound size={14} />
-                      Sign in
+                      {uiText("Sign in")}
                     </button>
                   )}
                   {s.source === 'config' && (
                     <>
                       <button className="secondary" onClick={() => change({ kind: 'key', name: s.name })}>
-                        Set API key
+                        {uiText("Set API key")}
                       </button>
                       <button className="secondary" onClick={() => change({ kind: 'remove', name: s.name })}>
                         <Trash2 size={14} />
-                        Remove
+                        {uiText("Remove")}
                       </button>
                     </>
                   )}
@@ -599,10 +600,10 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
             {!remote && (
               <>
                 <Row icon={Settings2} action={() => go('setup', 'mcp')}>
-                  Configure installed servers
+                  {uiText("Configure installed servers")}
                 </Row>
                 <Row icon={SquareTerminal} action={() => go('console', 'mcp')}>
-                  More MCP commands
+                  {uiText("More MCP commands")}
                 </Row>
               </>
             )}
@@ -615,7 +616,7 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
                 <Row
                   icon={Server}
                   action={() => change({ kind: 'tiles', name: 'hq-tiles' })}
-                  detail="Create and maintain native dashboards on this Mac"
+                  detail={uiText("Create and maintain native dashboards on this Mac")}
                   right={<Plus size={15} />}
                 >
                   Tile tools

@@ -105,6 +105,9 @@
     gap: 4px;
   }
 }
+.remote-overview .today-short {
+  display: none;
+}
 @container shared-header (max-width: 500px) {
   .task-overview,
   .task-progress,
@@ -117,6 +120,17 @@
   }
   .task-header-view::before {
     display: none;
+  }
+  /* Leave room for the remote gateway and the view name at large sizes.
+     Keep the accessible progress ring and the waiting filter. */
+  [data-ui-scale^='large'] .remote-overview .today-full {
+    display: none;
+  }
+  [data-ui-scale^='large'] .remote-overview .today-short {
+    display: inline;
+  }
+  [data-ui-scale^='large'] .page-heading:has(+ .task-header-view .remote-overview) {
+    max-width: 22%;
   }
 }
 .tasks-toolbar .icon-button.plain[aria-expanded='true'],

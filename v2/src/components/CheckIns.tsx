@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {localMainBot} from '../shared/mainBot'
 import {useState,useEffect,useRef} from 'react'
 import {RefreshCw} from 'lucide-react'
@@ -51,11 +52,11 @@ export function CheckIns({bot,protect,leave,go,focus}:FeatureProps & {focus?:str
   conflict(false);edit({});update(undefined);confirm(false);say('');fail('');data.reload()
  }
  if(!active)return <><Feedback loading={data.loading} error={data.error} reload={reload}/>
-   {!!data.error&&<Section title="Check-ins">
-    <Row detail="Check-ins require the Hermes HQ Proactivity plugin for this Bot. If you just installed the plugin, check its status before installing again." action={()=>go('extensions')}>Review installed plugins</Row>
-    {main&&enabled&&installed&&<Row detail="Opens a draft for review if Hermes needs to restart after installation."
+   {!!data.error&&<Section title={uiText("Check-ins")}>
+    <Row detail="Check-ins require the Hermes HQ Proactivity plugin for this Bot. If you just installed the plugin, check its status before installing again." action={()=>go('extensions')}>{uiText("Review installed plugins")}</Row>
+    {main&&enabled&&installed&&<Row detail={uiText("Opens a draft for review if Hermes needs to restart after installation.")}
       action={()=>leave(()=>startDraft(main.id,'Please check whether Hermes needs a restart to finish installing Proactivity for @'+profile+'. Ask me before restarting.'))}>
-      Ask {main.name} to Restart Hermes
+      {uiText("Ask")} {main.name} to Restart Hermes
     </Row>}
     {!installed&&<InstallPlugin profile={profile} source={pluginSource} done={()=>{found(true);reload()}}/>}
    </Section>}</>
@@ -108,7 +109,7 @@ export function CheckIns({bot,protect,leave,go,focus}:FeatureProps & {focus?:str
     const names=[...new Set([...others.map(b=>b.id),...value])]
     return names.length>0&&<div key={f.key} className="check-members"><p>{f.name}</p>
     {names.map(id=><Row key={id} right={<Toggle disabled={disabled} label={'Watch '+id} on={value.includes(id)} change={on=>set(on?[...value,id]:value.filter(key=>key!==id))}/>}>{others.find(b=>b.id===id)?.name||id}</Row>)}
-    <small>If none are selected, Hermes chooses the team using its current defaults.</small></div>
+    <small>{uiText("If none are selected, Hermes chooses the team using its current defaults.")}</small></div>
    }
    if(f.kind==='text')return <label key={f.key} className="check-note">{f.name}
     <textarea aria-label={f.name} rows={2} maxLength={2000} value={String(value)} disabled={disabled} onChange={e=>set(e.target.value)}/></label>
@@ -122,56 +123,56 @@ export function CheckIns({bot,protect,leave,go,focus}:FeatureProps & {focus?:str
  }
  function chat(){leave(()=>{modal();void selectBot(profile)})}
  const clashes=[['morning_checkin','checkin_time','Morning'],['midday_checkin','midday_time','Midday'],['evening_lookahead','evening_time','Evening']].filter(([on,time])=>values[on]&&quiet(String(values[time]),String(values.quiet_start),String(values.quiet_end)))
- return <div className="check-ins" ref={section} tabIndex={-1} aria-label={page||"Check-ins"}>
+ return <div className="check-ins" ref={section} tabIndex={-1} aria-label={page||uiText("Check-ins")}>
  {page?<Section title={bot.name+' · '+page}>
-   <Row action={()=>visit('')}>Back to Check-ins</Row>
- </Section>:<><Section title={bot.name+' · Check-ins'} action={<Button data-page-refresh label="Refresh check-ins" icon={RefreshCw} plain disabled={busy||dirty&&!stale} onClick={reload}/>}>
-   <Row detail={'Proactivity '+status.version+(status.zone?' · '+status.zone:'')} right={<Toggle on={!!values.enabled} disabled={locked} label="Enable check-ins" change={enabled=>patch({enabled})}/>}>Enable check-ins</Row>
-   {old&&<Row action={()=>go('extensions')}>Update Proactivity to use these settings</Row>}
+   <Row action={()=>visit('')}>{uiText("Back to Check-ins")}</Row>
+ </Section>:<><Section title={bot.name+' · Check-ins'} action={<Button data-page-refresh label={uiText("Refresh check-ins")} icon={RefreshCw} plain disabled={busy||dirty&&!stale} onClick={reload}/>}>
+   <Row detail={'Proactivity '+status.version+(status.zone?' · '+status.zone:'')} right={<Toggle on={!!values.enabled} disabled={locked} label={uiText("Enable check-ins")} change={enabled=>patch({enabled})}/>}>{uiText("Enable check-ins")}</Row>
+   {old&&<Row action={()=>go('extensions')}>{uiText("Update Proactivity to use these settings")}</Row>}
    <p className="check-info">This Bot can read recent chats and connected apps using its configured model. It can suggest work for you to review. It won’t send messages to other people or book anything for you.</p>
    {status.settings.enabled&&<Row detail={[status.summary,status.note].filter(Boolean).join(' · ')}>
     {status.paused?'Paused until '+clock(String(status.settings.paused_until)):status.settings.autonomy_mode==='observe'?'Tracking quietly':status.next?'Next check-in · '+clock(status.next):'No scheduled check-in'}
    </Row>}
    {status.settings.enabled&&<Row detail={usageLabel(status)} right={<div className="check-buttons">
-    {pause&&<button className="secondary" disabled={locked||dirty} onClick={()=>save({paused_until:status.paused?'':'tomorrow'})}>{status.paused?'Resume':'Pause until tomorrow'}</button>}
-    <button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'now',profile},'Check-in started.')}>Check in now</button>
+    {pause&&<button className="secondary" disabled={locked||dirty} onClick={()=>save({paused_until:status.paused?'':'tomorrow'})}>{status.paused?uiText("Resume"):'Pause until tomorrow'}</button>}
+    <button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'now',profile},'Check-in started.')}>{uiText("Check in now")}</button>
    </div>}>{status.pending} open</Row>}
-   {!!status.problem&&<Row right={status.retry?<button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'retry',profile},'Schedule checked.')}>Retry schedule</button>:undefined}>{status.problem}</Row>}
+   {!!status.problem&&<Row right={status.retry?<button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'retry',profile},'Schedule checked.')}>{uiText("Retry schedule")}</button>:undefined}>{status.problem}</Row>}
  </Section></>}
  {(dirty||error||notice||busy)&&<div className="check-save">
   {error&&<p role="alert" className="error">{error}</p>}
   {notice&&<p role="status">{notice}</p>}
   {busy&&<small role="status">Checking with {bot.name}…</small>}
-  {stale?<button className="secondary" onClick={reload}>Reload saved settings</button>:dirty&&<>
+  {stale?<button className="secondary" onClick={reload}>{uiText("Reload saved settings")}</button>:dirty&&<>
    {review&&<div><strong>Review for {bot.name}</strong><ul>{Object.entries(pending).map(([k,v])=>{
      const f=checkFields.find(f=>f.key===k)!
-     return <li key={k}>{f.name} · {f.options?.[String(v)]||(Array.isArray(v)?v.join(', ')||'Default':typeof v==='boolean'?v?'On':'Off':String(v)||'Cleared')}</li>
+     return <li key={k}>{f.name} · {f.options?.[String(v)]||(Array.isArray(v)?v.join(', ')||uiText("Default"):typeof v==='boolean'?v?uiText("On"):uiText("Off"):String(v)||'Cleared')}</li>
    })}</ul></div>}
    <div className="check-buttons">
-    <button className="secondary" disabled={busy} onClick={()=>{edit({});confirm(false)}}>Discard</button>
-    <button className="primary" disabled={locked} onClick={()=>{const issue=issueIn(pending);if(issue)fail(issue);else if(review)save(pending);else confirm(true)}}>{review?'Save for '+bot.name:'Review changes'}</button>
+    <button className="secondary" disabled={busy} onClick={()=>{edit({});confirm(false)}}>{uiText("Discard")}</button>
+    <button className="primary" disabled={locked} onClick={()=>{const issue=issueIn(pending);if(issue)fail(issue);else if(review)save(pending);else confirm(true)}}>{review?'Save for '+bot.name:uiText("Review changes")}</button>
    </div>
   </>}
  </div>}
  {!page&&<>
- {items.length>0&&<Section title="Open items">
+ {items.length>0&&<Section title={uiText("Open items")}>
    {items.map(item=><Row key={item.kind+'|'+item.id} detail={[item.urgent?'Time-sensitive':'',clock(item.due||''),item.detail].filter(Boolean).join(' · ')}
      right={<div className="check-buttons">
-       {item.kind==='task'||item.draft?<button className="secondary" onClick={chat}>Review in chat</button>:
-       <button disabled={locked||dirty} className="secondary" onClick={()=>item.kind!=='task'&&void run({profile,action:'respond',id:item.id,title:item.title,kind:item.kind,accept:true},'Updated.')}>{item.sent?'Helpful':'Done'}</button>}
-       {item.kind!=='task'&&<button disabled={locked||dirty} className="secondary" onClick={()=>item.kind!=='task'&&void run({profile,action:'respond',id:item.id,title:item.title,kind:item.kind,accept:false},'Removed from open items.')}>Not this</button>}
+       {item.kind==='task'||item.draft?<button className="secondary" onClick={chat}>{uiText("Review in chat")}</button>:
+       <button disabled={locked||dirty} className="secondary" onClick={()=>item.kind!=='task'&&void run({profile,action:'respond',id:item.id,title:item.title,kind:item.kind,accept:true},'Updated.')}>{item.sent?'Helpful':uiText("Done")}</button>}
+       {item.kind!=='task'&&<button disabled={locked||dirty} className="secondary" onClick={()=>item.kind!=='task'&&void run({profile,action:'respond',id:item.id,title:item.title,kind:item.kind,accept:false},'Removed from open items.')}>{uiText("Not this")}</button>}
      </div>}>{item.title}</Row>)}
  </Section>}
- <Section title={<span tabIndex={-1} data-setting-focus="Check-in history">History</span>} action={<button className="link" onClick={chat}>Open chat</button>}>
-   {history.length?history.map(item=><Row key={item.id} detail={clock(item.when)} right={<small>{item.count} suggestions</small>}>{item.slot.slice(0,1).toUpperCase()+item.slot.slice(1)} · {item.outcome}</Row>):<Row>No recent check-ins.</Row>}
+ <Section title={<span tabIndex={-1} data-setting-focus="Check-in history">{uiText("History")}</span>} action={<button className="link" onClick={chat}>{uiText("Open chat")}</button>}>
+   {history.length?history.map(item=><Row key={item.id} detail={clock(item.when)} right={<small>{item.count} suggestions</small>}>{item.slot.slice(0,1).toUpperCase()+item.slot.slice(1)} · {item.outcome}</Row>):<Row>{uiText("No recent check-ins.")}</Row>}
  </Section>
- {!old&&<Section title="Check-in settings">
+ {!old&&<Section title={uiText("Check-in settings")}>
    {Object.entries(checkGroups).map(([group,fields])=><Row key={group} action={()=>visit(group)}
-     detail={fields.some(f=>Object.hasOwn(pending,f.key))?'Unsaved changes':undefined}>{group}</Row>)}
+     detail={fields.some(f=>Object.hasOwn(pending,f.key))?uiText("Unsaved changes"):undefined}>{group}</Row>)}
  </Section>}
  </>}
  {!old&&Object.entries(checkGroups).filter(([group])=>page===group).map(([group,fields])=><Section key={group} title={group}>
-   {group==='Schedule'&&<><Row right={<div className="check-buttons">{Object.entries(paces).map(([p,v])=><button className="secondary" key={p} disabled={locked} onClick={()=>patch(Object.fromEntries(Object.entries(v).filter(([k])=>k!=='evening_lookahead'||atLeast(status.version,'0.7.0-beta.1'))))}>{p}</button>)}</div>}>Pace</Row>
+   {group==='Schedule'&&<><Row right={<div className="check-buttons">{Object.entries(paces).map(([p,v])=><button className="secondary" key={p} disabled={locked} onClick={()=>patch(Object.fromEntries(Object.entries(v).filter(([k])=>k!=='evening_lookahead'||atLeast(status.version,'0.7.0-beta.1'))))}>{p}</button>)}</div>}>{uiText("Pace")}</Row>
    <p className="check-info">Times use the gateway clock. Quiet hours delay extra nudges and skip heads-ups. Scheduled check-ins can still arrive.</p>
    {!!clashes.length&&<p className="check-info" role="status">During quiet hours · {clashes.map(c=>c[2]).join(', ')}</p>}</>}
    {fields.map(field)}

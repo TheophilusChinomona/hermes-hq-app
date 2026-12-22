@@ -1,16 +1,18 @@
+import { uiText } from '../../shared/localization'
 import {commandGroups,commandKey,commandStars,toggleCommand} from '../../shared/commandFavorites'
 import { useState } from 'react'
 import { ArrowLeft, ArrowUpRight, BookOpen, Copy, FileText, Send, Square, SquareTerminal, Star } from 'lucide-react'
 import { matchWords, type AgentRoute } from '../../shared/agent'
 import { catalogEntries, commandInput, commandRefusal, modelCommand, queueCommand, reasoningCommand, resolveCommand, resumesGoal, type CommandReply } from '../../shared/hermesCommands'
 import { composerMessage } from '../../shared/backgroundText'
+import { slashTurn } from '../../shared/sessionTurns'
 import { branchChat } from '../../sessionActions'
 import { Queue } from '../Prompts'
 import { saveChatTitle } from '../RenameChat'
 import { CompressionReview } from './CompressionReview'
 import { CommandAccess } from './CommandAccess'
 import { canOpenAgent, isRemote } from '../../shared/availability'
-import { get, loadChat, modal, nameDraft, navigate, newDraftKey, pref, send, set, setDraft, startDraft, toast, update, useHQ } from '../../store'
+import { get, loadChat, reviseTurn, modal, nameDraft, navigate, newDraftKey, pref, send, set, setDraft, startDraft, toast, update, useHQ } from '../../store'
 import { MarkdownBody } from '../Message'
 import { Button, copy, Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
 import type { FeatureProps } from './AgentHub'
@@ -77,6 +79,7 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const [arg, write] = useState(parsed?.arg || '')
   const [category, filter] = useState('')
   const [result, show] = useState<CommandReply>()
+  const [reviewed] = useState(t)
   const [key] = useState(()=>get().key)
   const online = useHQ(s=>s.status==='online')
   const currentKey = useHQ(s=>s.key)
@@ -138,7 +141,10 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const reasoning = name==='reasoning' && argument ? reasoningCommand(argument) : undefined
   const model = name==='model' ? modelCommand(argument) : undefined
   const resumeGoal = name==='goal' && !reason && resumesGoal(argument)
-  const requiresText = name==='goal' || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
+  const rewinding = name === 'undo' || name === 'retry'
+  const count = Number(argument || 1)
+  const boundary = rewinding && reviewed && !reason ? slashTurn(reviewed, count) : undefined
+  const requiresText = rewinding || name==='goal' || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
   const current = () => {
     const state=get()
     const chat=state.threads[key]
@@ -229,14 +235,14 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
             {match.detail && <p>{match.detail}</p>}
             {trail.length>0 && <small>{trail.join(' → ')} → {chosen}. Review this command before continuing.</small>}
             {requiresText && !match.refusal && (
-              <textarea className="field" aria-label="Command instructions" disabled={action.busy}
+              <textarea className="field" aria-label={uiText("Command instructions")} disabled={action.busy}
                 maxLength={name==='title'?120:31000}
-                placeholder={side ? name==='btw'?'Ask a side question…':'Describe a background task…':'Add instructions…'}
+                placeholder={side ? name==='btw'?uiText("Ask a side question…"):'Describe a background task…':'Add instructions…'}
                 value={arg} onChange={e=>{write(e.target.value);show(undefined);action.reset()}}/>
             )}
             {reason && <p role="alert">{reason}</p>}
-            {!reason && !active && !['help','resume'].includes(name) && <small>Open an editable chat for this Bot to run commands.</small>}
-            {!reason && t?.running && !match.busy && <small>Wait for this reply to finish.</small>}
+            {!reason && !active && !['help','resume'].includes(name) && <small>{uiText("Open an editable chat for this Bot to run commands.")}</small>}
+            {!reason && t?.running && !match.busy && <small>{uiText("Wait for this reply to finish.")}</small>}
             {runs && <small>{free?'This sends a request to the Bot using its configured model.':
               'Open this Bot and finish your existing draft or attachment before running this command.'}</small>}
             {extension && !reason && <small>{match.kind==='quick'?'This can run a configured command on the gateway.':'This runs the installed plugin on the gateway.'} Review the command and its arguments first.</small>}
@@ -244,13 +250,16 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
             {resumeGoal && <small>Hermes resumes the current goal and ignores extra words after Continue or Resume. You can specify a turn count. Model charges may apply.</small>}
             {name==='reload' && !reason && <small>{argument==='mcp'?'This restarts MCP connections for this Bot.':'Refresh the Bot’s available skills.'}</small>}
             {name==='reasoning' && argument && (!reasoning ?
-              <p role="alert">Choose an effort such as high, or a display option such as show or hide.</p> :
+              <p role="alert">{uiText("Choose an effort such as high, or a display option such as show or hide.")}</p> :
               <small>{reasoning.scope==='global'?'This changes the '+(reasoning.display?'display':'reasoning effort')+' for all chats with '+bot.name+'.':'Only this chat’s reasoning effort will change.'}</small>)}
             {name==='fast' && argument!=='status' && <small>{argument.endsWith('--global')?'Changes this Bot’s default speed.':'Changes this chat’s speed.'} Higher speeds may cost more.</small>}
-            {name==='model' && !model && <p role="alert">Use a model name with an optional provider, reasoning level or scope.</p>}
-            {name==='title' && !t?.requested && !fresh && <small>The main chat uses the Bot’s name. Rename the Bot to change it.</small>}
+            {name==='model' && !model && <p role="alert">{uiText("Use a model name with an optional provider, reasoning level or scope.")}</p>}
+            {name==='title' && !t?.requested && !fresh && <small>{uiText("The main chat uses the Bot’s name. Rename the Bot to change it.")}</small>}
             {name==='stop' && <small>Stops {t?.running?'the active reply and ':''}background processes and delegated tasks in {bot.name} · {sid}. Other chats keep running.</small>}
-            {queue==='invalid' && <p role="alert">Use list, clear, rm N, edit N or move A B. No message was sent.</p>}
+            {queue==='invalid' && <p role="alert">{uiText("Use list, clear, rm N, edit N or move A B. No message was sent.")}</p>}
+            {rewinding && !reason && <p>{boundary
+              ? <>Remove “{boundary.target.text.slice(0, 160)}” and all later messages? {name === 'retry' ? 'Send the request again.' : 'Return it to the draft.'} Files stay unchanged.</>
+              : 'Load the full chat and choose a saved text request.'}</p>}
             {name==='compress' && !reason && t && sid &&
               <CompressionReview key={sid} t={t} initial={argument} action={action} done={clear}/>}
             {name==='yolo' && !reason && t && sid &&
@@ -260,6 +269,13 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
               <Queue t={t} chatKey={key}/>
             </>}
             <div className="agent-actions left">
+              {boundary && reviewed && <button className="primary" disabled={!free || !idle || action.busy}
+                onClick={() => void action.run(async () => {
+                  if (!clean()) throw Error('Review the draft in the original chat first.')
+                  await reviseTurn(key, boundary.target.id, 'edit', '', reviewed,
+                    { count, retry: name === 'retry', draft: original ?? '' })
+                  if (get().key === key && get().agentRoute?.page === 'slash') leave(() => modal())
+                })}>{name === 'retry' ? 'Rewind and retry' : 'Rewind and edit'}</button>}
               {read && !reason && result?.kind!=='message' && result?.kind!=='prefill' && (
                 <button className="primary" onClick={runReport} disabled={action.busy || !active || !sid ||
                   (!match.busy && !idle) || (resumeGoal && !free) || (side && !argument) || (name==='reasoning' && !!argument && !reasoning)}>
@@ -269,30 +285,30 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
                 </button>
               )}
               {runs && !reason && <button className="primary" disabled={!free || action.busy} onClick={()=>submit(command,true)}>
-                <Send size={14}/>{t?.running?'Queue':'Send'} {chosen}
+                <Send size={14}/>{t?.running?uiText("Queue"):uiText("Send")} {chosen}
               </button>}
-              {name==='help' && !reason && <button className="primary" onClick={()=>{clear();back(argument)}}>Browse commands</button>}
+              {name==='help' && !reason && <button className="primary" onClick={()=>{clear();back(argument)}}>{uiText("Browse commands")}</button>}
               {name==='queue' && !reason && queue==='message' && <button className="primary"
-                disabled={!free} onClick={()=>submit(argument,false)}>{t?.running?'Queue message':'Send message'}</button>}
-              {(queue==='list'||queue==='manage') && <button className="secondary" onClick={()=>leave(()=>{clear();modal()})}>Done</button>}
-              {t && name==='new' && !reason && <button className="primary" disabled={!active} onClick={newConversation}>New chat</button>}
+                disabled={!free} onClick={()=>submit(argument,false)}>{t?.running?uiText("Queue message"):uiText("Send message")}</button>}
+              {(queue==='list'||queue==='manage') && <button className="secondary" onClick={()=>leave(()=>{clear();modal()})}>{uiText("Done")}</button>}
+              {t && name==='new' && !reason && <button className="primary" disabled={!active} onClick={newConversation}>{uiText("New chat")}</button>}
               {t && model && !reason && (model.model==='reset' ?
                 <button className="primary" disabled={!idle || !sid || t.revision===undefined || action.busy}
                   onClick={()=>void action.run(async()=>{
                     if (!current() || !sid || t.revision===undefined) return
                     await window.hq.call('modelChange',{action:'reset',sid,profile,revision:t.revision,generation:t.generation})
                     if (get().threads[key]?.sid===sid) {update(key,{modelOverride:undefined});clear();await loadChat(key,true)}
-                  },'Restored the Bot model for this chat.')}>Restore Bot model</button> :
+                  },'Restored the Bot model for this chat.')}>{uiText("Restore Bot model")}</button> :
                 <button className="primary" disabled={!active || !!(argument && !idle)} onClick={()=>leave(()=>{
                   if (!current()) return
                   set({modal:'model',target:model.global?profile:undefined,modelRequest:{...model,key,sid,draft:original}})
-                })}>Review {model.global?'Bot':'chat'} model</button>)}
+                })}>Review {model.global?uiText("Bot"):'chat'} model</button>)}
               {['history','resume'].includes(name) && !reason && <button className="secondary" onClick={()=>leave(()=>{
                 clear()
                 set({modal:'sessions',target:profile,sessionQuery:argument.replace(/^search\s+/i,'')})
-              })}>Chat history</button>}
+              })}>{uiText("Chat history")}</button>}
               {name==='branch' && !reason && <button className="primary" disabled={!idle || !sid}
-                onClick={()=>leave(()=>{if(current()){modal();void branchChat(key,undefined,{title:argument,draft:original})}})}>Branch chat</button>}
+                onClick={()=>leave(()=>{if(current()){modal();void branchChat(key,undefined,{title:argument,draft:original})}})}>{uiText("Branch chat")}</button>}
               {name==='title' && !reason && (t?.requested || fresh) && <button className="primary"
                 disabled={(!sid && !fresh) || !idle || action.busy} onClick={()=>{
                   if (!argument) return leave(()=>modal('renameChat'))
@@ -302,37 +318,37 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
                     else if (sid) await saveChatTitle(profile,sid,argument)
                     clear()
                   },'Chat renamed.')
-                }}>Rename chat</button>}
+                }}>{uiText("Rename chat")}</button>}
               {route && !['reasoning','compress','model'].includes(name) && canOpenAgent(host,route.page,route.query) &&
-                <button className="secondary" onClick={goTo}>Open {route.page==='settings'?'settings':'controls'}<ArrowUpRight size={14}/></button>}
-              {name==='cron' && <button className="secondary" onClick={()=>leave(()=>navigate('jobs',profile))}>Manage jobs</button>}
-              {(name==='billing'||name==='usage') && <button className="secondary" onClick={()=>preferences('Usage')}>Usage</button>}
-              <button className="secondary" onClick={()=>void copy(command)}><Copy size={14}/>Copy command</button>
+                <button className="secondary" onClick={goTo}>{uiText("Open")} {route.page==='settings'?'settings':'controls'}<ArrowUpRight size={14}/></button>}
+              {name==='cron' && <button className="secondary" onClick={()=>leave(()=>navigate('jobs',profile))}>{uiText("Manage jobs")}</button>}
+              {(name==='billing'||name==='usage') && <button className="secondary" onClick={()=>preferences('Usage')}>{uiText("Usage")}</button>}
+              <button className="secondary" onClick={()=>void copy(command)}><Copy size={14}/>{uiText("Copy command")}</button>
             </div>
           </div>
           {result?.kind==='output' && (
             <div className="console-output">
               <div className="agent-actions">
-                <small>Command result</small>
-                <Button plain icon={Copy} size={14} label="Copy report" onClick={() => void copy(result.text)} />
+                <small>{uiText("Command result")}</small>
+                <Button plain icon={Copy} size={14} label={uiText("Copy report")} onClick={() => void copy(result.text)} />
               </div>
               <div className="markdown report" role="status"><MarkdownBody text={result.text} /></div>
             </div>
           )}
           {result?.kind==='prefill' && <div className="agent-form">
             {result.notice && <p>{result.notice}</p>}
-            <p>Review this draft in the message field before sending.</p>
+            <p>{uiText("Review this draft in the message field before sending.")}</p>
             <button className="primary" disabled={!free} onClick={()=>leave(()=>{
               if (!clean()) return toast('Finish the draft in the original chat first.')
               setDraft(result.draft,key)
               modal()
-            })}>Use draft</button>
+            })}>{uiText("Use draft")}</button>
           </div>}
           {result?.kind==='message' && <div className="agent-form">
             {result.notice && <p>{result.notice}</p>}
-            <p>This command has prepared a model request. Review the invocation before sending.</p>
+            <p>{uiText("This command has prepared a model request. Review the invocation before sending.")}</p>
             <button className="primary" disabled={!free} onClick={()=>submit(result.command,result.token)}>
-              {t?.running?'Queue':'Send'} {chosen}
+              {t?.running?uiText("Queue"):uiText("Send")} {chosen}
             </button>
           </div>}
           {!remote && (
@@ -340,7 +356,7 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
               <Row
                 icon={SquareTerminal}
                 action={() => go('setup', sid ? 'resume' : 'chat')}
-                detail="Copy the command above, then paste it into the interactive client for all options."
+                detail={uiText("Copy the command above, then paste it into the interactive client for all options.")}
               >
                 Open in Hermes
               </Row>
@@ -351,31 +367,31 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
         list.value && (
           <>
             <div className="agent-filters">
-              <AgentSearch label="Search chat commands" value={q} change={type} focus />
+              <AgentSearch label={uiText("Search chat commands")} value={q} change={type} focus />
               <Select
-                label="Command category"
+                label={uiText("Command category")}
                 value={category}
                 change={filter}
                 options={[
-                  ['', 'All categories'],
+                  ['', uiText("All categories")],
                   ...Array.from(new Set(cat.values()), (v) => [v, v] as [string, string]),
                 ]}
               />
-              <Refresh label="commands" refresh={list.reload} />
+              <Refresh label={uiText("commands")} refresh={list.reload} />
             </div>
             <div className="scope-summary">
-              <small>{matches.length} commands</small>
+              <small>{matches.length} {uiText("commands")}</small>
               {!remote && (
                 <button onClick={() => go('setup', sid ? 'resume' : 'chat')}>
                   <SquareTerminal size={14} />
-                  Interactive client
+                  {uiText("Interactive client")}
                 </button>
               )}
             </div>
             {origin && first!=='/' && match.refusal && <p role="status">{match.refusal}</p>}
-            {!matches.length && <p className="agent-empty">No matching commands for this Bot.</p>}
+            {!matches.length && <p className="agent-empty">{uiText("No matching commands for this Bot.")}</p>}
             {commandGroups(matches,stars).map((group,index)=>group.length>0&&
-              <Section key={index} className="console-list" title={!index?'Favorites':stars.length?'Commands':undefined}>
+              <Section key={index} className="console-list" title={!index?uiText("Favorites"):stars.length?uiText("Commands"):undefined}>
               {group.map(([cmd, detail]) => (
                 <div key={cmd} className="command-row">
                 <Row

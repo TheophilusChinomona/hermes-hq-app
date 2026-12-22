@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, Clock3, Columns3, Hourglass, Play } from 'lucide-react'
 import { canOpenWork } from '../shared/availability'
@@ -76,7 +77,7 @@ export function KanbanCards({ cards, profile, threadKey }: {
   const summary = cardSummary(cards)
   const Chevron = open ? ChevronUp : ChevronDown
   return (
-    <section className={'helpers kanban-cards' + (open ? ' expanded' : '')} aria-label="Cards"
+    <section className={'helpers kanban-cards' + (open ? ' expanded' : '')} aria-label={uiText("Cards")}
       onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open || e.nativeEvent.isComposing) return
         e.preventDefault()
@@ -87,7 +88,7 @@ export function KanbanCards({ cards, profile, threadKey }: {
       <div className="helper-bar">
         <button ref={toggle} className="helper-toggle" aria-expanded={open} onClick={() => expand(!open)}>
           <Columns3 size={16} />
-          <strong>Cards</strong>
+          <strong>{uiText("Cards")}</strong>
           <span aria-live="polite" aria-atomic="true">{summary}</span>
           <Chevron size={15} />
         </button>

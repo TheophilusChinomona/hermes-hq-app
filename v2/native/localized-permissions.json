@@ -1,0 +1,19 @@
+{
+  "NSFaceIDUsageDescription": ["终端在电脑上打开 Shell 前，需要使用面容 ID 解锁。", "終端機在電腦上開啟 Shell 前，需要使用 Face ID 解鎖。"],
+  "NSCameraUsageDescription": ["使用相机为聊天拍照和扫描网关设置二维码。", "使用相機為聊天拍照和掃描閘道設定 QR 碼。"],
+  "NSPhotoLibraryUsageDescription": ["访问照片以便在聊天中附加照片或设置机器人头像。若在“设置”中的“设备访问权限”里允许，机器人还可以查找照片。", "取用照片以便在聊天中附加照片或設定機器人頭像。若在「設定」的「裝置存取權限」中允許，機器人也能尋找照片。"],
+  "NSMicrophoneUsageDescription": ["在你录制语音备忘录、听写或发起语音对话时使用麦克风。", "在你錄製語音備忘錄、聽寫或發起語音對話時使用麥克風。"],
+  "NSLocalNetworkUsageDescription": ["查找并连接本地网络或 Tailscale 上的 Hermes 和 OpenClaw 网关。", "尋找並連接區域網路或 Tailscale 上的 Hermes 與 OpenClaw 閘道。"],
+  "NSContactsUsageDescription": ["在机器人请求时查找联系人。仅共享你在“设置”中“设备访问权限”里选定的信息。", "在機器人要求時查詢聯絡人。只分享你在「設定」的「裝置存取權限」中選取的資訊。"],
+  "NSLocationWhenInUseUsageDescription": ["机器人请求你的位置时，按你在“设置”中“设备访问权限”里选择的精度提供位置。", "機器人要求你的位置時，依你在「設定」的「裝置存取權限」中選擇的精確度提供位置。"],
+  "NSLocationAlwaysAndWhenInUseUsageDescription": ["在“设置”中的“设备访问权限”里开启“锁定时”后，即使应用已关闭，也能按你选择的精度向机器人提供位置。", "在「設定」的「裝置存取權限」中開啟「鎖定時」後，即使 App 已關閉，也能依你選擇的精確度向機器人提供位置。"],
+  "NSRemindersFullAccessUsageDescription": ["在“设置”中的“设备访问权限”里允许后，机器人可以查看、添加和完成提醒事项。", "在「設定」的「裝置存取權限」中允許後，機器人可以查看、新增和完成提醒事項。"],
+  "NSCalendarsFullAccessUsageDescription": ["你可以在“设置”中的“设备访问权限”里允许机器人查看日程，并另行允许添加日程。", "你可以在「設定」的「裝置存取權限」中允許機器人查看行事曆活動，並另外允許新增活動。"],
+  "NSAlarmKitUsageDescription": ["在“设置”中的“设备访问权限”里允许后，机器人可以请求设置闹钟和计时器。", "在「設定」的「裝置存取權限」中允許後，機器人可以要求設定鬧鐘和計時器。"],
+  "NSHealthShareUsageDescription": ["仅向机器人提供你在“设置”中“设备访问权限”里选定的健康数据摘要。应用不会更改健康数据。", "只向機器人提供你在「設定」的「裝置存取權限」中選取的健康資料摘要。App 不會更改健康資料。"],
+  "NSHealthUpdateUsageDescription": ["只读取你选择与机器人共享的健康数据，绝不会写入健康数据。", "只讀取你選擇與機器人分享的健康資料，絕不會寫入健康資料。"],
+  "NSMotionUsageDescription": ["在“设置”中的“设备访问权限”里允许后，机器人可以了解你是在步行、驾车还是静止，以及你的步数。", "在「設定」的「裝置存取權限」中允許後，機器人可以得知你正在步行、開車或靜止，以及你的步數。"],
+  "NSAppleMusicUsageDescription": ["在“设置”中的“设备访问权限”里允许后，机器人可以了解正在播放的内容，并播放音乐库中的音乐。", "在「設定」的「裝置存取權限」中允許後，機器人可以得知播放中的內容，並播放音樂資料庫中的音樂。"],
+  "NSPhotoLibraryAddUsageDescription": ["应你的要求将聊天中的图片保存到“照片”。", "依你的要求將聊天中的圖片儲存到「照片」。"],
+  "NSSpeechRecognitionUsageDescription": ["在 iPhone 上将语音备忘录和通话中的语音转为文字，让你边说边看。", "在 iPhone 上將語音備忘錄和通話中的語音轉為文字，讓你邊說邊看。"]
+}

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Maximize2, Minimize2, Play, Square } from 'lucide-react'
 import { inlinePageURL } from '../shared/inlinePage'
@@ -22,7 +23,7 @@ export function RunPageButton({
       onClick={onClick}
     >
       {active ? <Square size={14} /> : <Play size={14} />}
-      {active ? 'Stop' : 'Run in chat'}
+      {active ? uiText("Stop") : 'Run in chat'}
     </button>
   )
 }
@@ -115,14 +116,14 @@ export function InlinePage({ source, name, previewFallback }: {
           <div className="inline-page-ended" role="status">
             This page can’t open another address in chat.
             <button className="secondary" onClick={() => end(false)}>
-              Restart
+              {uiText("Restart")}
             </button>
           </div>
         ) : (
           runner
         )}
         <div className="inline-page-footer">
-          <small>Offline</small>
+          <small>{uiText("Offline")}</small>
           <button
             ref={toggle}
             className="secondary"
@@ -135,7 +136,7 @@ export function InlinePage({ source, name, previewFallback }: {
             }}
           >
             {expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-            {expanded ? 'Collapse' : 'Expand'}
+            {expanded ? uiText("Collapse") : uiText("Expand")}
           </button>
         </div>
       </dialog>

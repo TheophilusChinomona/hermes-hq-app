@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect,useRef,useState } from 'react'
 import {useHQ} from '../store'
 type Draft={original:string;text:string}
@@ -123,43 +124,43 @@ export function BotInstructions({ editor }: { editor: ReturnType<typeof useBotIn
     <>
       <Feedback {...data} />
       {editor.recoveryWarning&&<small role="status">{editor.recoveryWarning}</small>}
-      {editor.recovered&&data.value&&!editor.readOnly&&<Section title="Unsaved instructions">
+      {editor.recovered&&data.value&&!editor.readOnly&&<Section title={uiText("Unsaved instructions")}>
         <div className="instructions-review">
           <p>This device has an unfinished edit for @{profile}.</p>
-          <details><summary>Preview draft</summary><pre>{editor.recovered.text||'No instructions'}</pre></details>
+          <details><summary>{uiText("Preview draft")}</summary><pre>{editor.recovered.text||'No instructions'}</pre></details>
           <div className="instructions-actions">
-            <button className="secondary" onClick={discard}>Discard draft</button>
-            <button className="primary" onClick={editor.restore}>Restore draft</button>
+            <button className="secondary" onClick={discard}>{uiText("Discard draft")}</button>
+            <button className="primary" onClick={editor.restore}>{uiText("Restore draft")}</button>
           </div>
         </div>
       </Section>}
-      {editor.compared&&draft&&data.value&&<Section title="Saved instructions changed">
+      {editor.compared&&draft&&data.value&&<Section title={uiText("Saved instructions changed")}>
         <div className="instructions-review">
-          <p>Another client saved a newer version. Compare it with your draft below.</p>
-          <details open><summary>Latest saved instructions</summary><pre>{data.value.soul||'No instructions'}</pre></details>
-          <details><summary>Before your edit</summary><pre>{draft.original||'No instructions'}</pre></details>
-          <button className="secondary" disabled={editor.readOnly || data.loading} onClick={editor.reconcile}>Use latest version for review</button>
+          <p>{uiText("Another client saved a newer version. Compare it with your draft below.")}</p>
+          <details open><summary>{uiText("Latest saved instructions")}</summary><pre>{data.value.soul||'No instructions'}</pre></details>
+          <details><summary>{uiText("Before your edit")}</summary><pre>{draft.original||'No instructions'}</pre></details>
+          <button className="secondary" disabled={editor.readOnly || data.loading} onClick={editor.reconcile}>{uiText("Use latest version for review")}</button>
         </div>
       </Section>}
       {(data.value || draft) && (
         <>
-          <Section title="Bot instructions" action={<small>SOUL.md</small>}>
+          <Section title={uiText("Bot instructions")} action={<small>SOUL.md</small>}>
             {review && draft ? (
               <div className="instructions-review">
                 <h3>
-                  {text.trim() ? 'Replace' : 'Clear'} the instructions for @{profile}?
+                  {text.trim() ? 'Replace' : uiText("Clear")} the instructions for @{profile}?
                 </h3>
                 <details>
-                  <summary>Current instructions</summary>
+                  <summary>{uiText("Current instructions")}</summary>
                   <pre>{draft.original || 'No instructions'}</pre>
                 </details>
                 <pre>{text.trim() ? text : 'No instructions'}</pre>
               </div>
             ) : (
               <textarea
-                aria-label="Bot instructions"
+                aria-label={uiText("Bot instructions")}
                 spellCheck
-                placeholder="Describe how this Bot should work with you."
+                placeholder={uiText("Describe how this Bot should work with you.")}
                 className="soul"
                 value={text}
                 disabled={busy}
@@ -170,15 +171,15 @@ export function BotInstructions({ editor }: { editor: ReturnType<typeof useBotIn
           </Section>
           {error && <Feedback loading={false} error={error} />}
           <div className="instructions-actions">
-            <small>{text.length.toLocaleString()} characters</small>
+            <small>{text.length.toLocaleString()} {uiText("characters")}</small>
             {(!review || error) && (
               <button className="secondary" disabled={busy || !draft} onClick={discard}>
-                {error ? 'Discard and reload' : 'Discard'}
+                {error ? 'Discard and reload' : uiText("Discard")}
               </button>
             )}
             {review && (
               <button className="secondary" disabled={busy} onClick={() => setReview(false)}>
-                Back
+                {uiText("Back")}
               </button>
             )}
             <button
@@ -191,7 +192,7 @@ export function BotInstructions({ editor }: { editor: ReturnType<typeof useBotIn
             </button>
           </div>
           <small>
-            {saved && <span role="status">Instructions saved. </span>}
+            {saved && <span role="status">{uiText("Instructions saved.")} </span>}
             New conversations with @{profile} use these instructions across Hermes clients. Keep passwords and
             tokens out of instructions.
           </small>

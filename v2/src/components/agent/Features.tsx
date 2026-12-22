@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {DashboardPages} from '../DashboardPages'
 import {ConnectorHealth} from '../ConnectorHealth'
 import {Shopping} from './Shopping'
@@ -98,69 +99,69 @@ export function AgentFeatures({ page, ...props }: FeatureProps & { page: AgentPa
   if (page === 'channels' && props.query === 'webhooks') return <Webhooks key={props.bot.id} {...props} />
   if(page==='channels' && !props.query && remote)return (
     <Section title={'Messaging · @'+props.bot.id}>
-      <Row icon={Radio} detail="Credentials, connections and platform settings" action={()=>props.go('channels','catalog')}>Manage messaging platforms</Row>
-      <Row icon={Link2} action={()=>props.go('channels','pairing')}>Direct message pairing</Row>
-      <Row icon={Webhook} action={()=>props.go('channels','webhooks')}>Webhooks</Row>
+      <Row icon={Radio} detail={uiText("Credentials, connections and platform settings")} action={()=>props.go('channels','catalog')}>{uiText("Manage messaging platforms")}</Row>
+      <Row icon={Link2} action={()=>props.go('channels','pairing')}>{uiText("Direct message pairing")}</Row>
+      <Row icon={Webhook} action={()=>props.go('channels','webhooks')}>{uiText("Webhooks")}</Row>
     </Section>
   )
   if (props.local) {
     const go = props.go
     if (page === 'model')
       return (
-        <Section title="Model selection">
+        <Section title={uiText("Model selection")}>
           <Row icon={Cpu} action={() => go('setup', 'model')}>
             Model and provider setup
           </Row>
           <Row icon={Brain} action={() => go('settings', '#models')}>
-            Model settings
+            {uiText("Model settings")}
           </Row>
           <Row icon={Layers} action={() => go('settings', '#auxiliary')}>
-            Auxiliary models
+            {uiText("Auxiliary models")}
           </Row>
           <Row icon={Network} action={() => go('model', 'field/moa.presets.default.reference_models')}>
             Mixture of agents
           </Row>
           <Row icon={ListChecks} action={() => go('model', 'field/fallback_providers')}>
-            Fallback providers
+            {uiText("Fallback providers")}
           </Row>
           <Row icon={ListChecks} action={() => go('model', 'field/delegation.fallback_providers')}>
-            Delegation fallbacks
+            {uiText("Delegation fallbacks")}
           </Row>
         </Section>
       )
     if (page === 'channels' && !props.query)
       return (
-        <Section title="Messaging">
+        <Section title={uiText("Messaging")}>
           <Row icon={Radio} action={() => go('channels', 'catalog')}>
-            Manage messaging platforms
+            {uiText("Manage messaging platforms")}
           </Row>
           <Row icon={Network} action={() => go('channels', 'field/gateway.profile_routes')}>
-            Messaging routes
+            {uiText("Messaging routes")}
           </Row>
           <Row icon={Link2} action={() => go('channels', 'pairing')}>
-            Direct message pairing
+            {uiText("Direct message pairing")}
           </Row>
           <Row icon={Webhook} action={() => go('channels', 'webhooks')}>
-            Webhooks
+            {uiText("Webhooks")}
           </Row>
           <Row icon={WandSparkles} action={() => go('setup', 'gateway')}>
-            Gateway setup
+            {uiText("Gateway setup")}
           </Row>
         </Section>
       )
     if (page === 'system')
       return (
-        <Section title="Local diagnostics">
-        <Row icon={Server} action={()=>go('system','maintenance')}>Gateway maintenance</Row>
-        <Row icon={Activity} action={()=>go('system','gateway-usage')}>Gateway usage history</Row>
+        <Section title={uiText("Local diagnostics")}>
+        <Row icon={Server} action={()=>go('system','maintenance')}>{uiText("Gateway maintenance")}</Row>
+        <Row icon={Activity} action={()=>go('system','gateway-usage')}>{uiText("Gateway usage history")}</Row>
           <Row icon={Activity} action={() => go('system', 'usage')}>
-            Usage analytics
+            {uiText("Usage analytics")}
           </Row>
           <Row icon={Stethoscope} action={() => go('console', '>doctor')}>
             Hermes Doctor
           </Row>
           <Row icon={ScrollText} action={() => go('system', 'logs')}>
-            Logs
+            {uiText("Logs")}
           </Row>
           <Row icon={Archive} action={() => go('console', 'backup')}>
             Backups
@@ -261,7 +262,7 @@ function ProviderAccount({
               <input
                 type="password"
                 aria-label={p.name + ' API key'}
-                placeholder="Paste an API key"
+                placeholder={uiText("Paste an API key")}
                 className="field"
                 ref={input}
                 autoComplete="new-password"
@@ -273,13 +274,13 @@ function ProviderAccount({
           ) : (
             <>
               <p>
-                Disconnect {p.name} from <strong>@{profile}</strong>? Hermes removes the provider’s keys,
+                {uiText("Disconnect")} {p.name} from <strong>@{profile}</strong>? Hermes removes the provider’s keys,
                 sign-ins, and pooled credentials. This can affect other Bots that share sign-in.
               </p>
               <label>
-                Type <strong>{p.slug}</strong> to confirm
+                {uiText("Type")} <strong>{p.slug}</strong> to confirm
                 <input
-                  aria-label="Confirm provider to disconnect"
+                  aria-label={uiText("Confirm provider to disconnect")}
                   className="field"
                   value={confirm}
                   spellCheck={false}
@@ -299,7 +300,7 @@ function ProviderAccount({
                 action.reset()
               }}
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="primary"
@@ -315,19 +316,19 @@ function ProviderAccount({
           {canSave && (
             <button className="secondary" onClick={() => show('save')}>
               <KeyRound size={14} />
-              {p.authenticated ? 'Replace API key' : 'Add API key'}
+              {p.authenticated ? uiText("Replace API key") : 'Add API key'}
             </button>
           )}
           {setup && (
             <button className="secondary" onClick={setup}>
               <WandSparkles size={14} />
-              Provider setup
+              {uiText("Provider setup")}
             </button>
           )}
           {p.authenticated && !p.is_user_defined && (
             <button className="secondary" onClick={() => show('disconnect')}>
               <Unplug size={14} />
-              Disconnect
+              {uiText("Disconnect")}
             </button>
           )}
         </div>
@@ -360,29 +361,29 @@ function Models({ bot, go, t, leave }: FeatureProps) {
         />
         {t && <ModelTarget bot={bot} t={t} action={() => leave(() => modal('model'))} />}
       </div>
-      <Section title="Model settings">
-        <Row icon={CircleUser} action={()=>go('model','provider-accounts')}>Provider accounts</Row>
-        <Row icon={Server} action={()=>go('model','custom-endpoints')}>Custom endpoints</Row>
-        {!remote && <Row icon={Brain} detail="Default reasoning effort, service tier and context window" action={() => go('settings', '#models')}>Model & reasoning</Row>}
+      <Section title={uiText("Model settings")}>
+        <Row icon={CircleUser} action={()=>go('model','provider-accounts')}>{uiText("Provider accounts")}</Row>
+        <Row icon={Server} action={()=>go('model','custom-endpoints')}>{uiText("Custom endpoints")}</Row>
+        {!remote && <Row icon={Brain} detail={uiText("Default reasoning effort, service tier and context window")} action={() => go('settings', '#models')}>{uiText("Model & reasoning")}</Row>}
         {modelLinks.map(([,target,name,detail])=><Row key={target} icon={modelIcons[target]} detail={detail} action={()=>go('model',target)}>{name}</Row>)}
       </Section>
       {!remote && (
         <>
-          <Section title="Configuration fields">
-            <Row icon={Layers} action={() => go('settings', '#auxiliary')}>Auxiliary models</Row>
-            <Row icon={ListChecks} action={() => go('model', 'field/fallback_providers')}>Fallback providers</Row>
-            <Row icon={ListChecks} action={() => go('model', 'field/delegation.fallback_providers')}>Delegation fallbacks</Row>
+          <Section title={uiText("Configuration fields")}>
+            <Row icon={Layers} action={() => go('settings', '#auxiliary')}>{uiText("Auxiliary models")}</Row>
+            <Row icon={ListChecks} action={() => go('model', 'field/fallback_providers')}>{uiText("Fallback providers")}</Row>
+            <Row icon={ListChecks} action={() => go('model', 'field/delegation.fallback_providers')}>{uiText("Delegation fallbacks")}</Row>
           </Section>
-          <Section title="Provider accounts">
+          <Section title={uiText("Provider accounts")}>
             <Row
               icon={KeyRound}
-              detail="Sign in, choose a provider, or configure a custom endpoint"
+              detail={uiText("Sign in, choose a provider, or configure a custom endpoint")}
               action={() => go('setup', 'model')}
             >
               Interactive model setup
             </Row>
             <Row icon={KeyRound} action={() => go('keys')}>
-              Keys & environment
+              {uiText("Keys & environment")}
             </Row>
             <Row icon={CircleUser} action={() => go('console', 'auth')}>
               Credential pools
@@ -391,11 +392,11 @@ function Models({ bot, go, t, leave }: FeatureProps) {
         </>
       )}
       <div className="agent-filters">
-        <AgentSearch label="Search providers and models" value={q} change={type} />
-        <Refresh label="providers" refresh={models.reload} />
+        <AgentSearch label={uiText("Search providers and models")} value={q} change={type} />
+        <Refresh label={uiText("providers")} refresh={models.reload} />
       </div>
       <Feedback {...models} />
-      {models.value && !providers.length && <p className="agent-empty">No matching providers.</p>}
+      {models.value && !providers.length && <p className="agent-empty">{uiText("No matching providers.")}</p>}
       {!!providers.length && (
         <Section title={providers.length === 1 ? '1 provider' : providers.length + ' providers'}>
           {providers.map((p) => (
@@ -444,29 +445,29 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
       <Section>
         <Row
           icon={Blocks}
-          detail="Connect an account or inspect its tools"
+          detail={uiText("Connect an account or inspect its tools")}
           action={() => leave(() => modal('apps', bot.id))}
         >
           Apps & connectors
         </Row>
-        <Row icon={Network} action={()=>leave(()=>modal('composio',bot.id))} detail="Connect a project and choose which Bots can use its apps">Composio</Row>
-        <Row icon={Puzzle} action={()=>go('extensions','hq-updates')}>HQ add-on updates</Row>
-        <Row icon={Puzzle} action={()=>go('extensions','updates')} detail="Installed versions, updates and removal">Plugin updates</Row>
-        <Row icon={Puzzle} action={()=>go('extensions','pages')} detail="Open dashboards supplied by installed plugins">Plugin pages</Row>
-        <Row icon={Activity} action={()=>go('extensions','health')} detail="Check sign-in, failures and tool counts across Bots">Connector health</Row>
+        <Row icon={Network} action={()=>leave(()=>modal('composio',bot.id))} detail={uiText("Connect a project and choose which Bots can use its apps")}>Composio</Row>
+        <Row icon={Puzzle} action={()=>go('extensions','hq-updates')}>{uiText("HQ add-on updates")}</Row>
+        <Row icon={Puzzle} action={()=>go('extensions','updates')} detail={uiText("Installed versions, updates and removal")}>{uiText("Plugin updates")}</Row>
+        <Row icon={Puzzle} action={()=>go('extensions','pages')} detail={uiText("Open dashboards supplied by installed plugins")}>{uiText("Plugin pages")}</Row>
+        <Row icon={Activity} action={()=>go('extensions','health')} detail={uiText("Check sign-in, failures and tool counts across Bots")}>{uiText("Connector health")}</Row>
         <Row
           icon={BookOpen}
-          detail="Browse and enable this Bot’s skills"
+          detail={uiText("Browse and enable this Bot’s skills")}
           action={() => leave(() => modal('skills', bot.id))}
         >
-          Skills
+          {uiText("Skills")}
         </Row>
         <Row
           icon={ShieldCheck}
-          detail="Enable toolsets and manage access to MCP servers"
+          detail={uiText("Enable toolsets and manage access to MCP servers")}
           action={() => preferences('Tools & permissions')}
         >
-          Tools & permissions
+          {uiText("Tools & permissions")}
         </Row>
         {!remote && (
           <>
@@ -480,9 +481,9 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
         )}
       </Section>
       <div className="agent-filters extension-filters">
-        <AgentSearch label="Search plugins and servers" value={q} change={type} />
+        <AgentSearch label={uiText("Search plugins and servers")} value={q} change={type} />
         <Refresh
-          label="extensions"
+          label={uiText("extensions")}
           refresh={() => {
             mcp.reload()
             plugins.reload()
@@ -509,14 +510,14 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
           </Row>
         ))}
         {mcp.value && !servers.length && (
-          <Row>{q ? 'No matching servers.' : 'No MCP servers configured.'}</Row>
+          <Row>{q ? uiText("No matching servers.") : 'No MCP servers configured.'}</Row>
         )}
         <Row
           icon={Plug}
           action={() => go('extensions', 'mcp')}
-          detail="Browse the catalog, add a server, or test connections"
+          detail={uiText("Browse the catalog, add a server, or test connections")}
         >
-          Manage MCP servers
+          {uiText("Manage MCP servers")}
         </Row>
         {!remote && (
           <Row icon={SquareTerminal} action={() => go('console', 'mcp')}>
@@ -529,13 +530,13 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
         {!remote && (
           <Row
             icon={SquareTerminal}
-            detail="Install, inspect, or manage plugin packages"
+            detail={uiText("Install, inspect, or manage plugin packages")}
             action={() => go('console', 'plugins')}
           >
             Plugin commands
           </Row>
         )}
-        {!q&&<details className="agent-disclosure"><summary>Install and update plugins</summary>
+        {!q&&<details className="agent-disclosure"><summary>{uiText("Install and update plugins")}</summary>
         <InstallPlugin key={bot.id} profile={bot.id} maintenance={()=>go('system','maintenance')} done={()=>{plugins.reload();mcp.reload()}}/></details>}
         {plugins.value && !filtered.length && (
           <Row>{q ? 'No matching plugins.' : 'No plugins installed.'}</Row>
@@ -547,7 +548,7 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
               <summary>
                 {p.name}
                 <small>
-                  {p.enabled ? 'Enabled' : 'Disabled'}
+                  {p.enabled ? uiText("Enabled") : uiText("Disabled")}
                   {p.version ? ' · ' + p.version : ''}
                 </small>
               </summary>
@@ -563,7 +564,7 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
               {p.error && <p className="danger">{p.error}</p>}
               <div className="agent-actions left">
                 <button className="secondary" onClick={() => go('extensions', 'plugin/' + id)}>
-                  Plugin settings
+                  {uiText("Plugin settings")}
                 </button>
                 {!remote && (
                   <button
@@ -586,7 +587,7 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
         })}
       </Section>
       {!remote && (
-        <Section title="More">
+        <Section title={uiText("More")}>
           <Row icon={BookOpen} action={() => go('console', 'skills')}>
             Skill installation and updates
           </Row>
@@ -609,10 +610,10 @@ function Channels({ bot, go, leave }: FeatureProps) {
   const data = useResource(() => window.hq.call('gatewayInfo', { profile: bot.id }), [bot.id])
   return (
     <>
-      <Section title="Messaging gateway" action={<Refresh label="gateway" refresh={data.reload} />}>
+      <Section title={uiText("Messaging gateway")} action={<Refresh label={uiText("gateway")} refresh={data.reload} />}>
         <Row
           icon={Radio}
-          detail={data.value?.version || 'This Mac'}
+          detail={data.value?.version || uiText("This Mac")}
           right={<small>{data.value?.status ? pretty(data.value.status) : 'No status'}</small>}
         >
           {bot.name}
@@ -622,20 +623,20 @@ function Channels({ bot, go, leave }: FeatureProps) {
             {pretty(p.label)}
           </Row>
         ))}
-        {data.value && !data.value.platforms.length && <Row>No messaging channels reported.</Row>}
+        {data.value && !data.value.platforms.length && <Row>{uiText("No messaging channels reported.")}</Row>}
       </Section>
       <Feedback {...data} />
-      <Section title="Set up">
+      <Section title={uiText("Set up")}>
         <Row
           icon={Radio}
-          detail="Credentials, required fields, advanced options, and availability"
+          detail={uiText("Credentials, required fields, advanced options, and availability")}
           action={() => go('channels', 'catalog')}
         >
-          Manage messaging platforms
+          {uiText("Manage messaging platforms")}
         </Row>
         <Row
           icon={WandSparkles}
-          detail="Telegram, Discord, Slack, and other supported platforms"
+          detail={uiText("Telegram, Discord, Slack, and other supported platforms")}
           action={() => go('setup', 'gateway')}
         >
           Connect a messaging channel
@@ -646,7 +647,7 @@ function Channels({ bot, go, leave }: FeatureProps) {
             <Button
               plain
               icon={FileText}
-              label="Copy setup command"
+              label={uiText("Copy setup command")}
               onClick={() => void copy('hermes --profile ' + bot.id + ' gateway setup')}
             />
           }
@@ -655,10 +656,10 @@ function Channels({ bot, go, leave }: FeatureProps) {
         </Row>
         <Row
           icon={Network}
-          detail="Send matching messages to a specific Bot"
+          detail={uiText("Send matching messages to a specific Bot")}
           action={() => go('channels', 'field/gateway.profile_routes')}
         >
-          Messaging routes
+          {uiText("Messaging routes")}
         </Row>
         <Row icon={MessagesSquare} action={() => go('setup', 'whatsapp')}>
           WhatsApp
@@ -670,22 +671,22 @@ function Channels({ bot, go, leave }: FeatureProps) {
           Voice and speech
         </Row>
       </Section>
-      <Section title="Manage">
+      <Section title={uiText("Manage")}>
         <Row
           icon={Link2}
-          detail="Inspect and approve pairing requests"
+          detail={uiText("Inspect and approve pairing requests")}
           action={() => go('channels', 'pairing')}
         >
-          Direct message pairing
+          {uiText("Direct message pairing")}
         </Row>
         <Row icon={Webhook} action={() => go('channels', 'webhooks')}>
-          Webhooks
+          {uiText("Webhooks")}
         </Row>
         <Row icon={Users} action={() => go('setup', 'peer')}>
           Peer gateways
         </Row>
         <Row icon={Clock3} action={() => leave(() => navigate('jobs', bot.id))}>
-          Manage jobs
+          {uiText("Manage jobs")}
         </Row>
         <Row icon={SquareTerminal} action={() => go('setup', 'gateway-help')}>
           Gateway commands
@@ -708,10 +709,10 @@ function System({ bot, go }: FeatureProps) {
   return (
     <>
       <Section
-        title={remote ? host?.gatewayName : 'This Mac'}
+        title={remote ? host?.gatewayName : uiText("This Mac")}
         action={
           <Refresh
-            label="status"
+            label={uiText("status")}
             refresh={() => {
               stats.reload()
               data.reload()
@@ -721,7 +722,7 @@ function System({ bot, go }: FeatureProps) {
         }
       >
         {remote && <Row icon={SlidersHorizontal} action={() => go('system', 'schema/')}
-          detail="Search field descriptions for this Bot">Gateway settings</Row>}
+          detail={uiText("Search field descriptions for this Bot")}>{uiText("Gateway settings")}</Row>}
         {!remote && (
           <>
             <Row icon={HardDrive} detail={host?.machine} right={<small>HQ Bot {host?.version}</small>}>
@@ -729,7 +730,7 @@ function System({ bot, go }: FeatureProps) {
             </Row>
             <Row
               icon={Server}
-              detail={data.value?.version || 'Version unavailable'}
+              detail={data.value?.version || uiText("Version unavailable")}
               right={<small>{data.value?.status && pretty(data.value.status)}</small>}
               action={() => go('channels')}
             >
@@ -744,7 +745,7 @@ function System({ bot, go }: FeatureProps) {
           right={
             setup.value && (
               <small>
-                {setup.value.ready ? 'Ready' : setup.value.configured ? 'Configured' : 'Check setup'}
+                {setup.value.ready ? uiText("Ready") : setup.value.configured ? uiText("Configured") : 'Check setup'}
               </small>
             )
           }
@@ -754,13 +755,13 @@ function System({ bot, go }: FeatureProps) {
       </Section>
       {!remote && <Feedback {...data} />}
       <Feedback {...setup} />
-        <Row icon={Server} action={()=>go('system','maintenance')}>Gateway maintenance</Row>
-        <Row icon={Activity} action={()=>go('system','gateway-usage')}>Gateway usage history</Row>
+        <Row icon={Server} action={()=>go('system','maintenance')}>{uiText("Gateway maintenance")}</Row>
+        <Row icon={Activity} action={()=>go('system','gateway-usage')}>{uiText("Gateway usage history")}</Row>
       <Section
-        title="Activity"
+        title={uiText("Activity")}
         action={
           <Select
-            label="Insights period"
+            label={uiText("Insights period")}
             value={String(days)}
             options={[
               [7, 'Last 7 days'],
@@ -774,10 +775,10 @@ function System({ bot, go }: FeatureProps) {
         {!remote && (
           <Row
             icon={Activity}
-            detail="Daily tokens, costs, models, tools, and skills"
+            detail={uiText("Daily tokens, costs, models, tools, and skills")}
             action={() => go('system', 'usage')}
           >
-            Usage analytics
+            {uiText("Usage analytics")}
           </Row>
         )}
         {stats.value && (
@@ -789,24 +790,24 @@ function System({ bot, go }: FeatureProps) {
       <Feedback {...stats} />
       {!remote && (
         <>
-          <Section title="Setup and commands">
+          <Section title={uiText("Setup and commands")}>
             <Row icon={WandSparkles} action={() => go('setup')}>
-              Interactive setup
+              {uiText("Interactive setup")}
             </Row>
             <Row icon={SquareTerminal} action={() => go('console')}>
-              Hermes Console
+              {uiText("Hermes Console")}
             </Row>
           </Section>
-          <Section title="Maintenance">
+          <Section title={uiText("Maintenance")}>
             <Row
               icon={Stethoscope}
-              detail="Review and run the built-in diagnostics"
+              detail={uiText("Review and run the built-in diagnostics")}
               action={() => go('console', '>doctor')}
             >
               Hermes Doctor
             </Row>
             <Row icon={ScrollText} action={() => go('system', 'logs')}>
-              Logs
+              {uiText("Logs")}
             </Row>
             <Row icon={Archive} action={() => go('console', 'backup')}>
               Backups
@@ -815,10 +816,10 @@ function System({ bot, go }: FeatureProps) {
               Profiles
             </Row>
             <Row icon={Globe} action={() => go('settings', '#browser')}>
-              Web & computer
+              {uiText("Web & computer")}
             </Row>
             <Row icon={FileText} action={() => go('settings', '#sessions')}>
-              Conversations & storage
+              {uiText("Conversations & storage")}
             </Row>
             <Row icon={Settings2} action={() => go('settings', '#system')}>
               System settings

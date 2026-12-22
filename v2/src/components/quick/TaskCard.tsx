@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { refreshTaskReminders } from '../TaskReminders'
@@ -74,11 +75,11 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
   }
 
   if (!value) return <Feedback error={error} loading={loading} reload={reload} />
-  if (value.enabled === false) return <small>Tasks is turned off on this gateway.</small>
+  if (value.enabled === false) return <small>{uiText("Tasks is turned off on this gateway.")}</small>
   if (a.kind === 'goal' && !goal) return <p>{a.goalId ? 'This goal is unavailable.' : 'No active goal.'}</p>
   if (!target && (add || a.kind === 'tasks')) return <>
     <p role="alert">{a.taskViewName || a.taskView || 'This task list'} is unavailable. Choose another list in Edit.</p>
-    <button className="link" onClick={reload}>Refresh lists</button>
+    <button className="link" onClick={reload}>{uiText("Refresh lists")}</button>
   </>
   const goalInfo = goal && goalProgress(goal, value, calendar)
   const name = (profile: string) => bots.find(b => b.id === profile)?.name || profile
@@ -95,7 +96,7 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
     {a.kind === 'tasks' && <small>{target?.label} · {visible.length}</small>}
     {goal && goalInfo && <>
       <strong>{goal.title}</strong>
-      {goalInfo.fraction !== undefined && <progress aria-label="Goal progress" max={1} value={goalInfo.fraction} />}
+      {goalInfo.fraction !== undefined && <progress aria-label={uiText("Goal progress")} max={1} value={goalInfo.fraction} />}
       <small>{goalInfo.line} · {goal.status}{goalInfo.due && ' · Due ' + goalInfo.due}</small>
       {goalInfo.pace && <strong className={goalInfo.pace.endsWith('late') ? 'qa-late' : undefined}>{goalInfo.pace}</strong>}
       {goalInfo.stall && <small className="qa-stall">{goalInfo.stall}</small>}
@@ -103,42 +104,42 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
         ...goal.helpers.map(name)].filter(Boolean).join(' · ')}</small>}
       {size !== 'small' && <p>{goal.stands || goal.milestones.find(m => !m.done)?.title || goal.why}</p>}
       {goalInfo.plan && <button className="link" onClick={() => navigate('tasks', 'default', undefined, 'suggestions')}>
-        Plan waiting for review</button>}
-      {goalInfo.next && <small>Next task</small>}
+        {uiText("Plan waiting for review")}</button>}
+      {goalInfo.next && <small>{uiText("Next task")}</small>}
     </>}
     {visible.slice(0, limit).map(t => <div className="qa-task" key={t.id}>
       <input type="checkbox" aria-label={'Complete ' + t.title} disabled={disabled || t.status === 'working'}
         checked={t.status === 'done'} onChange={() => void save(t)} />
       <button onClick={() => navigate('tasks', 'default', t.id, view)}>{t.title}
-        {t.bot && t.who !== 'me' && <small>{t.who === 'together' ? 'With ' : ''}{name(t.bot)}</small>}
+        {t.bot && t.who !== 'me' && <small>{t.who === 'together' ? uiText("With") + " " : ''}{name(t.bot)}</small>}
         {t.status !== 'done' && t.due && calendar.day(t.due) && calendar.day(t.due) < calendar.today &&
-          <small className="qa-late">Overdue · {calendar.label(t.due)}</small>}
+          <small className="qa-late">{uiText("Overdue ·")} {calendar.label(t.due)}</small>}
         {a.flag && t.notes && <small>{t.notes}</small>}{t.status_note && <small>{t.status_note}</small>}</button>
     </div>)}
-    {!visible.length && !add && !goal && <small>{a.kind === 'needs-you' ? 'No tasks need a reply.' :
-      view === 'logbook' ? 'No completed tasks.' : 'No open tasks.'}</small>}
+    {!visible.length && !add && !goal && <small>{a.kind === 'needs-you' ? uiText("No tasks need a reply.") :
+      view === 'logbook' ? uiText("No completed tasks.") : uiText("No open tasks.")}</small>}
     {(a.kind === 'tasks' || add) && view !== 'logbook' &&
       <form className="qa-entry" onSubmit={e => { e.preventDefault(); void save() }}>
         <div className="qa-buttons">
-          <input data-focus={add || undefined} aria-label="Task title" placeholder="Add a task" value={draft}
+          <input data-focus={add || undefined} aria-label={uiText("Task title")} placeholder={uiText("Add a task")} value={draft}
             disabled={busy} onChange={e => change(e.target.value)} />
-          <Button label="Add task" icon={Plus} onClick={() => void save()}
+          <Button label={uiText("Add task")} icon={Plus} onClick={() => void save()}
             disabled={disabled || !draft.trim() || !!invalidList || invalidOwner} />
         </div>
         <div className="qa-assignment">
-          {(view !== 'mine' || !!bot) && <Choices label="Assignee" empty={assigneeRequired ? 'Choose a Bot' : 'Me'} value={bot}
+          {(view !== 'mine' || !!bot) && <Choices label={uiText("Assignee")} empty={assigneeRequired ? uiText("Choose a Bot") : uiText("Me")} value={bot}
             items={view === 'mine' ? [] : bots.map(b => [b.id, b.name + ' · @' + b.id])}
             disabled={busy} change={id => { assign(id); share(false) }} />}
-          <Choices label="List" value={section} empty="No list" disabled={busy}
+          <Choices label={uiText("List")} value={section} empty={uiText("No list")} disabled={busy}
             items={(value.sections || []).map(s => [s.id, s.name])} change={choose} />
         </div>
         {bot && view !== 'bots' && view !== 'mine' && <label className="qa-toggle"><input type="checkbox" checked={together}
-          disabled={busy} onChange={e => share(e.target.checked)} />Work together</label>}
-        {invalidList && <small role="alert">This list is unavailable. Choose another list.</small>}
+          disabled={busy} onChange={e => share(e.target.checked)} />{uiText("Work together")}</label>}
+        {invalidList && <small role="alert">{uiText("This list is unavailable. Choose another list.")}</small>}
         {bot && <small>{invalidOwner ? 'Choose an available assignee for this view.' : 'Assigning this task won’t send a message.'}</small>}
       </form>}
     {!add && <button className="link" onClick={() => navigate('tasks', 'default', undefined, goal ? 'goals' : view)}>
-      {goal ? 'Open Goals' : 'Open Tasks'}{visible.length > limit ? ' · ' + visible.length : ''}</button>}
+      {goal ? uiText("Open Goals") : uiText("Open Tasks")}{visible.length > limit ? ' · ' + visible.length : ''}</button>}
     {(failure || error) && <p className="error" role="alert">{failure || error}</p>}
   </>
 }

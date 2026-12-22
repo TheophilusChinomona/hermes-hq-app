@@ -119,7 +119,7 @@ export function taskLink(value:unknown) {
 export type TaskOps = {
   taskReminders: [{ profile: string; previews: boolean }, ReminderTask[]]
   taskChange: [{ profile: string; change: TaskChange; timezone?: string }, TaskList]
-  taskPage: [{ profile: string; id: string }, TaskPage]
+  taskPage: [{ profile: string; id: string }, TaskPage & { remotePage?: string }]
   tasks: [{ profile: string }, TaskList]
   taskListCreate: [{ profile: string; rev: number; name: string }, { id: string; name: string }]
   taskCreate: [{ profile: string; fields: TaskFields; timezone?: string }, HQTask]

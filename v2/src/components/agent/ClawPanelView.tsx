@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { allowance } from '../../shared/allowance'
 import { useUsageDirection } from '../useUsage'
 import { windowHidden } from '../../windowVisibility'
@@ -67,14 +68,14 @@ function CheckList({
     <>
       <Row>
         <span className="field-label">
-          {field.label} · {chosen.size} of {items.length} selected
+          {field.label} · {chosen.size} of {items.length} {uiText("selected")}
         </span>
         {items.length > 6 && (
           <input
             type="search"
             className="field"
-            aria-label="Filter choices"
-            placeholder="Filter choices"
+            aria-label={uiText("Filter choices")}
+            placeholder={uiText("Filter choices")}
             value={filter}
             onChange={(e) => find(e.target.value)}
           />
@@ -131,7 +132,7 @@ function CheckList({
           ))}
         </div>
       ))}
-      {!visible.length && <Row>No matching items</Row>}
+      {!visible.length && <Row>{uiText("No matching items")}</Row>}
     </>
   )
 }
@@ -154,7 +155,7 @@ function SessionBars({ bars }: { bars: NonNullable<ClawRow['bars']> }) {
         ))}
       </div>
       <input
-        aria-label="Sessions by time"
+        aria-label={uiText("Sessions by time")}
         aria-valuetext={value}
         type="range"
         min={0}
@@ -201,7 +202,7 @@ function FilePreview({ value }: { value: string }) {
         remarkPlugins={[remarkGfm]}
         components={{
           a: ({ children }) => <>{children}</>,
-          img: ({ alt }) => <>{alt || 'Image'}</>,
+          img: ({ alt }) => <>{alt || uiText("Image")}</>,
         }}
       >
         {value}
@@ -256,7 +257,7 @@ function Field({
       <label>
         <span className="field-label">
           {label}
-          {field.optional ? ' (optional)' : ''}
+          {field.optional ? " " + uiText("(optional)") : ''}
         </span>
         {kind === 'long' ? (
           <textarea
@@ -545,7 +546,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
         {entry.chart && <ReportChart chart={entry.chart} title={entry.title} />}
         {entry.bars?.length ? <SessionBars bars={entry.bars} /> : null}
         {entry.audio && (
-          <audio aria-label="Speech preview" controls src={'data:audio/mpeg;base64,' + entry.audio} />
+          <audio aria-label={uiText("Speech preview")} controls src={'data:audio/mpeg;base64,' + entry.audio} />
         )}
         {!primary && actions.length > 0 && (
           <div className="claw-actions">
@@ -606,7 +607,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
             <Button
               plain
               icon={RefreshCw}
-              label="Refresh OpenClaw view"
+              label={uiText("Refresh OpenClaw view")}
               disabled={busy}
               onClick={() => void run({ profile, page: panel.id, action: 'refresh' })}
             />
@@ -646,7 +647,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
       )}
       {!panel && !busy && (
         <button className="secondary" onClick={start}>
-          Reopen {clawTools[section]}
+          {uiText("Reopen")} {clawTools[section]}
         </button>
       )}
       {panel && (
@@ -672,7 +673,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
               </Section>
               <div className="claw-actions">
                 <button className="secondary" onClick={cancel}>
-                  {control ? 'Back to edit' : 'Cancel'}
+                  {control ? 'Back to edit' : uiText("Cancel")}
                 </button>
                 <button
                   className={review.danger ? 'secondary danger' : 'primary'}
@@ -722,10 +723,10 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
               </Section>
               <div className="claw-actions">
                 <button type="button" className="secondary" onClick={cancel}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button className="primary" type="submit">
-                  {control.edit ? 'Review changes' : control.label}
+                  {control.edit ? uiText("Review changes") : control.label}
                 </button>
               </div>
             </form>
@@ -741,7 +742,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
                   <Search size={15} />
                   <input
                     type="search"
-                    aria-label="Filter results"
+                    aria-label={uiText("Filter results")}
                     placeholder={'Filter ' + title}
                     value={filter}
                     onChange={(e) => find(e.target.value)}
@@ -764,7 +765,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect }: P
                   move={(action, target) => submit(action, { target })}
                 />
               )}
-              {!groups?.length && <p className="agent-note">No matching records</p>}
+              {!groups?.length && <p className="agent-note">{uiText("No matching records")}</p>}
             </>
           )}
         </fieldset>

@@ -1,3 +1,4 @@
+import { checkRequest } from './requestAdmission'
 // The main process owns the browser handoff, the loopback response and the bearer pair.
 // No sign-in URL, response body, token or network error goes to the renderer.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -270,6 +271,7 @@ async function request(url: string, init: RequestInit = {}, bearer?: string, acc
     if (!headers.has('accept')) headers.set('accept', 'application/json')
     for (const [key,value] of Object.entries(service)) headers.set(key,value)
     if (bearer) headers.set('authorization', 'Bearer ' + bearer)
+    checkRequest(init)
     return await fetch(url, { ...init, headers, signal, credentials: 'omit', redirect: 'manual' })
   } catch (err) {
     const timedOut = timeout?.aborted || init.signal?.reason instanceof Error && init.signal.reason.name === 'TimeoutError'

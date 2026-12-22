@@ -1,8 +1,10 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Square,
   ChevronDown,
   Clipboard,
   Download,
@@ -23,6 +25,7 @@ import { maxChatFiles } from '../shared/attachmentLimit'
 import { memoFallback } from '../shared/voiceMemo'
 import type { MemoClip } from '../voice'
 import {
+  linkedDraftKey,
   unconfirmedDelivery,
   type LinkedBot,
   type LinkedRequest,
@@ -77,8 +80,8 @@ export function LinkedChat() {
   const bot = source?.bots.find((b) => b.profile === target?.profile)
   if (!target || !source || !bot)
     return (
-      <Dialog header label="Linked Bot">
-        <div className="dialog-body">This link is no longer available.</div>
+      <Dialog header label={uiText("Linked Bot")}>
+        <div className="dialog-body">{uiText("This link is no longer available.")}</div>
       </Dialog>
     )
   const id = 'hq.linkedDraft:' + JSON.stringify([source.id, bot.profile])
@@ -98,7 +101,7 @@ function MainChat({
 }) {
   const { name } = bot
   const { commandSend, spellcheck, hideChatIntro } = useHQ((s) => s.prefs)
-  const [draft, edit] = useState(() => readDraft(draftKey))
+  const [draft, edit] = useState<Draft>({ text: '' })
   const latest = useRef(draft.text)
   const activeKey = useRef(draftKey)
   const [choosing, choose] = useState(!!target.directory)
@@ -127,10 +130,10 @@ function MainChat({
       // Keep any later failure or uncertain receipt with the assigned chat.
       if (
         inFlight.current !== null &&
-        activeKey.current === keyFor({ id: '', title: '' }) &&
+        activeKey.current === keyFor({ id: '', title: '' }, event.view.owner && {...event.view.owner, session:'new'}) &&
         event.view.session?.id
       ) {
-        const key = keyFor(event.view.session)
+        const key = keyFor(event.view.session, event.view.owner)
         saveDraft(key, readDraft(activeKey.current))
         saveDraft(activeKey.current, { text: '' })
         activeKey.current = key
@@ -148,7 +151,7 @@ function MainChat({
     record(undefined)
     takes.current.clear()
     activeKey.current = draftKey
-    const saved = readDraft(draftKey)
+    const saved: Draft = { text: '' }
     latest.current = saved.text
     edit(saved)
     choose(!!target.directory)
@@ -156,7 +159,13 @@ function MainChat({
     window.hq
       .call('linkedChat', { action: 'open', ...target, token })
       .then((value) => {
-        if (current.current === token) show(value)
+        if (current.current === token) {
+          activeKey.current = keyFor(value?.session, value?.owner)
+          const saved = readDraft(activeKey.current)
+          latest.current = saved.text
+          edit(saved)
+          show(value)
+        }
       })
       .catch((err) => {
         if (current.current === token) fail(errorText(err))
@@ -199,8 +208,9 @@ function MainChat({
         : next,
     )
   }
-  function keyFor(session?: LinkedView['session']) {
-    return session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
+  function keyFor(session?: LinkedView['session'], owner = view?.owner) {
+    return owner ? linkedDraftKey(owner)
+      : session ? draftKey + ':' + JSON.stringify(session.id) : draftKey
   }
   async function act(request: OmitOps<LinkedRequest>) {
     if (operating.current || inFlight.current !== null) return
@@ -209,11 +219,11 @@ function MainChat({
     wait(true)
     fail('')
     try {
-      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, token })
+      const next = await window.hq.call('linkedChat', { ...request, scope: view?.scope, owner: view?.owner, token })
       if (current.current !== token || !next) return
       if (request.action === 'select') {
         openSide(false)
-        activeKey.current = keyFor(next.session)
+        activeKey.current = keyFor(next.session, next.owner)
         const saved = readDraft(activeKey.current)
         latest.current = saved.text
         edit(saved)
@@ -281,6 +291,7 @@ function MainChat({
         action: 'send',
         token,
         scope: source.scope,
+        owner: source.owner,
         ...(source.running && { queued: true }),
         text,
         memoId,
@@ -288,7 +299,7 @@ function MainChat({
       if (current.current !== token) return
       if (memoId) takes.current.delete(memoId)
       inFlight.current = null
-      const key = keyFor(next?.session)
+      const key = keyFor(next?.session, next?.owner)
       if (key !== activeKey.current) {
         saveDraft(activeKey.current, { text: '' })
         activeKey.current = key
@@ -309,6 +320,7 @@ function MainChat({
   const label = name + ' · ' + (view?.session?.title || 'Main chat')
   const source = gateway + ' · @' + target.profile
   const working = !!view?.running && !view.blocked
+  const stopping = working && !(view.canQueue && canSend)
   const face = (size: number) =>
     view?.face ? <Face bot={view.face} size={size} working={working} /> : <LinkedFace bot={bot} size={size} />
   const direct = !!target.directory && !view?.scope
@@ -340,7 +352,7 @@ function MainChat({
           {view.blocked}{' '}
           {view.disconnected && (
             <button className="link" disabled={!!sending} onClick={() => retry((n) => n + 1)}>
-              Reconnect
+              {uiText("Reconnect")}
             </button>
           )}
         </div>
@@ -393,7 +405,7 @@ function MainChat({
                   </small>
                 </span>
                 <button
-                  aria-label="Chats"
+                  aria-label={uiText("Chats")}
                   aria-description={label + ' · ' + source}
                   title={'Chats · ' + label + ' · ' + source}
                   disabled={!view || busy || !!sending || view.disconnected}
@@ -402,12 +414,12 @@ function MainChat({
                   <ChevronDown size={14} />
                 </button>
               </div>
-              <div className="head-right" role="group" aria-label="Bot controls">
+              <div className="head-right" role="group" aria-label={uiText("Bot controls")}>
                 {view?.canSide && (
                   <Button
                     plain
                     icon={MessageSquareText}
-                    label="Side Chat"
+                    label={uiText("Side Chat")}
                     disabled={busy || !!sending || !!recorder || !!view.disconnected}
                     onClick={() => {
                       openSide(!side)
@@ -418,7 +430,7 @@ function MainChat({
                 <Button
                   plain
                   icon={Pencil}
-                  label="Edit Bot"
+                  label={uiText("Edit Bot")}
                   title={'Edit name and face in ' + gateway}
                   aria-description={'Edit name and face in ' + gateway}
                   disabled={!!recorder}
@@ -427,7 +439,7 @@ function MainChat({
                 <Button
                   plain
                   icon={Info}
-                  label="Bot Info"
+                  label={uiText("Bot Info")}
                   title={'Bot Info · Opens in ' + gateway}
                   aria-description={'Opens in ' + gateway}
                   disabled={!!recorder}
@@ -437,8 +449,8 @@ function MainChat({
             </header>
             <button
               className="session-edge"
-              aria-label={'Other chats with ' + name}
-              title={'Other chats with ' + name}
+              aria-label={uiText('Other chats with %@').replace('%@', () => name)}
+              title={uiText('Other chats with %@').replace('%@', () => name)}
               disabled={!view || busy || !!sending || view.disconnected}
               onClick={browse}
             />
@@ -459,7 +471,7 @@ function MainChat({
                     <div className="empty-state intro">
                       {face(84)}
                       <h1>{name}</h1>
-                      <p>What can I help you with?</p>
+                      <p>{uiText("What can I help you with?")}</p>
                     </div>
                   )
                 )
@@ -476,7 +488,7 @@ function MainChat({
                 />
               )}
               {view?.approval && (
-                <section className="linked-approval" aria-label="Review approval">
+                <section className="linked-approval" aria-label={uiText("Review approval")}>
                   <strong>{view.approval.title}</strong>
                   {view.approval.detail && <pre>{view.approval.detail}</pre>}
                   <div className="linked-actions">
@@ -487,7 +499,7 @@ function MainChat({
                         disabled={busy || !!sending || ticket !== reviewed}
                         onClick={() => void act({ action: 'answer', ticket: view.approval!.ticket, value })}
                       >
-                        {value === 'once' ? 'Allow once' : 'Deny'}
+                        {value === 'once' ? uiText("Allow once") : uiText("Deny")}
                       </button>
                     ))}
                   </div>
@@ -524,7 +536,7 @@ function MainChat({
                   <Button
                     icon={Plus}
                     size={20}
-                    label="Attach files"
+                    label={uiText("Attach files")}
                     disabled={!ready || busy || !!sending}
                     onClick={() => void act({ action: 'pick' })}
                   />
@@ -558,7 +570,7 @@ function MainChat({
                   {size.offer && ready && (
                     <Button
                       plain
-                      label={size.expanded ? 'Collapse draft' : 'Expand draft'}
+                      label={size.expanded ? uiText("Collapse draft") : uiText("Expand draft")}
                       icon={size.expanded ? Minimize2 : Maximize2}
                       size={15}
                       onMouseDown={(e) => e.preventDefault()}
@@ -569,7 +581,7 @@ function MainChat({
                   )}
                   <Button
                     icon={Mic}
-                    label="Record voice memo"
+                    label={uiText("Record voice memo")}
                     className="mic"
                     size={16}
                     disabled={
@@ -578,12 +590,12 @@ function MainChat({
                     onClick={() => record({ token: current.current, scope: view?.scope })}
                   />
                   <Button
-                    icon={ArrowUp}
+                    icon={stopping ? Square : ArrowUp}
                     size={20}
                     className="send"
-                    disabled={!canSend}
-                    label={working && view?.canQueue ? 'Queue message' : 'Send message'}
-                    onClick={() => void send()}
+                    disabled={stopping ? busy || !!sending || !view?.writable : !canSend}
+                    label={stopping ? uiText("Stop reply") : working ? uiText("Queue message") : uiText("Send message")}
+                    onClick={() => stopping ? void act({action:'stop'}) : void send()}
                   />
                 </div>
               </div>
@@ -661,7 +673,7 @@ function Conversation({
           </HistoryWindow>
           {(sending || view?.running) && !view?.blocked && !rows.some((r) => r.streaming) && (
             <div className="working-indicator" role="status">
-              <TypingContent name={name} label={sending ? 'Sending…' : undefined} />
+              <TypingContent name={name} label={sending ? uiText("Sending…") : undefined} />
             </div>
           )}
         </div>
@@ -671,7 +683,7 @@ function Conversation({
           <Button
             className="jump"
             icon={ArrowDown}
-            label="Scroll to bottom"
+            label={uiText("Scroll to bottom")}
             size={16}
             onClick={() => log.current && scroll.bottom(log.current)}
           />
@@ -736,7 +748,7 @@ function LinkedBubble({
     <div
       className={`message ${user ? 'user' : 'assistant'}${row.joined ? ' joined' : ''}${row.role === 'error' ? ' has-error' : ''}`}
       role="group"
-      aria-label={user ? 'You' : name}
+      aria-label={user ? uiText("You") : name}
     >
       <div className="bubble-line">
         <div className="bubble" tabIndex={0}>
@@ -753,7 +765,7 @@ function LinkedBubble({
                     className="memo-indicator"
                     size="1em"
                     role="img"
-                    aria-label="Voice memo"
+                    aria-label={uiText("Voice memo")}
                     aria-hidden={row.text === memoFallback}
                     focusable="false"
                   />
@@ -768,7 +780,7 @@ function LinkedBubble({
             <Button
               plain
               icon={Clipboard}
-              label="Copy message"
+              label={uiText("Copy message")}
               size={15}
               onClick={() => void copy(row.text)}
             />
@@ -803,18 +815,18 @@ function LinkedControls({
   const state = view.side
   if (side && view.canSide)
     return (
-      <section className="linked-approval" aria-label="Side Chat">
+      <section className="linked-approval" aria-label={uiText("Side Chat")}>
         <div className="linked-actions">
-          <strong>Side Chat</strong>
+          <strong>{uiText("Side Chat")}</strong>
           <button className="link" onClick={closeSide}>
-            Close
+            {uiText("Close")}
           </button>
           <button
             className="link"
             disabled={busy}
             onClick={() => void act({ action: 'side', request: { action: 'history' } })}
           >
-            Refresh
+            {uiText("Refresh")}
           </button>
           {state?.canClear && view.writable && (
             <button
@@ -829,7 +841,7 @@ function LinkedControls({
                 }
               }}
             >
-              {confirm === state.revision ? 'Confirm clear' : 'Clear Side Chat'}
+              {confirm === state.revision ? 'Confirm clear' : uiText("Clear Side Chat")}
             </button>
           )}
         </div>
@@ -844,7 +856,7 @@ function LinkedControls({
                 className="link"
                 onClick={() => void act({ action: 'side', request: { action: 'retry', id: turn.id } })}
               >
-                Retry
+                {uiText("Retry")}
               </button>
             )}
           </div>
@@ -862,14 +874,14 @@ function LinkedControls({
           >
             <input
               className="field"
-              aria-label="Side question"
+              aria-label={uiText("Side question")}
               maxLength={sideLimit}
               disabled={busy}
               value={question}
               onChange={(e) => ask(e.target.value)}
             />
             <button className="secondary" disabled={busy || !question.trim()}>
-              Ask
+              {uiText("Ask")}
             </button>
           </form>
         )}
@@ -896,44 +908,44 @@ function LinkedControls({
               >
                 <textarea
                   className="field"
-                  aria-label="Queued message"
+                  aria-label={uiText("Queued message")}
                   disabled={busy}
                   value={edit.text}
                   onChange={(e) => change({ ticket, text: e.target.value })}
                 />
-                <small>Saving moves this message to the end of the queue.</small>
+                <small>{uiText("Saving moves this message to the end of the queue.")}</small>
                 <button type="button" disabled={busy} onClick={() => change(undefined)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
-                <button disabled={busy || !edit.text.trim() || edit.text.trim() === row.text}>Save</button>
+                <button disabled={busy || !edit.text.trim() || edit.text.trim() === row.text}>{uiText("Save")}</button>
               </form>
             ) : (
               <>
-                <span className="ellipsis">Queued · {row.text}</span>
+                <span className="ellipsis">{uiText("Queued ·")} {row.text}</span>
                 {row.edit && (
                   <Button
                     plain
                     icon={Pencil}
-                    label="Edit queued message"
+                    label={uiText("Edit queued message")}
                     disabled={busy}
                     onClick={() => change({ ticket, text: row.text })}
                   />
                 )}
                 {row.steer && (
                   <button disabled={busy} onClick={() => void run('steer')}>
-                    Send now
+                    {uiText("Send now")}
                   </button>
                 )}
                 {view.held && view.canQueue && (
                   <button disabled={busy} onClick={() => void run('resume')}>
-                    Resume
+                    {uiText("Resume")}
                   </button>
                 )}
                 {row.cancel && (
                   <Button
                     plain
                     icon={X}
-                    label="Cancel queued message"
+                    label={uiText("Cancel queued message")}
                     disabled={busy}
                     onClick={() => void run('cancel')}
                   />
@@ -968,11 +980,11 @@ function LinkedQuestion({
   if (folded)
     return (
       <button className="link" onClick={() => fold(false)}>
-        Review question
+        {uiText("Review question")}
       </button>
     )
   return (
-    <section className="linked-approval" aria-label="Review request">
+    <section className="linked-approval" aria-label={uiText("Review request")}>
       {prompt.detail && <pre>{prompt.detail}</pre>}
       {type === 'clarify' ? (
         <>
@@ -980,7 +992,7 @@ function LinkedQuestion({
             <fieldset disabled={busy || item.locked} key={i}>
               <legend>{item.question}</legend>
               {item.locked ? (
-                <small>Answered</small>
+                <small>{uiText("Answered")}</small>
               ) : (
                 <>
                   <div className="linked-actions">
@@ -1026,7 +1038,7 @@ function LinkedQuestion({
               className="primary"
               onClick={() => void act({ action: 'clarify', ticket, answers })}
             >
-              Submit
+              {uiText("Submit")}
             </button>
             {!items.some((item, i) => item.locked || picked[i].length || values[i].trim()) && (
               <button
@@ -1034,7 +1046,7 @@ function LinkedQuestion({
                 className="link"
                 onClick={() => void act({ action: 'clarify', ticket, explain: true })}
               >
-                Ask for context
+                {uiText("Ask for context")}
               </button>
             )}
             <button
@@ -1042,7 +1054,7 @@ function LinkedQuestion({
               className="link"
               onClick={() => void act({ action: 'clarify', ticket, dismiss: true })}
             >
-              Dismiss
+              {uiText("Dismiss")}
             </button>
             <button className="link" onClick={() => fold(true)}>
               Minimize

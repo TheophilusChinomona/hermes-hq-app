@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {useHQ,toast} from '../../store'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BarChart3, Copy, ListFilter, SquareTerminal } from 'lucide-react'
@@ -39,7 +40,7 @@ function Chart({ data }: { data: UsageReport }) {
           {dateLabel(current.day)} · {show(values[active])} {name.toLowerCase()}
         </small>
         <Select
-          label="Chart metric"
+          label={uiText("Chart metric")}
           value={key}
           change={(v) => select(v as Metric)}
           options={metrics.map(([k, v]) => [k, v])}
@@ -57,7 +58,7 @@ function Chart({ data }: { data: UsageReport }) {
         </div>
         <input
           type="range"
-          aria-label="Inspect daily usage"
+          aria-label={uiText("Inspect daily usage")}
           min={0}
           max={last}
           step={1}
@@ -75,11 +76,11 @@ function Chart({ data }: { data: UsageReport }) {
         <small>{dateLabel(data.daily[last].day)}</small>
       </div>
       <small>
-        {format(current.input)} input · {format(current.output)} output · {format(current.cached)} cached ·{' '}
-        {format(current.calls)} API calls
+        {format(current.input)} {uiText("input ·")} {format(current.output)} {uiText("output ·")} {format(current.cached)} {uiText("cached ·")}{' '}
+        {format(current.calls)} {uiText("API calls")}
       </small>
       <details className="usage-rows">
-        <summary>Daily figures</summary>
+        <summary>{uiText("Daily figures")}</summary>
         {data.daily
           .filter((row) => row.sessions || row.calls || row.input || row.output)
           .reverse()
@@ -118,7 +119,7 @@ function Usage({ data }: { data: UsageReport }) {
       ) : (
         <p className="agent-empty">
           <BarChart3 size={22} />
-          No recorded sessions during this period.
+          {uiText("No recorded sessions during this period.")}
         </p>
       )}
       <p className="agent-note">
@@ -150,10 +151,10 @@ function Usage({ data }: { data: UsageReport }) {
             }
             right={<small>{'count' in item ? format(item.count) + ' uses' : money(item.estimate)}</small>}
           >
-            {item.name || 'Unspecified'}
+            {item.name || uiText("Unspecified")}
           </Row>
         ))}
-        {!items.length && <Row>No recorded activity in this category.</Row>}
+        {!items.length && <Row>{uiText("No recorded activity in this category.")}</Row>}
       </Section>
     </>
   )
@@ -177,13 +178,13 @@ function CompareUsage({days,local}:{days:number;local?:boolean}){
     return rows
   },[enabled,days,JSON.stringify(profiles)])
   if(profiles.length<2)return null
-  return <Section title="Compare Bots">
-    <Row action={()=>enable(!enabled)} detail={'Last '+days+' days on this Mac.'}>{enabled?'Hide comparison':'Compare usage across Bots'}</Row>
+  return <Section title={uiText("Compare Bots")}>
+    <Row action={()=>enable(!enabled)} detail={'Last '+days+' days on this Mac.'}>{enabled?uiText("Hide comparison"):uiText("Compare usage across Bots")}</Row>
     {enabled&&<>
       <Feedback {...result}/>
       {result.value?.map(({id,total})=><Row key={id} detail={total?
-        [format(total.sessions)+' sessions',format(total.calls)+' calls',format(total.input+total.output)+' tokens'].join(' · '):'Usage unavailable'}
-        right={total?<small>{money(total.estimate)} estimated</small>:undefined}>@{id}</Row>)}
+        [format(total.sessions)+' sessions',format(total.calls)+' calls',format(total.input+total.output)+' tokens'].join(' · '):uiText("Usage unavailable")}
+        right={total?<small>{money(total.estimate)} {uiText("estimated")}</small>:undefined}>@{id}</Row>)}
     </>}
   </Section>
 }
@@ -195,18 +196,18 @@ export function Analytics({ bot, go, local }: FeatureProps) {
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('system')}>
           <ArrowLeft size={14} />
-          System
+          {uiText("System")}
         </button>
         <span className="spacer" />
         <Select
-          label="Usage period"
+          label={uiText("Usage period")}
           value={String(days)}
           change={(v) => period(Number(v))}
           options={[7, 30, 90, 365].map((n) => [String(n), 'Last ' + n + ' days'])}
         />
-        <Refresh label="usage" refresh={source.reload} />
+        <Refresh label={uiText("usage")} refresh={source.reload} />
       </div>
-      <h3 className="agent-heading">Usage analytics</h3>
+      <h3 className="agent-heading">{uiText("Usage analytics")}</h3>
       <p className="agent-note">
         Local Hermes activity for <strong>@{bot.id}</strong> · Rolling {days} days, grouped by calendar date.
       </p>
@@ -235,16 +236,16 @@ export function Logs({ bot, go }: FeatureProps) {
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('system')}>
           <ArrowLeft size={14} />
-          System
+          {uiText("System")}
         </button>
         <span className="spacer" />
         <button className="secondary" onClick={() => go('console', 'logs')}>
           <SquareTerminal size={14} />
           Log commands
         </button>
-        <Refresh label="logs" refresh={data.reload} />
+        <Refresh label={uiText("logs")} refresh={data.reload} />
       </div>
-      <h3 className="agent-heading">Logs</h3>
+      <h3 className="agent-heading">{uiText("Logs")}</h3>
       <p className="agent-note">
         Latest lines from <strong>@{bot.id}</strong> on this Mac. Hermes masks recognized secrets. Review the
         text before sharing it.
@@ -252,13 +253,13 @@ export function Logs({ bot, go }: FeatureProps) {
       <div className="agent-actions left">
         <ListFilter size={15} />
         <Select
-          label="Log file"
+          label={uiText("Log file")}
           value={file}
           change={pick}
           options={(data.value?.files || [file]).map((f) => [f, pretty(f)])}
         />
         <Select
-          label="Log level"
+          label={uiText("Log level")}
           value={level}
           change={setLevel}
           options={['ALL', 'DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'].map((l) => [
@@ -267,7 +268,7 @@ export function Logs({ bot, go }: FeatureProps) {
           ])}
         />
         <Select
-          label="Log component"
+          label={uiText("Log component")}
           value={component}
           change={area}
           options={['all', ...(data.value?.components || [])].map((c) => [
@@ -276,25 +277,25 @@ export function Logs({ bot, go }: FeatureProps) {
           ])}
         />
         <Select
-          label="Line limit"
+          label={uiText("Line limit")}
           value={String(limit)}
           change={(v) => lines(Number(v))}
           options={[50, 100, 250, 500].map((n) => [String(n), n + ' lines'])}
         />
       </div>
-      {report!==undefined&&<Dialog header label="Review support report" onClose={()=>review(undefined)}
+      {report!==undefined&&<Dialog header label={uiText("Review support report")} onClose={()=>review(undefined)}
         footer={<>
-          <button className="secondary" onClick={()=>review(undefined)}>Cancel</button>
-          <button className="secondary" disabled={!report.trim()} onClick={()=>void copy(report)}>Copy report</button>
+          <button className="secondary" onClick={()=>review(undefined)}>{uiText("Cancel")}</button>
+          <button className="secondary" disabled={!report.trim()} onClick={()=>void copy(report)}>{uiText("Copy report")}</button>
           {host?.platform==='darwin'&&<button className="primary" disabled={!report.trim()}
-            onClick={()=>void window.hq.call('shareText',{text:report}).catch(toast)}>Share…</button>}
+            onClick={()=>void window.hq.call('shareText',{text:report}).catch(toast)}>{uiText("Share…")}</button>}
         </>}>
         <div className="dialog-body">
-          <p>Remove any personal details or credentials before sharing. Only the text below will be included.</p>
-          <textarea className="field report-review" rows={12} data-focus aria-label="Support report" value={report} onChange={e=>review(e.target.value)}/>
+          <p>{uiText("Remove any personal details or credentials before sharing. Only the text below will be included.")}</p>
+          <textarea className="field report-review" rows={12} data-focus aria-label={uiText("Support report")} value={report} onChange={e=>review(e.target.value)}/>
         </div>
       </Dialog>}
-      <AgentSearch value={q} change={type} label="Search loaded lines" />
+      <AgentSearch value={q} change={type} label={uiText("Search loaded lines")} />
       <Feedback {...data} />
       {data.value && (
         <div className="console-output">
@@ -304,20 +305,20 @@ export function Logs({ bot, go }: FeatureProps) {
               'HQ Bot '+(host?.version??'')+' · '+(host?.platform??''),
               file+' · '+level+' · '+component,
               ...rows
-            ].join('\n'))}>Review report</button>
+            ].join('\n'))}>{uiText("Review report")}</button>
             <Button
               icon={Copy}
               plain
               size={14}
               disabled={!rows.length}
-              label="Copy visible log lines"
+              label={uiText("Copy visible log lines")}
               onClick={() => void copy(rows.join('\n'))}
             />
           </div>
           {rows.length ? (
-            <pre aria-label="Log output">{rows.join('\n')}</pre>
+            <pre aria-label={uiText("Log output")}>{rows.join('\n')}</pre>
           ) : (
-            <p>No matching log entries.</p>
+            <p>{uiText("No matching log entries.")}</p>
           )}
         </div>
       )}

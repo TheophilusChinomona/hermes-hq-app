@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Maximize, Minus, Plus } from 'lucide-react'
 import { constellation, moveCamera, nearest, project, tones, type Camera, type Point } from '../shared/constellation'
@@ -155,17 +156,17 @@ export function Constellation({ graph, selected, open }: {
     const p = project(s, camera)
     return Math.abs(p.x) < size.width/2 && Math.abs(p.y) < size.height/2
   })
-  return <div className="star-map" role="group" aria-label="Connected records">
+  return <div className="star-map" role="group" aria-label={uiText("Connected records")}>
     <div className="star-controls">
-      <Select label="Zoom to category" value={framed} change={focus}
-        options={[['', 'All categories'], ...clusters.map(c => [c.name, c.name + ' · ' + c.count] as [string,string])]} />
-      <Button plain icon={Minus} label="Zoom out" onClick={() => move(origin, origin, 0.75)} />
-      <Button plain icon={Plus} label="Zoom in" onClick={() => move(origin, origin, 1.4)} />
-      <Button plain icon={Maximize} label="Fit all records" onClick={() => focus()} />
+      <Select label={uiText("Zoom to category")} value={framed} change={focus}
+        options={[['', uiText("All categories")], ...clusters.map(c => [c.name, c.name + ' · ' + c.count] as [string,string])]} />
+      <Button plain icon={Minus} label={uiText("Zoom out")} onClick={() => move(origin, origin, 0.75)} />
+      <Button plain icon={Plus} label={uiText("Zoom in")} onClick={() => move(origin, origin, 1.4)} />
+      <Button plain icon={Maximize} label={uiText("Fit all records")} onClick={() => focus()} />
     </div>
     <div className="star-stage">
       {tones.map(tone => <span key={tone} data-hq-tone={tone} className="star-tone" />)}
-      <canvas ref={canvas} tabIndex={0} aria-label="Star Map. Arrow keys pan, plus and minus zoom, Home fits all records."
+      <canvas ref={canvas} tabIndex={0} aria-label={uiText("Star Map. Arrow keys pan, plus and minus zoom, Home fits all records.")}
         onKeyDown={e => {
           const pan: Record<string, Point> = { ArrowUp:{x:0,y:40}, ArrowDown:{x:0,y:-40}, ArrowRight:{x:-40,y:0}, ArrowLeft:{x:40,y:0} }
           if (pan[e.key]) move(origin,pan[e.key])

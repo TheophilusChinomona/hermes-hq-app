@@ -1,0 +1,591 @@
+diff --git a/HermesKit/Chat/LiveChatSession+AuthorityRewind.swift b/HermesKit/Chat/LiveChatSession+AuthorityRewind.swift
+new file mode 100644
+index 0000000..4649139
+--- /dev/null
++++ b/HermesKit/Chat/LiveChatSession+AuthorityRewind.swift
+@@ -0,0 +1,102 @@
++import Foundation
++
++extension LiveChatSession {
++    private var rewindIdle: Bool {
++        #if !targetEnvironment(macCatalyst)
++        guard !account.locallyReadOnly, !usesLinkedDraft else { return false }
++        #endif
++        return !chatGone && !turn.busy && !turn.stopTerminalPending &&
++        !externalWorking && !menus.compressing && !voiceHold && !liveVoiceActive && queuedMessages.isEmpty && !serverQueueHeld
++    }
++
++    /// A cut commits separately from the next send. Never restore the old transcript on submit refusal.
++    func authorityRewind(_ intent: RewindMutation.Intent) async throws {
++        guard rewindIdle else { throw MenusError("Wait for this reply to finish before rewinding.") }
++        guard !authorityRewinding else { throw MenusError("A rewind is already in progress.") }
++        guard let session = runtimeSessionId ?? readSessionId else { throw MenusError.loading }
++        authorityRewinding = true
++        defer { authorityRewinding = false }
++        let lastUser = messages.last { $0.role == .user && $0.rowId != nil }?.rowId
++        let receipt = try await RewindMutation.send(client, session: session, profile: profileParam, intent: intent, lastUser: lastUser) {
++            self.rewindIdle && (self.runtimeSessionId ?? self.readSessionId) == session
++        }
++        // Refresh from the owner, not a loaded phone page or a stale REST tail. Keep the receipt until this read
++        // succeeds: retrying a failed post-commit refresh must NOT cut the preceding user turn as well.
++        guard let owner = receipt["session_id"]?.nonEmptyString else { throw MenusError.loading }
++        let refreshed: JSONValue
++        do {
++            refreshed = try await RewindMutation.resume(client, session: owner, profile: profileParam)
++        } catch {
++            throw MenusError("The rewind was saved, but the chat couldn’t refresh. Try the same action again.")
++        }
++        guard (runtimeSessionId ?? readSessionId) == session, refreshed["session_id"]?.string == owner,
++              !chatGone else { throw MenusError("Return to the original chat to finish the rewind.") }
++        let unchanged = refreshed["revision"] == receipt["revision"] &&
++            refreshed["execution_generation"] == receipt["execution_generation"]
++        bindRuntime(refreshed)
++        let rows = refreshed["messages"]?.array ?? []
++        let page = HistoryPage(sessionId: refreshed["stored_session_id"]?.nonEmptyString ?? readSessionId ?? owner,
++                               profile: profileParam, rows: rows, pagination: nil, requestedLimit: nil,
++                               requestedOffset: 0, order: "oldest")
++        // Ordinary history merging deliberately preserves local sends. A rewind explicitly removes those too;
++        // otherwise the just-removed local user/reply pair survives the authoritative refresh as duplicate bubbles.
++        if let row = receipt["target_message"]?["id"]?.positiveInt {
++            let boundary = messages.firstIndex { message in
++                [message.rowId, metaById[message.id]?.firstRowId].compactMap { $0 }.contains { $0 >= row }
++            }
++            if let boundary {
++                let kept = Array(messages[..<boundary])
++                let ids = Set(kept.map(\.id))
++                messages = TranscriptMerge.diff(old: messages, new: kept, into: &changes)
++                metaById = metaById.filter { ids.contains($0.key) }
++                rebuildIndex()
++                if let stream = turn.streamId, !ids.contains(stream) { turn.streamId = nil; turn.openPart = nil }
++            }
++        }
++        // Any tail read already in flight belongs to the pre-refresh transcript, even if it ignores cancellation.
++        tailReadApplied = tailReadSerial
++        applyFirstPage(page, Hydration.fold(rows))
++        menus.contextEstimate = nil
++        scheduleFlush()
++        RewindMutation.acknowledge(client, session: session, profile: profileParam)
++        let original = RewindMutation.text(receipt["target_message"]?["content"]) ?? ""
++        switch intent {
++        case .undo:
++            menus.hooks.prefill?(original)
++        case .retry, .submit:
++            let text: String
++            if case .submit(_, let edited) = intent { text = edited } else { text = original }
++            // Release before entering the ordinary send path; no legacy rewind params or rollback snapshot.
++            authorityRewinding = false
++            guard unchanged, rewindIdle else {
++                menus.hooks.prefill?(text)
++                throw MenusError("The rewind was saved. The chat changed. Your message is back in the composer.")
++            }
++            send(text)
++        }
++    }
++
++    func slashAuthorityRewind(name: String, arg: String, shown: String?) async {
++        let intent: RewindMutation.Intent
++        if name == "undo" {
++            guard arg.isEmpty || (arg.first != "0" && arg.allSatisfy({ $0.isASCII && $0.isNumber })),
++                  let count = arg.isEmpty ? 1 : Int(arg), count > 0 else {
++                appendSlashRow(command: shown, output: "Usage: /undo [positive number of turns]")
++                return
++            }
++            intent = .undo(count)
++        } else {
++            guard arg.isEmpty else {
++                appendSlashRow(command: shown, output: "Usage: /retry")
++                return
++            }
++            intent = .retry
++        }
++        do {
++            try await authorityRewind(intent)
++            if name == "undo" { appendSlashRow(command: shown, output: "Rewound the chat. Your message is back in the composer. Files are unchanged.") }
++        } catch {
++            appendSlashRow(command: shown, output: "error: \(MenusError.text(error))")
++        }
++    }
++}
+diff --git a/HermesKit/Chat/LiveChatSession+ChatActions.swift b/HermesKit/Chat/LiveChatSession+ChatActions.swift
+index 8512f35..ca2a74f 100644
+--- a/HermesKit/Chat/LiveChatSession+ChatActions.swift
++++ b/HermesKit/Chat/LiveChatSession+ChatActions.swift
+@@ -258,6 +258,20 @@ extension LiveChatSession: ChatSessionMoreActions {
+     /// A running reply is stopped first (`interruptFirst`); the send waits out the stop as any send does.
+     private func rewindSubmit(at index: Int, text: String, onFailed: @escaping (String) -> Void) -> Bool {
+         guard let row = messages[index].rowId else { return false }
++        if BranchMutation.isAuthority(client) {
++            guard !turn.busy, !authorityRewinding else {
++                onFailed("Wait for this reply or rewind to finish first.")
++                return false
++            }
++            // The async adapter verifies the durable target and commits the cut before ordinary send.
++            authorityRewinding = true
++            Task { [self] in
++                authorityRewinding = false
++                do { try await authorityRewind(.submit(row, text)) }
++                catch { onFailed(MenusError.text(error)) }
++            }
++            return true
++        }
+         flushDeltas()
+         if turn.busy { stop() }
+         let snapshot = messages
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index 2aab5f4..6aef14b 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -334,6 +334,7 @@ final class LiveChatSession: ChatSessionModel {
+     var questionDismissals = QuestionDismissals.Live()
+     // MENUS (spec 1x): model state, slash hooks, rename/share hooks (LiveChatSession+Menus.swift).
+     var menus = ChatMenusState()
++    var authorityRewinding = false
+     /// [sessions-m9] Where a send that may never have arrived is kept for its Sessions row (LostSends.swift); the app
+     /// gives every chat the account's one store. Nil: nothing is kept.
+     var lostSends: LostSends?
+@@ -1524,6 +1525,17 @@ final class LiveChatSession: ChatSessionModel {
+             send(text + "\n\n" + note, display: ChatText.trimmed(text), attachments: attachments, mode: mode)
+             return
+         }
++        if authorityRewinding {
++            let session = readSessionId
++            Task { [self] in
++                while authorityRewinding {
++                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
++                }
++                guard !chatGone, session == readSessionId else { return }
++                send(text, display: display, attachments: attachments, mode: mode)
++            }
++            return
++        }
+         // Capture each send's override before waiting for open. A burst can mix Return and ⌘Return.
+         let choice: SendWhileBusy = queuesNextSend ? .queue : mode
+         queuesNextSend = false
+diff --git a/HermesKit/Chat/RewindMutation.swift b/HermesKit/Chat/RewindMutation.swift
+new file mode 100644
+index 0000000..cb64d67
+--- /dev/null
++++ b/HermesKit/Chat/RewindMutation.swift
+@@ -0,0 +1,135 @@
++// Authority rewind matches Desktop's canonical-protocol and slash-session-commands adapters.
++// The target user row AND every active row after it are archived, not filesystem changes.
++// The receipt returns target_message.content (the typed ask), rewound_count, revision and execution_generation.
++import Foundation
++
++@MainActor enum RewindMutation {
++    enum Intent: Equatable {
++        case undo(Int), retry, submit(Int, String)
++    }
++    struct Pending {
++        var intent: Intent
++        var params: JSONValue
++        var receipt: JSONValue?
++    }
++    private static var pending: [String: Pending] = [:]
++    static func resetPending() { pending.removeAll() }
++    private static func key(_ client: any GatewayClient, _ profile: String?, _ session: String) -> String {
++        [client.account.id, profile ?? "", session].joined(separator: "\u{1f}")
++    }
++
++    /// Only plain, unannotated text can be replayed losslessly. Match Desktop's retryText.
++    static func text(_ content: JSONValue?) -> String? {
++        if let string = content?.string { return string }
++        guard let parts = content?.array else { return nil }
++        var result = ""
++        for part in parts {
++            if let string = part.string { result += string; continue }
++            guard let object = part.object, Set(object.keys) == ["type", "text"],
++                  ["text", "input_text", "output_text"].contains(part["type"]?.string ?? ""),
++                  let string = part["text"]?.string else { return nil }
++            result += string
++        }
++        return result
++    }
++
++    static func isUserTurn(_ row: JSONValue) -> Bool {
++        guard row["role"]?.string == "user", let id = row["row_id"]?.positiveInt, id > 0,
++              row["archived"]?.bool != true else { return false }
++        let kind = row["display_kind"]?.string ?? ""
++        guard kind.isEmpty || kind == "steer" else { return false }
++        let content = row["content"]?.string ?? ""
++        return !["[CONTEXT COMPACTION", "[CONTEXT SUMMARY]:", "[END OF PRIOR CONTEXT"].contains(where: content.contains)
++    }
++
++    static func resume(_ client: any GatewayClient, session: String, profile: String?) async throws -> JSONValue {
++        var scope: [String: JSONValue] = ["session_id": .string(session)]
++        if let profile { scope["profile"] = .string(profile) }
++        let snapshot = try await client.call("session.resume", .object(scope), timeout: .seconds(30))
++        guard let messages = snapshot["messages"]?.array, snapshot["messages_omitted"]?.bool != true,
++              (snapshot["message_count"]?.int ?? messages.count) <= messages.count,
++              snapshot["has_more"]?.bool != true, snapshot["messages_truncated"]?.bool != true,
++              snapshot["pagination"]?["has_more"]?.bool != true else {
++            throw MenusError("Hermes didn’t return the full chat history.")
++        }
++        guard snapshot["running"]?.bool != true, snapshot["queue_held"]?.bool != true,
++              snapshot["info"]?["archived"]?.bool != true, snapshot["pending_connection"]?.bool != true,
++              snapshot["pending_connection"]?.object == nil,
++              snapshot["info"]?["profile_name"]?.nonEmptyString.map({ $0 == (profile ?? "default") }) ?? true,
++              ["pending", "prompts", "open_requests"].allSatisfy({ snapshot[$0]?.array?.isEmpty != false }) else {
++            throw MenusError("Finish the current work before rewinding.")
++        }
++        return snapshot
++    }
++
++    /// Resolve uncertain requests BEFORE reading history: the first cut may already have removed the target.
++    /// A different intent cannot silently spend the unresolved cut. Explicit refusals never auto-rebase a cut.
++    static func send(_ client: any GatewayClient, session: String, profile: String?, intent: Intent, lastUser: Int?, current: () -> Bool) async throws -> JSONValue {
++        let key = key(client, profile, session)
++        if let kept = pending[key] {
++            guard kept.intent == intent else { throw MenusError("Try the previous rewind again first; its outcome isn’t confirmed yet.") }
++            if let receipt = kept.receipt { return receipt }
++        } else {
++            let snapshot = try await resume(client, session: session, profile: profile)
++            guard let owner = snapshot["session_id"]?.nonEmptyString else { throw MenusError.loading }
++            let rows = (snapshot["messages"]?.array ?? []).filter(isUserTurn)
++            guard let lastUser, rows.last?["row_id"]?.positiveInt == lastUser else {
++                throw MenusError("The chat changed. Refresh before rewinding.")
++            }
++            let target: JSONValue?
++            switch intent {
++            case .undo(let n): target = n > 0 && rows.count >= n ? rows[rows.count - n] : nil
++            case .retry: target = rows.last
++            case .submit(let row, _): target = rows.first { $0["row_id"]?.positiveInt == row }
++            }
++            guard let target, let row = target["row_id"]?.positiveInt else { throw MenusError("No saved user turn to rewind.") }
++            // Fail before destructive mutation for media or annotated inputs, including message actions.
++            guard target["truncated"]?.bool != true, target["attachments"]?.array?.isEmpty != false,
++                  let text = text(target["content"]), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
++                  VoiceMemo.parse(text) == nil,
++                  !text.contains("@image:"), !text.contains("@file:") else {
++                throw MenusError("This turn contains media or annotated input and can’t be replayed as plain text.")
++            }
++            let revision = whole(snapshot["revision"])
++            let generation = whole(snapshot["execution_generation"])
++            // Never attach newer fences to an older target.
++            guard current(), pending[key] == nil else { throw MenusError.loading }
++            guard let revision, let generation else { throw MenusError("This chat isn’t ready to rewind yet.") }
++            var params: [String: JSONValue] = [
++                "session_id": .string(owner), "request_id": .string(UUID().uuidString.lowercased()),
++                "expected_revision": .number(Double(revision)), "expected_generation": .number(Double(generation)),
++                "operation": "rewind", "payload": ["target_message_id": .number(Double(row))],
++            ]
++            if let profile { params["profile"] = .string(profile) }
++            pending[key] = Pending(intent: intent, params: .object(params))
++        }
++        guard let request = pending[key] else { throw MenusError.loading }
++        let answer: JSONValue
++        do {
++            answer = try await client.call("session.mutate", request.params, timeout: .seconds(60))
++        } catch let error as RPCError where !error.isTimeout && !error.isConnectionLost {
++            pending[key] = nil
++            throw error
++        } catch {
++            // Includes cancellation/transport errors: an unanswered write must retain its exact identity.
++            throw error
++        }
++        guard answer["operation"]?.string == "rewind", answer["session_id"] == request.params["session_id"],
++              answer["rewound_count"]?.positiveInt != nil,
++              whole(answer["revision"]) != nil, whole(answer["execution_generation"]) != nil,
++              answer["target_message"]?["id"] == request.params["payload"]?["target_message_id"],
++              text(answer["target_message"]?["content"]) != nil else {
++            throw MenusError("The rewind wasn’t confirmed. Try the same action again to check its receipt.")
++        }
++        pending[key]?.receipt = answer
++        return answer
++    }
++
++    static func acknowledge(_ client: any GatewayClient, session: String, profile: String?) {
++        pending[key(client, profile, session)] = nil
++    }
++    private static func whole(_ value: JSONValue?) -> Int? {
++        guard case .number(let n)? = value, n >= 0, n.rounded() == n, n < 9.007e15 else { return nil }
++        return Int(n)
++    }
++}
+diff --git a/HermesKit/Chat/SlashCatalog.swift b/HermesKit/Chat/SlashCatalog.swift
+index 742ab74..3d5a89b 100644
+--- a/HermesKit/Chat/SlashCatalog.swift
++++ b/HermesKit/Chat/SlashCatalog.swift
+@@ -134,6 +134,8 @@ nonisolated enum SlashCatalog {
+                   argumentMode: "options"),
+         SlashSpec(name: "/profile", description: "Switch the active Hermes profile", surface: .action("profile")),
+         SlashSpec(name: "/skin", description: "Switch desktop theme or cycle to the next one", surface: .action("skin"), argumentMode: "options"),
++        SlashSpec(name: "/undo", description: "Take back saved user turns and edit the prompt", surface: .action("undo"), argumentMode: "text"),
++        SlashSpec(name: "/retry", description: "Retry the last saved user turn", surface: .action("retry")),
+         SlashSpec(name: "/title", description: "Rename the current session", surface: .action("title"), argumentMode: "text"),
+         SlashSpec(name: "/help", description: "Show desktop slash commands", aliases: ["/commands"], surface: .action("help")),
+         SlashSpec(name: "/browser", description: "Manage browser CDP connection [connect|disconnect|status] (local gateway only)",
+diff --git a/HermesKit/Chat/SlashRunner.swift b/HermesKit/Chat/SlashRunner.swift
+index 3ea8b69..4d971b7 100644
+--- a/HermesKit/Chat/SlashRunner.swift
++++ b/HermesKit/Chat/SlashRunner.swift
+@@ -182,6 +182,10 @@ extension LiveChatSession: ChatSlashRunning {
+             if AuthorityConvenienceSlash.commands.contains(route),
+                await performAuthorityConvenience(route + (arg.isEmpty ? "" : " " + arg), shown: shown) { return }
+         }
++        if BranchMutation.isAuthority(client), name == "undo" || name == "retry" {
++            await slashAuthorityRewind(name: name, arg: arg, shown: shown)
++            return
++        }
+         if SlashCatalog.nativeUnsupported.contains(name) {
+             appendSlashRow(command: shown, output: "/\(name) isn't available in \(AppIdentity.current.displayName) yet.")
+             return
+diff --git a/Tests/Menus/RewindMutationTests.swift b/Tests/Menus/RewindMutationTests.swift
+new file mode 100644
+index 0000000..1359b13
+--- /dev/null
++++ b/Tests/Menus/RewindMutationTests.swift
+@@ -0,0 +1,253 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor @Suite("Authority rewind", .serialized)
++struct RewindMutationTests {
++    nonisolated static let rows: [JSONValue] = [
++        ["row_id": 10, "role": "user", "content": "Earlier ask"],
++        ["row_id": 11, "role": "assistant", "content": "Earlier answer"],
++        ["row_id": 20, "role": "user", "content": "Latest ask"],
++        ["row_id": 21, "role": "assistant", "content": "Latest answer"],
++    ]
++    func fixture() -> MenusFixtureChat {
++        RewindMutation.resetPending()
++        let f = MenusFixtureChat()
++        f.client.setReady(["session_authority": true])
++        f.script.on("session.resume") { _, attempt in
++            ["session_id": "owner", "revision": attempt == 1 ? 7 : 8, "execution_generation": attempt == 1 ? 3 : 4,
++             "messages": .array(attempt == 1 ? Self.rows : Array(Self.rows.prefix(2)))]
++        }
++        f.script.on("session.mutate") { p, _ in
++            let row = p["payload"]?["target_message_id"]?.int ?? 20
++            return ["operation": "rewind", "session_id": "owner", "revision": 8, "execution_generation": 4,
++                    "rewound_count": 2, "target_message": ["id": .number(Double(row)), "content": row == 10 ? "Earlier ask" : "Latest ask"]]
++        }
++        f.script.on("prompt.submit") { _, _ in ["status": "accepted"] }
++        // Loaded phone page intentionally omits the earlier turn.
++        f.session.messages = Hydration.fold(Array(Self.rows.suffix(2))).messages
++        f.session.rebuildIndex()
++        f.session.hasOlder = true
++        return f
++    }
++    func waitForSubmit(_ f: MenusFixtureChat) async {
++        for _ in 0..<200 {
++            if !f.params("prompt.submit").isEmpty { return }
++            try? await Task.sleep(for: .milliseconds(10))
++        }
++    }
++
++    @Test func undoUsesFullHistoryFencesAndReceiptPrefill() async throws {
++        let f = fixture()
++        var prefill = ""
++        f.session.slashHooks.prefill = { prefill = $0 }
++        await f.session.performSlash("/undo 2", recordInput: true)
++        let sent = try #require(f.params("session.mutate").first)
++        #expect(Set(sent.keys) == ["session_id", "request_id", "expected_revision", "expected_generation", "operation", "payload", "profile"])
++        #expect(sent["session_id"] == "owner")
++        #expect(sent["expected_revision"] == 7 && sent["expected_generation"] == 3)
++        #expect(sent["payload"] == ["target_message_id": 10])
++        #expect(sent["operation"] == "rewind" && sent["profile"] == "default")
++        #expect(UUID(uuidString: sent["request_id"]?.string ?? "") != nil)
++        #expect(prefill == "Earlier ask")
++        #expect(f.params("session.resume").count == 2)
++        #expect(f.params("session.resume").allSatisfy { $0["omit_messages"] == nil && $0["limit"] == nil })
++        #expect(!f.session.messages.contains { $0.rowId == 20 })
++        #expect(!f.session.hasOlder)
++        #expect(f.params("prompt.submit").isEmpty && f.params("slash.exec").isEmpty)
++    }
++    @Test func retrySubmitsReceiptTextNormally() async throws {
++        let f = fixture()
++        await f.session.performSlash("/retry", recordInput: true)
++        await waitForSubmit(f)
++        let sent = try #require(f.params("prompt.submit").first)
++        #expect(sent["text"] == "Latest ask")
++        #expect(!sent.keys.contains { $0.contains("truncate") || $0 == "rebind_survivor_row_ids" })
++        #expect(f.params("session.mutate").first?["payload"] == ["target_message_id": 20])
++        #expect(f.session.menus.rewinds.isEmpty)
++    }
++    @Test(arguments: ["edit", "regenerate", "rewind"])
++    func messageActionsUseMutationThenPlainSubmit(_ action: String) async throws {
++        let f = fixture()
++        let id = try #require(f.session.messages.first?.id)
++        var failure: String?
++        let started: Bool
++        switch action {
++        case "edit": started = f.session.edit(id, to: "Changed ask") { failure = $0 }
++        case "regenerate": started = f.session.regenerate { failure = $0 }
++        default: started = f.session.rewind(to: id) { failure = $0 }
++        }
++        #expect(started)
++        await waitForSubmit(f)
++        #expect(failure == nil)
++        #expect(f.params("session.mutate").count == 1)
++        let sent = try #require(f.params("prompt.submit").first)
++        #expect(sent["text"] == .string(action == "edit" ? "Changed ask" : "Latest ask"))
++        #expect(!sent.keys.contains { $0.contains("truncate") || $0 == "rebind_survivor_row_ids" })
++    }
++    @Test func lostReplyReplaysBeforeDerivingAnotherTarget() async throws {
++        let f = fixture()
++        f.script.on("session.mutate") { _, attempt in
++            if attempt == 1 { throw RPCError.timedOut("session.mutate", after: .seconds(60)) }
++            return ["session_id": "owner", "revision": 8, "execution_generation": 4, "operation": "rewind", "rewound_count": 2,
++                    "target_message": ["id": 20, "content": "Latest ask"]]
++        }
++        await #expect(throws: RPCError.self) { try await f.session.authorityRewind(.undo(1)) }
++        #expect(f.params("session.resume").count == 1)
++        try await f.session.authorityRewind(.undo(1))
++        let writes = f.params("session.mutate")
++        #expect(writes.count == 2 && writes[0] == writes[1])
++        #expect(f.params("session.resume").count == 2, "only the post-commit refresh, no new target")
++    }
++    @Test func refusalDoesNotAutomaticallyRefenceOrSend() async {
++        let f = fixture()
++        f.script.on("session.mutate") { _, _ in throw RPCError(code: 4001, message: "revision_conflict", data: nil) }
++        await f.session.performSlash("/retry", recordInput: true)
++        #expect(f.params("session.mutate").count == 1)
++        #expect(f.params("prompt.submit").isEmpty)
++        #expect(f.session.messages.contains { $0.rowId == 20 })
++    }
++    @Test func failedRefreshRetriesReceiptNotAnotherCut() async throws {
++        let f = fixture()
++        f.script.on("session.resume") { _, attempt in
++            if attempt == 2 { throw RPCError.timedOut("session.resume", after: .seconds(30)) }
++            return ["session_id": "owner", "revision": 7, "execution_generation": 3,
++                    "messages": .array(attempt == 1 ? Self.rows : [])]
++        }
++        await #expect(throws: MenusError.self) { try await f.session.authorityRewind(.undo(1)) }
++        try await f.session.authorityRewind(.undo(1))
++        #expect(f.params("session.mutate").count == 1)
++        #expect(f.session.messages.isEmpty)
++    }
++    @Test func busyAndInvalidArgumentsDoNotWrite() async {
++        let f = fixture()
++        for command in ["/undo 0", "/undo -1", "/undo 1.5", "/retry extra", "/undo 999"] {
++            await f.session.performSlash(command, recordInput: true)
++        }
++        f.session.turn.busy = true
++        await f.session.performSlash("/undo", recordInput: true)
++        #expect(f.params("session.mutate").isEmpty)
++        #expect(f.params("prompt.submit").isEmpty && f.params("session.interrupt").isEmpty)
++    }
++    @Test func selectionExcludesArchivedDisplayOnlyAndCompactionRows() {
++        #expect(!RewindMutation.isUserTurn(["row_id": 1, "role": "user", "content": "Ask", "archived": true]))
++        #expect(!RewindMutation.isUserTurn(["row_id": 1, "role": "user", "content": "Note", "display_kind": "delivery"]))
++        #expect(!RewindMutation.isUserTurn(["row_id": 1, "role": "user", "content": "[CONTEXT SUMMARY]: old"]))
++        #expect(RewindMutation.isUserTurn(["row_id": 1, "role": "user", "content": "Ask", "display_kind": "steer"]))
++        #expect(RewindMutation.text([["type": "text", "text": "a"], ["type": "input_text", "text": "b"]]) == "ab")
++        #expect(RewindMutation.text([["type": "text", "text": "a", "annotations": []]]) == nil)
++        #expect(RewindMutation.text([["type": "image", "url": "example.com"]]) == nil)
++    }
++    @Test func unsupportedMediaRefusedBeforeCut() async {
++        let f = fixture()
++        f.script.on("session.resume") { _, _ in
++            ["session_id": "owner", "revision": 7, "execution_generation": 3,
++             "messages": [["role": "user", "row_id": 20, "content": [["type": "image", "url": "example.com"]]]]]
++        }
++        await f.session.performSlash("/retry", recordInput: true)
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func rewindRemovesLocallySentDurableTurnBeforeHistoryMerge() async throws {
++        let f = fixture()
++        let user = ChatMessage(id: "local-user-previous", role: .user, parts: [.text("Latest ask")], timestamp: Date(), rowId: 20)
++        let answer = ChatMessage(id: "local-assistant-previous", role: .assistant, parts: [.text("Latest answer")], timestamp: Date(), rowId: nil)
++        f.session.messages = Hydration.fold(Array(Self.rows.prefix(2))).messages + [user, answer]
++        f.session.rebuildIndex()
++        try await f.session.authorityRewind(.retry)
++        #expect(!f.session.messages.contains { $0.id == user.id || $0.id == answer.id })
++        #expect(f.session.messages.filter { $0.plainText == "Latest ask" }.count == 1)
++    }
++    @Test func unresolvedCutCannotBeSpentByDifferentIntent() async {
++        let f = fixture()
++        f.script.on("session.mutate") { _, _ in throw RPCError.timedOut("session.mutate", after: .seconds(60)) }
++        await f.session.performSlash("/undo", recordInput: true)
++        await f.session.performSlash("/retry", recordInput: true)
++        #expect(f.params("session.mutate").count == 1)
++        #expect(f.params("prompt.submit").isEmpty)
++    }
++    @Test func missingFencesCannotBeSuppliedByANewerSnapshot() async {
++        let f = fixture()
++        f.script.on("session.resume") { _, _ in ["session_id": "owner", "messages": .array(Self.rows)] }
++        await f.session.performSlash("/undo", recordInput: true)
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func changedHeadDoesNotResubmit() async throws {
++        let f = fixture()
++        f.script.on("session.resume") { _, attempt in
++            ["session_id": "owner", "revision": 9, "execution_generation": 5,
++             "messages": .array(attempt == 1 ? Self.rows : [])]
++        }
++        await #expect(throws: MenusError.self) { try await f.session.authorityRewind(.retry) }
++        #expect(f.params("prompt.submit").isEmpty)
++    }
++    @Test(arguments: ["running", "has_more", "messages_truncated", "queue_held"])
++    func unsafeSnapshotCannotRewind(_ flag: String) async {
++        let f = fixture()
++        f.script.on("session.resume") { _, _ in
++            ["session_id": "owner", "revision": 7, "execution_generation": 3,
++             "messages": .array(Self.rows), flag: true]
++        }
++        await f.session.performSlash("/undo", recordInput: true)
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func malformedReceiptKeepsRequestIdentity() async {
++        let f = fixture()
++        f.script.on("session.mutate") { _, _ in [:] }
++        await f.session.performSlash("/undo", recordInput: true)
++        await f.session.performSlash("/undo", recordInput: true)
++        let writes = f.params("session.mutate")
++        #expect(writes.count == 2 && writes[0] == writes[1])
++        #expect(f.params("prompt.submit").isEmpty)
++    }
++    @Test func busyMessageActionDoesNotInterrupt() throws {
++        let f = fixture()
++        let id = try #require(f.session.messages.first?.id)
++        f.session.turn.busy = true
++        let edited = f.session.edit(id, to: "Changed") { _ in }
++        #expect(!edited)
++        #expect(f.params("session.interrupt").isEmpty)
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func pendingConnectionPreventsRewind() async {
++        let f = fixture()
++        f.script.on("session.resume") { _, _ in
++            ["session_id": "owner", "messages": .array(Self.rows), "pending_connection": ["id": "c"],
++             "revision": 7, "execution_generation": 3]
++        }
++        await #expect(throws: MenusError.self) { try await f.session.authorityRewind(.retry) }
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func shortResumePageCannotBeRewound() async {
++        let f = fixture()
++        f.script.on("session.resume") { _, _ in
++            ["session_id": "owner", "messages": .array(Self.rows), "message_count": 8, "revision": 7, "execution_generation": 3]
++        }
++        await #expect(throws: MenusError.self) { try await f.session.authorityRewind(.retry) }
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func omittedHistoryIsNotUsedToDeriveTarget() async {
++        let f = fixture()
++        f.script.on("session.resume") { _, _ in
++            ["session_id": "owner", "messages": .array(Self.rows), "messages_omitted": true, "revision": 7, "execution_generation": 3]
++        }
++        await f.session.performSlash("/undo", recordInput: true)
++        #expect(f.params("session.mutate").isEmpty)
++    }
++    @Test func refusedResubmitDoesNotRestoreRewoundTranscript() async throws {
++        let f = fixture()
++        f.script.on("prompt.submit") { _, _ in throw RPCError(code: 4001, message: "prompt refused", data: nil) }
++        try await f.session.authorityRewind(.retry)
++        await waitForSubmit(f)
++        try? await Task.sleep(for: .milliseconds(50))
++        #expect(!f.session.messages.contains { $0.rowId == 20 || $0.rowId == 21 })
++        #expect(f.session.menus.rewinds.isEmpty)
++    }
++    @Test func legacySlashStillUsesExecutor() async {
++        let f = fixture()
++        f.client.setReady(["session_authority": false])
++        f.script.on("slash.exec") { _, _ in ["output": "Legacy undo"] }
++        await f.session.performSlash("/undo 2", recordInput: true)
++        #expect(f.params("slash.exec").first?["command"] == "undo 2")
++        #expect(f.params("session.mutate").isEmpty)
++    }
++}

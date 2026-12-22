@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, X } from 'lucide-react'
 import scene from '../../assets/hq-dawn.svg'
@@ -34,7 +35,7 @@ export function GuideInvitation() {
       <Button
         plain
         size={15}
-        label="Dismiss guide invitation"
+        label={uiText("Dismiss guide invitation")}
         icon={X}
         onClick={() => {
           focusMore()
@@ -70,7 +71,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
   }
   return (
     <Dialog
-      label="HQ 2 guide"
+      label={uiText("HQ 2 guide")}
       header
       className="hq2-guide"
       onClose={close}
@@ -83,13 +84,13 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
               </button>
               {index > 0 && (
                 <button className="secondary" onClick={() => go(index - 1)}>
-                  Back
+                  {uiText("Back")}
                 </button>
               )}
             </>
           )}
           <button className="primary" onClick={advance}>
-            {topic ? (last ? 'Finish' : 'Next') : resume < 0 ? 'Start guide' : 'Resume guide'}
+            {topic ? (last ? 'Finish' : uiText("Next")) : resume < 0 ? 'Start guide' : 'Resume guide'}
           </button>
         </>
       }
@@ -106,7 +107,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
               <img src={scene} alt="" />
             </span>
           )}
-          {topic?.title ?? 'Moving from HQ 1 to HQ 2'}
+          {topic?.title ?? uiText("Moving from HQ 1 to HQ 2")}
         </h2>
         {topic ? (
           topic.steps.map(({ label, mac, text }) =>

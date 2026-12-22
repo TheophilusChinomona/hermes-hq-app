@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { PageActionField } from '../PageActionField'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -105,7 +106,7 @@ function Learning({ profile }: { profile: string }) {
   }, [resource.value, q])
   return (
     <>
-      <AgentSearch label="Search learning history" value={q} change={type} />
+      <AgentSearch label={uiText("Search learning history")} value={q} change={type} />
       <Feedback {...resource} />
       {resource.value && <p className="agent-copy">{resource.value.count} entries from memory and skills</p>}
       {buckets.map(({ bucket: b, nodes }) => (
@@ -119,7 +120,7 @@ function Learning({ profile }: { profile: string }) {
           ))}
         </Section>
       ))}
-      {resource.value && !resource.value.buckets?.length && <p className="agent-empty">No learning history yet.</p>}
+      {resource.value && !resource.value.buckets?.length && <p className="agent-empty">{uiText("No learning history yet.")}</p>}
     </>
   )
 }
@@ -182,9 +183,9 @@ function ProfileMemory({ bot, go, query, protect, local }: FeatureProps) {
         <>
           <p className="agent-note">
             {tab === 'memory'
-              ? 'Persistent notes this Bot keeps across conversations.'
-              : 'Details this Bot remembers about you.'}{' '}
-            External memory providers keep their own data.
+              ? uiText("Persistent notes this Bot keeps across conversations.")
+              : uiText("Details this Bot remembers about you.")}{' '}
+            {uiText("External memory providers keep their own data.")}
           </p>
           {action.feedback}
           <Feedback {...data} />
@@ -192,15 +193,15 @@ function ProfileMemory({ bot, go, query, protect, local }: FeatureProps) {
             <>
               <div className="agent-actions">
                 <small>
-                  {store.used.toLocaleString()} of {store.limit.toLocaleString()} characters
+                  {store.used.toLocaleString()} of {store.limit.toLocaleString()} {uiText("characters")}
                   {!store.enabled ? ' · Off' : ''}
                 </small>
                 <button className="secondary" onClick={() => go('setup', 'memory')} disabled={!!edit}>
-                  Provider setup
+                  {uiText("Provider setup")}
                 </button>
                 <button className="secondary" onClick={() => go('settings', '#memory')} disabled={!!edit}>
                   <SlidersHorizontal size={14} />
-                  Memory settings
+                  {uiText("Memory settings")}
                 </button>
                 <button
                   className="primary"
@@ -212,25 +213,25 @@ function ProfileMemory({ bot, go, query, protect, local }: FeatureProps) {
                   }}
                 >
                   <Plus size={14} />
-                  Add note
+                  {uiText("Add note")}
                 </button>
               </div>
-              <progress aria-label="Memory used" max={Math.max(store.limit, 1)} value={store.used} />
+              <progress aria-label={uiText("Memory used")} max={Math.max(store.limit, 1)} value={store.used} />
               {edit ? (
                 <div className="agent-form">
                   <h3>
                     {edit.action === 'remove'
-                      ? 'Remove this note?'
+                      ? uiText("Remove this note?")
                       : edit.action === 'add'
-                        ? 'New note'
-                        : 'Edit note'}
+                        ? uiText("New note")
+                        : uiText("Edit note")}
                   </h3>
                   {edit.action === 'remove' ? (
                     <p>{edit.original}</p>
                   ) : (
                     <textarea
                       className="field"
-                      aria-label="Note"
+                      aria-label={uiText("Note")}
                       autoFocus
                       value={edit.content}
                       onChange={(e) => start({ ...edit, content: e.target.value })}
@@ -245,22 +246,22 @@ function ProfileMemory({ bot, go, query, protect, local }: FeatureProps) {
                         action.reset()
                       }}
                     >
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                     <button
                       className="primary"
                       disabled={action.busy || (edit.action !== 'remove' && !edit.content.trim())}
                       onClick={() => void save()}
                     >
-                      {action.busy ? <Spinner /> : edit.action === 'remove' ? 'Remove note' : 'Save note'}
+                      {action.busy ? <Spinner /> : edit.action === 'remove' ? uiText("Remove note") : uiText("Save note")}
                     </button>
                   </div>
                 </div>
               ) : (
                 <>
                   <div className="agent-filters">
-                    <AgentSearch value={q} change={type} label="Find a note" />
-                    <Refresh label="memory" refresh={data.reload} />
+                    <AgentSearch value={q} change={type} label={uiText("Find a note")} />
+                    <Refresh label={uiText("memory")} refresh={data.reload} />
                   </div>
                   <Section>
                     {notes?.map((note, i) => (
@@ -294,7 +295,7 @@ function ProfileMemory({ bot, go, query, protect, local }: FeatureProps) {
                   {!notes?.length && (
                     <div className="agent-empty">
                       <BookOpen size={23} />
-                      {q ? 'No matching notes.' : 'No saved notes here yet.'}
+                      {q ? uiText("No matching notes.") : uiText("No saved notes here yet.")}
                     </div>
                   )}
                 </>
@@ -441,7 +442,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   if (selected && current && board && current.board !== board) {
     // The board reader falls back to default if the requested board was archived.
     // Never use a matching id on that other board.
-    return <p role="status">This board is no longer available.</p>
+    return <p role="status">{uiText("This board is no longer available.")}</p>
   }
   if (selected && current) {
     const details = (
@@ -472,7 +473,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
       />
     )
     return workspace ? (
-      <div className="kanban-details" role="region" aria-label="Task details" tabIndex={-1} ref={detail}>
+      <div className="kanban-details" role="region" aria-label={uiText("Task details")} tabIndex={-1} ref={detail}>
         {details}
       </div>
     ) : (
@@ -482,9 +483,9 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   if (newBoard)
     return (
       <div className="agent-form">
-        <h3>New board</h3>
+        <h3>{uiText("New board")}</h3>
         <label>
-          Board name
+          {uiText("Board name")}
           <input
             autoFocus
             className="field"
@@ -502,7 +503,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
           />
         </label>
         <label>
-          Board ID
+          {uiText("Board ID")}
           <input
             className="field"
             value={newBoard.slug}
@@ -510,7 +511,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             onChange={(e) => createBoard({ ...newBoard, slug: e.target.value })}
           />
         </label>
-        <p>Other Hermes profiles on this Mac will be able to use this board.</p>
+        <p>{uiText("Other Hermes profiles on this Mac will be able to use this board.")}</p>
         {action.feedback}
         <div className="agent-actions">
           <button
@@ -521,7 +522,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               action.reset()
             }}
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             className="primary"
@@ -535,7 +536,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               }, 'Board created.')
             }
           >
-            Create board
+            {uiText("Create board")}
           </button>
         </div>
       </div>
@@ -580,13 +581,13 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 <button className="secondary" disabled={action.busy} onClick={undoArchive}>
                   {undo.review ? 'Restore to ' + pretty(undo.lane) : 'Undo archive'}
                 </button>
-                <Button plain icon={X} label="Dismiss archive notice" disabled={action.busy} onClick={() => remember(undefined)} />
+                <Button plain icon={X} label={uiText("Dismiss archive notice")} disabled={action.busy} onClick={() => remember(undefined)} />
               </div>
             )}
           <div className={'agent-actions left' + (workspace ? ' kanban-actions' : '')}>
             {!task ? (
               <Select
-                label="Kanban board"
+                label={uiText("Kanban board")}
                 options={current.boards.map((b) => [b.slug, b.name])}
                 value={current.board}
                 change={(b) => {
@@ -601,12 +602,12 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             )}
             {!task && (
               <>
-                <Refresh label="Kanban" refresh={data.reload} />
-                <Button plain icon={Settings2} label="Manage boards" onClick={() => manage(true)} />
+                <Refresh label={uiText("Kanban")} refresh={data.reload} />
+                <Button plain icon={Settings2} label={uiText("Manage boards")} onClick={() => manage(true)} />
                 <Button
                   plain
                   icon={Archive}
-                  label={archived ? 'Show active tasks' : 'Show archived tasks'}
+                  label={archived ? uiText("Show active tasks") : uiText("Show archived tasks")}
                   aria-pressed={archived}
                   onClick={() => {
                     resetFilters()
@@ -614,8 +615,8 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                     action.reset()
                   }}
                 />
-                {archived && <span>Archived</span>}
-                {!current.writable && <span>Read only</span>}
+                {archived && <span>{uiText("Archived")}</span>}
+                {!current.writable && <span>{uiText("Read only")}</span>}
               </>
             )}
             {workspace ? (
@@ -623,7 +624,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 plain
                 icon={SquareTerminal}
                 size={16}
-                label="Board commands"
+                label={uiText("Board commands")}
                 onClick={() => go('console', 'kanban')}
                 disabled={!!task}
               />
@@ -631,7 +632,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             <span className="spacer" />
             {!workspace && (
               <button className="secondary" onClick={() => go('console', 'kanban')} disabled={!!task}>
-                Board commands
+                {uiText("Board commands")}
               </button>
             )}
             <button
@@ -642,7 +643,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 createBoard({ name: '', slug: '' })
               }}
             >
-              New board
+              {uiText("New board")}
             </button>
             <button
               className="primary"
@@ -654,16 +655,16 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               }}
             >
               <Plus size={15} />
-              New task
+              {uiText("New task")}
             </button>
           </div>
           {task ? (
             <div className="agent-form">
-              {workspace && <p>This board is shared across profiles on this Mac.</p>}
+              {workspace && <p>{uiText("This board is shared across profiles on this Mac.")}</p>}
               <input
                 maxLength={240}
-                aria-label="Task title"
-                placeholder="Task title"
+                aria-label={uiText("Task title")}
+                placeholder={uiText("Task title")}
                 className="field"
                 value={task.title}
                 autoFocus
@@ -671,25 +672,25 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               />
               <textarea
                 className="field"
-                placeholder="Details"
-                aria-label="Task details"
+                placeholder={uiText("Details")}
+                aria-label={uiText("Task details")}
                 maxLength={32000}
                 value={task.body}
                 onChange={(e) => edit({ ...task, body: e.target.value })}
               />
               {fromQuick && quick && task.title !== quick && <button className="secondary"
-                onClick={() => edit({ ...task, title: quick, assignee: undefined, priority: undefined })}>Keep as typed</button>}
+                onClick={() => edit({ ...task, title: quick, assignee: undefined, priority: undefined })}>{uiText("Keep as typed")}</button>}
               <KanbanRouting task={task} info={current} edit={edit} />
               <div className="agent-actions">
                 <button disabled={action.busy} className="secondary" onClick={() => edit(undefined)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   disabled={action.busy || !current.writable || !task.title.trim() || !Number.isSafeInteger(task.priority ?? 0)}
                   className="primary"
                   onClick={create}
                 >
-                  {action.busy ? <Spinner /> : task.lane === 'ready' ? 'Queue task' : 'Save task'}
+                  {action.busy ? <Spinner /> : task.lane === 'ready' ? uiText("Queue task") : uiText("Save task")}
                 </button>
               </div>
             </div>
@@ -697,9 +698,9 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             <>
             {current.writable && !readOnly && !archived && <form className="agent-actions left"
               onSubmit={e => { e.preventDefault(); reviewCard(quick) }}>
-              <input className="field" aria-label="Quick add card" maxLength={240} value={quick}
+              <input className="field" aria-label={uiText("Quick add card")} maxLength={240} value={quick}
                 onChange={e => capture(e.target.value)} placeholder="Task, @Bot, high priority" />
-              <button className="secondary" disabled={!quick.trim()}>Review card</button>
+              <button className="secondary" disabled={!quick.trim()}>{uiText("Review card")}</button>
             </form>}
             <KanbanColumns
               key={current.instance}
@@ -727,11 +728,11 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 limit: 240, review: () => reviewCard(quick) }} />
             </>
           ) : (
-            <AgentSearch label="Search this board" value={query} change={type} />
+            <AgentSearch label={uiText("Search this board")} value={query} change={type} />
           )}
           {!workspace && !states.length && (
             <p className="agent-empty">
-              {query ? 'No matching tasks.' : 'There are no active tasks on this board.'}
+              {query ? uiText("No matching tasks.") : uiText("There are no active tasks on this board.")}
             </p>
           )}
           {!workspace &&
@@ -758,12 +759,12 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             })}
           {!task && (offset > 0 || current.more) && (
             <div className="agent-actions">
-              <small>Page {1 + offset / 500} · Filters apply to this page</small>
+              <small>{uiText("Page")} {1 + offset / 500} · Filters apply to this page</small>
               <button className="secondary" disabled={!offset} onClick={() => page(offset - 500)}>
-                Previous page
+                {uiText("Previous page")}
               </button>
               <button className="secondary" disabled={!current.more} onClick={() => page(offset + 500)}>
-                Next page
+                {uiText("Next page")}
               </button>
             </div>
           )}
@@ -812,14 +813,14 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
         <SquareTerminal size={16} />
         <span>hermes</span>
         <input
-          aria-label="Hermes command"
+          aria-label={uiText("Hermes command")}
           ref={field}
           value={line}
           disabled={action.busy}
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
-          placeholder="e.g. version"
+          placeholder={uiText("e.g. version")}
           onChange={(e) => {
             input(e.target.value)
             show(undefined)
@@ -836,7 +837,7 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
           ) : (
             <>
               <CornerDownLeft size={14} />
-              Run
+              {uiText("Run")}
             </>
           )}
         </button>
@@ -851,7 +852,7 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
           <code>{last}</code>
           <div className="agent-actions">
             <button className="secondary" onClick={() => show(undefined)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" onClick={() => run(true)}>
               Confirm command
@@ -862,15 +863,15 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
         answer && (
           <div className="console-output">
             <div className="agent-actions">
-              <small>{answer.status === 'error' ? 'Command failed' : 'Command result'}</small>
+              <small>{answer.status === 'error' ? 'Command failed' : uiText("Command result")}</small>
               <Button
                 icon={Copy}
                 plain
                 size={14}
-                label="Copy command result"
+                label={uiText("Copy command result")}
                 onClick={() => void copy(answer.output)}
               />
-              <Button icon={X} plain size={14} label="Clear result" onClick={() => show(undefined)} />
+              <Button icon={X} plain size={14} label={uiText("Clear result")} onClick={() => show(undefined)} />
             </div>
             <pre className={answer.status === 'error' ? 'danger' : ''} role="status">
               {answer.output || 'Completed.'}
@@ -879,19 +880,19 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
         )
       )}
       <div className="agent-filters">
-        <AgentSearch value={q} change={type} label="Search commands" />
-        <Refresh label="command list" refresh={list.reload} />
+        <AgentSearch value={q} change={type} label={uiText("Search commands")} />
+        <Refresh label={uiText("command list")} refresh={list.reload} />
       </div>
       <Feedback {...list} />
       {list.value && (
         <>
           <div className="scope-summary">
-            <small>{matches.length} commands</small>
+            <small>{matches.length} {uiText("commands")}</small>
             <small>
-              <LockKeyhole size={12} /> Confirmation required
+              <LockKeyhole size={12} /> {uiText("Confirmation required")}
             </small>
           </div>
-          {!matches.length && <p className="agent-empty">No commands match this search.</p>}
+          {!matches.length && <p className="agent-empty">{uiText("No commands match this search.")}</p>}
           <Section className="console-list">
             {matches.map((c) => (
               <Row
@@ -905,7 +906,7 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
                 }}
                 right={
                   c.mutating ? (
-                    <LockKeyhole size={14} aria-label="Confirmation required" />
+                    <LockKeyhole size={14} aria-label={uiText("Confirmation required")} />
                   ) : (
                     <CornerDownLeft size={14} />
                   )
@@ -922,7 +923,7 @@ export function Console({ bot, query, go, invalidate }: FeatureProps) {
           Interactive setup and sign-in
         </Row>
         <Row icon={BookOpen} action={() => go('setup', 'help')}>
-          Full CLI reference
+          {uiText("Full CLI reference")}
         </Row>
       </Section>
       <p className="agent-copy">

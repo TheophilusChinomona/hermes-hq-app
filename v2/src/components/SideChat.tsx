@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Copy, RefreshCw, Trash2, X } from 'lucide-react'
 import { sideLimit, sideSelection, type SideRequest, type SideState } from '../shared/clawSide'
@@ -154,8 +155,8 @@ export function SideChat({ t }: { t: Thread }) {
   }, [busy, state])
   if (!valid)
     return (
-      <Dialog label="Side Chat" header>
-        <div className="dialog-body">Reopen the original chat to ask a side question.</div>
+      <Dialog label={uiText("Side Chat")} header>
+        <div className="dialog-body">{uiText("Reopen the original chat to ask a side question.")}</div>
       </Dialog>
     )
   const canAsk = state?.canAsk && writable && !t.readonly
@@ -169,28 +170,28 @@ export function SideChat({ t }: { t: Thread }) {
   return (
     <Dialog
       header
-      label="Side Chat"
+      label={uiText("Side Chat")}
       className="side-chat-dialog"
       footer={
         clearing ? (
           <>
-            <span>Clear these side questions and answers?</span>
+            <span>{uiText("Clear these side questions and answers?")}</span>
             <button className="secondary" disabled={busy} onClick={() => confirm(false)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="secondary danger"
               disabled={busy}
               onClick={() => void submit({ ...scope, action: 'clear', revision: state!.revision })}
             >
-              Clear Side Chat
+              {uiText("Clear Side Chat")}
             </button>
           </>
         ) : (
           <>
             <Button
               plain
-              label="Refresh Side Chat"
+              label={uiText("Refresh Side Chat")}
               icon={RefreshCw}
               disabled={busy}
               onClick={() => void submit({ ...scope, action: 'history' })}
@@ -198,7 +199,7 @@ export function SideChat({ t }: { t: Thread }) {
             {state?.canClear && writable && (
               <Button
                 plain
-                label="Clear history"
+                label={uiText("Clear history")}
                 icon={Trash2}
                 disabled={busy || !state.turns.length}
                 onClick={() => confirm(true)}
@@ -213,7 +214,7 @@ export function SideChat({ t }: { t: Thread }) {
                 disabled={!text.trim() || busy || text.trim().length > sideLimit}
                 onClick={ask}
               >
-                Ask
+                {uiText("Ask")}
               </button>
             )}
           </>
@@ -221,7 +222,7 @@ export function SideChat({ t }: { t: Thread }) {
       }
     >
       <div className="dialog-body" ref={log}>
-        <p className="hint">Questions about this chat stay out of its main transcript.</p>
+        <p className="hint">{uiText("Questions about this chat stay out of its main transcript.")}</p>
         {state?.notice && (
           <p role="status" className="hint">
             {state.notice}
@@ -247,7 +248,7 @@ export function SideChat({ t }: { t: Thread }) {
                     disabled={!canAsk || busy}
                     onClick={() => void submit({ ...scope, action: 'retry', id: turn.id })}
                   >
-                    Retry
+                    {uiText("Retry")}
                   </button>
                 }
               >
@@ -260,7 +261,7 @@ export function SideChat({ t }: { t: Thread }) {
                 right={
                   <Button
                     plain
-                    label="Copy side answer"
+                    label={uiText("Copy side answer")}
                     icon={Copy}
                     onClick={() => void copy(turn.answer || '')}
                   />
@@ -282,13 +283,13 @@ export function SideChat({ t }: { t: Thread }) {
           {quote && (
             <div className="quote-preview">
               <span className="ellipsis">{quote}</span>
-              <Button plain icon={X} label="Remove selection" onClick={() => stage('')} />
+              <Button plain icon={X} label={uiText("Remove selection")} onClick={() => stage('')} />
             </div>
           )}
           <textarea
             className="field"
-            placeholder="Ask a side question…"
-            aria-label="Side question"
+            placeholder={uiText("Ask a side question…")}
+            aria-label={uiText("Side question")}
             ref={field}
             value={text}
             disabled={busy}

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import {
@@ -64,8 +65,8 @@ export function FaceThemes({
 }) {
   return (
     <>
-      <div className="field-label">Themes</div>
-      <div className="face-themes" role="group" aria-label="Face theme">
+      <div className="field-label">{uiText("Themes")}</div>
+      <div className="face-themes" role="group" aria-label={uiText("Face theme")}>
         {OFFERED_THEMES.map((theme) => {
           const next = themed(head, theme)
           const selected = !basic.selected && !photo && head.theme === theme
@@ -159,7 +160,7 @@ function Glyph({ head, choose }: { head: Head; choose: PickHead }) {
           if (value.trim()) choose({ ...head, glyph: cleanGlyph(value) })
         }}
       />
-      <small>Use one emoji or up to two letters.</small>
+      <small>{uiText("Use one emoji or up to two letters.")}</small>
     </>
   )
 }
@@ -199,7 +200,7 @@ function FaceIdeas({
         <ChevronRight size={15} aria-hidden="true" />
         Ideas &amp; My Style
       </summary>
-      <div className="face-variants" role="group" aria-label="Face ideas">
+      <div className="face-variants" role="group" aria-label={uiText("Face ideas")}>
         {ideas.map((idea, i) => (
           <button key={i} type="button" aria-label={'Idea ' + (i + 1)} onClick={() => choose(idea)}>
             <Sample head={idea} />
@@ -215,7 +216,7 @@ function FaceIdeas({
           id="describe-face"
           value={words}
           maxLength={160}
-          placeholder="Teal robot with fins"
+          placeholder={uiText("Teal robot with fins")}
           onChange={(event) => edit(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing) apply()
@@ -248,7 +249,7 @@ function FaceIdeas({
           Use My Style
         </button>
       </div>
-      <small>Reuse this look while keeping each Bot’s color.</small>
+      <small>{uiText("Reuse this look while keeping each Bot’s color.")}</small>
     </details>
   )
 }
@@ -302,7 +303,7 @@ export function FaceParts(props: {
         <Variants
           head={head}
           choose={choose}
-          title="Shape"
+          title={uiText("Shape")}
           field="form"
           options={theme === 'hq' ? HQ_FORMS : theme === 'matrix' ? OUTLINES : FORMS}
           labels={FORM_LABELS}
@@ -312,7 +313,7 @@ export function FaceParts(props: {
         <Variants
           head={head}
           choose={choose}
-          title="Head"
+          title={uiText("Head")}
           field="shape"
           options={shapes}
           labels={SHAPE_LABELS}
@@ -322,16 +323,16 @@ export function FaceParts(props: {
         <Variants
           head={head}
           choose={choose}
-          title="Expression"
+          title={uiText("Expression")}
           field="pattern"
           options={PATTERNS}
           labels={PATTERN_LABELS}
         />
       )}
       <div className="field-label">
-        Color <span>{COLOR_LABELS[current]}</span>
+        {uiText("Color")} <span>{COLOR_LABELS[current]}</span>
       </div>
-      <div className="swatch-grid face-palette" role="group" aria-label="Face color">
+      <div className="swatch-grid face-palette" role="group" aria-label={uiText("Face color")}>
         {colors.map((color) => (
           <button
             key={color}
@@ -350,7 +351,7 @@ export function FaceParts(props: {
           <Variants
             head={head}
             choose={choose}
-            title="Visor"
+            title={uiText("Visor")}
             field="visor"
             options={VISORS}
             labels={VISOR_LABELS}
@@ -358,7 +359,7 @@ export function FaceParts(props: {
           <Variants
             head={head}
             choose={choose}
-            title="Shell"
+            title={uiText("Shell")}
             field="shell"
             options={SHELLS}
             labels={SHELL_LABELS}
@@ -371,13 +372,13 @@ export function FaceParts(props: {
             <Row
               right={
                 <Toggle
-                  label="Accent dot"
+                  label={uiText("Accent dot")}
                   on={head.accentDot === true}
                   change={(accentDot) => choose({ ...head, accentDot })}
                 />
               }
             >
-              Accent dot
+              {uiText("Accent dot")}
             </Row>
           ) : theme === 'robot' ? (
             <>
@@ -390,8 +391,8 @@ export function FaceParts(props: {
             select('Tile', 'tile', ['dark', 'light', 'color'], TILE_LABELS)
           )}
           {theme === 'orb' && (
-            <Row right={<Toggle label="Eyes" on={head.eyes} change={(eyes) => choose({ ...head, eyes })} />}>
-              Eyes
+            <Row right={<Toggle label={uiText("Eyes")} on={head.eyes} change={(eyes) => choose({ ...head, eyes })} />}>
+              {uiText("Eyes")}
             </Row>
           )}
           {remix && (

@@ -1,4 +1,4 @@
-import { test, expect, jasper } from './support/fixture'
+import { test, expect, jasper, authorityHistory } from './support/fixture'
 
 test.use({ withAgent: true })
 
@@ -768,4 +768,24 @@ test('a compression no-op reports the unchanged size and never claims a new summ
   await expect(page.locator('.command-results')).toContainText('left the conversation unchanged')
   await expect(page.locator('body')).not.toContainText(/completed the compression|never show this/)
   expect(delivered(server)).toHaveLength(0)
+})
+
+for (const retry of [false, true]) test('saved chat command ' + (retry ? '/retry' : '/undo 2') + ' reviews a fenced rewind', async ({
+  hq: { page, server, resize },
+}) => {
+  const rows = server.threads.get('jasper-main')!
+  authorityHistory.set(rows, rows)
+  await jasper(page)
+  await resize(520, 500)
+  await page.emulateMedia({ colorScheme: retry ? 'dark' : 'light', reducedMotion: 'reduce' })
+  await review(page, retry ? '/retry' : '/undo 2')
+  expect(server.calls.filter(c => c.method === 'session.mutate')).toHaveLength(0)
+  await button(page, retry ? 'Rewind and retry' : 'Rewind and edit').press('Enter')
+  await expect(dialog(page)).toHaveCount(0)
+  if (retry) await expect(page.locator('.message .bubble').last()).toHaveText('Received Great. Let’s go with that.')
+  else await expect(prompt(page)).toHaveValue('Perfect. What should I bring?')
+  expect(server.calls.filter(c => c.method === 'session.mutate')).toMatchObject([
+    { params: { operation: 'rewind', expected_revision: 1, expected_generation: 1, payload: { target_message_id: retry ? 12 : 10 } } },
+  ])
+  expect(delivered(server)).toHaveLength(retry ? 1 : 0)
 })

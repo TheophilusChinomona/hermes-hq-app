@@ -523,9 +523,15 @@ store.create({'title':'Stage the print samples','bot':'jasper','who':'together'}
   for(const name of toggles) {
     await panel.getByRole('searchbox',{name:'Search all tasks'}).fill('Stage the print samples')
     await panel.getByRole('button',{name:/^Open Stage the print samples/}).click()
-    await expect(action(name)).toBeEnabled()
-    await action(name).press('Enter')
-    await expect(action(name)).toHaveCount(0)
+    // A refresh can disable the button between the enabled check and focus.
+    // Keep Enter out of the title field and activate the toggle only once.
+    const toggle=action(name)
+    await expect.poll(async()=>{
+      await toggle.focus()
+      return toggle.evaluate(button=>button.matches(':enabled:focus'))
+    }).toBe(true)
+    await page.keyboard.press('Enter')
+    await expect(toggle).toHaveCount(0)
     const list=await read()
     expect(list.settings).toMatchObject(settings)
     expect(list.tasks.find(t=>t.title==='Stage the print samples')?.prep).toBe(name===toggles[0])

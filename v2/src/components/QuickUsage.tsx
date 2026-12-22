@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { allowance } from '../shared/allowance'
 import { providerMark } from '../shared/header-model'
 import type { Thread } from '../shared/types'
@@ -65,7 +66,7 @@ export function QuickUsage({ chat, current, fallback }: { chat: Thread; current?
     <div className="quick-usage">
       {context && (
         <Meter
-          title="Context"
+          title={uiText("Context")}
           reading={contextPercent + '% used'}
           value={contextPercent}
           detail={used.toLocaleString() + ' used · ' + Math.max(0, max - used).toLocaleString() + ' left'}
@@ -80,7 +81,7 @@ export function QuickUsage({ chat, current, fallback }: { chat: Thread; current?
             plan.resetsAt
               ? 'Resets ' +
                 new Date(plan.resetsAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' })
-              : (direction === 'used' && plan.usedDetail) || plan.detail || 'Plan allowance'
+              : (direction === 'used' && plan.usedDetail) || plan.detail || uiText("Plan allowance")
           }
         />
       )}

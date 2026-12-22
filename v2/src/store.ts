@@ -37,7 +37,7 @@ import {createdThread,replyRef,threadKey,type ThreadInfo} from './shared/threads
 import { lockedSession } from './sessionChanges'
 import {alertsOn,categories,computerCall,changeMute,cleanMutes,CreditClaims,creditKey,eventNotice,isForeground,isMuted,type ClearNotices,type NotificationPrefs} from './shared/notifications'
 import { insertReceipt,restoreQuestion,withToolExplanation } from './shared/questions'
-import { turnBlocker, turnBoundary, type TurnAction } from './shared/sessionTurns'
+import { slashTurn, turnBlocker, turnBoundary, type TurnAction } from './shared/sessionTurns'
 import { rememberPages,usePages,closeTab,browserEvent, newTab, startPages, relinkBrowser } from './browser'
 import { pageCommand } from './pageCommands'
 import { defaultPins, destinations, readPins, type Destination, type Workspace } from './workspace'
@@ -121,6 +121,7 @@ export type Modal =
   | 'profile'
   | 'skills'
   | 'renameChat'
+  | 'renameGatewayChat'
   | 'agent'
   | 'members'
   | 'roomInfo'
@@ -153,6 +154,7 @@ export type Preferences = NotificationPrefs & {
   completionSound?:string
   completionVolume?:number
   dictationKey?:string
+  shortAcknowledgement?: boolean
   talkEngine?:Record<string,import('./shared/liveVoice').VoiceEngine|'standard'>
   dictationPreview?:boolean
   recognition?:import('./shared/liveWords').Recognition
@@ -273,6 +275,7 @@ export interface State {
   restoringFiles?: 'index' | ReadonlySet<string>
   linkedBots?: LinkedSource[]
   linkedTarget?: LinkedDestination
+  gatewayRename?: import('./shared/gatewaySessions').SessionDispatch
   windowTabs: WindowTab[]
   windowHistory: WindowHistory
   gatewayTabs?: GatewayTabSnapshot
@@ -2396,6 +2399,7 @@ export async function reviseTurn(
   action: TurnAction,
   text: string,
   expected: Pick<Thread, 'sid' | 'revision' | 'generation'>,
+  command?: { count: number; retry: boolean; draft: string },
 ) {
   const thread = get().threads[key]
   if (
@@ -2411,11 +2415,13 @@ export async function reviseTurn(
   const { profile, sid, revision, generation } = thread
   if (get().status !== 'online' || get().recording || lockedSession(profile, sid))
     throw Error('Reconnect and finish any active work first.')
-  const reason = turnBlocker(thread)
+  if (command && (thread.draft !== command.draft || slashTurn(thread, command.count)?.target.id !== mid))
+    throw Error('Review the command and the original draft again.')
+  const reason = turnBlocker(command ? { ...thread, draft: '' } : thread)
   if (reason) throw Error(reason)
   const boundary = turnBoundary(thread, mid, action)
   if (!boundary) throw Error('Select a saved request in this conversation.')
-  const prompt = action === 'regenerate' ? boundary.target.text : text.trim()
+  const prompt = command || action === 'regenerate' ? boundary.target.text : text.trim()
   if (action !== 'rewind' && !prompt) throw Error('Enter a message before sending.')
   update(key, { submitting: true })
   let result
@@ -2425,6 +2431,7 @@ export async function reviseTurn(
       profile,
       sid,
       row: boundary.row,
+      ...(command && { replay: { count: command.count, text: prompt } }),
       revision,
       generation,
     })
@@ -2436,12 +2443,12 @@ export async function reviseTurn(
   // the reviewed replacement as a recoverable draft until the fresh head loads.
   const same = get().threads[key]
   if (same?.sid !== sid) return
-  if (action !== 'rewind' && !same.draft) setDraft(prompt, key)
+  if (action !== 'rewind' && same.draft === (command?.draft ?? '')) setDraft(prompt, key)
   update(key, { rows: thread.rows.slice(0, boundary.start), next: undefined, revision: undefined })
   if (!thread.requested) patchBot(profile, { preview: '', lastActive: 0, unreadAt: undefined })
   await loadChat(key)
   const head = get().threads[key]
-  if (action === 'rewind') return
+  if (action === 'rewind' || (command && !command.retry)) return
   if (
     get().key !== key ||
     head?.sid !== sid ||
@@ -2452,7 +2459,7 @@ export async function reviseTurn(
     head.error ||
     head.running ||
     head.submitting ||
-    head.queued.length ||
+    head.held || head.links?.length || head.queued.length ||
     head.prompts.length ||
     head.files.length ||
     head.quoted ||
@@ -2545,9 +2552,12 @@ export async function returnToCall(scope: import('./shared/phone').PhoneScope, i
     openPhone(key, undefined, id)
 }
 export function newChat() {
+  newChatFor(get().active)
+}
+// Row menus supply their Bot, not the focused chat; all entry points share the same guards and draft path.
+export function newChatFor(profile: string) {
   if(get().host?.readOnly)return toast(readOnlyMessage)
-  if (get().workEdit) return guardWorkspace(newChat)
-  const profile = get().active
+  if (get().workEdit) return guardWorkspace(() => newChatFor(profile))
   if (profile.startsWith('room:')) return modal('group')
   startDraft(profile)
 }
@@ -2972,7 +2982,7 @@ export async function send(
   retryId?: string,
   key = get().key,
   command: boolean | string = false,
-  background?:{id:string;reviewedShare?:import('./shared/macShare').ShareChat;voiceContext?:string;files?:Attachment[];receipt?:import('./shared/types').Receipt;inline?:{action:string;at:number}},
+  background?:{id:string;correctionGeneration?:number;reviewedShare?:import('./shared/macShare').ShareChat;voiceContext?:string;files?:Attachment[];receipt?:import('./shared/types').Receipt;inline?:{action:string;at:number}},
   replyThread?:string,
   mode?:BusyMode,
 ): Promise<void> {
@@ -3023,6 +3033,7 @@ export async function send(
   // Redirects have no idempotent input ID. Even an explicit retry must be a new queued admission.
   const payload: Outgoing = retry ? {...retry,steerGeneration:undefined} : {
     ...typedOptions,
+    ...(background?.correctionGeneration && { mode: 'steer' as const, steerGeneration: background.correctionGeneration, correctionOnly: true }),
     ...sendPoint(thread.rows),
     ...(background?.reviewedShare ? { reviewedShare: background.reviewedShare } : linked?.[1].seeded ? { seedThread: true } : {}),
     ...(note?{threadNote:note.text}:{}),
@@ -3581,7 +3592,7 @@ function showOpeningPage(id: string, profile: string, sid: string, rows: Message
 
 export function receive(ev: DesktopEvent) {
   if (ev.kind === 'openingHistory') return showOpeningPage(ev.id, ev.profile, ev.sid, ev.rows)
-  if (ev.kind === 'linkedChat' || ev.kind === 'linkedBotsChanged') return
+  if (ev.kind === 'linkedChat' || ev.kind === 'linkedBotsChanged' || ev.kind === 'gatewayDirectoryChanged') return
   if (ev.kind === 'usageChanged' && ev.accounts) {
     accountChanges.set(ev.profile, (accountChanges.get(ev.profile) ?? 0) + 1)
     replyPictures.clear()
@@ -3630,6 +3641,16 @@ export function receive(ev: DesktopEvent) {
     }))
     return
   }
+  if (ev.kind === 'gatewaySessionEdit') {
+    const {action,profile,row} = ev.edit
+    const s = get()
+    if (s.modal || s.gatewayOpen || s.host?.readOnly || s.status !== 'online' || !s.gatewayTabs?.enabled ||
+        !s.bots.some(b=>b.id===profile && !b.hidden && !b.members))
+      return toast('Finish the current task and refresh Sessions before changing this chat.')
+    if (action === 'rename') return set({modal:'renameGatewayChat',gatewayRename:ev.edit})
+    void import('./sessionActions').then(({changeSession})=>changeSession(profile,row,action)).catch(toast)
+    return
+  }
   if (ev.kind === 'gatewayRosterChanged') return
   if (ev.kind === 'gatewayTabs') return receiveGatewayTabs(ev.snapshot)
   if (ev.kind === 'gatewayTabPage') {
@@ -3657,6 +3678,11 @@ export function receive(ev: DesktopEvent) {
       if (!windowHidden()) void refreshPreviews()
       void syncGroups()
     }
+    return
+  }
+  if (ev.kind === 'remoteTasks') {
+    const { host } = get()
+    if (host) set({ host: { ...host, remoteTasks: ev.available } })
     return
   }
   if (ev.kind === 'gatewaySwitching') {
@@ -3746,7 +3772,7 @@ export function receive(ev: DesktopEvent) {
     command(ev.action, ev.profile, ev.sid)
     return
   }
-  if (ev.kind === 'voice'||ev.kind==='boardChanged') return
+  if (ev.kind === 'viewingRefresh' || ev.kind === 'combinedTasksChanged' || ev.kind === 'voice'||ev.kind==='boardChanged') return
   if (ev.kind === 'refresh') {
     if (ev.rooms) {
       if (ev.profile === 'default') {

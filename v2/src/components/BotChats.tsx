@@ -1,3 +1,5 @@
+import { uiText } from '../shared/localization'
+import { isTaskRow } from '../shared/taskChatIndex'
 import { useBotTasks } from './useTaskChats'
 import { chatWorking } from '../shared/kanbanCards'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -36,8 +38,12 @@ async function pendingChoice(t:Thread){
 }
 const decisions = new WeakMap<Thread['rows'], { queued: Thread['queued']; until: number; value: Promise<number> }>()
 function needsChoice(t: Thread) {
- if (t.prompts.length) return Infinity
  if (t.readonly || t.archived) return 0
+ // A request can remain in the snapshot after its explicit gateway deadline.
+ // Do not turn that retained control record into an infinite attention claim.
+ const now = Date.now()
+ const until = Math.max(0, ...t.prompts.map(q => q.expiresAt ?? Infinity).filter(until => until > now))
+ if (until) return until
  const hit = decisions.get(t.rows)
  if (hit && hit.queued === t.queued && hit.until > Date.now()) return hit.value
  const rows = t.rows
@@ -100,11 +106,11 @@ export function useAttention(profile?:string, enabled = true){
 export function ChatPlacement(){
  const p=useHQ(s=>s.prefs)
  return <>
- <Row right={<Select label="Pinned Bots" value={p.pinnedLook} change={v=>pref({pinnedLook:v==='rows'?'rows':'faces'})} options={[['faces','Faces'],['rows','Rows']]}/>}>Pinned Bots</Row>
- <Row right={<Select label="Chats under Bots" value={placement(p.chatsUnder)} change={v=>pref({chatsUnder:v})} options={placements}/>}
-  detail="Applies to rows. Each Bot can have its own choice.">Chats under Bots</Row></>
+ <Row right={<Select label={uiText("Pinned Bots")} value={p.pinnedLook} change={v=>pref({pinnedLook:v==='rows'?'rows':'faces'})} options={[['faces',uiText("Faces")],['rows',uiText("Rows")]]}/>}>{uiText("Pinned Bots")}</Row>
+ <Row right={<Select label={uiText("Chats under Bots")} value={placement(p.chatsUnder)} change={v=>pref({chatsUnder:v})} options={placements}/>}
+  detail={uiText("Applies to rows. Each Bot can have its own choice.")}>{uiText("Chats under Bots")}</Row></>
 }
-export function chatModeMenu(bot:Bot,p:Preferences):Action{
+export function chatModeMenu(bot:Pick<Bot,'id'|'name'|'pinned'>,p:Pick<Preferences,'botChats'>):Action{
  const options:[string,string][]=[['','Same as all Bots'],...placements]
  return {label:'Chats under '+bot.name,icon:History,sub:options.map(([v,label])=>({
    label,checked:(p.botChats[bot.id]??'')===v,action:()=>{
@@ -133,40 +139,7 @@ export function BotChats({bot}:{bot:Bot}){
   ()=>shortcuts(savedShortcuts).filter(r=>r.profile===bot.id).map(r=>r.id),
   [savedShortcuts,bot.id],
  )
- const tasks=useBotTasks(bot.id)
- return <>
-   {!!tasks?.length && <TaskChildren bot={bot} tasks={tasks}/>}
-   {(mode!=='off'||ids.length>0)&&<Children bot={bot} mode={mode} ids={ids}/>}
- </>
-}
-function TaskChildren({bot,tasks}:{bot:Bot;tasks:import('../shared/taskChatIndex').TaskChatRow[]}){
- const profile=bot.id
- const threads=useHQ(threadMeta)
- const unread=useHQ(s=>s.sideUnread.get(profile))
- const selected=useHQ(s=>s.noChat?undefined:s.key)
- const [expanded,expand]=useState(false)
- const rows=tasks.flatMap(row=>{
-   const key=keyFor(profile,row.id),thread=threads[key]
-   if(row.id===bot.session||thread?.archived||!ordinaryChat({id:row.id,source:thread?.source}))return []
-   return [{row,key,unread:!!(unread?.has(row.id)||thread?.unread),running:!!thread?.running,
-     time:thread?.rows.at(-1)?.time||row.started_at||0}]
- }).sort((a,b)=>Number(b.unread)-Number(a.unread)||Number(b.running)-Number(a.running)||
-   Number(a.row.done)-Number(b.row.done)||b.time-a.time)
- if(!rows.length)return null
- const limit=Math.max(3,rows.filter(r=>r.unread||r.running).length)
- return <div className="bot-children" role="group" aria-label={'Task chats under '+bot.name}>
-   {rows.slice(0,expanded?undefined:limit).map(({row,key,unread,running})=>
-     <button type="button" key={key} aria-current={selected===key} className={unread?'unread':''}
-       title={row.title} onClick={()=>void selectBot(profile,row.id)}>
-       <ListChecks size={14} aria-hidden="true"/>
-       <span className="ellipsis">{row.title}</span>
-       {running&&<span role="img" aria-label="Working">…</span>}
-       {unread&&<span className="unread-dot" role="img" aria-label="Unread"/>}
-     </button>)}
-   {rows.length>limit&&<button type="button" aria-expanded={expanded} onClick={()=>expand(!expanded)}>
-     {expanded?'Show fewer task chats':(rows.length-limit)+' more task chats'}
-   </button>}
- </div>
+ return mode!=='off'||ids.length>0 ? <Children bot={bot} mode={mode} ids={ids}/> : null
 }
 function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
  const menu=useChatMenu()
@@ -202,26 +175,52 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
      if(!sid||primaryChat(row,bot.session,mainSid)||pending.some(p=>p.profile===profile&&p.sid===sid))continue
      map.set(sid,mergeSession(map.get(sid),row))
    }
-   for(const task of tasks??[])map.delete(task.id)
+   // A task link supplies the title and route, never an extra slot under the bot.
+   for(const task of tasks??[]){
+     const sid=task.id
+     const row=map.get(sid)
+     if(mode==='off'||primaryChat(task,bot.session,mainSid)||threads[keyFor(profile,sid)]?.archived||
+        (row&&!ordinaryChat(row))||pending.some(p=>p.profile===profile&&p.sid===sid)){
+       map.delete(sid)
+       continue
+     }
+     map.set(sid,task)
+   }
    const list=underBot([...map].filter(([id,r])=>ordinaryChat(r)&&ordinaryChat({id,source:threads[keyFor(profile,id)]?.source||marks[id]?.source})).map(([sid,row])=>{
      const key=keyFor(profile,sid),thread=threads[key]
-     return {sid,name:row.title||'Untitled chat',time:millis(row.last_active_at??row.started_at),
+     const task=isTaskRow(row)
+     return {sid,task,name:row.title||'Untitled chat',time:(task&&thread?.rows.at(-1)?.time)||millis(row.last_active_at??row.started_at),
       running:!!(row.running||thread?.running||chatWorking(cards,thread,sid,row.id,row.session_id)),unread:!!(unread?.has(sid)||thread?.unread||(row.unread??marks[sid]?.unread)),
-      pinned:!!(row.pinned??marks[sid]?.pinned),attention:!!thread?.prompts.length||needs.has(key)}
+      pinned:!!(row.pinned??marks[sid]?.pinned),attention:needs.has(key)}
    }),mode,ids)
    return {rows:map,...list}
  },[page,profile,bot.session,threads,pending,cards,needs,mode,ids,tasks,unread])
- if(!online||!page||!shown.length)return null
- return <div className="bot-children" role="group" aria-label={'Chats under '+bot.name}>
-  {menu.view}
-  {shown.map(c=><button type="button" key={c.sid} aria-current={selected===keyFor(profile,c.sid)}
-    onKeyDown={keyboardContext}
-    onContextMenu={e=>menu.open(e,bot,{...rows.get(c.sid)!,running:c.running,unread:c.unread,pinned:c.pinned},shortcutAction(bot,c.sid))}
-    className={c.unread?'unread':''} title={c.name} onClick={()=>void selectBot(profile,c.sid)}>
-    {c.attention?<MessageCircle size={13} className="attention" aria-label="Needs you"/>:c.pinned&&shown.length>1?<Pin size={12}/>:null}
+ if(!online||!page)return null
+ return <BotChatRows label={bot.name} shown={shown} more={more} partial={page.more&&mode!=='off'}
+   selected={sid=>selected===keyFor(profile,sid)} open={sid=>void selectBot(profile,sid)} history={()=>modal('sessions',profile)}
+   context={(e,c)=>menu.open(e,bot,{...rows.get(c.sid)!,running:c.running,unread:c.unread,pinned:c.pinned},shortcutAction(bot,c.sid))}>
+   {menu.view}
+ </BotChatRows>
+}
+
+type Child = import('../shared/chatPlacement').SidebarChat
+export function BotChatRows({label,shown,more,partial,selected,open,history,context,children}:{
+ label:string; shown:Child[]; more:number; partial:boolean; selected?:(sid:string)=>boolean
+ open:(sid:string)=>void; history:()=>void; context?:(e:React.MouseEvent<HTMLButtonElement>,c:Child)=>void; children?:React.ReactNode
+}){
+ if(!shown.length)return null
+ return <div className="bot-children" role="group" aria-label={'Chats under '+label}>
+  {children}
+  {shown.map(c=><button type="button" key={c.sid} aria-current={selected?.(c.sid)}
+    onKeyDown={context&&!c.task?keyboardContext:undefined}
+    onContextMenu={context&&!c.task?e=>context(e,c):undefined}
+    className={c.unread?'unread':''} title={c.name} onClick={()=>open(c.sid)}>
+    {c.task&&<ListChecks size={14} aria-hidden="true"/>}
+    {c.attention?<MessageCircle size={13} className="attention" aria-label={uiText("Needs you")}/>:c.pinned&&shown.length>1?<Pin size={12}/>:null}
     <span className="ellipsis">{c.name}</span>
-    {c.unread&&<span className="sr-only">Unread</span>}
+    {c.task&&c.running&&<span role="img" aria-label={uiText("Working")}>…</span>}
+    {c.task&&c.unread?<span className="unread-dot" role="img" aria-label={uiText("Unread")}/>:c.unread&&<span className="sr-only">{uiText("Unread")}</span>}
   </button>)}
-  {(more>0||page.more)&&mode!=='off'&&<button onClick={()=>modal('sessions',profile)}>{page.more?'All chats':more+' more'}</button>}
+  {(more>0||partial)&&<button onClick={history}>{partial?uiText("All chats"):more+' more'}</button>}
  </div>
 }

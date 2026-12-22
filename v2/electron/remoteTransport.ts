@@ -4,7 +4,8 @@ import { proxiedTlsConnection, resolveProxyRule } from './networkProxy'
 import { accessHeaders, isPrivateCleartextHost } from './remoteAuth'
 import { GatewayConfigurationError, type GatewayConnection } from '../vendor/hermes/node/gateway-client'
 
-export type AuthenticatedFetch = (path: string, init?: RequestInit) => Promise<Response>
+import type { GuardedRequestInit } from './requestAdmission'
+export type AuthenticatedFetch = (path: string, init?: GuardedRequestInit) => Promise<Response>
 
 // Unlike a local CLI attach, a signed-in Hermes dashboard accepts a short-lived
 // ticket in the URL. The access token is only used by the authenticated HTTP

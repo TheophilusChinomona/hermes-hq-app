@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useRef, useState } from 'react'
 import { ClipboardPaste, Copy, Paperclip } from 'lucide-react'
 import type { LiveAction, LiveView } from '../../shared/clawLive'
@@ -85,7 +86,7 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
               terminal()?.retry()
             }}
           >
-            Reconnect
+            {uiText("Reconnect")}
           </button>
         )}
       </div>
@@ -105,7 +106,7 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
         onPaste={showPaste}
       />
       <div className="shell-tools">
-        <div role="group" aria-label="Terminal keys">
+        <div role="group" aria-label={uiText("Terminal keys")}>
           {(['Ctrl', 'Alt'] as const).map((m) => (
             <button
               type="button"
@@ -136,7 +137,7 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
         </div>
         <Button
           plain
-          label="Copy selection or screen"
+          label={uiText("Copy selection or screen")}
           icon={Copy}
           onClick={() => {
             const value = terminal()?.copy()
@@ -145,7 +146,7 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
         />
         <Button
           plain
-          label="Paste"
+          label={uiText("Paste")}
           icon={ClipboardPaste}
           disabled={!ready}
           onClick={() =>
@@ -158,7 +159,7 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
         {view.upload && (
           <Button
             plain
-            label="Upload files"
+            label={uiText("Upload files")}
             icon={Paperclip}
             disabled={!ready || uploading}
             onClick={() => {
@@ -178,14 +179,14 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
       )}
       {!!paste && (
         <Dialog
-          label="Review paste"
+          label={uiText("Review paste")}
           header
           className="shell-dialog"
           onClose={resume}
           footer={
             <>
               <button type="button" data-focus className="secondary" onClick={resume}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button
                 type="button"
@@ -196,14 +197,14 @@ function Terminal(props: SurfaceProps & { view: Extract<LiveView, { kind: 'termi
                   resume()
                 }}
               >
-                Paste into shell
+                {uiText("Paste into shell")}
               </button>
             </>
           }
         >
           <div className="dialog-body">
             <p>Pasting into {view.name} on the gateway could run commands immediately.</p>
-            <textarea rows={6} spellCheck={false} readOnly aria-label="Text to paste" value={paste} />
+            <textarea rows={6} spellCheck={false} readOnly aria-label={uiText("Text to paste")} value={paste} />
           </div>
         </Dialog>
       )}

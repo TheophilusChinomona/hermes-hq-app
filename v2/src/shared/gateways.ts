@@ -37,6 +37,9 @@ export type SignInOptions = {
 export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string; face?:LinkedBot['face']}
 export type GatewayPresence = {state:'online'|'offline'|'connecting'|'closed'; bots:GatewayBot[]}
 export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean; sleeping?: boolean}
+export type BrowseSection = Omit<GatewaySection, 'bots'> & {row:string; bots:(GatewayBot & {row:string})[]}
+export type BrowseRequest = {view:string; action:'start'|'refresh'|'stop'|'open'; row?:string}
+export type BrowseResult = {sections?:BrowseSection[]; local?:{profile:string; sid?:string}}
 // Read markers are scoped to their own account in the main process. Never
 // include them in a GatewaySection returned to another account's window.
 export type GatewayMarker = {profile: string; through: number; mutedUntil: number; unread: boolean}
@@ -55,6 +58,7 @@ export function needsReauth(error?: string): boolean {
 export function safePresence(value:GatewayPresence, drawings=false):GatewayPresence {
   const state=value.state
   if(!['online','offline','connecting','closed'].includes(state) || !Array.isArray(value.bots)) throw Error('Invalid gateway summary.')
+  if(state !== 'online') return {state,bots:[]}
   return {state,bots:value.bots.slice(0,500).map(({profile,name,unread,working,attention,face})=>{
     if(typeof profile!=='string'||!profile||profile.length>512||typeof name!=='string')throw Error('Invalid Bot summary.')
     return {profile,name:name.slice(0,160),unread:Math.max(0,Math.min(10000,Math.floor(Number(unread)||0))),working:!!working,

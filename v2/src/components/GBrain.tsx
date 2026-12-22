@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { lazy, Suspense, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -55,7 +56,7 @@ export function GBrain({ profile }: { profile: string }) {
       profile={current}
       picker={
         <Select
-          label="GBrain Bot"
+          label={uiText("GBrain Bot")}
           value={current}
           change={pick}
           options={bots.map((b) => [b.id, '@' + b.id])}
@@ -109,7 +110,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
         {picker}
         {ready && (
           <span className="hint">
-            {data?.count != null ? data.count + (data.count === 1 ? ' page' : ' pages') : 'Connected'}
+            {data?.count != null ? data.count + (data.count === 1 ? ' page' : ' pages') : uiText("Connected")}
             {locked ? ' · Read-only' : ''}
           </span>
         )}
@@ -117,7 +118,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
         <Button
           plain
           icon={RefreshCw}
-          label="Refresh GBrain"
+          label={uiText("Refresh GBrain")}
           disabled={status.loading}
           onClick={status.reload}
         />
@@ -133,7 +134,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
         <div className="gb-warning">
           <p role="status">{data.error}</p>
           <button className="secondary" onClick={status.reload}>
-            Check again
+            {uiText("Check again")}
           </button>
         </div>
       )}
@@ -149,7 +150,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
                 }
                 right={
                   <Toggle
-                    label="Automatic recall"
+                    label={uiText("Automatic recall")}
                     on={!!data.autoRecall}
                     disabled={locked || !data.enabled || access.busy}
                     change={(enabled) =>
@@ -161,7 +162,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
                   />
                 }
               >
-                Automatic recall
+                {uiText("Automatic recall")}
               </Row>
               {access.feedback}
             </Section>
@@ -185,8 +186,8 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
                 <input
                   ref={search}
                   type="search"
-                  placeholder="Search GBrain"
-                  aria-label="Search GBrain"
+                  placeholder={uiText("Search GBrain")}
+                  aria-label={uiText("Search GBrain")}
                   maxLength={1000}
                   value={query}
                   onChange={(e) => {
@@ -196,7 +197,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
                 />
               </label>
               <button type="submit" className="secondary">
-                Search
+                {uiText("Search")}
               </button>
             </form>
             <div className="gb-bar">
@@ -210,7 +211,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
                     submit(query.trim())
                   }}
                 >
-                  {key === 'pages' ? 'Pages' : 'Facts'}
+                  {key === 'pages' ? uiText("Pages") : uiText("Facts")}
                 </button>
               ))}
               <div className="gb-spacer" />
@@ -314,7 +315,7 @@ function PageRows({ items, open }: { items: GBrainItem[]; open: (r: PageRef) => 
 }
 function FactRows({ items, correct }: { items: GBrainItem[]; correct?: (item: GBrainItem) => void }) {
   return (
-    <Section title="Saved facts">
+    <Section title={uiText("Saved facts")}>
       {items.map((f, i) => (
         <Row
           key={i}
@@ -325,7 +326,7 @@ function FactRows({ items, correct }: { items: GBrainItem[]; correct?: (item: GB
             f.sourceId &&
             validFactId(f.id) &&
             ['private', 'world'].includes(f.visibility || '') ? (
-              <Button plain icon={PenLine} label="Correct fact" onClick={() => correct(f)} />
+              <Button plain icon={PenLine} label={uiText("Correct fact")} onClick={() => correct(f)} />
             ) : undefined
           }
         >
@@ -353,7 +354,7 @@ function Correction({
   return (
     <Dialog
       header
-      label="Correct fact"
+      label={uiText("Correct fact")}
       className="gbrain-chat"
       onClose={() => {
         if (!save.busy) close()
@@ -361,7 +362,7 @@ function Correction({
       footer={
         <>
           <button className="secondary" disabled={save.busy} onClick={close}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             className="primary"
@@ -374,7 +375,7 @@ function Correction({
               })
             }
           >
-            Save correction
+            {uiText("Save correction")}
           </button>
         </>
       }
@@ -424,7 +425,7 @@ export function GBrainPage({
     >
       <button autoFocus className="secondary" onClick={leave}>
         <ArrowLeft size={15} />
-        {stack.length ? 'Previous page' : 'Back to results'}
+        {stack.length ? uiText("Previous page") : 'Back to results'}
       </button>
       <Reader
         key={JSON.stringify([profile, current])}
@@ -496,17 +497,17 @@ function Related({
       <Feedback {...resource} />
       {data?.warning && <p className="hint">{data.warning}</p>}
       {!!data?.links?.length && (
-        <Section title="Linked pages">
+        <Section title={uiText("Linked pages")}>
           <PageRows items={data.links} open={open} />
         </Section>
       )}
       {!!data?.backlinks?.length && (
-        <Section title="Pages linking here">
+        <Section title={uiText("Pages linking here")}>
           <PageRows items={data.backlinks} open={open} />
         </Section>
       )}
       {!!data?.timeline?.length && (
-        <Section title="History">
+        <Section title={uiText("History")}>
           {data.timeline.map((entry, i) => (
             <Row key={i} detail={entry.date}>
               {entry.text}

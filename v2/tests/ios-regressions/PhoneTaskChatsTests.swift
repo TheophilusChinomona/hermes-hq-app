@@ -60,6 +60,40 @@ struct PhoneTaskChatsTests {
         #expect(TaskChatLinks.visible(rows, owners: ["wren"], unread: state).first?.unread == true)
     }
 
+    @Test func linkedChatsRespectBotPlacementAndKeepSearchAndBadges() throws {
+        let profile = UUID().uuidString
+        let tasks = (1...8).map { index in
+            TodoTask(id: "task-\(index)", title: "Proof \(index)", chat: .init(profile: profile, sessionId: "chat-\(index)"))
+        }
+        var linked = TaskChatLinks.rows(tasks, account: account())
+        try #require(linked.count == 8)
+        linked[0].unread = true
+        var lists = BotsViewController.ChatLists()
+        lists.addTaskChats(linked, query: "")
+        #expect(lists.unreadOwners.contains(profile))
+        #expect(lists.pick(profile).shown.isEmpty)
+        #expect(lists.pick(profile).more == 0)
+        #expect(lists.pick(profile, shortcutsOnly: true).shown.isEmpty)
+
+        lists.pageChoice = BotChatsChoice(mode: .pinned, count: 2)
+        #expect(lists.pick(profile).shown.isEmpty)
+        lists.pageChoice = BotChatsChoice(mode: .active, count: 2)
+        #expect(lists.pick(profile).shown == [linked[0]])
+        lists.pageChoice = .standard
+        let recent = SessionSummary(id: "recent", profile: profile, title: "Notes", preview: nil,
+                                    lastActive: .distantFuture, source: nil, unread: false, isRunning: false)
+        lists.automatic[profile, default: []].append(recent)
+        let picked = lists.pick(profile)
+        #expect(picked.shown.count == 2 && picked.shown.first == recent && picked.shown.last?.taskRoute != nil)
+        #expect(picked.more == 7)
+        #expect(lists.pick(profile, shortcutsOnly: true).shown.isEmpty)
+
+        var search = BotsViewController.ChatLists(shortcuts: [profile: [recent]])
+        search.addTaskChats(linked, query: "proof 7")
+        #expect(search.pick(profile).shown == [recent])
+        #expect(search.pick(profile, shortcutsOnly: true).shown.map(\.id) == ["recent", "chat-7"])
+    }
+
     @Test func unreadSurvivesSelectionRefreshAndRelaunch() throws {
         var state = SessionUnreadState()
         let oldData = try JSONEncoder().encode(state)

@@ -6,8 +6,8 @@ import UIKit
 enum PreviewSignIn {
     static func message(issue: String?) -> String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Preview"
-        let reason = issue ?? "Read or save"
-        return "Workspace \(version) couldn’t save this sign-in to Keychain. \(reason)."
+        let reason = issue ?? NSLocalizedString("Read or save", comment: "Sign-in")
+        return String(format: NSLocalizedString("Workspace %@ couldn’t save this sign-in to Keychain. %@.", comment: "Sign-in"), version, reason)
     }
 
     // The authentication window may still be closing when a fast gateway responds.
@@ -29,12 +29,12 @@ enum PreviewSignIn {
         return await withCheckedContinuation { continuation in
             let answer = AlertAnswer(continuation, unanswered: false)
             let alert = UIAlertController(
-                title: "Connect for this session?",
-                message: message(issue: issue) + "\n\nYour gateway accepted the sign-in. If you continue, you’ll need to sign in again after you quit Workspace.",
+                title: NSLocalizedString("Connect for this session?", comment: "Sign-in"),
+                message: message(issue: issue) + "\n\n" + NSLocalizedString("Your gateway accepted the sign-in. If you continue, you’ll need to sign in again after you quit Workspace.", comment: "Sign-in"),
                 preferredStyle: .alert
             )
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.answer(false) })
-            let connect = UIAlertAction(title: "Connect Once", style: .default) { _ in answer.answer(true) }
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: "Sign-in"), style: .cancel) { _ in answer.answer(false) })
+            let connect = UIAlertAction(title: NSLocalizedString("Connect Once", comment: "Sign-in"), style: .default) { _ in answer.answer(true) }
             alert.addAction(connect)
             alert.preferredAction = connect
             presenter.present(alert, animated: true)

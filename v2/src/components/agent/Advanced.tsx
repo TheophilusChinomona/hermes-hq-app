@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {modelCatalog} from '../../shared/providerMenus'
 import {
@@ -87,7 +88,7 @@ export function Advanced(props: FeatureProps) {
       {data?.variable && (
         <Section>
           <Row icon={KeyRound} action={() => props.go('keys', data.variable)}>
-            Manage {data.variable}
+            {uiText("Manage")} {data.variable}
           </Row>
         </Section>
       )}
@@ -95,7 +96,7 @@ export function Advanced(props: FeatureProps) {
         <Section>
           <Row
             icon={Network}
-            detail="Include custom endpoints or reconcile legacy entries"
+            detail={uiText("Include custom endpoints or reconcile legacy entries")}
             action={() => props.go('setup', 'fallback')}
           >
             Add a fallback in Hermes
@@ -217,14 +218,14 @@ function Masked({ bot, path, data, apply, busy, protect }: EditorProps) {
       )}
       {review && (
         <p>
-          Confirm {reset ? 'clearing' : 'changing'} <strong>{title}</strong> for <strong>@{bot.id}</strong>.
+          {uiText("Confirm")} {reset ? 'clearing' : 'changing'} <strong>{title}</strong> for <strong>@{bot.id}</strong>.
           Other clients using this profile will see the change.
         </p>
       )}
       <div className="agent-actions">
         {review && (
           <button className="secondary" disabled={busy} onClick={() => show(false)}>
-            Back
+            {uiText("Back")}
           </button>
         )}
         <button
@@ -428,18 +429,18 @@ function Sequence({ bot, path, data, busy, protect, apply, local }: EditorProps)
                   ))}
                 </datalist>
                 <label>
-                  Destination Bot
+                  {uiText("Destination Bot")}
                   <Select
-                    label="Destination Bot"
+                    label={uiText("Destination Bot")}
                     value={String(fields.profile)}
                     change={(v) => set('profile', v)}
                     options={bots.filter((b) => !b.members).map((b) => [b.id, b.name + ' · @' + b.id])}
                   />
                 </label>
                 <div className="agent-actions left">
-                  Enabled
+                  {uiText("Enabled")}
                   <Toggle
-                    label="Route enabled"
+                    label={uiText("Route enabled")}
                     on={fields.enabled !== false}
                     change={(v) => set('enabled', v)}
                   />
@@ -448,7 +449,7 @@ function Sequence({ bot, path, data, busy, protect, apply, local }: EditorProps)
                   input(k, pretty(k) + ' (optional)'),
                 )}
               </div>
-              <p>Blank filters apply to all messages on this platform. Choose the destination carefully.</p>
+              <p>{uiText("Blank filters apply to all messages on this platform. Choose the destination carefully.")}</p>
             </>
           ) : (
             <>
@@ -475,7 +476,7 @@ function Sequence({ bot, path, data, busy, protect, apply, local }: EditorProps)
           )}
           <div className="agent-actions">
             <button className="secondary" onClick={() => edit(undefined)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" disabled={!valid} onClick={done}>
               <Check size={13} />
@@ -527,7 +528,7 @@ function Sequence({ bot, path, data, busy, protect, apply, local }: EditorProps)
                   }
                 }}
               >
-                {review ? 'Back' : 'Discard'}
+                {review ? uiText("Back") : uiText("Discard")}
               </button>
             )}
             {dirty && (

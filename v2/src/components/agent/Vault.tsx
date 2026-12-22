@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { FileKey2, KeyRound, RefreshCw, Search } from 'lucide-react'
 import type { VaultItem, VaultSource } from '../../../vendor/hermes/gateway-contract.generated'
@@ -100,7 +101,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
                   kinds.find(([id]) => id === kind)?.[1]
                 ) : (
                   <Select
-                    label="Item type"
+                    label={uiText("Item type")}
                     options={kinds}
                     value={kind}
                     change={(value) => {
@@ -112,7 +113,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
                 )
               }
             >
-              Item type
+              {uiText("Item type")}
             </Row>
             <label>
               Item name
@@ -125,7 +126,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
               />
             </label>
             <label>
-              Website{kind !== 'login' && !item?.origin ? ' (optional)' : ''}
+              {uiText("Website")}{kind !== 'login' && !item?.origin ? " " + uiText("(optional)") : ''}
               <input
                 className="field"
                 value={origin}
@@ -161,7 +162,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
                 <div key={key}>
                   <label>
                     {title}
-                    {!required.includes(key) ? ' (optional)' : ''}
+                    {!required.includes(key) ? " " + uiText("(optional)") : ''}
                     <input
                       type={key === 'identifier' ? 'text' : 'password'}
                       autoComplete="new-password"
@@ -195,7 +196,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
             )}
             <div className="agent-actions">
               <button type="button" className="secondary" onClick={close}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               {item && (
                 <button type="button" className="secondary" onClick={() => review('remove')}>
@@ -226,7 +227,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
                   Back to item
                 </button>
                 <button type="button" className="primary" onClick={() => void submit()}>
-                  {confirm === 'remove' ? 'Confirm removal' : 'Save item'}
+                  {confirm === 'remove' ? uiText("Confirm removal") : 'Save item'}
                 </button>
               </div>
             </>
@@ -270,10 +271,10 @@ function ManagerSource({ source: s, save, close, busy, profile }: EditorProps & 
                 } else if (change !== 'unlock') void save({ action: change, name })
               }}
             >
-              Confirm {actions[change].toLowerCase()}
+              {uiText("Confirm")} {actions[change].toLowerCase()}
             </button>
             <button className="secondary" onClick={() => ask(undefined)}>
-              Back
+              {uiText("Back")}
             </button>
           </>
         ) : (
@@ -287,7 +288,7 @@ function ManagerSource({ source: s, save, close, busy, profile }: EditorProps & 
               {s.enabled ? actions.disable : actions.enable} source
             </button>
             <button className="secondary" onClick={close}>
-              Cancel
+              {uiText("Cancel")}
             </button>
           </>
         )}
@@ -396,9 +397,9 @@ export function Vault({ bot, go, protect }: FeatureProps) {
       <Section>
         <Row
           action={() => go('extensions', 'shopping')}
-          detail="Stripe Link, Shop Pay, saved cards and addresses"
+          detail={uiText("Stripe Link, Shop Pay, saved cards and addresses")}
         >
-          Shopping &amp; payments
+          {uiText("Shopping & payments")}
         </Row>
       </Section>
       <div className="agent-vault-links">
@@ -414,7 +415,7 @@ export function Vault({ bot, go, protect }: FeatureProps) {
         )}
         {(!remote || environment.value) && (
           <button className="secondary" onClick={() => go('keys')}>
-            Keys & environment
+            {uiText("Keys & environment")}
           </button>
         )}
       </div>
@@ -422,8 +423,8 @@ export function Vault({ bot, go, protect }: FeatureProps) {
         <Search size={15} />
         <input
           type="search"
-          placeholder="Search vault"
-          aria-label="Search vault"
+          placeholder={uiText("Search vault")}
+          aria-label={uiText("Search vault")}
           value={query}
           onChange={(e) => type(e.target.value)}
         />
@@ -432,8 +433,8 @@ export function Vault({ bot, go, protect }: FeatureProps) {
       <Feedback {...vault} />
       {data && (
         <Section
-          title="Sources"
-          action={<Button icon={RefreshCw} label="Refresh vault" plain size={15} onClick={refresh} />}
+          title={uiText("Sources")}
+          action={<Button icon={RefreshCw} label={uiText("Refresh vault")} plain size={15} onClick={refresh} />}
         >
           {data.sources.map((s) => {
             const persistent = s.name === 'onepassword' && access.value?.connected
@@ -499,7 +500,7 @@ export function Vault({ bot, go, protect }: FeatureProps) {
             </Row>
           ))}
           {!matches.length && (
-            <Row>{query ? 'No matching items' : 'No vault items reported for this Bot.'}</Row>
+            <Row>{query ? uiText("No matching items") : 'No vault items reported for this Bot.'}</Row>
           )}
         </Section>
       )}

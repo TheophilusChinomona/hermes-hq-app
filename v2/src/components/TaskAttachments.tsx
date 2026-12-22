@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { Clipboard, ExternalLink, Paperclip, Share, X } from 'lucide-react'
 import { attachmentOf } from '../shared/messages'
@@ -51,7 +52,7 @@ export function TaskAttachments({
         return (
           <section key={id || index} aria-label={title}>
             <strong>{title}</strong>
-            {by && <small> · {by === 'you' ? 'Added by you' : 'Added by @' + by}</small>}
+            {by && <small> · {by === 'you' ? uiText("Added by you") : 'Added by @' + by}</small>}
             {!copyOnTask && ref !== title && <p>{ref}</p>}
             <div className="task-inline">
               {kind === 'file' && ref && (
@@ -67,14 +68,14 @@ export function TaskAttachments({
                     })
                   }
                 >
-                  Preview
+                  {uiText("Preview")}
                 </button>
               )}
               {url && /^https?:/.test(url) && (
                 <Button
                   plain
                   type="button"
-                  label="Open in browser"
+                  label={uiText("Open in browser")}
                   icon={ExternalLink}
                   onClick={() => void window.hq.call('external', { url }).catch(toast)}
                 />
@@ -83,7 +84,7 @@ export function TaskAttachments({
                 <Button
                   plain
                   type="button"
-                  label="Copy reference"
+                  label={uiText("Copy reference")}
                   icon={Clipboard}
                   onClick={() => void copy(ref)}
                 />
@@ -93,13 +94,13 @@ export function TaskAttachments({
                   plain
                   type="button"
                   icon={Share}
-                  label="Share attachment"
+                  label={uiText("Share attachment")}
                   onClick={() => void shareText(ref).catch(toast)}
                 />
               )}
               {revise && by !== 'you' && (
                 <button type="button" disabled={disabled || !!linkDraft} onClick={() => revise(title)}>
-                  Request changes
+                  {uiText("Request changes")}
                 </button>
               )}
               {write && id && (
@@ -114,15 +115,15 @@ export function TaskAttachments({
               )}
             </div>
             {removing === id && id && (
-              <div role="group" aria-label="Confirm removal">
+              <div role="group" aria-label={uiText("Confirm removal")}>
                 <p>
                   {copyOnTask
-                    ? 'Delete this task’s copy? The original file stays where it was.'
-                    : 'Remove this item from the task? Its source will stay in place.'}
+                    ? uiText("Delete this task’s copy? The original file stays where it was.")
+                    : uiText("Remove this item from the task? Its source will stay in place.")}
                 </p>
                 <div className="task-inline">
                   <button type="button" className="secondary" onClick={() => remove('')}>
-                    Keep
+                    {uiText("Keep")}
                   </button>
                   <button
                     type="button"
@@ -134,7 +135,7 @@ export function TaskAttachments({
                       })
                     }
                   >
-                    Remove attachment
+                    {uiText("Remove attachment")}
                   </button>
                 </div>
               </div>
@@ -150,7 +151,7 @@ export function TaskAttachments({
                 className="field"
                 type="text"
                 inputMode="url"
-                aria-label="Link address"
+                aria-label={uiText("Link address")}
                 placeholder="example.com/page"
                 maxLength={2000}
                 value={linkDraft}
@@ -168,7 +169,7 @@ export function TaskAttachments({
                 }}
               />
               <button type="button" className="secondary" disabled={disabled} onClick={cancel}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button
                 type="button"
@@ -176,7 +177,7 @@ export function TaskAttachments({
                 disabled={disabled || !link}
                 onClick={() => void save()}
               >
-                Attach link
+                {uiText("Attach link")}
               </button>
             </>
           ) : (
@@ -187,10 +188,10 @@ export function TaskAttachments({
                 className="secondary"
                 onClick={() => void document({ ...target, action: 'file' })}
               >
-                <Paperclip size={14} /> Attach file or photo…
+                <Paperclip size={14} /> {uiText("Attach file or photo…")}
               </button>
               <button type="button" disabled={disabled} className="secondary" onClick={() => addLink(true)}>
-                Add link
+                {uiText("Add link")}
               </button>
             </>
           )}

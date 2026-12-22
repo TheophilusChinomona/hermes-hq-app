@@ -384,7 +384,9 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
       (addressesBot(m.text, peer) || (peer.update?.deliveryTarget === undefined &&
         ![peer.author, peer.authorID].some((v) => v && asked.has(v.toLowerCase().replace(/^@/, '')))))
     ) {
-      if (eligible(m)) fold.add(m)
+      // The peer context already proves the audience. Unlike progress prose,
+      // a reply to another bot does not become owner-facing at 600 characters.
+      fold.add(m)
     } else if (!m.commentary && first >= 0 && latest > first) {
       if (i - first <= 160) {
         for (let j = first + 1; j < latest; j++) {
@@ -436,7 +438,15 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
   const output:Chunk[]=[]
   let bundle:Chunk[]=[]
   const flush=()=>{
-    if(bundle.length<2) output.push(...bundle)
+    const peers = new Map<string,string>()
+    for (const g of bundle) {
+      const m = g.message
+      if (m && botDelivery(m) && m.author) {
+        const key = (m.authorID || m.author).toLowerCase()
+        if (!peers.has(key)) peers.set(key, m.author)
+      }
+    }
+    if(bundle.length<2 && !peers.size) output.push(...bundle)
     else {
       const jobs=bundle.filter(g=>g.message?.update?.kind==='job').length
       const names=[...new Set(bundle.map(x=>x.message?.author).filter(Boolean))]
@@ -444,7 +454,8 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
       if (failed) names.push(failed + ' failed')
       const count=bundle.reduce((n,g)=>n+(g.tools?.length||g.cards?.length||1),0)
       output.push({id:'activity:'+bundle[0].id,activity:bundle,join:false,
-        title:count+' '+(jobs===count?'scheduled updates':'updates')+(names.length?' · '+names.join(', '):'')})
+        title:peers.size ? 'With '+(peers.size>2 ? peers.size+' bots' : [...peers.values()].join(' and '))+' · '+count+' '+(count===1?'message':'messages') :
+          count+' '+(jobs===count?'scheduled updates':'updates')+(names.length?' · '+names.join(', '):'')})
     }
     bundle=[]
   }
@@ -481,7 +492,10 @@ export function waitingText(name: string, calls: Message[], seconds: number) {
 }
 
 export function waitClock(seconds: number) {
-  return seconds < 10 ? '' : Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+  if (seconds < 10) return ''
+  const tail = String(seconds % 60).padStart(2, '0')
+  if (seconds >= 3600) return Math.floor(seconds / 3600) + ':' + String(Math.floor(seconds / 60) % 60).padStart(2, '0') + ':' + tail
+  return Math.floor(seconds / 60) + ':' + tail
 }
 
 export function workSummary(rows: Message[]) {

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent} from 'react'
 import {Download,Pencil,Redo2,Share,Trash2,Undo2,X,ZoomIn,ZoomOut} from 'lucide-react'
 import {ink,tools,coordinate,revise,photoPrompt,photoSize,type PhotoEdits,type Ink,type Mark,type Point,type Tool} from '../shared/photoMarkup'
@@ -150,26 +151,26 @@ export function PhotoMarkup({source,name,edits,update,attach}:Props){
   }
   return <div className="photo-workbench">
     <div className="file-tools">
-      <Button icon={ZoomOut} disabled={zoom<=.5} plain label="Zoom out" onClick={()=>scale(Math.max(.5,zoom-.5))}/>
-      <button className="secondary" title="Fit to window" aria-label="Fit to window" onClick={()=>scale(1)}>{zoom===1?'Fit':Math.round(zoom*100)+'%'}</button>
-      <Button icon={ZoomIn} plain disabled={zoom>=6} label="Zoom in" onClick={()=>scale(Math.min(6,zoom+.5))}/>
-      <button className="secondary" aria-pressed={markup} onClick={()=>edit(!markup)}><Pencil size={14}/>Markup</button>
-      <Button plain icon={Download} label="Save photo as PNG" disabled={busy||!dimensions} onClick={()=>void exportCopy('save')}/>
-      {apple&&<Button plain icon={Share} label="Share photo" disabled={busy||!dimensions} onClick={()=>void exportCopy('share')}/>}
+      <Button icon={ZoomOut} disabled={zoom<=.5} plain label={uiText("Zoom out")} onClick={()=>scale(Math.max(.5,zoom-.5))}/>
+      <button className="secondary" title={uiText("Fit to window")} aria-label={uiText("Fit to window")} onClick={()=>scale(1)}>{zoom===1?uiText("Fit"):Math.round(zoom*100)+'%'}</button>
+      <Button icon={ZoomIn} plain disabled={zoom>=6} label={uiText("Zoom in")} onClick={()=>scale(Math.min(6,zoom+.5))}/>
+      <button className="secondary" aria-pressed={markup} onClick={()=>edit(!markup)}><Pencil size={14}/>{uiText("Markup")}</button>
+      <Button plain icon={Download} label={uiText("Save photo as PNG")} disabled={busy||!dimensions} onClick={()=>void exportCopy('save')}/>
+      {apple&&<Button plain icon={Share} label={uiText("Share photo")} disabled={busy||!dimensions} onClick={()=>void exportCopy('share')}/>}
     </div>
     {markup&&<div className="file-tools">
-      <Select label="Markup tool" options={[...tools]} value={tool} change={value=>choose(value as Tool)}/>
-      <Select label="Ink color" options={Object.keys(ink)} value={color} change={value=>tint(value as Ink)}/>
-      <Button plain label="Undo mark" icon={Undo2} disabled={!edits.before.length} onClick={()=>change('undo')}/>
-      <Button plain label="Redo mark" icon={Redo2} disabled={!edits.after.length} onClick={()=>change('redo')}/>
-      <Button plain label="Clear markup" icon={Trash2} disabled={!marks.length} onClick={()=>change([])}/>
+      <Select label={uiText("Markup tool")} options={[...tools]} value={tool} change={value=>choose(value as Tool)}/>
+      <Select label={uiText("Ink color")} options={Object.keys(ink)} value={color} change={value=>tint(value as Ink)}/>
+      <Button plain label={uiText("Undo mark")} icon={Undo2} disabled={!edits.before.length} onClick={()=>change('undo')}/>
+      <Button plain label={uiText("Redo mark")} icon={Redo2} disabled={!edits.after.length} onClick={()=>change('redo')}/>
+      <Button plain label={uiText("Clear markup")} icon={Trash2} disabled={!marks.length} onClick={()=>change([])}/>
     </div>}
     <div className="photo-stage" ref={area}>
       <div className="photo-paper" style={{width:fit?fit*zoom:undefined}}>
         <img alt={name} ref={photo} src={source} draggable={false} onError={()=>fail('This photo could not be decoded.')}
           onLoad={e=>size(photoSize(e.currentTarget.naturalWidth,e.currentTarget.naturalHeight))}/>
-        {dimensions&&<canvas ref={paper} {...dimensions} data-edit={markup} aria-label="Draw on photo"
-          aria-description="Move with the arrow keys. Press Space to start or finish a mark." tabIndex={markup?0:-1}
+        {dimensions&&<canvas ref={paper} {...dimensions} data-edit={markup} aria-label={uiText("Draw on photo")}
+          aria-description={uiText("Move with the arrow keys. Press Space to start or finish a mark.")} tabIndex={markup?0:-1}
           onPointerDown={e=>{
             if(!markup||e.button!==0||!e.isPrimary)return
             e.preventDefault()
@@ -197,14 +198,14 @@ export function PhotoMarkup({source,name,edits,update,attach}:Props){
     </div>
     {markup&&<>
       {pins.map((pin,i)=><div className="photo-pin" key={i}>
-        <label>{i+1}.<input className="field" maxLength={500} aria-label={'Pin '+(i+1)+' note'} placeholder="What should change here?"
+        <label>{i+1}.<input className="field" maxLength={500} aria-label={'Pin '+(i+1)+' note'} placeholder={uiText("What should change here?")}
           value={pin.note??''} onChange={e=>change(marks.map(m=>m===pin?{...m,note:e.target.value}:m))}/></label>
         <Button plain label={'Remove pin '+(i+1)} icon={X} onClick={()=>change(marks.filter(m=>m!==pin))}/>
       </div>)}
       {attach&&<div className="file-tools">
-        <input className="field" aria-label="Photo edit note" maxLength={2000} placeholder="Add an edit note" value={edits.note}
+        <input className="field" aria-label={uiText("Photo edit note")} maxLength={2000} placeholder={uiText("Add an edit note")} value={edits.note}
           onChange={e=>update({...edits,note:e.target.value})}/>
-        <button className="primary" disabled={busy||!dimensions||!marks.length&&!edits.note.trim()} onClick={()=>void exportCopy('attach')}>Add copy to draft</button>
+        <button className="primary" disabled={busy||!dimensions||!marks.length&&!edits.note.trim()} onClick={()=>void exportCopy('attach')}>{uiText("Add copy to draft")}</button>
       </div>}
     </>}
     {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}

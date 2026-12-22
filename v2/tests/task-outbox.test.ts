@@ -169,3 +169,43 @@ test('offline queue survives restart, scopes by owner, and never retries an unce
   await box.discardTaskEdit({ key: list.pendingEdits![0].key })
   assert.deepEqual((await open().tasks({ profile })).pendingEdits, [])
 })
+
+test('rejected renewal removes offline rows without losing pending work or replaying it', async t => {
+  const { GatewayConfigurationError } = await import('../vendor/hermes/node/gateway-client')
+  const { gatewayHttp } = await import('../electron/gatewayHttp')
+  const root = mkdtempSync(join(tmpdir(), 'task-retirement-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  let state = 'online', writes = 0
+  const client = {}
+  const http = gatewayHttp({ client: () => client } as never, async (_, init) => {
+    if (init?.method !== 'GET') writes++
+    if (state === 'denied') throw new GatewayConfigurationError('Sign in again.')
+    if (state === 'offline') throw new GatewayHttpError(0)
+    return Response.json({ rev: 1, tasks: [task] })
+  })
+  const owner = () => 'archive'
+  const open = () => {
+    let access = true
+    const { ops } = remoteTasks(http, { known: () => true }, owner, undefined, available => {
+      if (!available) void box.forgetTaskList()
+      access = available
+    })
+    const box = taskOutbox(ops, owner, () => true, { root, cipher }, () => access)
+    return box
+  }
+  const box = open()
+  await box.tasks({ profile })
+  state = 'offline'
+  await box.taskCreate({ profile, fields: { title: 'Review proof' } })
+  assert.equal((await box.tasks({ profile })).pendingEdits?.length, 1)
+  state = 'denied'
+  await assert.rejects(box.tasks({ profile }), /unavailable/)
+  await assert.rejects(box.tasks({ profile }), /unavailable/)
+  state = 'offline'
+  await assert.rejects(open().tasks({ profile }), GatewayHttpError)
+  state = 'online'
+  const list = await taskOutbox({ ...remoteTasks(http, { known: () => true }, owner).ops },
+    owner, () => false, { root, cipher }).tasks({ profile })
+  assert.equal(list.pendingEdits?.[0].title, 'Review proof')
+  assert.equal(writes, 0)
+})

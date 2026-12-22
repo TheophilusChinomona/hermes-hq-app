@@ -1,3 +1,4 @@
+import { talkHold, talkTiming } from './shared/talkEndpoint'
 import { captureFrames } from './pcmCapture'
 import { recordingMime, startRecorder, type RecordingMime } from './shared/recordingFormat'
 import {gatewayVoiceEnabled} from './shared/voicePreferences'
@@ -293,6 +294,22 @@ async function captureAudio(
   live?: RecognitionTarget,
 ) {
   const continuous = mode === 'talk'
+  let hold = 1250
+  if (continuous && live && profile) {
+    let timing = talkTiming({})
+    let transcript = ''
+    const display = live.partial
+    live.partial = (text) => {
+      transcript = text
+      hold = talkHold(text, timing)
+      display?.(text)
+    }
+    if (get().host?.engine !== 'openclaw' && !profile.startsWith('room:'))
+      void window.hq.call('talkTiming', { profile }).then(value => {
+        timing = value
+        hold = talkHold(transcript, timing)
+      }).catch(() => {})
+  }
   const limit = mode === 'memo' ? maxMemoSeconds : 120
   if (document.hidden) throw Error('Return to this window to record.')
   const { prefs } = get()
@@ -481,7 +498,7 @@ async function captureAudio(
         last = now
       }
       if (
-        (continuous && ((spoke && now - last > 1100) || (!spoke && now - start > 18000))) ||
+        (continuous && ((spoke && now - last > hold) || (!spoke && now - start > 18000))) ||
         now - start > limit * 1000
       )
         stop()

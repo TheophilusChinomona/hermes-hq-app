@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { BookOpen, MessagesSquare, Palette, Star } from 'lucide-react'
 import { highlightsRelease } from '../shared/whatsNew'
@@ -19,7 +20,7 @@ export function WhatsNew({ close = () => modal() }: { close?: () => void }) {
   }, [])
   return (
     <>
-      <Dialog header label="What’s new" onClose={close} className="release-highlights">
+      <Dialog header label={uiText("What’s new")} onClose={close} className="release-highlights">
         <div className="dialog-body">
           <Section title={'HQ Bot ' + highlightsRelease}>
             <Row
@@ -48,7 +49,7 @@ export function WhatsNew({ close = () => modal() }: { close?: () => void }) {
           <Section>
             <Row
               icon={MessagesSquare}
-              detail="Open Sessions to switch chats or find scheduled runs. Your unsent draft stays with its conversation."
+              detail={uiText("Open Sessions to switch chats or find scheduled runs. Your unsent draft stays with its conversation.")}
             >
               Return to a conversation
             </Row>
@@ -56,11 +57,11 @@ export function WhatsNew({ close = () => modal() }: { close?: () => void }) {
           <Section>
             <Row
               icon={BookOpen}
-              label="HQ 2 guide"
-              detail="Moving from HQ 1 to HQ 2"
+              label={uiText("HQ 2 guide")}
+              detail={uiText("Moving from HQ 1 to HQ 2")}
               action={() => showGuide(true)}
             >
-              HQ 2 guide
+              {uiText("HQ 2 guide")}
             </Row>
           </Section>
         </div>

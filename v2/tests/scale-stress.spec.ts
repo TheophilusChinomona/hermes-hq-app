@@ -137,10 +137,14 @@ test('zero localStorage/JSON.parse storm during typing, scrolling and 32-delta/t
   const panel = await openSessions(page, false)
   const rows = panel.locator('.session-conversation')
   await expect.poll(() => rows.count(), { timeout: 15_000 }).toBeGreaterThan(25)
-  // Opening the docked Sessions panel starts a blank draft; re-select Jasper's main chat
-  // so streaming deltas hit the active visible conversation alongside the docked directory.
-  await panel.locator('.session-conversation').filter({ hasText: 'Jasper' }).first().click()
-  await expect(page.locator('.chat-title')).toContainText('Jasper')
+  // Stream into the saved chat we actually opened. Main chats live under Bots.
+  const subject = rows.locator('.session-subject').filter({ hasText: /^Storm note [0-9]+$/ }).first()
+  const title = (await subject.textContent())!
+  expect(title).toMatch(/^Storm note [0-9]+$/)
+  const sid = 'jasper-storm-' + title.slice('Storm note '.length)
+  // Bind the click to the same title even if another page of chats arrived.
+  await panel.getByText(title, { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText(title)
 
   const box = page.locator('#composer')
   await box.focus()
@@ -194,7 +198,6 @@ test('zero localStorage/JSON.parse storm during typing, scrolling and 32-delta/t
 
     // 3. Active 32-delta/tick streaming leaves docked #session-list completely unmutated
     //    and triggers zero localStorage/JSON.parse churn.
-    const sid = 'jasper-main'
     server.send('jasper', sid, 'message.start', {}, 'dock-stream')
     let source = 'Stream '
     server.send('jasper', sid, 'message.delta', { segment: 1, offset: 0, text: source }, 'dock-stream')

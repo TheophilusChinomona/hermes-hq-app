@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useBotTasks } from './useTaskChats'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { chatWorking } from '../shared/kanbanCards'
@@ -161,21 +162,21 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
      if(type==='read'||type==='unread')set(s=>s.threads[thread]?{threads:{...s.threads,[thread]:{...s.threads[thread],unread:type==='unread'}}}:{})
    }).catch(toast)}
    if(row&&isTaskRow(row))return [
-     {label:'Open task',icon:BotMark,action:()=>navigate('tasks',profile,row.task_id)},
-     {label:'Remove from tabs',icon:MinusCircle,disabled:tab.working||tab.needs||tab.unread||current===id,
+     {label:uiText("Open task"),icon:BotMark,action:()=>navigate('tasks',profile,row.task_id)},
+     {label:uiText("Remove from tabs"),icon:MinusCircle,disabled:tab.working||tab.needs||tab.unread||current===id,
        action:()=>{dismissTab(order,id);refresh(n=>n+1)}}
    ]
    return [
-    {label:tab.pinned?'Unpin chat':'Pin chat',icon:tab.pinned?PinOff:Pin,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.pinned?'unpin':'pin')},
-    {label:tab.unread?'Mark as read':'Mark as unread',icon:tab.unread?MailOpen:Mail,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.unread?'read':'unread')},
-    {label:'Archive chat',divider:true,icon:Archive,disabled:!canChange||tab.working||tab.needs||current===id,action:()=>change('archive')},
-    {label:'Remove from tabs',icon:MinusCircle,divider:true,disabled:tab.working||tab.needs||tab.pinned||tab.unread||current===id,
+    {label:tab.pinned?uiText("Unpin chat"):uiText("Pin chat"),icon:tab.pinned?PinOff:Pin,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.pinned?'unpin':'pin')},
+    {label:tab.unread?uiText("Mark as read"):uiText("Mark as unread"),icon:tab.unread?MailOpen:Mail,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.unread?'read':'unread')},
+    {label:uiText("Archive chat"),divider:true,icon:Archive,disabled:!canChange||tab.working||tab.needs||current===id,action:()=>change('archive')},
+    {label:uiText("Remove from tabs"),icon:MinusCircle,divider:true,disabled:tab.working||tab.needs||tab.pinned||tab.unread||current===id,
       action:()=>{dismissTab(order,id);refresh(n=>n+1)}}
    ]
  }
  return <div className="chat-tabs" role="group" aria-label={'Chat tabs for '+bot.name} onKeyDown={move}>
     <button className="chat-tab main-tab" data-chat="" title={tabTitle(mainTab)} aria-current={onMain} onClick={()=>switchTo()}>
-      <BotMark size={15}/><Dot tab={mainTab}/><span className="ellipsis">Bot Chat</span>
+      <BotMark size={15}/><Dot tab={mainTab}/><span className="ellipsis">{uiText("Bot Chat")}</span>
     </button>
     <div className="chat-track" ref={track} onWheel={e=>{
       const el=e.currentTarget
@@ -191,8 +192,8 @@ export function ChatTabs({bot,t}:{bot:Bot;t:Thread}){
         }}}
         onClick={()=>switchTo(tab.id)}><Dot tab={tab}/><span className="ellipsis">{tab.title}</span></button>)}
     </div>
-    <button className="chat-tabs-all" onClick={()=>openInspectorTab('sessions')} title="Show all chats in the inspector">All {all.size}{directory?.more?'+':''}<ArrowRight size={13}/></button>
-    {!readonly&&<button className="chat-tabs-new" onClick={newChat} aria-label="Start a new chat" title="New chat"><Plus size={16}/></button>}
+    <button className="chat-tabs-all" onClick={()=>openInspectorTab('sessions')} title={uiText("Show all chats in the inspector")}>{uiText("All")} {all.size}{directory?.more?'+':''}<ArrowRight size={13}/></button>
+    {!readonly&&<button className="chat-tabs-new" onClick={newChat} aria-label={uiText("Start a new chat")} title={uiText("New chat")}><Plus size={16}/></button>}
     {menu&&all.has(menu.id)&&<Menu at={menu.at} items={actions(menu.id)} close={()=>open(undefined)}/>}
  </div>
 }

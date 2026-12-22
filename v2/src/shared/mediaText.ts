@@ -37,8 +37,11 @@ function unquote(value: string) {
   return /^(['"`]).+\1$/.test(value) ? value.slice(1, -1) : value
 }
 
-function deliverable(path: string, explicit: boolean) {
+function deliverable(path: string, explicit: boolean, inferred = false) {
   return (
+    // Shell brace expansion is a naming pattern, not an inferred attachment.
+    // Explicit MEDIA/@file deliveries may intentionally name a literal brace file.
+    !(inferred && /\{[^{}]*,/.test(path)) &&
     path.length <= 4096 &&
     !/[\x00-\x1f\x7f]/.test(path) &&
     (local.test(path) || (explicit && relative.test(path) && !path.split(/[\\/]/).includes('..')))
@@ -156,7 +159,7 @@ function splitMedia(text: string, streaming: boolean, namesOnly: boolean): Media
             (tag === value && local.test(path) && !deliveryExtension.test(path.toLowerCase())))
         )
           return result + before
-        if (deliverable(path, !!tag)) {
+        if (deliverable(path, !!tag, !tag)) {
           add(path, false)
           found.push(path)
           name = filename(path)

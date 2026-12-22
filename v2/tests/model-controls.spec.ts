@@ -40,6 +40,25 @@ function sampleCatalog(server: Fixture) {
   }
 }
 
+test('the model picker opens on a legacy gateway without losing the draft', async ({ hq: { page, server } }) => {
+  sampleCatalog(server)
+  const catalog = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method === 'model.options' && Object.hasOwn(params, 'picker_usage'))
+      throw Object.assign(new Error('invalid_params'), { code: 4001 })
+    return catalog(profile, method, params)
+  }
+  await jasper(page)
+  await page.locator('#composer').fill('Keep my draft')
+  await open(page)
+  await expect(models(page).getByRole('button', { name: 'review', exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('#composer')).toHaveValue('Keep my draft')
+  const reads = server.calls.filter(c => c.profile === 'jasper' && c.method === 'model.options')
+  expect(reads.filter(c => Object.hasOwn(c.params, 'picker_usage'))).toHaveLength(1)
+  expect(reads.some(c => !Object.hasOwn(c.params, 'picker_usage'))).toBe(true)
+})
+
 test('chat model and effort stage together and apply only to the saved conversation', async ({
   hq: { page, server, resize },
 }) => {

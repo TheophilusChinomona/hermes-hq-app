@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, MessageCircle, Pin, RefreshCw, Search, SquarePen, X } from 'lucide-react'
 import { searchText } from '../shared/searchText'
@@ -64,7 +65,7 @@ export function LinkedDirectory({
   return (
     <>
       <header>
-        {back && <Button plain label="Back to chat" icon={ArrowLeft} onClick={back} />}
+        {back && <Button plain label={uiText("Back to chat")} icon={ArrowLeft} onClick={back} />}
         {face}
         <div className="chat-labels">
           <h2 className="ellipsis">Chats with {name}</h2>
@@ -73,7 +74,7 @@ export function LinkedDirectory({
           </small>
         </div>
         {view?.writable && (
-          <Button label="New chat" icon={SquarePen} plain disabled={busy} onClick={create} />
+          <Button label={uiText("New chat")} icon={SquarePen} plain disabled={busy} onClick={create} />
         )}
       </header>
       <div className="info-scroll library other-sessions linked-sessions">
@@ -103,7 +104,7 @@ export function LinkedDirectory({
             />
             {query && (
               <Button
-                label="Clear search"
+                label={uiText("Clear search")}
                 icon={X}
                 plain
                 size={15}
@@ -115,7 +116,7 @@ export function LinkedDirectory({
             )}
           </label>
           <Button
-            label="Refresh sessions"
+            label={uiText("Refresh sessions")}
             icon={RefreshCw}
             size={16}
             plain
@@ -175,17 +176,17 @@ export function LinkedDirectory({
         <Feedback loading={busy || (!view && !error)} error={error} reload={() => reload()} />
         {view?.disconnected && (
           <button className="secondary" onClick={() => reload()}>
-            Reconnect
+            {uiText("Reconnect")}
           </button>
         )}
         {!error && !busy && ready && loaded && !more && !matches.length && (!q || !main) && (
           <div className="library-empty" role="status">
-            {q ? 'No matching chats' : 'No other chats yet'}
+            {q ? uiText("No matching chats") : 'No other chats yet'}
           </div>
         )}
         {more && ready && (
           <button className="earlier" disabled={busy} onClick={() => reload(true, !!q)}>
-            Load more chats
+            {uiText("Load more chats")}
           </button>
         )}
       </div>

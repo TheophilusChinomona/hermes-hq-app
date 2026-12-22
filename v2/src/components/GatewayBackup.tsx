@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Download, Upload, RotateCcw } from 'lucide-react'
 import type { GatewayBackupRequest, GatewayBackupReview } from '../shared/gatewayBackup'
@@ -73,13 +74,13 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
   const reset = review?.mode === 'defaults'
   return (
     <>
-      <Row label="Gateway settings backup" detail={target} action={() => leave(() => show(true))}>
-        Gateway settings backup
+      <Row label={uiText("Gateway settings backup")} detail={target} action={() => leave(() => show(true))}>
+        {uiText("Gateway settings backup")}
       </Row>
       {visible && (
         <Dialog
           header
-          label="Gateway settings backup"
+          label={uiText("Gateway settings backup")}
           onClose={close}
           footer={
             review && (
@@ -90,7 +91,7 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
                   disabled={busy}
                   onClick={() => setReview(undefined)}
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   className={reset || review.removeTools.length ? 'secondary danger' : 'primary'}
@@ -105,7 +106,7 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
                     })
                   }
                 >
-                  {reset ? 'Reset to defaults' : 'Import settings'}
+                  {reset ? uiText("Reset to defaults") : uiText("Import settings")}
                 </button>
               </>
             )
@@ -131,17 +132,17 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
             {review ? (
               <>
                 <p className="hint">
-                  {reset ? 'Reset this Bot to Hermes defaults?' : 'Import these settings for this Bot?'} Keys,
+                  {reset ? uiText("Reset this Bot to Hermes defaults?") : uiText("Import these settings for this Bot?")} Keys,
                   Bots and chats stay in place.
                 </p>
                 {!!review.skipped && (
                   <p className="hint">
-                    Kept {review.skipped} protected or unsupported {review.skipped === 1 ? 'value' : 'values'}
+                    Kept {review.skipped} protected or unsupported {review.skipped === 1 ? uiText("value") : 'values'}
                     .
                   </p>
                 )}
                 {!!review.sensitive.length && (
-                  <Section title="Review access">
+                  <Section title={uiText("Review access")}>
                     <Row
                       detail={
                         'Review ' +
@@ -150,31 +151,31 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
                       }
                       right={
                         <Toggle
-                          label="Approve access changes"
+                          label={uiText("Approve access changes")}
                           on={acceptSensitive}
                           change={trust}
                           disabled={busy}
                         />
                       }
                     >
-                      Approve access changes
+                      {uiText("Approve access changes")}
                     </Row>
                   </Section>
                 )}
                 {!!review.removeTools.length && (
-                  <Section title="Tools to remove">
+                  <Section title={uiText("Tools to remove")}>
                     <Row
                       detail={review.removeTools.join(', ')}
                       right={
                         <Toggle
-                          label="Confirm tool removal"
+                          label={uiText("Confirm tool removal")}
                           on={confirmToolRemoval}
                           change={allowRemoval}
                           disabled={busy}
                         />
                       }
                     >
-                      Confirm tool removal
+                      {uiText("Confirm tool removal")}
                     </Row>
                   </Section>
                 )}
@@ -200,25 +201,25 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
                   {!readOnly && (
                     <>
                       <Row
-                        label="Import gateway settings"
+                        label={uiText("Import gateway settings")}
                         icon={Upload}
-                        detail="Choose a Hermes settings file and review changes"
+                        detail={uiText("Choose a Hermes settings file and review changes")}
                         action={() => void run({ profile, action: 'import' })}
                       >
-                        Import gateway settings
+                        {uiText("Import gateway settings")}
                       </Row>
                       <Row
-                        label="Reset gateway settings"
+                        label={uiText("Reset gateway settings")}
                         icon={RotateCcw}
-                        detail="Review defaults before applying them. Keys, Bots and chats stay in place."
+                        detail={uiText("Review defaults before applying them. Keys, Bots and chats stay in place.")}
                         action={() => void run({ profile, action: 'defaults' })}
                       >
-                        Reset gateway settings
+                        {uiText("Reset gateway settings")}
                       </Row>
                     </>
                   )}
                 </Section>
-                {readOnly && <p className="hint">Read-only gateway</p>}
+                {readOnly && <p className="hint">{uiText("Read-only gateway")}</p>}
               </>
             )}
           </div>

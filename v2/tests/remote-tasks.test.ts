@@ -297,3 +297,69 @@ test('remoteTasks handles goals, sections, promote, ideas, offers, chatLink, and
     /remote gateway computer/,
   )
 })
+
+test('a transient outage preserves Tasks while revoked, disabled and missing services retire the pin and snapshot', async () => {
+  const { railAvailable, saveRail, visibleRail } = await import('../src/shared/rail')
+  const pins = saveRail({ order: ['bots', 'tasks', 'jobs'], hidden: [] })
+  for (const status of [401, 403, 404, 'disabled']) {
+    const host = { platform: 'darwin', gatewayName: 'Archive' } as import('../src/shared/types').HostInfo
+    let fault: number | string | undefined
+    const adapter = remoteTasks(async q => {
+      if (typeof fault === 'number') throw new GatewayHttpError(fault)
+      if (fault === 'disabled') return { settings: { enabled: false }, tasks: [] }
+      if (q.path.endsWith('/settings')) return { enabled: true }
+      assert.equal(q.query, undefined)
+      return { rev: 4, tasks: [] }
+    }, { known: () => true }, () => 'archive', undefined, available => { host.remoteTasks = available })
+    const profile = 'default'
+    await adapter.ops.tasks({ profile })
+    fault = 0
+    await adapter.probe()
+    assert.ok(railAvailable('tasks', host))
+    fault = status
+    await assert.rejects(adapter.ops.tasks({ profile }))
+    assert.deepEqual(visibleRail(pins, host), ['bots', 'jobs'])
+    await assert.rejects(adapter.ops.taskCreate({ profile, fields: { title: 'Draft' } }), /unavailable/)
+    fault = undefined
+    await adapter.probe()
+    assert.deepEqual(visibleRail(pins, host), ['bots', 'tasks', 'jobs'])
+    assert.equal((await adapter.ops.tasks({ profile })).rev, 4)
+  }
+})
+
+test('concurrent list and verified attachment reads share one request and since is scoped to the owner', async () => {
+  const queries: (string | undefined)[] = []
+  let owner = 'first'
+  const adapter = remoteTasks(async q => {
+    queries.push(q.query?.since)
+    return q.query ? { unchanged: true, rev: 5 } : { rev: 5, tasks: [{
+      id: 'one', rev: 2, title: 'Proof', made: [{ id: 'f', kind: 'file', ref: '/proof.pdf', by: 'you' }],
+    }] }
+  }, { known: () => true }, () => owner)
+  const profile = 'default'
+  const q = { profile, id: 'one', rev: 2, item: 'f' }
+  const [, ref] = await Promise.all([adapter.ops.tasks({ profile }), adapter.attachment(q)])
+  assert.deepEqual(ref, { path: '/proof.pdf', profile, sid: '' })
+  await assert.rejects(adapter.attachment({ ...q, rev: 1 }))
+  owner = 'second'
+  await adapter.ops.tasks({ profile })
+  assert.deepEqual(queries, [undefined, '5', undefined])
+})
+
+test('partial bulk changes stop at the first failure and a queued write cannot cross owners', async () => {
+  let owner = 'archive'
+  const sent: string[] = []
+  const items = ['a', 'b', 'c'].map(id => ({ id, rev: 1 }))
+  const { ops } = remoteTasks(async q => {
+    if (q.method === 'GET') return { rev: 1, tasks: items.map(t => ({ ...t, title: t.id })) }
+    sent.push(q.path.split('/').at(-1)!)
+    if (sent.length === 2) throw new GatewayHttpError(409)
+    return {}
+  }, { known: () => true }, () => owner)
+  const profile = 'default'
+  await assert.rejects(ops.taskChange({ profile, change: { kind: 'delete', items } }), /Some changes were saved/)
+  const late = ops.taskCreate({ profile, fields: { title: 'Late' } })
+  owner = 'replacement'
+  await assert.rejects(late, /connection changed/)
+  assert.deepEqual(sent, ['a', 'b'])
+})

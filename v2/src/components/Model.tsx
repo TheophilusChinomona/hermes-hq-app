@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import type { ModelOptionsResult } from '../../vendor/hermes/gateway-contract.generated'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Brain, Check, ChevronDown, ChevronRight, Search, Star, X } from 'lucide-react'
@@ -274,7 +275,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
       if (initial?.draft && get().threads[chatKey]?.sid===initial.sid && get().threads[chatKey]?.draft===initial.draft)
         setDraft('',chatKey)
       if ((get().modal === 'model' || get().modal === 'quickThinking') && get().key === chatKey) modal()
-      toast(manage ? 'Profile model saved' : changed ? 'Chat settings saved' : 'Model selected for this chat')
+      toast(manage ? uiText("Profile model saved") : changed ? uiText("Chat settings saved") : uiText("Model selected for this chat"))
     } catch (e) {
       if (manage) request('')
       fail(errorText(e))
@@ -292,7 +293,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
 
   return (
     <Dialog
-      label={manage ? 'Bot model' : 'Model'}
+      label={manage ? uiText("Bot model") : uiText("Model")}
       style={quick && anchor ? {
         margin: 0,
         left: `clamp(20px, ${anchor.left + anchor.width / 2 - 220}px, max(20px, 100vw - 460px))`,
@@ -312,19 +313,19 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
             </small>
           )}
           <button className="secondary" disabled={busy} onClick={() => modal()}>
-            Cancel
+            {uiText("Cancel")}
           </button>
-          {panel==='menus'?<button type="submit" form="provider-menu-form" className="primary" disabled={!raw.length}>Save menus</button>:<button className="primary" disabled={!canSave} onClick={() => void save()}>
+          {panel==='menus'?<button type="submit" form="provider-menu-form" className="primary" disabled={!raw.length}>{uiText("Save menus")}</button>:<button className="primary" disabled={!canSave} onClick={() => void save()}>
             {busy ? (
               <Spinner />
             ) : confirm ? (
-              'Confirm'
+              uiText("Confirm")
             ) : manage ? (
-              'Save model'
+              uiText("Save model")
             ) : quick || changed || changedFast ? (
-              'Apply changes'
+              uiText("Apply changes")
             ) : (
-              'Use model'
+              uiText("Use model")
             )}
           </button>}
         </>
@@ -337,26 +338,26 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
             setQuick(false)
             requestAnimationFrame(() => search.current?.focus())
           }}>
-            <strong className="ellipsis">{currentName || 'Choose model'}{current && ' · ' + (providers.find(p => p.slug === current)?.name || current)}</strong>
-            <small>{bot.name} · This chat only</small>
+            <strong className="ellipsis">{currentName || uiText("Choose model")}{current && ' · ' + (providers.find(p => p.slug === current)?.name || current)}</strong>
+            <small>{bot.name} {uiText("· This chat only")}</small>
           </button>
-          <button disabled={busy} onClick={() => { view('details'); setQuick(false) }}>More</button>
+          <button disabled={busy} onClick={() => { view('details'); setQuick(false) }}>{uiText("More")}</button>
         </header>
       ) : <>
       <header className="model-heading">
         <Face bot={bot} size={36} still />
         <div>
-          <h2 className="ellipsis">{manage ? 'Default model' : 'Switch model'}{currentName && <span> · {currentName}</span>}</h2>
+          <h2 className="ellipsis">{manage ? uiText("Default model") : uiText("Switch model")}{currentName && <span> · {currentName}</span>}</h2>
           <small>
-            {bot.name} · {manage ? (claw ? 'OpenClaw agent' : 'Hermes profile') : 'This chat only'}
+            {bot.name} · {manage ? (claw ? uiText("OpenClaw agent") : uiText("Hermes profile")) : uiText("This chat only")}
           </small>
         </div>
       </header>
-      <div className="model-navigation" role="group" aria-label="Model views" inert={busy}>
-        <button aria-pressed={panel==='models'} onClick={()=>view('models')}>Models</button>
-        {!manage&&<button aria-pressed={panel==='details'} onClick={()=>view('details')}>Thinking & controls</button>}
-        {!claw && <button aria-pressed={panel==='prices'} onClick={()=>{view('prices');reprice(true)}}>Prices</button>}
-        <button aria-pressed={panel==='menus'} onClick={()=>{filter('');view('menus')}}>Menus</button>
+      <div className="model-navigation" role="group" aria-label={uiText("Model views")} inert={busy}>
+        <button aria-pressed={panel==='models'} onClick={()=>view('models')}>{uiText("Models")}</button>
+        {!manage&&<button aria-pressed={panel==='details'} onClick={()=>view('details')}>{uiText("Thinking & controls")}</button>}
+        {!claw && <button aria-pressed={panel==='prices'} onClick={()=>{view('prices');reprice(true)}}>{uiText("Prices")}</button>}
+        <button aria-pressed={panel==='menus'} onClick={()=>{filter('');view('menus')}}>{uiText("Menus")}</button>
       </div>
       {panel==='menus'?<ProviderMenus catalogOnly={claw} providers={raw} current={current} onDone={()=>view('models')}/>:panel==='details'?<ChatModelPanel thread={t} bot={bot} chatKey={chatKey} controls={controls.value} refresh={controls.reload} locked={locked} busy={busy} saving={saving}/>:<>
       <div className="model-query" inert={busy}>
@@ -367,8 +368,8 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
             data-focus
             type="search"
             value={query}
-            placeholder="Search models or providers"
-            aria-label="Search models"
+            placeholder={uiText("Search models or providers")}
+            aria-label={uiText("Search models")}
             onChange={(e) => {
               type(e.target.value)
               resetList()
@@ -388,7 +389,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
           {query && (
             <Button
               icon={X}
-              label="Clear search"
+              label={uiText("Clear search")}
               size={14}
               plain
               onClick={() => {
@@ -401,10 +402,10 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
         </div>
         {providers.length > 1 && (
           <Select
-            label="Provider"
+            label={uiText("Provider")}
             value={provider}
             options={[
-              ['', 'All providers'],
+              ['', uiText("All providers")],
               ...providers.map((p): [string, string] => [p.slug, p.name || p.slug]),
             ]}
             change={(slug) => {
@@ -422,7 +423,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
         )}
       </div>
       <div className="model-filters" inert={busy}>
-        <div role="group" aria-label="Model collection">
+        <div role="group" aria-label={uiText("Model collection")}>
           {(['All', 'Favorites', 'Recent'] as const).map((label) => (
             <button key={label} aria-pressed={collection === label} onClick={() => {
               browse(label)
@@ -430,26 +431,26 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
             }}>{label}</button>
           ))}
         </div>
-        <small role="status">{result.loading ? 'Loading…' : count + (count === 1 ? ' model' : ' models')}</small>
+        <small role="status">{result.loading ? uiText("Loading…") : count + (count === 1 ? ' model' : ' models')}</small>
       </div>
       <div className="dialog-body model-results" ref={list} inert={busy}>
         <Feedback {...result} />
         {result.value && !providers.length && (
           <p className="hint">
-            {claw ? 'No models are available for this OpenClaw account.' : 'Set up a model provider in Hermes to choose a model.'}
+            {claw ? uiText("No models are available for this OpenClaw account.") : uiText("Set up a model provider in Hermes to choose a model.")}
           </p>
         )}
         {providers.length > 0 && !result.loading && !groups.length && (
           <div className="model-empty">
-            <p>{query || provider ? 'No matching models' : collection === 'Favorites'
-              ? 'Star a model in All to save it here.' : collection === 'Recent'
-              ? 'Models you switch to will appear here.' : 'No available models.'}</p>
+            <p>{query || provider ? uiText("No matching models") : collection === 'Favorites'
+              ? uiText("Star a model in All to save it here.") : collection === 'Recent'
+              ? uiText("Models you switch to will appear here.") : uiText("No available models.")}</p>
             {(query || provider || collection !== 'All') && <button className="link" onClick={() => {
               browse('All')
               filter('')
               type('')
               search.current?.focus()
-            }}>Show all models</button>}
+            }}>{uiText("Show all models")}</button>}
           </div>
         )}
         <div
@@ -505,14 +506,14 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
                       {panel==='prices'&&p.capabilities?.[id]?.context_window&&<small>{p.capabilities[id].context_window.toLocaleString()} token window</small>}
                     </span>
                     {disabled ? (
-                      <small>Unavailable</small>
+                      <small>{uiText("Unavailable")}</small>
                     ) : (
-                      current === p.slug && model === id && <small>Current</small>
+                      current === p.slug && model === id && <small>{uiText("Current")}</small>
                     )}
                     {active && <Check size={17} />}
                   </button>
                   <Button icon={Star} plain label={(starred?'Unstar ':'Star ')+name+' · '+(p.name||p.slug)}
-                    title={starred?'Remove from favorite models':'Add to favorite models'} aria-pressed={starred} size={15}
+                    title={starred?uiText("Remove from favorite models"):uiText("Add to favorite models")} aria-pressed={starred} size={15}
                     onClick={()=>pref({appearance:toggleModel(get().prefs.appearance,key)})}/>
                   </div>
                 )
@@ -521,9 +522,9 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
           ))}
         </div>
         {!query&&collection==='All'&&(library.stars.length>0||library.recent.length>0)&&<div className="model-clear">
-          {clear?<><button className="link" onClick={()=>clearList(false)}>Keep list</button>
-            <button className="link" onClick={()=>{pref({appearance:{...get().prefs.appearance,[modelKeys.stars]:[],[modelKeys.recent]:[]}});clearList(false)}}>Clear both</button></>:
-            <button className="link" onClick={()=>clearList(true)}>Clear starred and recent models…</button>}
+          {clear?<><button className="link" onClick={()=>clearList(false)}>{uiText("Keep list")}</button>
+            <button className="link" onClick={()=>{pref({appearance:{...get().prefs.appearance,[modelKeys.stars]:[],[modelKeys.recent]:[]}});clearList(false)}}>{uiText("Clear both")}</button></>:
+            <button className="link" onClick={()=>clearList(true)}>{uiText("Clear starred and recent models…")}</button>}
         </div>}
       </div>
       </>}
@@ -532,23 +533,23 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
         {manage && advanced && (
           <Row
             icon={Brain}
-            detail="Reasoning effort, service tier and context window"
+            detail={uiText("Reasoning effort, service tier and context window")}
             action={() => openAgent('settings', '#models', bot.id)}
           >
-            Model settings
+            {uiText("Model settings")}
           </Row>
         )}
         {quick && !!quickModels.length && <Row right={
-          <Select label="Bot default and favorite models" disabled={busy || !!locked}
+          <Select label={uiText("Bot default and favorite models")} disabled={busy || !!locked}
             value={choice ? modelKey(choice.provider, choice.model) : ''}
-            options={[['', 'Choose model'], ...quickModels.map(({key, label}): [string, string] => [key, label])]}
+            options={[['', uiText("Choose model")], ...quickModels.map(({key, label}): [string, string] => [key, label])]}
             change={key => {
               const next = quickModels.find(item => item.key === key)
               if (next) stageModel(next.provider, next.id)
               else { pick(undefined); setEffort(undefined); accelerate(undefined); review(undefined); request(''); fail('') }
             }} />
-        }>This chat</Row>}
-        {showFast&&<Row detail="This chat only. May cost more." right={<Toggle label="Fast Mode" on={fast??!!controls.value?.fast} disabled={!!locked} change={v=>{accelerate(v);review(undefined);request('')}}/>}>Fast Mode</Row>}
+        }>{uiText("This chat")}</Row>}
+        {showFast&&<Row detail={uiText("This chat only. May cost more.")} right={<Toggle label={uiText("Fast Mode")} on={fast??!!controls.value?.fast} disabled={!!locked} change={v=>{accelerate(v);review(undefined);request('')}}/>}>{uiText("Fast Mode")}</Row>}
         {!manage && (
           <EffortControl
             value={effort ?? t.reasoning ?? ''}

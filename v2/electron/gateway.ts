@@ -200,6 +200,55 @@ export class Hermes {
       }
     }
   }
+  private modelOptionsSupport = new WeakMap<GatewayClient, {
+    connection: number | undefined
+    supported?: boolean
+    probe?: Promise<unknown>
+  }>()
+  private async modelOptions(profile: string, params: Record<string, unknown>) {
+    const client = this.client(profile)
+    if (!Object.hasOwn(params, 'picker_usage')) return client.request('model.options', params)
+    const connection = this.connections.get(client)
+    const current = this.currentConnection(profile, client)
+    let support = this.modelOptionsSupport.get(client)
+    if (!support || support.connection !== connection) {
+      support = { connection }
+      this.modelOptionsSupport.set(client, support)
+    }
+    // Catalog and usage reads have different cache keys. Only the first read
+    // needs to discover which schema this connection accepts.
+    while (support.probe) {
+      await support.probe.catch(() => {})
+      if (!current()) throw Error('The gateway connection changed. Try again.')
+    }
+    if (support.supported) return client.request('model.options', params)
+    const { picker_usage, ...legacy } = params
+    if (support.supported === false)
+      return picker_usage === true ? { providers: [] } : client.request('model.options', legacy)
+
+    const probe = (async () => {
+      try {
+        const result = await client.request('model.options', params)
+        support.supported = true
+        return result
+      } catch (error) {
+        // A bare 4001 can also mean a missing session. Only retry a parameter refusal.
+        const rpc = error instanceof JsonRpcGatewayError ? error : undefined
+        const data = record(rpc?.data)
+        const invalid = rpc?.code === -32602 || data.error_code === 'invalid_params' ||
+          data.reason === 'invalid_params' ||
+          (error instanceof Error && /invalid_params|extra inputs are not permitted/i.test(error.message))
+        if (!invalid || !current()) throw error
+        // Confirm that dropping just this field works before remembering the decision.
+        const result = await client.request('model.options', legacy)
+        support.supported = false
+        return picker_usage === true ? { providers: [] } : result
+      }
+    })()
+    support.probe = probe
+    try { return await probe }
+    finally { support.probe = undefined }
+  }
   private currentConnection(profile: string, client: GatewayClient) {
     const connection = this.connections.get(client)
     return () => this.clients.get(profile) === client && this.connections.get(client) === connection
@@ -980,7 +1029,7 @@ export class Hermes {
     const cachePolicy = CACHED_RPC_TTL[method]
     if (cachePolicy) {
       return this.readCache.get(cachePolicy.domain, profile, JSON.stringify([method, params]), cachePolicy.ttl, () =>
-        this.client(profile).request(method, params))
+        method === 'model.options' ? this.modelOptions(profile, params) : this.client(profile).request(method, params))
     }
     if (PROJECT_WRITES.has(method)) {
       try { return await this.client(profile).request(method, params) }
@@ -1232,7 +1281,7 @@ export class Hermes {
       if(!listed)throw new Error('This chat is hidden or no longer available. Refresh the list.')
       checkListed(q.listed,listed)
     }
-    const snap = await this.subscribe(profile, sid)
+    const snap = await this.subscribe(profile, sid, action === 'rewind' && !!q.replay)
     const change = actionPayload(q, snap, primary)
     if (!current()) throw new Error('The gateway changed. Refresh the conversation.')
     if (!change) return { revision: snap.revision, generation: snap.execution_generation }
@@ -1398,12 +1447,12 @@ export class Hermes {
     if (snap.info?.cwd) this.workspaces.set(key, snap.info.cwd)
     else this.workspaces.delete(key)
   }
-  private async subscribe(profile: string, sid: string) {
+  private async subscribe(profile: string, sid: string, full = false) {
     const client = this.client(profile)
     const current = this.currentConnection(profile, client)
     const snap = await client.request<W.CanonicalSnapshot>('session.resume', {
       session_id: sid,
-      omit_messages: true,
+      omit_messages: !full,
     })
     if (snap.session_id !== sid || !current())
       throw new SessionChanged('The conversation changed. Reopen it before continuing.')
@@ -2140,6 +2189,7 @@ export class Hermes {
         ()=>this.clients.get(profile)===client&&this.conversation.eligible(profile,sid,input))
       if(result)return result
     }
+    if (input.correctionOnly) throw Error('The reply can no longer be steered.')
     const guidance=typed&&input.mode==='auto'?this.conversation.prompt(profile,sid,visible):undefined
     // Hermes only offers Edit and Send now on plain queued text. Both clarify_batch
     // and generated api_text would turn that text into a non-replaceable CLI turn.

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { windowHidden } from '../windowVisibility'
 import { useChatVisibility } from './useChatVisibility'
 import {createContext,useContext,useEffect,useRef,useState} from 'react'
@@ -13,6 +14,19 @@ import {cleanPreviewText} from '../hq/bot-preview'
 import type {Action} from './ui'
 import {noMarkers,type Placement} from './historyData'
 import './Threads.css'
+import {threadActivity,threadStaleAfter} from '../shared/threadActivity'
+
+function useThreadActivity(thread:Thread|undefined,created?:number){
+ const [now,tick]=useState(Date.now)
+ const activity=threadActivity(thread,created,Math.max(now,Date.now()))
+ useEffect(()=>{
+  if(!activity.working)return
+  const deadline=activity.lastActivity+threadStaleAfter
+  const timer=window.setTimeout(()=>tick(Date.now()),Math.max(0,deadline-Date.now()))
+  return ()=>window.clearTimeout(timer)
+ },[activity.working,activity.lastActivity])
+ return activity
+}
 
 // Only folded activity bundles need a lookup for their nested messages.
 export const ThreadMarkers=createContext(noMarkers)
@@ -26,7 +40,8 @@ function Marker({item}:{item:Placement}){
  const [visible,show]=useState(false)
  const marker=useRef<HTMLButtonElement>(null)
  const problem=thread?.error||thread?.rows.some(r=>r.delivery==='unknown'||r.delivery==='failed')
- const open=!pane&&(newest||!!thread?.running||!!problem)
+ const activity=useThreadActivity(thread,link.created)
+ const open=!pane&&(newest||activity.working||!!problem)
  const rows=threadBody(thread?.rows??[],link.cut)
  const turn=rows.slice(Math.max(0,rows.findLastIndex(r=>r.role==='user')))
  const latest=rows.at(-1)
@@ -56,16 +71,16 @@ function Marker({item}:{item:Placement}){
    window.addEventListener('focus',seen)
    return ()=>window.removeEventListener('focus',seen)
  },[open,visible,latest,active,key])
- const status=problem?'Check reply':thread?.prompts.length?'Needs you':thread?.running?'Working…':fresh?'Unread':undefined
+ const status=problem?'Check reply':thread?.prompts.length?'Needs you':activity.stale?'Activity out of date':activity.working?'Working…':fresh?'Unread':undefined
  const name=thread?.title&&!/^Other chat$|^Thread ·|^Bot Chat(?: #\d+)?$/.test(thread.title)?thread.title:'Thread'
- return <button ref={marker} aria-label="Open reply thread" aria-description={status}
+ return <button ref={marker} aria-label={uiText("Open reply thread")} aria-description={status}
    aria-expanded={pane} className={'thread-marker'+(open?' expanded':'')} onClick={()=>viewThread(item.info)}>
    <span><MessageSquareReply size={13}/><strong className="ellipsis">{name}</strong>
      {status&&<small className={problem?'error':'attention'}>{status}</small>}
      {!!rows.length&&<small>{rows.length} {rows.length===1?'message':'messages'}</small>}
    </span>
    {open&&turn.filter(m=>['user','assistant'].includes(m.role)&&!m.commentary&&!m.protectedTurn&&preview(m)).slice(-2).map(m=>
-     <span key={m.id} className="thread-summary"><span className="ellipsis">{m.role==='user'?'You · ':''}{preview(m)}</span></span>)}
+     <span key={m.id} className="thread-summary"><span className="ellipsis">{m.role==='user'?uiText("You ·") + " ":''}{preview(m)}</span></span>)}
  </button>
 }
 export function Markers({placements}:{placements:Placement[]}){
@@ -74,7 +89,7 @@ export function Markers({placements}:{placements:Placement[]}){
 export function threadActions(t:Thread,p:Preferences):Action[]{
  if(!t.sid||t.profile.startsWith('room:'))return []
  const parent=mainFor(t)
- if(parent)return [{label:'Back to parent chat',icon:ArrowLeft,action:()=>void selectBot(t.profile,parent)}]
+ if(parent)return [{label:uiText("Back to parent chat"),icon:ArrowLeft,action:()=>void selectBot(t.profile,parent)}]
  const threads=threadsFor(p,t)
  const anchor=latestAnchor(t)
  if(!anchor&&!threads.length)return []
@@ -84,10 +99,11 @@ export function threadActions(t:Thread,p:Preferences):Action[]{
    const child=get().threads[key]
    const origin=anchoredAt(t.rows,info.row)
    const name=(child?.title&&!/^Thread ·|^Other chat$/.test(child.title)?child.title:preview(origin))||'Earlier thread'
-   const detail=child?.error?'Check reply':child?.prompts.length?'Needs you':child?.running?'Working…':link.unread||child?.unread?'Unread':child?.draft?'Draft':preview(child?.rows.at(-1))
+   const activity=threadActivity(child,link.created)
+   const detail=child?.error?'Check reply':child?.prompts.length?'Needs you':activity.stale?'Activity out of date':activity.working?'Working…':link.unread||child?.unread?'Unread':child?.draft?'Draft':preview(child?.rows.at(-1))
    return {label:short(name,64),detail,icon:MessageSquareReply,action:()=>viewThread(info)}
  })
- if(anchor&&!t.readonly&&!t.archived&&!get().host?.readOnly)sub.unshift({label:'New thread',icon:Plus,action:()=>startThread(anchor,threads.some(i=>i.row===anchor.id))})
+ if(anchor&&!t.readonly&&!t.archived&&!get().host?.readOnly)sub.unshift({label:uiText("New thread"),icon:Plus,action:()=>startThread(anchor,threads.some(i=>i.row===anchor.id))})
  return sub.length?[{icon:MessageSquareReply,label:'Threads'+(threads.length?' · '+threads.length:''),sub}]:[]
 }
 export function ThreadRoute({t,chatKey,canSend}:{t:Thread;chatKey:string;canSend:boolean}){
@@ -100,14 +116,14 @@ export function ThreadRoute({t,chatKey,canSend}:{t:Thread;chatKey:string;canSend
    return ()=>clearTimeout(token)
  },[chatKey,t.returning])
  if(t.returning&&!t.running)return <div className="thread-route" role="status">
-   <span>Back in the main chat.{note?' Your next message will include a brief thread update.':''}</span>
-   {note&&<button onClick={()=>{for(const ref of note.refs)setLink(ref,{pendingNote:false});update(chatKey,{returning:false})}}>Skip update</button>}
+   <span>{uiText("Back in the main chat.")}{note?" " + uiText("Your next message will include a brief thread update."):''}</span>
+   {note&&<button onClick={()=>{for(const ref of note.refs)setLink(ref,{pendingNote:false});update(chatKey,{returning:false})}}>{uiText("Skip update")}</button>}
  </div>
  if(!available(t)||(!dest&&(!canSend||t.queued.length>0)))return null
  return <div className="thread-route">
-   {dest?<><span>Sending in a thread while the main chat is busy</span>
-     <button onClick={()=>waitInMain(chatKey)}>Wait in main</button></>:
-    <><span>Next message will wait for this reply</span>
-     <button disabled={moving} onClick={()=>{wait(true);void moveToThread(chatKey).catch(toast).finally(()=>wait(false))}}>Send in a thread</button></>}
+   {dest?<><span>{uiText("Sending in a thread while the main chat is busy")}</span>
+     <button onClick={()=>waitInMain(chatKey)}>{uiText("Wait in main")}</button></>:
+    <><span>{uiText("Next message will wait for this reply")}</span>
+     <button disabled={moving} onClick={()=>{wait(true);void moveToThread(chatKey).catch(toast).finally(()=>wait(false))}}>{uiText("Send in a thread")}</button></>}
  </div>
 }

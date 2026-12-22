@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memo, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import {
   Columns2,
@@ -62,7 +63,7 @@ function Profile({ bot }: { bot: Bot }) {
   )
   return (
     <div className="manage-profile">
-      <button className="avatar" aria-label="Edit Bot" title="Edit Bot" onClick={() => modal('edit', bot.id)}>
+      <button className="avatar" aria-label={uiText("Edit Bot")} title={uiText("Edit Bot")} onClick={() => modal('edit', bot.id)}>
         <Face bot={bot} size={96} working={working} thread={thread} front />
         <span>
           <Pencil size={13} />
@@ -73,26 +74,26 @@ function Profile({ bot }: { bot: Bot }) {
         <div className="manage-status">
           <span>@{bot.id}</span>
           {status.text && <span>{status.text}</span>}
-          {!readOnly && <button className="link" onClick={() => modal('editFace', bot.id)}>Edit Face</button>}
+          {!readOnly && <button className="link" onClick={() => modal('editFace', bot.id)}>{uiText("Edit Face")}</button>}
         </div>
-        <Editable bot={bot} field="description" placeholder="Add description">
-          {bot.description || <span className="muted">Add description</span>}
+        <Editable bot={bot} field="description" placeholder={uiText("Add description")}>
+          {bot.description || <span className="muted">{uiText("Add description")}</span>}
         </Editable>
       </div>
       <div className="manage-actions">
         <button className="primary" onClick={thread ? requestCloseBotInfo : () => void selectBot(bot.id)}>
           <MessageCircle size={16} />
-          Chat
+          {uiText("Chat")}
         </button>
         {!bot.primary && (claw || bot.id !== 'default') && (
           <Button icon={pin.icon} label={pin.label} onClick={pin.action} disabled={readOnly} />
         )}
         <Button
           icon={quiet ? BellOff : Bell}
-          label={quiet ? 'Unmute' : 'Mute'}
+          label={quiet ? uiText("Unmute") : uiText("Mute")}
           onClick={() => muteBot(bot.id)}
         />
-        <Button icon={Share} label="Share" onClick={() => modal('share', bot.id)} />
+        <Button icon={Share} label={uiText("Share")} onClick={() => modal('share', bot.id)} />
       </div>
     </div>
   )
@@ -101,8 +102,8 @@ function Profile({ bot }: { bot: Bot }) {
 function ServerAccess({ servers }: { servers: NonNullable<Inspection['mcp_servers']> }) {
   if (!servers.length)
     return (
-      <Row icon={Boxes} detail="No servers configured">
-        MCP servers
+      <Row icon={Boxes} detail={uiText("No servers configured")}>
+        {uiText("MCP servers")}
       </Row>
     )
   const enabled = servers.filter((s) => s.enabled !== false)
@@ -112,7 +113,7 @@ function ServerAccess({ servers }: { servers: NonNullable<Inspection['mcp_server
       <summary className="row">
         <Boxes size={17} />
         <span className="row-body">
-          <span>MCP servers</span>
+          <span>{uiText("MCP servers")}</span>
           <small>
             {enabled.length} of {servers.length} enabled
           </small>
@@ -124,7 +125,7 @@ function ServerAccess({ servers }: { servers: NonNullable<Inspection['mcp_server
           <div key={server.name} className="server-line">
             <span>{server.name}</span>
             <small className={server.enabled === false ? 'muted' : 'available'}>
-              {server.enabled === false ? 'Disabled' : 'Enabled'}
+              {server.enabled === false ? uiText("Disabled") : uiText("Enabled")}
             </small>
           </div>
         ))}
@@ -152,15 +153,15 @@ function InfoLayout({
   const [view, choose] = useState<InfoSection>('Brain')
   const linked = useHQ((s) => typeof s.manage === 'object')
   return (
-    <main className="manage" aria-label="Bot Info">
+    <main className="manage" aria-label={uiText("Bot Info")}>
       <header className="manage-toolbar window-drag">
-        <h2>Bot Info</h2>
-        <Button icon={X} label="Close Bot Info" onClick={requestCloseBotInfo} />
+        <h2>{uiText("Bot Info")}</h2>
+        <Button icon={X} label={uiText("Close Bot Info")} onClick={requestCloseBotInfo} />
       </header>
       <div className="manage-body">
         <Profile bot={bot} />
         <div className="manage-content">
-          <div role="tablist" className="manage-tabs" aria-label="Bot Info">
+          <div role="tablist" className="manage-tabs" aria-label={uiText("Bot Info")}>
             {sections.map((tab, i) => (
               <button
                 autoFocus={linked && tab === 'Brain'}
@@ -221,23 +222,23 @@ function OpenClawInstructions({
   }, [profile, readable, managing])
   return (
     <Section
-      title="Bot instructions"
+      title={uiText("Bot instructions")}
       action={preview.value && <small>{preview.value.name} · Read only</small>}
     >
       <Feedback {...preview} />
       {preview.value && (
-        <textarea aria-label="Bot instructions" className="soul" readOnly value={preview.value.detail} />
+        <textarea aria-label={uiText("Bot instructions")} className="soul" readOnly value={preview.value.detail} />
       )}
       {files ? (
         <Row
           icon={BookOpen}
-          detail="Manage this Bot’s instructions and workspace files."
+          detail={uiText("Manage this Bot’s instructions and workspace files.")}
           action={() => openAgent('system', 'agentFiles', profile)}
         >
-          Agent files
+          {uiText("Agent files")}
         </Row>
       ) : (
-        <Row>Agent files are unavailable on this connection.</Row>
+        <Row>{uiText("Agent files are unavailable on this connection.")}</Row>
       )}
     </Section>
   )
@@ -266,7 +267,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
           : openAgent('system', 'approvals', bot.id)
       }
     >
-      Tools &amp; permissions
+      {uiText("Tools & permissions")}
     </Row>
   )
   const work = (id: 'projects' | 'jobs' | 'terminal', icon: typeof Clock3, label: string) =>
@@ -281,7 +282,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
         <>
           {view === 'Brain' && (
             <>
-              <Section title="Model & reasoning">
+              <Section title={uiText("Model & reasoning")}>
                 <button
                   className="row profile-model"
                   disabled={actions.defaultModel === 'readOnly'}
@@ -291,7 +292,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                     {model ? <ProviderMark brand={model.brand} size={21} /> : <Cpu size={21} />}
                   </span>
                   <span className="row-body">
-                    <small>Default model{actions.defaultModel === 'readOnly' && ' · Read only'}</small>
+                    <small>{uiText("Default model")}{actions.defaultModel === 'readOnly' && ' · Read only'}</small>
                     <span title={model?.id}>
                       {model?.name || (editor ? 'Use Hermes defaults' : 'Use gateway defaults')}
                     </span>
@@ -310,18 +311,18 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                 {actions.advanced && (
                   <Row
                     icon={Brain}
-                    detail="Service tier, context window and fallback models"
+                    detail={uiText("Service tier, context window and fallback models")}
                     action={() => openAgent('settings', '#models', bot.id)}
                   >
-                    Reasoning effort
+                    {uiText("Reasoning effort")}
                   </Row>
                 )}
               </Section>
               {(memory || skills || permissionsRow) && (
-                <Section title="Knowledge and tools">
+                <Section title={uiText("Knowledge and tools")}>
                   {memory && (
                     <Row icon={BookOpen} action={() => openWorkRoute(memory, bot.id)}>
-                      Memory
+                      {uiText("Memory")}
                     </Row>
                   )}
                   {skills && (
@@ -337,7 +338,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                         )
                       }
                     >
-                      Skills
+                      {uiText("Skills")}
                     </Row>
                   )}
                   {permissionsRow}
@@ -352,28 +353,28 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
               <OpenClawInstructions key={bot.id} profile={bot.id} access={actions.instructions} />
             ))}
           {view === 'Activity' && (
-            <Section title="Activity">
+            <Section title={uiText("Activity")}>
               {work('projects', FolderKanban, 'Projects')}
               {work('jobs', Clock3, 'Jobs')}
               {work('terminal', SquareTerminal, 'Terminal')}
               <Row icon={History} action={() => modal('sessions', bot.id)}>
-                Chat history
+                {uiText("Chat history")}
               </Row>
             </Section>
           )}
           {view === 'Profile & connections' && (
             <>
-              <Section title="Profile">
+              <Section title={uiText("Profile")}>
                 <Row
                   icon={Pencil}
-                  detail={connections === 'gateway' ? 'On this Mac' : undefined}
+                  detail={connections === 'gateway' ? uiText("On this Mac") : undefined}
                   action={() => modal('edit', bot.id)}
                 >
                   Name and face
                 </Row>
                 {connections === 'apps' && (
                   <Row icon={Columns2} action={() => modal('compareBots', bot.id)}>
-                    Compare Bots
+                    {uiText("Compare Bots")}
                   </Row>
                 )}
                 {actions.advanced && (
@@ -382,14 +383,14 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                     action={() => openAgent('settings', undefined, bot.id)}
                     detail={'Shared by Hermes clients using @' + bot.id}
                   >
-                    Advanced settings
+                    {uiText("Advanced settings")}
                   </Row>
                 )}
               </Section>
-              <Section title="Connections">
+              <Section title={uiText("Connections")}>
                 {connections === 'apps' ? (
                   <Row icon={Grid2X2Plus} action={() => modal('apps', bot.id)}>
-                    Connect apps
+                    {uiText("Connect apps")}
                   </Row>
                 ) : (
                   <Row icon={Settings2} detail={host?.gatewayName} action={() => openNative('gateway')}>
@@ -399,7 +400,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                 {actions.providers && (
                   <Row
                     icon={Brain}
-                    detail="Gateway defaults and provider access"
+                    detail={uiText("Gateway defaults and provider access")}
                     action={() => openAgent('system', 'providers', bot.id)}
                   >
                     Model providers
@@ -407,12 +408,12 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                 )}
                 {actions.channels && (
                   <Row icon={Grid2X2Plus} action={() => openAgent('system', 'channelManager', bot.id)}>
-                    Channels
+                    {uiText("Channels")}
                   </Row>
                 )}
                 {actions.mcp && (
                   <Row icon={Boxes} action={() => openAgent('system', 'mcp', bot.id)}>
-                    MCP servers
+                    {uiText("MCP servers")}
                   </Row>
                 )}
                 {profile && <ServerAccess servers={profile.mcp_servers ?? []} />}
@@ -475,15 +476,15 @@ function ProfileEditor({ bot }: { bot: Bot }) {
           footer={
             <>
               <button className="secondary" data-focus onClick={() => decide(false)}>
-                Keep editing
+                {uiText("Keep editing")}
               </button>
               <button className="primary" onClick={() => decide(true)}>
-                Discard changes
+                {uiText("Discard changes")}
               </button>
             </>
           }
         >
-          <div className="dialog-body">Your unsaved instructions will be lost.</div>
+          <div className="dialog-body">{uiText("Your unsaved instructions will be lost.")}</div>
         </Dialog>
       )}
     </>

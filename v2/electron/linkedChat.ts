@@ -25,7 +25,15 @@ import {
 import { joinsPrevious } from '../src/shared/chat-steps'
 import { ordinaryChat } from '../src/shared/sessionVisibility'
 import { record } from '../src/shared/identity'
-import { historyPage, visibleLinkedChat, type Listed, type LinkedHistory } from './linkedHistory'
+import {
+  historyPage,
+  visibleLinkedChat,
+  type Listed,
+  type LinkedHistory,
+  type SidebarBatch,
+} from './linkedHistory'
+import { placement, underBot } from '../src/shared/chatPlacement'
+import type { OwnerReads } from './ownerReads'
 import { explainFirst, promptReview } from '../src/shared/questions'
 import { maxChatFiles, chatFileLimitMessage } from '../src/shared/attachmentLimit'
 import { memoAsText, missingWords, noSpeech, memoWords, type Memo } from '../src/shared/voiceMemo'
@@ -35,12 +43,16 @@ import type { Attachment, Bot, Chat, DesktopEvent, Ops, Outgoing, Receipt, Threa
 import type { GatewayBot, GatewaySection } from '../src/shared/gateways'
 import type { SealedFile } from './continuity'
 
-type Client = {
+export type LinkedClient = {
+  owner?: { account: string; generation: string }
+  check?(): void
+  stop?(profile: string, sid: string, generation: number): Promise<unknown>
+  model?(input: Ops['modelChange'][0]): Promise<unknown>
   hermes?: boolean
   roster(): Promise<Bot[]>
   mainSession(bot: Bot): Promise<string | undefined>
   open(input: { profile: string; sid?: string }): Promise<Chat>
-  sessions?(profile: string, cursor?: string): Promise<Ops['sessions'][1]>
+  sessions?(profile: string, cursor?: string, check?: () => void): Promise<Ops['sessions'][1]>
   pick?(remaining: number): Promise<Attachment[]>
   transcribe?(profile: string, data: ArrayBuffer): Promise<string>
   memo?(data: ArrayBuffer, metadata: Memo): Promise<{ file: Attachment; release: () => void }>
@@ -77,7 +89,7 @@ type Link = {
   id: string
   profile: string
   token: string
-  client: Client
+  client: LinkedClient
   thread?: Thread
   early: DesktopEvent[]
   sending?: boolean
@@ -109,10 +121,44 @@ export class LinkedChats {
     private owner: string,
     private file: Pick<SealedFile<LinkedSource[]>, 'read' | 'save'>,
     private directory: (refresh: boolean, source?: string) => Promise<GatewaySection[]>,
-    private create: (id: string, emit: (event: DesktopEvent) => void) => Client,
+    private create: (id: string, emit: (event: DesktopEvent) => void) => LinkedClient,
     private readOnly: (id: string) => boolean,
     private publish: (token: string, view: LinkedView) => void,
+    private sidebarReads?: OwnerReads<SidebarBatch>,
   ) {}
+
+  private offers = new Map<string, { ticket: string; keys: Set<string>; current: () => boolean }>()
+
+  async sidebar({ id, choices }: Ops['linkedSidebar'][0]): Promise<Ops['linkedSidebar'][1]> {
+    if (!this.sidebarReads || !Array.isArray(choices) || !choices.length || choices.length > 500)
+      throw Error(changed)
+    const profiles = choices.map(({ profile }) => profile)
+    const members = new Set(this.saved?.find((s) => s.id === id)?.bots.map((bot) => bot.profile))
+    if (
+      new Set(profiles).size !== profiles.length ||
+      choices.some(
+        ({ profile, mode }) => id === this.owner || !members.has(profile) || placement(mode) === 'off',
+      )
+    )
+      throw Error(changed)
+    const revision = this.revision
+    const saved = this.saved
+    const allowed = () => revision === this.revision && this.saved === saved
+    const { value, current } = await this.sidebarReads.read(id, profiles, allowed)
+    if (!current()) throw Error(changed)
+    const ticket = randomUUID()
+    const keys = new Set<string>()
+    const groups = choices.flatMap(({ profile, mode }) => {
+      const { shown, more } = underBot(value.rows.get(profile) ?? [], mode, [])
+      if (!shown.length) return []
+      keys.add(JSON.stringify([id, profile]))
+      for (const { sid } of shown) keys.add(JSON.stringify([id, profile, sid]))
+      return [{ id, profile, offer: ticket, shown, more, partial: value.partial }]
+    })
+    this.offers.set(id, { ticket, keys, current })
+    return groups
+  }
+
 
   async list({ refresh, source, change, placement }: Ops['linkedBots'][0]) {
     const saved = (this.saved ??= this.file.read() ?? [])
@@ -185,6 +231,7 @@ export class LinkedChats {
       const previous = link && this.member(link)?.face
       this.file.save(sources)
       this.saved = sources
+      this.offers.clear()
       if (link) {
         const bot = this.member(link)
         if (!bot) this.disconnect()
@@ -215,6 +262,15 @@ export class LinkedChats {
       !link.thread?.readonly &&
       !link.thread?.archived
     )
+  }
+
+  private route(link: Link) {
+    return link.client.owner && { ...link.client.owner, bot: link.profile, session: link.thread?.storedId || link.thread?.sid || (link.selected ? 'new' : 'main') }
+  }
+
+  private current(link: Link) {
+    link.client.check?.()
+    return this.link === link
   }
 
   private state(link: Link, listing = false): LinkedView {
@@ -361,6 +417,7 @@ export class LinkedChats {
     for (const id of link.queued.keys())
       if (!thread.queued.some((q) => q.admission_id === id)) link.queued.delete(id)
     return {
+      owner: this.route(link),
       rows,
       ...(request && { prompt: request }),
       ...(link.client.queue &&
@@ -378,7 +435,9 @@ export class LinkedChats {
       session: link.selected && { id: link.selected.id, title: link.selected.title },
       // Avoid re-sending the whole directory with every streamed reply.
       ...(listing && {
-        sessions: link.history?.items.map(({ cursor: _, ...item }) => item),
+        sessions: link.history?.items.map(
+          ({ cursor: _, unread: _unread, attention: _attention, ...item }) => item,
+        ),
         more: !!link.history?.next,
       }),
       ...(link.client.transcribe && { canTranscribe: true }),
@@ -386,9 +445,10 @@ export class LinkedChats {
     }
   }
 
-  private async page(link: Link, previous?: LinkedHistory, cursor = previous?.next) {
+  private async page(link: Link, previous?: LinkedHistory, cursor = previous?.next, check?: () => void) {
     if (!link.client.sessions) throw Error('This gateway cannot list chats.')
-    const result = await link.client.sessions(link.profile, cursor)
+    const result = await link.client.sessions(link.profile, cursor, check)
+    check?.()
     if (this.link !== link || link.offline) throw Error(changed)
     return historyPage(result, link.profile, link.main, previous, cursor)
   }
@@ -431,7 +491,7 @@ export class LinkedChats {
   private async action(link: Link, q: Exclude<LinkedRequest, { action: 'send' | 'open' | 'close' }>) {
     const thread = link.thread!
     const check = () => {
-      if (this.link !== link || link.offline || link.scope !== q.scope) throw Error(changed)
+      if (!this.current(link) || link.offline || link.scope !== q.scope) throw Error(changed)
     }
     const write = () => {
       check()
@@ -439,6 +499,36 @@ export class LinkedChats {
     }
     const profile = link.profile
     switch (q.action) {
+      case 'stop': {
+        write()
+        if (!thread.sid || !thread.running || !link.client.stop) throw Error('There is no running reply to stop.')
+        await this.verify(link)
+        write()
+        await link.client.stop(profile, thread.sid, thread.generation)
+        break
+      }
+      case 'model': {
+        write()
+        if (!thread.sid || thread.running || thread.prompts.length || !link.client.model) throw Error('Reopen the chat to change its model.')
+        await this.verify(link)
+        write()
+        // Construct the complete target here, never spread renderer-owned scope fields.
+        const { model, provider, effort } = q.change
+        const result = record(await link.client.model({action:'model', model, provider, effort,
+          profile, sid:thread.sid, generation:thread.generation, revision:thread.revision ?? 0}))
+        if (result.warning) throw Error('Review this model change in the original gateway.')
+        break
+      }
+      case 'read': {
+        await this.verify(link)
+        check()
+        const chat = await link.client.open({profile, ...(thread.sid ? {sid:thread.sid} : {})})
+        check()
+        checkChat(chat, profile)
+        if (chat.sid !== thread.sid) throw Error(changed)
+        link.thread = {...emptyThread(profile), ...chat}
+        break
+      }
       case 'sessions': {
         if (q.more && !link.history?.next) break
         await this.bot(link)
@@ -811,9 +901,23 @@ export class LinkedChats {
       return
     }
     if (q.action === 'open') {
-      if (!this.includes(q)) throw Error(changed)
+      const { id, profile, token, session } = q
+      const offer = this.offers.get(id)
+      const check = () => {
+        if (!this.includes(q)) throw Error(changed)
+        if (q.offer === undefined && session === undefined) return
+        const key = session === undefined ? [id, profile] : [id, profile, session]
+        if (
+          !offer ||
+          offer.ticket !== q.offer ||
+          !offer.keys.has(JSON.stringify(key)) ||
+          !offer.current() ||
+          !!q.directory !== (session === undefined)
+        )
+          throw Error(changed)
+      }
+      check()
       this.close()
-      const { id, profile, token } = q
       const client = this.create(id, (event) => this.event(link, event))
       const link: Link = {
         id,
@@ -831,13 +935,35 @@ export class LinkedChats {
       this.link = link
       try {
         const bot = await this.bot(link)
+        check()
         // Reuse the source's drawn face without sharing photo data or fetching an asset.
         link.face = linkedFace(bot, profile)
-        if (q.directory) {
+        if (session !== undefined) {
+          link.main = await client.mainSession(bot)
+          check()
+          if (this.link !== link || link.offline) throw Error(changed)
+          // Revalidate against the isolated client's current history. A stale
+          // child must never silently open the main conversation.
+          let page: LinkedHistory | undefined
+          for (let i = 0; i < 10; i++) {
+            page = await this.page(link, page, page?.next, check)
+            check()
+            link.selected = page.items.find((item) => item.id === session)
+            if (link.selected || !page.next) break
+          }
+          if (!link.selected) throw Error(changed)
+          const chat = await client.open({ profile, sid: link.selected.id })
+          check()
+          if (link.offline || chat.sid !== link.selected.id) throw Error(changed)
+          checkChat(chat, profile)
+          link.scope = randomUUID()
+          link.thread = { ...emptyThread(profile), ...chat }
+        } else if (q.directory) {
           // Listing from Bots must not attach to a transcript or authorize
           // a send. Only a subsequent explicit selection opens a chat.
           link.directory = true
           link.main = await client.mainSession(bot)
+          check()
           link.thread = emptyThread(profile)
         } else {
           const chat = await client.open({ profile })
@@ -856,6 +982,8 @@ export class LinkedChats {
     const link = this.link
     if (!link?.thread || q.token !== link.token || q.scope !== link.scope || !this.includes(link))
       throw Error(changed)
+    link.client.check?.()
+    if (link.client.owner && !isDeepStrictEqual(q.owner, this.route(link))) throw Error(changed)
     if (link.directory && q.action !== 'sessions' && q.action !== 'select') throw Error(changed)
     if (link.sending) throw Error('Wait for the reply to finish.')
     if (q.action !== 'send') {
@@ -1036,6 +1164,10 @@ export class LinkedChats {
     return this.link?.id === source
   }
 
+  tracks(source: string) {
+    return this.saved?.some((s) => s.id === source)
+  }
+
   needsRefresh(source: string, roster: Map<string, GatewayBot>) {
     const saved = this.saved?.find((s) => s.id === source)
     return saved?.bots.some((bot) => {
@@ -1054,6 +1186,8 @@ export class LinkedChats {
   }
 
   invalidate(source: string) {
+    if (source === this.owner) this.offers.clear()
+    else this.offers.delete(source)
     this.revision++
     this.reads.delete(source)
     this.choices = this.choices.filter((s) => s.id !== source)

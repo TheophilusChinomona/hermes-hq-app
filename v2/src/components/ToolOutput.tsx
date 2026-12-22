@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {StepCapture} from './DisplayHistory'
 import {useRef,useState} from 'react'
 import {ChevronDown,Copy} from 'lucide-react'
@@ -43,7 +44,7 @@ export function CopySteps({rows,notes=[]}:{rows:Message[];notes?:Message[]}){
   working(false)
  }
  return <button type="button" className="copy-steps" disabled={busy} onClick={()=>void all()}>
-   {busy?<Spinner/>:<Copy size={13}/>} Copy all steps
+   {busy?<Spinner/>:<Copy size={13}/>} {uiText("Copy all steps")}
  </button>
 }
 
@@ -65,7 +66,7 @@ export function ToolValue({label,value,call}:{label:'Input'|'Output';value:strin
  }
  return <div className="tool-value">
    <div>
-     <small>{label}{count&&(page?.next||offset)?' · '+count+' characters':''}</small>
+     <small>{uiText(label)}{count&&(page?.next||offset)?' · '+count+' characters':''}</small>
      <Button plain icon={Copy} size={14} label={'Copy '+label.toLowerCase()} disabled={copying||!!partialValue}
        onClick={async()=>{
          working(true)
@@ -73,14 +74,14 @@ export function ToolValue({label,value,call}:{label:'Input'|'Output';value:strin
          working(false)
        }}/>
    </div>
-   {loading&&<small role="status">Loading {label.toLowerCase()}…</small>}
-   {error&&<p role="alert">{errorText(error)} <button className="link" onClick={reload}>Retry</button></p>}
+   {loading&&<small role="status">{uiText("Loading")} {label.toLowerCase()}…</small>}
+   {error&&<p role="alert">{errorText(error)} <button className="link" onClick={reload}>{uiText("Retry")}</button></p>}
    {partialValue&&<small role="status">{partial}</small>}
-   {text&&<pre tabIndex={0} ref={pre} role="region" aria-label={label}>{text}</pre>}
+   {text&&<pre tabIndex={0} ref={pre} role="region" aria-label={uiText(label)}>{text}</pre>}
    {(offset>0||page?.next!=null)&&<div className="output-pager" role="group" aria-label={label+' pages'}>
-     <button className="link" type="button" disabled={!offset||loading} onClick={()=>turn(offsets.slice(0,-1))}>Previous</button>
-     <span aria-live="polite">Page {offsets.length}{pages&&pages>=offsets.length?' of '+pages:''}</span>
-     <button className="link" type="button" disabled={loading||page?.next==null} onClick={()=>page?.next!=null&&turn([...offsets,page.next])}>Next</button>
+     <button className="link" type="button" disabled={!offset||loading} onClick={()=>turn(offsets.slice(0,-1))}>{uiText("Previous")}</button>
+     <span aria-live="polite">{uiText("Page")} {offsets.length}{pages&&pages>=offsets.length?' of '+pages:''}</span>
+     <button className="link" type="button" disabled={loading||page?.next==null} onClick={()=>page?.next!=null&&turn([...offsets,page.next])}>{uiText("Next")}</button>
    </div>}
  </div>
 }
@@ -90,7 +91,7 @@ export function StepDisclosure({call:m}:{call:Message}){
  return <details data-mid={m.id} onToggle={e=>set(e.currentTarget.open)}>
     <summary>
       {m.name||m.text}
-      {m.toolFailed?' · Failed':m.stopped?' · Stopped':m.outcomeUnavailable?' · Result unavailable':''}
+      {m.toolFailed?" " + uiText("· Failed"):m.stopped?" " + uiText("· Stopped"):m.outcomeUnavailable?" " + uiText("· Result unavailable"):''}
       <span>{short(m.args??m.result??'',52)}</span>
       <ChevronDown size={13}/>
     </summary>
@@ -99,8 +100,8 @@ export function StepDisclosure({call:m}:{call:Message}){
       {m.screenCapture&&<StepCapture token={m.screenCapture}/>}
       {m.args&&<ToolValue label="Input" value={m.args}/>}
       {(m.result||m.outputToken||m.partialOutput)&&<ToolValue key={m.outputToken||m.id} label="Output" value={m.result||''} call={m}/>}
-      {m.outcomeUnavailable&&<small>This gateway supplied the step without its result. Check the original before trying again.</small>}
-      {!m.outcomeUnavailable&&!m.args&&!m.result&&!m.outputToken&&!m.partialOutput&&!m.stopped&&!m.toolFailed&&<small>{m.pending?'Running…':'Completed'}</small>}
+      {m.outcomeUnavailable&&<small>{uiText("This gateway supplied the step without its result. Check the original before trying again.")}</small>}
+      {!m.outcomeUnavailable&&!m.args&&!m.result&&!m.outputToken&&!m.partialOutput&&!m.stopped&&!m.toolFailed&&<small>{m.pending?uiText("Running…"):uiText("Completed")}</small>}
     </>}
  </details>
 }

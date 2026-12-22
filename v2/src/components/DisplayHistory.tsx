@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Images,RefreshCw,ZoomIn,ZoomOut} from 'lucide-react'
@@ -12,10 +13,10 @@ function ImageCapture({token,zoom=1,onClick}:{token:string;zoom?:number;onClick?
  const resource=useResource(()=>window.hq.call('screenShots',{action:'read',token}),[token])
  const result=resource.value
  if(!result)return <Feedback {...resource}/>
- if('expired' in result)return <p role="status" className="capture-expired">This screenshot expired. The gateway keeps only its most recent screenshots.</p>
+ if('expired' in result)return <p role="status" className="capture-expired">{uiText("This screenshot expired. The gateway keeps only its most recent screenshots.")}</p>
  if(!('data' in result))return null
  const image=<img alt="Tool screenshot" src={result.data} style={{width:zoom*100+'%',maxHeight:zoom===1?'100%':'none'}}/>
- return onClick?<button className="capture-step" type="button" aria-label="Open screenshot" onClick={onClick}>{image}</button>:image
+ return onClick?<button className="capture-step" type="button" aria-label={uiText("Open screenshot")} onClick={onClick}>{image}</button>:image
 }
 export function StepCapture({token}:{token:string}){
  const [open,change]=useState(false)
@@ -63,8 +64,8 @@ export function Gallery({single,profile,close}:{single?:string;profile?:string;c
    if(!items[i])return
    pick(i===0?'':items[i].token)
  }
- return <Dialog label={single?'Screenshot':'Latest screenshots'} header className="capture-dialog" onClose={close}>
-   <div className="capture-body" ref={body} tabIndex={0} aria-label="Screenshot viewer" role="region"
+ return <Dialog label={single?'Screenshot':uiText("Latest screenshots")} header className="capture-dialog" onClose={close}>
+   <div className="capture-body" ref={body} tabIndex={0} aria-label={uiText("Screenshot viewer")} role="region"
      onKeyDown={e=>{
        if(!single&&zoom===1){
          if(e.key==='ArrowLeft')choose(index+1)
@@ -83,14 +84,14 @@ export function Gallery({single,profile,close}:{single?:string;profile?:string;c
    </div>}
    <div className="capture-actions">
     {!single&&<>
-      <Button plain icon={ArrowLeft} label="Older screenshot" disabled={index>=items.length-1} onClick={()=>choose(index+1)}/>
+      <Button plain icon={ArrowLeft} label={uiText("Older screenshot")} disabled={index>=items.length-1} onClick={()=>choose(index+1)}/>
       <span>{items.length?items.length-index+' of '+items.length:'No screenshots'}</span>
-      <Button plain icon={ArrowRight} label="Newer screenshot" disabled={!index} onClick={()=>choose(index-1)}/>
-      <Button plain icon={RefreshCw} data-page-refresh label="Refresh screenshots" onClick={()=>retry(v=>v+1)}/>
+      <Button plain icon={ArrowRight} label={uiText("Newer screenshot")} disabled={!index} onClick={()=>choose(index-1)}/>
+      <Button plain icon={RefreshCw} data-page-refresh label={uiText("Refresh screenshots")} onClick={()=>retry(v=>v+1)}/>
     </>}
-    <Button plain icon={ZoomOut} label="Zoom out" disabled={!token||zoom===1} onClick={()=>scale(z=>z-.5)}/>
-    <button className="display-zoom" aria-label="Fit screenshot" onClick={()=>scale(1)} disabled={zoom===1}>{zoom===1?'Fit':zoom*100+'%'}</button>
-    <Button plain icon={ZoomIn} label="Zoom in" disabled={!token||zoom===4} onClick={()=>scale(z=>z+.5)}/>
+    <Button plain icon={ZoomOut} label={uiText("Zoom out")} disabled={!token||zoom===1} onClick={()=>scale(z=>z-.5)}/>
+    <button className="display-zoom" aria-label={uiText("Fit screenshot")} onClick={()=>scale(1)} disabled={zoom===1}>{zoom===1?uiText("Fit"):zoom*100+'%'}</button>
+    <Button plain icon={ZoomIn} label={uiText("Zoom in")} disabled={!token||zoom===4} onClick={()=>scale(z=>z+.5)}/>
    </div>
  </Dialog>
 }
@@ -129,21 +130,21 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
  }
  return <>
    <div className="capture-entry">
-    <button className="secondary" onClick={()=>show(true)}><Images size={16}/>Latest screenshots</button>
+    <button className="secondary" onClick={()=>show(true)}><Images size={16}/>{uiText("Latest screenshots")}</button>
     {!command&&<button className="secondary" disabled={checking} onClick={()=>void checkSetup()}>{checking?<Spinner/>:'Check setup'}</button>}
-    {setup&&!host?.readOnly&&<button className="secondary" onClick={()=>ask(true)}>Set up screen sharing</button>}
+    {setup&&!host?.readOnly&&<button className="secondary" onClick={()=>ask(true)}>{uiText("Set up screen sharing")}</button>}
    </div>
    {result&&<p role="status">{result}</p>}
    {open&&<Gallery profile={bot.id} close={()=>show(false)}/>}
-   {review&&<Dialog label="Set up screen sharing" className="capture-setup" header onClose={()=>{if(!preparing)ask(false)}}
+   {review&&<Dialog label={uiText("Set up screen sharing")} className="capture-setup" header onClose={()=>{if(!preparing)ask(false)}}
      footer={<>
-      <button disabled={preparing} className="secondary" onClick={()=>ask(false)}>Cancel</button>
+      <button disabled={preparing} className="secondary" onClick={()=>ask(false)}>{uiText("Cancel")}</button>
       <button disabled={preparing} className="primary" onClick={()=>void draft()}>{preparing?<Spinner/>:'Review draft'}</button>
      </>}>
     <div className="dialog-body">
      <p>Start a new draft with {bot.name} to check this computer and review setup. Sharing can expose everything on screen. Control also allows keyboard and mouse input.</p>
      {source&&<p>HQ will attach the verified Mac setup files bundled with HQ Bot. The files stay on this device until you send the draft.</p>}
-     {command&&<><p>The gateway suggests this installation command. Review it before using Terminal.</p><code>{command}</code></>}
+     {command&&<><p>{uiText("The gateway suggests this installation command. Review it before using Terminal.")}</p><code>{command}</code></>}
     </div>
    </Dialog>}
  </>

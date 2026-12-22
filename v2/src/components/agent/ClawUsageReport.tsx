@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {useEffect,useState} from 'react'
 import {Pin,PinOff,RefreshCw} from 'lucide-react'
 import {useHQ} from '../../store'
@@ -51,22 +52,22 @@ function Summary({report:r}:{report:Analytics}) {
   const average=ratio(t.tokens,r.messages)
   return <>
     <dl className="usage-summary">
-      <div><dt>Tokens</dt><dd title={amount(t.tokens)}>{compact(t.tokens)}
+      <div><dt>{uiText("Tokens")}</dt><dd title={amount(t.tokens)}>{compact(t.tokens)}
         <small>{compact(t.input)} in · {compact(t.output)} out</small></dd></div>
-      <div><dt>Sessions</dt><dd>{amount(r.sessionCount)}
+      <div><dt>{uiText("Sessions")}</dt><dd>{amount(r.sessionCount)}
         <small>{units(r.messages,'message',compact)}</small></dd></div>
-      <div><dt>Estimated cost</dt><dd>{money(t.cost)}
+      <div><dt>{uiText("Estimated cost")}</dt><dd>{money(t.cost)}
         {r.messages && t.cost!=null ? <small>{money(t.cost/r.messages)} per message</small>:null}</dd></div>
-      <div><dt>Tool calls</dt><dd>{compact(r.toolCalls)}
+      <div><dt>{uiText("Tool calls")}</dt><dd>{compact(r.toolCalls)}
         {r.uniqueTools!=null&&<small>{units(r.uniqueTools,'distinct tool')}</small>}</dd></div>
     </dl>
-    <details className="usage-details usage-statistics"><summary>More usage statistics</summary>
-      <Row detail={[amount(t.cacheRead)+' read',amount(t.cacheWrite)+' written',t.cacheRead!=null&&base?percent(ratio(t.cacheRead,base))+' hit rate':''].filter(Boolean).join(' · ')}>Cache</Row>
-      <Row detail={amount(r.user)+' from people · '+amount(r.assistant)+' from Bots'}>Messages</Row>
-      <Row detail={amount(r.errors)+(r.errors!=null&&r.messages?' · '+percent(ratio(r.errors,r.messages))+' of messages':'')}>Errors</Row>
-      {average!=null&&<Row detail={amount(Math.round(average))}>Tokens per message</Row>}
-      {r.tokensPerMinute!=null&&<Row detail={amount(r.tokensPerMinute)}>Tokens per active minute</Row>}
-      {(r.avgMs!=null||r.p95Ms!=null)&&<Row detail={amount(r.avgMs)+' ms average · '+amount(r.p95Ms)+' ms at the 95th percentile'}>Latency</Row>}
+    <details className="usage-details usage-statistics"><summary>{uiText("More usage statistics")}</summary>
+      <Row detail={[amount(t.cacheRead)+' read',amount(t.cacheWrite)+' written',t.cacheRead!=null&&base?percent(ratio(t.cacheRead,base))+' hit rate':''].filter(Boolean).join(' · ')}>{uiText("Cache")}</Row>
+      <Row detail={amount(r.user)+' from people · '+amount(r.assistant)+' from Bots'}>{uiText("Messages")}</Row>
+      <Row detail={amount(r.errors)+(r.errors!=null&&r.messages?' · '+percent(ratio(r.errors,r.messages))+' of messages':'')}>{uiText("Errors")}</Row>
+      {average!=null&&<Row detail={amount(Math.round(average))}>{uiText("Tokens per message")}</Row>}
+      {r.tokensPerMinute!=null&&<Row detail={amount(r.tokensPerMinute)}>{uiText("Tokens per active minute")}</Row>}
+      {(r.avgMs!=null||r.p95Ms!=null)&&<Row detail={amount(r.avgMs)+' ms average · '+amount(r.p95Ms)+' ms at the 95th percentile'}>{uiText("Latency")}</Row>}
     </details>
   </>
 }
@@ -95,16 +96,16 @@ function Limits({
   }, [pending, retry])
   if (!profile)
     return (
-      <Section title="Current provider limits">
-        <Row>No Bots available.</Row>
+      <Section title={uiText("Current provider limits")}>
+        <Row>{uiText("No Bots available.")}</Row>
       </Section>
     )
   return (
     <Section
-      title={scoped ? 'Current provider limits · @' + profile : 'Current provider limits'}
+      title={scoped ? 'Current provider limits · @' + profile : uiText("Current provider limits")}
       action={
         <Button
-          label="Refresh provider limits"
+          label={uiText("Refresh provider limits")}
           icon={RefreshCw}
           plain
           disabled={status.loading}
@@ -116,14 +117,14 @@ function Limits({
         <Row
           right={
             <Select
-              label="Provider limits Bot"
+              label={uiText("Provider limits Bot")}
               value={profile}
               options={bots.map((b) => [b.id, '@' + b.id])}
               change={onSelect}
             />
           }
         >
-          Bot
+          {uiText("Bot")}
         </Row>
       )}
       <Feedback {...status} />
@@ -134,7 +135,7 @@ function Limits({
             : 'Provider limits are still updating. Try refreshing later.'}
         </Row>
       )}
-      {status.value && !pending && !status.value.groups.length && <Row>No provider limits reported.</Row>}
+      {status.value && !pending && !status.value.groups.length && <Row>{uiText("No provider limits reported.")}</Row>}
       {status.value?.groups.map((group, i) => (
         <ProviderDetails key={group.slug + i} group={group} mode="single" now={Date.now()} />
       ))}
@@ -151,9 +152,9 @@ function Dates({query,apply,cancel}:{query:ReportRequest;apply:(start:string,end
   return <div className="report-dates">
     <label>From <input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label>
     <label>Through <input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
-    <button className="secondary" onClick={cancel}>Cancel</button>
-    <button className="primary" disabled={!valid} onClick={()=>apply(start,end)}>Apply dates</button>
-    {!valid&&<small role="alert">Choose valid dates in order.</small>}
+    <button className="secondary" onClick={cancel}>{uiText("Cancel")}</button>
+    <button className="primary" disabled={!valid} onClick={()=>apply(start,end)}>{uiText("Apply dates")}</button>
+    {!valid&&<small role="alert">{uiText("Choose valid dates in order.")}</small>}
   </div>
 }
 
@@ -208,37 +209,37 @@ function UsageView({storage,profile}:{storage:string;profile:string}){
   const creators:[string,string][]=(report?.identities||[]).map(c=>[c.key,c.name])
   if(query.creator&&!creators.some(([key])=>key===query.creator))creators.push([query.creator,'Selected identity'])
   return <div className="gateway-report claw-usage">
-    <Section title="Usage report" action={<div className="report-buttons">
+    <Section title={uiText("Usage report")} action={<div className="report-buttons">
       <Button icon={pinned?PinOff:Pin} plain label={pinned?'Unpin usage view':mac?'Pin usage view on this Mac':'Pin usage view on this computer'} aria-pressed={pinned}
         onClick={()=>update({pinned:!pinned})}/>
-      <Button icon={RefreshCw} label="Refresh usage report" plain disabled={response.loading} onClick={response.reload}/>
+      <Button icon={RefreshCw} label={uiText("Refresh usage report")} plain disabled={response.loading} onClick={response.reload}/>
     </div>}>
       <div className="report-controls">
-        <Select label="Reporting period" value={dates?'custom':query.range} options={reportRanges.map(([id,title])=>[id,title])}
+        <Select label={uiText("Reporting period")} value={dates?'custom':query.range} options={reportRanges.map(([id,title])=>[id,title])}
           change={value=>value==='custom'?editDates(true):changeReport({range:value as ReportRequest['range']})}/>
-        <Select label="Include Bots" value={query.allAgents?'':query.profile} options={choices}
+        <Select label={uiText("Include Bots")} value={query.allAgents?'':query.profile} options={choices}
           change={id=>{changeReport({profile:id||profile,allAgents:!id,creator:undefined})}}/>
-        <Select label="Report time zone" value={query.utc?'utc':'local'} options={[['local','Local time'],['utc','UTC']]}
+        <Select label={uiText("Report time zone")} value={query.utc?'utc':'local'} options={[['local',uiText("Local time")],['utc','UTC']]}
           change={v=>changeReport({utc:v==='utc'})}/>
-        {creators.length>0&&<Select label="Started by" value={query.creator||''} options={[['','All identities'],...creators]}
+        {creators.length>0&&<Select label={uiText("Started by")} value={query.creator||''} options={[['',uiText("All identities")],...creators]}
           change={creator=>changeReport({creator:creator||undefined})}/>}
       </div>
       {dates&&<Dates query={query} cancel={()=>editDates(false)} apply={(start,end)=>changeReport({start,end,range:'custom'})}/>}
       <Row detail={report?.start&&report.end?date(report.start,true)+' – '+date(report.end,true):undefined}
         right={<div className="report-buttons">
-          {query.range==='custom'&&!dates&&<button className="secondary" onClick={()=>editDates(true)}>Edit dates</button>}
-          <Toggle label="Include historical sessions" on={query.historical} change={historical=>changeReport({historical})}/>
-        </div>}>Include historical sessions</Row>
+          {query.range==='custom'&&!dates&&<button className="secondary" onClick={()=>editDates(true)}>{uiText("Edit dates")}</button>}
+          <Toggle label={uiText("Include historical sessions")} on={query.historical} change={historical=>changeReport({historical})}/>
+        </div>}>{uiText("Include historical sessions")}</Row>
       {pinned&&<p className="settings-note">This view and its filters are saved on this {mac?'Mac':'computer'}.</p>}
       {savingError&&<p role="alert">This {mac?'Mac':'computer'} couldn’t save the view.</p>}
     </Section>
     <Feedback {...response}/>
     {report&&<>
-      {report.costOnly&&<p className="agent-note">Only the cost report is available. Session details are unavailable.</p>}
-      {report.pending&&<p className="agent-note" role="status">OpenClaw is still calculating usage. Refresh for updated totals.</p>}
+      {report.costOnly&&<p className="agent-note">{uiText("Only the cost report is available. Session details are unavailable.")}</p>}
+      {report.pending&&<p className="agent-note" role="status">{uiText("OpenClaw is still calculating usage. Refresh for updated totals.")}</p>}
       <Summary report={report}/>
     </>}
-    <div className="agent-pills" role="group" aria-label="Usage views">
+    <div className="agent-pills" role="group" aria-label={uiText("Usage views")}>
       {visibleTabs.map(name=><button key={name} aria-pressed={activeTab===name} onClick={()=>update({tab:name})}>{name}</button>)}
     </div>
     {limitsAvailable&&activeTab==='Limits'&&<Limits key={limitProfile} profile={limitProfile} scoped={query.allAgents} bots={bots} onSelect={setLimitBot}/>}
@@ -250,9 +251,9 @@ function UsageView({storage,profile}:{storage:string;profile:string}){
       {activeTab==='Breakdown'&&<UsageRankings report={report} cost={cost} change={cost=>update({cost})}/>}
       {activeTab==='Activity'&&<UsageActivity report={report} utc={query.utc}/>}
       {activeTab!=='Limits'&&<div className="agent-actions left">
-        <UsageExport name="openclaw-usage.json" build={()=>reportJSON(report,filtered)}>Save report JSON…</UsageExport>
-        {activeTab==='Daily'&&!!report.daily.length&&<UsageExport name="openclaw-usage-daily.csv" build={()=>dailyCSV(report)}>Save daily CSV…</UsageExport>}
-        {activeTab==='Sessions'&&!!filtered.length&&<UsageExport name="openclaw-usage-sessions.csv" build={()=>sessionsCSV(filtered)}>Save filtered CSV…</UsageExport>}
+        <UsageExport name="openclaw-usage.json" build={()=>reportJSON(report,filtered)}>{uiText("Save report JSON…")}</UsageExport>
+        {activeTab==='Daily'&&!!report.daily.length&&<UsageExport name="openclaw-usage-daily.csv" build={()=>dailyCSV(report)}>{uiText("Save daily CSV…")}</UsageExport>}
+        {activeTab==='Sessions'&&!!filtered.length&&<UsageExport name="openclaw-usage-sessions.csv" build={()=>sessionsCSV(filtered)}>{uiText("Save filtered CSV…")}</UsageExport>}
       </div>}
     </>}
   </div>

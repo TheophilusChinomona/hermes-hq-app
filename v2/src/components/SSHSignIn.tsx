@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useId, useRef, useState } from 'react'
 import { KeyRound } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -92,13 +93,13 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
   return (
     <Dialog
       header
-      label="Connect with SSH"
+      label={uiText("Connect with SSH")}
       className="gateways-dialog gateway-login ssh-login"
       onClose={back}
       footer={
         <>
           <button className="secondary" onClick={back}>
-            {pending ? 'Cancel sign-in' : review ? 'Back' : 'Cancel'}
+            {pending ? uiText("Cancel sign-in") : review ? uiText("Back") : uiText("Cancel")}
           </button>
           {!pending && (
             <button
@@ -107,7 +108,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
               type="submit"
               disabled={!!review && (!trust || (enroll && !password))}
             >
-              {review ? 'Connect' : 'Check host key'}
+              {review ? uiText("Connect") : 'Check host key'}
             </button>
           )}
         </>
@@ -141,17 +142,17 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                     </p>
                     <Field
                       autoFocus
-                      label="SSH host"
+                      label={uiText("SSH host")}
                       placeholder="studio.local"
                       value={host}
                       maxLength={253}
                       change={setHost}
                     />
-                    <Field label="SSH user" value={user} maxLength={128} change={setUser} />
+                    <Field label={uiText("SSH user")} value={user} maxLength={128} change={setUser} />
                     <div className="ssh-ports">
                       <div>
                         <Field
-                          label="SSH port"
+                          label={uiText("SSH port")}
                           type="number"
                           min={1}
                           max={65535}
@@ -161,7 +162,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                       </div>
                       <div>
                         <Field
-                          label="Hermes port"
+                          label={uiText("Hermes port")}
                           type="number"
                           min={1}
                           max={65535}
@@ -173,7 +174,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                   </>
                 )}
                 <Field
-                  label="Gateway name on this Mac"
+                  label={uiText("Gateway name on this Mac")}
                   value={name}
                   maxLength={64}
                   change={setName}
@@ -182,7 +183,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
               </>
             ) : (
               <>
-                <section className="gateway-destination" aria-label="Check the server fingerprint">
+                <section className="gateway-destination" aria-label={uiText("Check the server fingerprint")}>
                   <h3>
                     {review.target.user}@{review.target.host} · {review.target.port}
                   </h3>
@@ -213,7 +214,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                         add(false)
                       }}
                     >
-                      <option value="">HQ Bot device key</option>
+                      <option value="">{uiText("HQ Bot device key")}</option>
                       {review.keys.map((k) => (
                         <option key={k.fingerprint} value={k.fingerprint}>
                           {k.algorithm} · {k.fingerprint}
@@ -223,7 +224,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                   </label>
                 )}
                 {agent ? (
-                  <p className="hint">Unlock this key in your SSH agent when reconnecting.</p>
+                  <p className="hint">{uiText("Unlock this key in your SSH agent when reconnecting.")}</p>
                 ) : (
                   <>
                     <p className="hint">
@@ -248,7 +249,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                     {enroll && trust && (
                       <>
                         <Field
-                          label="One-time SSH password"
+                          label={uiText("One-time SSH password")}
                           type="password"
                           value={password}
                           change={secret}

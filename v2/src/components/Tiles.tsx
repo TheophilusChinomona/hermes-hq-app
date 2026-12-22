@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { PageActionField } from './PageActionField'
 import { placeTone } from '../icons/catalog'
 import {useEffect,useLayoutEffect,useRef,useState, type MouseEvent} from 'react'
@@ -259,30 +260,30 @@ export function Tiles({ bot, protect }: Props) {
     const position = pages.indexOf(target)
     const linked = all.filter((p) => p.jobId && owner(p) && tilePage(pages, p) === target.id)
     const items: Action[] = [
-      { label: 'Open dashboard window', icon: PanelsTopLeft, action: () => void openTileWindow(target.id) },
+      { label: uiText("Open dashboard window"), icon: PanelsTopLeft, action: () => void openTileWindow(target.id) },
     ]
     if (!readOnly) {
-      items.unshift({ label: 'New page', icon: Plus, action: () => open({ kind: 'page' }) })
+      items.unshift({ label: uiText("New page"), icon: Plus, action: () => open({ kind: 'page' }) })
       if (linked.length) items.push({
-        label: 'Page updates',
+        label: uiText("Page updates"),
         icon: CalendarClock,
         action: () => schedule({ page: target.name, pins: linked }),
       })
       items.push(
         {
-          label: 'Rename page', icon: Pencil, divider: true,
+          label: uiText("Rename page"), icon: Pencil, divider: true,
           action: () => open({ kind: 'page', page: target }),
         },
         {
-          label: 'Move page earlier', icon: ArrowLeft, disabled: position <= 1,
+          label: uiText("Move page earlier"), icon: ArrowLeft, disabled: position <= 1,
           action: () => void save({ action: 'movePage', id: target.id, target: pages[position - 1].id }),
         },
         {
-          label: 'Move page later', icon: ArrowRight, disabled: position <= 0 || position >= pages.length - 1,
+          label: uiText("Move page later"), icon: ArrowRight, disabled: position <= 0 || position >= pages.length - 1,
           action: () => void save({ action: 'movePage', id: target.id, target: pages[position + 1].id }),
         },
         {
-          label: 'Remove page', icon: Trash2, divider: true, danger: true, disabled: target.id === 'main',
+          label: uiText("Remove page"), icon: Trash2, divider: true, danger: true, disabled: target.id === 'main',
           action: () => open({ kind: 'removePage', page: target }),
         },
       )
@@ -293,16 +294,16 @@ export function Tiles({ bot, protect }: Props) {
     const html = pin.kind === 'file' && /\.html?$/i.test(pin.value)
     const items:Action[]=[
       ...(pin.kind !== 'link' && board && shown.has(board.previewKeys[pin.id]) ? [
-        { label: 'Hide preview', icon: EyeOff, action: () => display([pin], false, board) },
+        { label: uiText("Hide preview"), icon: EyeOff, action: () => display([pin], false, board) },
       ] : []),
-      { label: 'Edit tile', icon: Pencil, action: () => open({ kind: 'edit', pin }) },
+      { label: uiText("Edit tile"), icon: Pencil, action: () => open({ kind: 'edit', pin }) },
       ...(html && owner(pin)
         ? [
-            { label: 'Change with Bot', icon: Sparkles, action: () => open({ kind: 'change', pin }) },
-            { label: 'Duplicate with Bot', icon: Copy, action: () => open({ kind: 'duplicate', pin }) },
+            { label: uiText("Change with Bot"), icon: Sparkles, action: () => open({ kind: 'change', pin }) },
+            { label: uiText("Duplicate with Bot"), icon: Copy, action: () => open({ kind: 'duplicate', pin }) },
           ]
         : []),
-      ...(html && owner(pin) ? [{ label: 'Versions', icon: History, action: () => history(pin) }] : []),
+      ...(html && owner(pin) ? [{ label: uiText("Versions"), icon: History, action: () => history(pin) }] : []),
       ...((html || pin.jobId) && owner(pin)
         ? [
             {
@@ -315,29 +316,29 @@ export function Tiles({ bot, protect }: Props) {
       ...(pin.sessionId && owner(pin)
         ? [
             {
-              label: 'Show in chat',
+              label: uiText("Show in chat"),
               icon: MessageCircle,
               action: () => void selectBot(pin.profile, pin.sessionId),
             },
           ]
         : []),
       ...(pin.jobId && owner(pin)
-        ? [{ label: 'Manage jobs', icon: CalendarClock, action: () => navigate('jobs', pin.profile) }]
+        ? [{ label: uiText("Manage jobs"), icon: CalendarClock, action: () => navigate('jobs', pin.profile) }]
         : []),
       {
-        label: 'Move earlier', divider: true,
+        label: uiText("Move earlier"), divider: true,
         icon: ArrowLeft,
         disabled: index === 0 || !!q,
         action: () => void save({ action: 'move', id: pin.id, target: pins[index - 1].id }),
       },
       {
-        label: 'Move later',
+        label: uiText("Move later"),
         icon: ArrowRight,
         disabled: index === pins.length - 1 || !!q,
         action: () => void save({ action: 'move', id: pin.id, target: pins[index + 1].id }),
       },
       {
-        label: 'Remove tile',
+        label: uiText("Remove tile"),
         icon: Trash2,
         danger: true,
         divider: true,
@@ -370,8 +371,8 @@ export function Tiles({ bot, protect }: Props) {
             <label className="search-field">
               <Sparkles size={16} />
               <input
-                aria-label="Describe a new tile"
-                placeholder="Describe a new tile"
+                aria-label={uiText("Describe a new tile")}
+                placeholder={uiText("Describe a new tile")}
                 value={description}
                 onChange={(e) => describe(e.target.value)}
                 onKeyDown={(e) => {
@@ -382,7 +383,7 @@ export function Tiles({ bot, protect }: Props) {
                 }}
               />
             </label>
-            <Button icon={Search} label="Search all tiles" onClick={() => setFinding(true)} />
+            <Button icon={Search} label={uiText("Search all tiles")} onClick={() => setFinding(true)} />
           </>
         )}
         {!editing && searching && <label className="search-field">
@@ -391,13 +392,13 @@ export function Tiles({ bot, protect }: Props) {
             type="search"
             autoFocus={finding}
             value={query}
-            placeholder="Search all tiles"
-            aria-label="Search all tiles"
+            placeholder={uiText("Search all tiles")}
+            aria-label={uiText("Search all tiles")}
             onChange={(e) => search(e.target.value)}
           />
-          {(finding || query) && <Button label={query ? 'Clear search' : 'Close search'} icon={X} plain size={15} onClick={endSearch} />}
+          {(finding || query) && <Button label={query ? uiText("Clear search") : 'Close search'} icon={X} plain size={15} onClick={endSearch} />}
         </label>}
-        {editing && <span className="tile-edit-help">Drag to move or resize. Select a tile to edit it.</span>}
+        {editing && <span className="tile-edit-help">{uiText("Drag to move or resize. Select a tile to edit it.")}</span>}
         {!editing && view!=='list' && files.length > 0 && (
           <button
             className="pill small"
@@ -409,11 +410,11 @@ export function Tiles({ bot, protect }: Props) {
             {visible ? 'Hide previews' : 'Show previews'}
           </button>
         )}
-        {undo&&<Button icon={Undo2} label="Undo tile change" disabled={busy||readOnly} onClick={()=>void save(undo)}/>}
-        {!editing && <Button icon={RefreshCw} data-page-refresh label="Refresh tiles" disabled={busy} onClick={refresh} />}
+        {undo&&<Button icon={Undo2} label={uiText("Undo tile change")} disabled={busy||readOnly} onClick={()=>void save(undo)}/>}
+        {!editing && <Button icon={RefreshCw} data-page-refresh label={uiText("Refresh tiles")} disabled={busy} onClick={refresh} />}
         {!readOnly && !q && (editing || pins.length > 0) && (
           <button className={editing ? 'primary' : 'secondary'} onClick={() => setEditing(!editing)}>
-            {editing ? 'Done' : 'Edit'}
+            {editing ? uiText("Done") : uiText("Edit")}
           </button>
         )}
         {!editing && (
@@ -423,7 +424,7 @@ export function Tiles({ bot, protect }: Props) {
           </button>
         )}
       </div>
-      <div role="group" className="tiles-pages" aria-label="Tile pages">
+      <div role="group" className="tiles-pages" aria-label={uiText("Tile pages")}>
         <div className="tile-page-rail" ref={pageRail}>
           {pages.map((p) => (
             <button
@@ -461,8 +462,8 @@ export function Tiles({ bot, protect }: Props) {
         {!editing && (
           <ViewMenu
             as="span"
-            label="Tiles view"
-            title={view === 'grid' ? 'Grid' : view === 'cards' ? 'Cards' : 'List'}
+            label={uiText("Tiles view")}
+            title={view === 'grid' ? uiText("Grid") : view === 'cards' ? uiText("Cards") : uiText("List")}
             items={[
               ...['Grid', 'Cards', 'List'].map((label): Action => ({
                 label,
@@ -471,7 +472,7 @@ export function Tiles({ bot, protect }: Props) {
                 action: () => pref({ appearance: { ...appearance, 'hq.artifactPins.view': label.toLowerCase() } }),
               })),
               ...(view === 'grid' ? [{
-                label: 'Show tile names',
+                label: uiText("Show tile names"),
                 choice: 'checkbox' as const,
                 checked: names,
                 divider: true,
@@ -483,7 +484,7 @@ export function Tiles({ bot, protect }: Props) {
         {!q && (
           <Button
             icon={MoreHorizontal}
-            label="Page options"
+            label={uiText("Page options")}
             plain
             disabled={busy && !panel && !updates}
             onClick={(e) => pageOptions(e, page)}
@@ -510,7 +511,7 @@ export function Tiles({ bot, protect }: Props) {
           </p>
           {q && (
             <button className="secondary" onClick={() => search('')}>
-              Clear search
+              {uiText("Clear search")}
             </button>
           )}
         </div>

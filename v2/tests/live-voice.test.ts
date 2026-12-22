@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import WS from 'ws'
-import { LiveVoice, grokEndpoint } from '../electron/liveVoice'
+import { LiveVoice, grokEndpoint, elevenEndpoint } from '../electron/liveVoice'
 import {
   voiceEvent,
   voiceHistory,
@@ -352,4 +352,61 @@ test('outbound wire helpers translate greeting, instructions, mute and answers w
   assert.equal(instrCut.map((f) => f.content[0].text).join(''), 'b'.repeat(1399))
   const replyCut = liveAnswer('d1', 'c'.repeat(5999) + '🌗', 'frameless_bidi').map((s) => JSON.parse(s))
   assert.equal(replyCut.map((f) => f.content[0].text).join(''), 'c'.repeat(5999))
+})
+
+test('ElevenLabs uses only its own host, renews on the same gateway and ignores stale frames', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  for (const url of ['wss://api.x.ai/v1/realtime', 'ws://api.elevenlabs.io/v1/convai/realtime',
+    'wss://api.elevenlabs.io.example.com/v1/convai/realtime', 'wss://user@api.elevenlabs.io/v1/convai/realtime'])
+    assert.throws(() => elevenEndpoint(url))
+  const sockets: EventEmitter[] = [], events: VoiceEvent[] = [], sent: string[] = []
+  const voice = new LiveVoice(async q => {
+    if (q.path.endsWith('/status')) return { engines: { 'elevenlabs-live': { available: true } } }
+    assert.deepEqual(q.body, { engine: 'elevenlabs-live' })
+    return { engine: 'elevenlabs-live', token: 'fixture', url: 'wss://api.elevenlabs.io/v1/convai/realtime',
+      session_update: { type: 'session.update', session: { instructions: 'Demo' } } }
+  }, () => 'studio', event => events.push(event), (_url, protocols) => {
+    assert.deepEqual(protocols, ['realtime', 'openai-insecure-api-key.fixture'])
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: WS.OPEN, bufferedAmount: 0,
+      terminate(this: EventEmitter) { this.emit('close') },
+      send(value: string) { sent.push(value) },
+    })
+    sockets.push(socket)
+    return socket as unknown as WS
+  })
+  try {
+    const result = await voice.run({ ...start, engine: 'elevenlabs-live', sdp: undefined })
+    assert.equal(result.rate, 24000)
+    const frame = (data: object) => sockets[0].emit('message', Buffer.from(JSON.stringify(data)), false)
+    sockets[0].emit('open')
+    frame({ type: 'session.updated' })
+    frame({ type: 'response.function_call_arguments.done', name: 'ask_hermes', call_id: 'task', arguments: '{"request":"List files"}' })
+    const reply = { ...start, action: 'answer' as const, call: 'task', text: '' }
+    await voice.run({ ...reply, status: 'working' })
+    await voice.run({ ...reply, text: 'Check the files.' })
+    assert.match(sent.join(' '), /working/)
+    assert.match(sent.join(' '), /Check the files/)
+    t.mock.timers.tick(595000)
+    await Promise.resolve()
+    assert.equal(sockets.length, 2)
+    frame({ type: 'error' })
+    assert.equal(events.at(-1)?.event.kind, 'ask')
+    assert.doesNotMatch(JSON.stringify(events), /fixture/)
+  } finally {
+    await voice.close()
+  }
+})
+
+test('gateway handoffs require fresh speech even for corrections and cancellation', () => {
+  for (const [name, args] of [['ask_hermes', {request: 'Plan'}], ['steer_hermes', {message: 'Add blue'}], ['cancel_hermes', {}]] as const) {
+    const exchange = new SpokenExchange()
+    const tool = (call_id: string) => voiceEvent(JSON.stringify({ type: 'response.function_call_arguments.done',
+      call_id, name, arguments: JSON.stringify(args) }), 'grok-live')!
+    assert.equal(exchange.accept(tool('prior')), 'unheard')
+    exchange.accept({ kind: 'input', text: 'Change that', final: true })
+    assert.equal((exchange.accept(tool('new')) as {tool:string}).tool, name)
+    assert.equal(exchange.accept(tool('new')), undefined)
+    assert.equal(exchange.accept(tool('later')), 'unheard')
+  }
 })

@@ -1,3 +1,5 @@
+import { labelMatches, uiText } from '../shared/localization'
+import {useGBrainDiscovery} from './brainAvailability'
 import { PageActionField, usePageQuery } from './PageActionField'
 import { PageHeading } from './PageHeading'
 import { ArrowRightLeft, CodeXml, Globe } from 'lucide-react'
@@ -31,6 +33,7 @@ const moreLinks = [
 ]
 
 export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact: boolean }) {
+  useGBrainDiscovery()
   const { badgeCount: count, groups, addOns } = usePluginNotices()
   const updates = count ? count + (count === 1 ? ' plugin update available' : ' plugin updates available') : undefined
   const drawer = useHQ((s) => s.sidebarOpen)
@@ -64,16 +67,16 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     const items:Action[]=[]
     const list=gateways.value
     if(compact&&list?.gateways.length){
-      items.push({label:'Switch gateway',sub:gatewayChoices(list, host?.platform)})
+      items.push({label:uiText("Switch gateway"),sub:gatewayChoices(list, host?.platform)})
     }
     const at=pins.indexOf(id)
     if(at>=0&&!isDivider(id)){
-      items.push({label:'Move up',disabled:at===0,action:()=>move(id,pins[at-1])},
-        {label:'Move down',disabled:at===pins.length-1,action:()=>move(id,pins[at+1])},
-        {label:'Unpin from sidebar',disabled:(id==='bots'||id==='sessions')&&!(pins.includes('sessions')&&pins.includes('bots')),action:()=>toggle(id)})
+      items.push({label:uiText("Move up"),disabled:at===0,action:()=>move(id,pins[at-1])},
+        {label:uiText("Move down"),disabled:at===pins.length-1,action:()=>move(id,pins[at+1])},
+        {label:uiText("Unpin from sidebar"),disabled:(id==='bots'||id==='sessions')&&!(pins.includes('sessions')&&pins.includes('bots')),action:()=>toggle(id)})
     }
     if(at<0&&id!=='more'&&railAvailable(id,host)){
-      items.push({label:'Pin to sidebar',action:()=>toggle(id)})
+      items.push({label:uiText("Pin to sidebar"),action:()=>toggle(id)})
     }
     const added=new Set(pins)
     function group(label:string,ids:string[]){
@@ -82,15 +85,15 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         if(added.has(key)||!railAvailable(key,host))continue
         added.add(key)
         const item = railItem(key)
-        sub.push({label:item.label,icon:pinIcon(key,item.icon),action:()=>toggle(key)})
+        sub.push({label:uiText(item.label),icon:pinIcon(key,item.icon),action:()=>toggle(key)})
       }
       if(sub.length)items.push({label,sub})
     }
     group('Add to sidebar',['bots','sessions','gateway',...markets.map(({id}) => id),...appProviders,...workPages])
     for(const g of nativeGroups)group('Add from '+g.group,g.entries.map(entry=>entry.id))
-    items.push({label:'Sidebar settings…',icon:navigationIcons.sidebar,divider:true,action:()=>modal('pins')},
-      {label:'Appearance…',leading:<navigationIcons.appearance className="setting-mark" size={18}/>,action:()=>settings('Appearance')},
-      {label:'Gateways…',icon:navigationIcons.gateway,action:()=>set({gatewayOpen:true})})
+    items.push({label:uiText("Sidebar settings…"),icon:navigationIcons.sidebar,divider:true,action:()=>modal('pins')},
+      {label:uiText("Appearance…"),leading:<navigationIcons.appearance className="setting-mark" size={18}/>,action:()=>settings('Appearance')},
+      {label:uiText("Gateways…"),icon:navigationIcons.gateway,action:()=>set({gatewayOpen:true})})
     return items
   }
   const page = useHQ((s) => s.modal === 'skills' ? 'skills' : s.workspace?.page ?? (s.sessionPanel && 'sessions'))
@@ -98,7 +101,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   const popup = useRef<HTMLDivElement>(null)
   const [expanded, expand] = useState(false)
   const [query, search] = usePageQuery('more')
-  const matches = (label: string) => label.toLowerCase().includes(query.trim().toLowerCase())
+  const matches = (label: string) => labelMatches(label, query)
   const hidden = page && !pins.includes(page) ? page : undefined
   const browse = compact && !page
   const close = () => {
@@ -115,6 +118,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     }}
   }
   function toolRow(id: string, detail?: string) {
+    if (!railAvailable(id, host)) return null
     const { label, icon } = railItem(id)
     if (!matches(label)) return null
     const Icon = pinIcon(id, icon)
@@ -122,14 +126,14 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     return (
       <div className="place-option" key={id} {...placeMenu(id)}>
         <button
-          title={detail}
+          title={detail && uiText(detail)}
           onClick={() => {
             close()
             openRail(id)
           }}
         >
           <Icon size={17} />
-          {label}
+          {uiText(label)}
         </button>
         <Button
           plain
@@ -137,7 +141,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           aria-pressed={pinned}
           className="place-pin"
           size={15}
-          label={(pinned ? 'Unpin ' : 'Pin ') + label}
+          label={uiText(pinned ? 'Unpin' : 'Pin') + ' ' + uiText(label)}
           onClick={() => toggle(id)}
         />
       </div>
@@ -169,7 +173,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     ;(buttons[target[1]]??buttons[0]).focus()
   }
   return (
-    <nav className="workspace-rail" aria-label="Workspace"
+    <nav className="workspace-rail" aria-label={uiText("Workspace")}
       onContextMenu={e=>{
         if(e.defaultPrevented||(e.target as HTMLElement).closest('button,[popover]'))return
         e.preventDefault()
@@ -209,17 +213,17 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           {pins.map(id=>{
             if(isDivider(id))return <hr key={id} className="pin-separator"/>
             if(id==='bots')return <Button key={id} draggable data-place={id} {...hint(id)}
-             icon={navigationIcons.bots} size={20} label="Chat"
-             title={browse?(drawer?'Close Bot list':'Show all Bots'):'Chat'}
+             icon={navigationIcons.bots} size={20} label={uiText("Chat")}
+             title={browse?(drawer?uiText("Close Bot list"):uiText("Show all Bots")):uiText("Chat")}
              className={unread && !prefs.pinCounts ? 'unread-chats':''}
              data-updates={unread && prefs.pinCounts ? Math.min(99,unread)+(unread>99?'+':'') : undefined}
              aria-controls={browse?'bot-list':undefined}
              aria-expanded={browse?drawer:undefined}
-             aria-description={unread ? (prefs.pinCounts ? 'Bots with unread chats: '+unread : 'Unread messages') :browse&&!drawer?'Show all Bots':undefined}
+             aria-description={unread ? (prefs.pinCounts ? 'Bots with unread chats: '+unread : uiText("Unread messages")) :browse&&!drawer?uiText("Show all Bots"):undefined}
              aria-current={!page?'page':undefined}
              onClick={()=>browse?set({sidebarOpen:!drawer,floatInfo:false}):returnToBots()}/>
             const {icon,label,description}=railItem(id)
-            return <Button key={id} draggable data-place={id} {...hint(id)} icon={pinIcon(id, icon)} size={20} label={label} title={description||label} aria-current={page===id?'page':undefined} onPointerEnter={()=>warmWork(id)} onFocus={()=>warmWork(id)} onClick={()=>openRail(id)}/>
+            return <Button key={id} draggable data-place={id} {...hint(id)} icon={pinIcon(id, icon)} size={20} label={uiText(label)} title={uiText(description||label)} aria-current={page===id?'page':undefined} onPointerEnter={()=>warmWork(id)} onFocus={()=>warmWork(id)} onClick={()=>openRail(id)}/>
           })}
         </div>
         <button
@@ -227,8 +231,8 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           className="icon-button more-places"
           data-place="more"
           ref={more}
-          title={hidden ? 'More · ' + destinations[hidden].label : 'More'}
-          aria-label="More"
+          title={hidden ? uiText('More') + ' · ' + uiText(destinations[hidden].label) : uiText("More")}
+          aria-label={uiText("More")}
           aria-expanded={expanded}
           aria-controls="workspace-more"
           aria-current={hidden ? 'page' : undefined}
@@ -245,14 +249,14 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         </GatewaySwitcher>
       )}
       {mac && prefs.railUsage && <UsageLimits />}
-      {compact && <Button icon={navigationIcons.search} label="Search" size={20} onClick={() => modal('search')} />}
-      <Button icon={navigationIcons.settings} label="Settings" size={20}
-        title={updates ? 'Settings · ' + updates : 'Settings'} aria-description={updates}
+      {compact && <Button icon={navigationIcons.search} label={uiText("Search")} size={20} onClick={() => modal('search')} />}
+      <Button icon={navigationIcons.settings} label={uiText("Settings")} size={20}
+        title={updates ? 'Settings · ' + updates : uiText("Settings")} aria-description={updates}
         data-updates={count ? (count > 99 ? '99+' : count) : undefined}
         onPointerEnter={() => warm('agentHub')} onFocus={() => warm('agentHub')} onClick={() => settings()} />
       <div
         id="workspace-more"
-        aria-label="More destinations"
+        aria-label={uiText("More destinations")}
         role="group"
         popover="auto"
         ref={popup}
@@ -277,26 +281,26 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         }}
       >
         <header>
-          <PageHeading title="More" onOpen={close} />
-          <button onClick={()=>{close();modal('pins')}}>Edit pins</button>
+          <PageHeading title={uiText("More")} onOpen={close} />
+          <button onClick={()=>{close();modal('pins')}}>{uiText("Edit pins")}</button>
           <button
             disabled={kanbanMode(prefs)==='auto' && JSON.stringify(railLayout(prefs))===JSON.stringify(railLayout(resetRail))}
             onClick={() => pref(kanbanMode(prefs)==='auto'?resetRail:{...resetRail,appearance:{...prefs.appearance,[kanbanKey]:'auto'}})}
           >
-            Reset pins
+            {uiText("Reset pins")}
           </button>
         </header>
         <MoreUpdates open={expanded} close={close} groups={groups} addOns={addOns} />
         {markets.length > 0 && (
           <section className="more-marketplace" aria-labelledby="more-marketplace-title">
-            <h3 id="more-marketplace-title">{heading}</h3>
+            <h3 id="more-marketplace-title">{uiText(heading)}</h3>
             <div className="inset-group">{markets.map(({ id, detail }) => toolRow(id, detail))}</div>
           </section>
         )}
         {!claw&&expanded&&<ConnectorAlert open={expanded} close={close}/>}
         {(availableWork.length > 0 || clawWork.length > 0) && (
           <section aria-labelledby="more-work">
-            <h3 id="more-work">Workspace</h3>
+            <h3 id="more-work">{uiText("Workspace")}</h3>
             <div className="inset-group">
               {availableWork.filter(id => matches(destinations[id].label)).map((id) => {
                 const { label, icon } = destinations[id]
@@ -314,7 +318,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                       }}
                     >
                       <Icon size={17} />
-                      {label}
+                      {uiText(label)}
                     </button>
                     <Button
                       plain
@@ -322,7 +326,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                       aria-pressed={pinned}
                       className="place-pin"
                       size={15}
-                      label={(pinned ? 'Unpin ' : 'Pin ') + label}
+                      label={uiText(pinned ? 'Unpin' : 'Pin') + ' ' + uiText(label)}
                       onClick={() => toggle(id)}
                     />
                   </div>
@@ -333,27 +337,27 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           </section>
         )}
         <section aria-labelledby="more-insights">
-          <h3 id="more-insights">Insights</h3>
+          <h3 id="more-insights">{uiText("Insights")}</h3>
           <div className="inset-group">
             {toolRow('usage')}
             {!prefs.railUsage && expanded && <UsageLimits />}
           </div>
         </section>
         <section aria-labelledby="more-chats">
-          <h3 id="more-chats">Chats</h3>
+          <h3 id="more-chats">{uiText("Chats")}</h3>
           <div className="inset-group">
             {matches('Chat')&&!pins.includes('bots')&&<div className="place-option" {...placeMenu('bots')}>
-              <button onClick={()=>{close();returnToBots()}}><navigationIcons.bots size={17}/>Chat</button>
-              <Button plain icon={navigationIcons.pin} size={15} className="place-pin" aria-pressed={false} label="Pin Chat" onClick={()=>toggle('bots')}/>
+              <button onClick={()=>{close();returnToBots()}}><navigationIcons.bots size={17}/>{uiText("Chat")}</button>
+              <Button plain icon={navigationIcons.pin} size={15} className="place-pin" aria-pressed={false} label={uiText("Pin Chat")} onClick={()=>toggle('bots')}/>
             </div>}
             {matches('Sessions') && <div className="place-option" {...placeMenu('sessions')}>
-              <button aria-current={page==='sessions'?'page':undefined} onClick={()=>{close();openRail('sessions')}}><navigationIcons.sessions size={17}/>Sessions</button>
-              <Button plain icon={navigationIcons.pin} size={15} className="place-pin" aria-pressed={pins.includes('sessions')} label={pins.includes('sessions')?'Unpin Sessions':'Pin Sessions'} onClick={()=>toggle('sessions')}/>
+              <button aria-current={page==='sessions'?'page':undefined} onClick={()=>{close();openRail('sessions')}}><navigationIcons.sessions size={17}/>{uiText("Sessions")}</button>
+              <Button plain icon={navigationIcons.pin} size={15} className="place-pin" aria-pressed={pins.includes('sessions')} label={pins.includes('sessions')?uiText("Unpin Sessions"):uiText("Pin Sessions")} onClick={()=>toggle('sessions')}/>
             </div>}
           </div>
         </section>
         <section aria-labelledby="more-services">
-          <h3 id="more-services">Services &amp; support</h3>
+          <h3 id="more-services">{uiText("Services & support")}</h3>
           <div className="inset-group">
             {matches('Gateways') && <div className="place-option" {...placeMenu('gateway')}>
               <button
@@ -363,7 +367,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                 }}
               >
                 <navigationIcons.gateway size={17} />
-                Gateways
+                {uiText("Gateways")}
               </button>
               <Button
                 plain
@@ -371,22 +375,22 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                 size={15}
                 className="place-pin"
                 aria-pressed={pins.includes('gateway')}
-                label={pins.includes('gateway') ? 'Unpin Gateways' : 'Pin Gateways'}
+                label={pins.includes('gateway') ? uiText("Unpin Gateways") : uiText("Pin Gateways")}
                 onClick={() => toggle('gateway')}
               />
             </div>}
             {!claw && gatewayTools.filter(id => !appProviders.some(provider => provider === id) && !markets.some(item => item.id === id)).map(id => toolRow(id))}
             {matches('HQ 2 guide') && <div className="place-option">
-              <button onClick={() => { close(); modal('hq2Guide') }}><navigationIcons.knowledge size={17} />HQ 2 guide</button>
+              <button onClick={() => { close(); modal('hq2Guide') }}><navigationIcons.knowledge size={17} />{uiText("HQ 2 guide")}</button>
             </div>}
             {matches('Help and community') && <div className="place-option">
-              <button onClick={()=>{close();settings('About HQ Bot')}}><navigationIcons.about size={17}/>Help and community</button>
+              <button onClick={()=>{close();settings('About HQ Bot')}}><navigationIcons.about size={17}/>{uiText("Help and community")}</button>
             </div>}
           </div>
         </section>
         {native && !claw && shortcuts.length > 0 && (
           <section aria-labelledby="more-native">
-            <h3 className="native-places-heading" id="more-native">HQ Workspace · separate window</h3>
+            <h3 className="native-places-heading" id="more-native">{uiText("HQ Workspace · separate window")}</h3>
             <div className="inset-group">
               {shortcuts.filter(item => matches(item.title))
                 .map(({ id, title }) => {
@@ -402,7 +406,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                         }}
                       >
                         <Icon size={17} />
-                        {title}
+                        {uiText(title)}
                       </button>
                       <Button
                         plain
@@ -410,7 +414,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                         size={15}
                         className="place-pin"
                         aria-pressed={pinned}
-                        label={(pinned ? 'Unpin ' : 'Pin ') + title}
+                        label={uiText(pinned ? 'Unpin' : 'Pin') + ' ' + uiText(title)}
                         onClick={() => toggle(id)}
                       />
                     </div>
@@ -419,7 +423,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             </div>
           </section>
         )}
-        <footer className="more-links" role="group" aria-label="HQ links">
+        <footer className="more-links" role="group" aria-label={uiText("HQ links")}>
           {moreLinks.map(({ label, icon: Icon, url }) => (
             <button
               key={label}
@@ -432,7 +436,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
               }}
             >
               <Icon size={14} aria-hidden="true" />
-              {label}
+              {uiText(label)}
             </button>
           ))}
         </footer>
@@ -450,13 +454,13 @@ export function ConfirmWorkspaceExit() {
   return (
     <Dialog
       header
-      label="Unsaved changes"
+      label={uiText("Unsaved changes")}
       className="work-discard"
       onClose={keep}
       footer={
         <>
           <button className="secondary" data-focus onClick={keep}>
-            Keep editing
+            {uiText("Keep editing")}
           </button>
           <button
             className="primary"
@@ -466,7 +470,7 @@ export function ConfirmWorkspaceExit() {
               action()
             }}
           >
-            Discard changes
+            {uiText("Discard changes")}
           </button>
         </>
       }

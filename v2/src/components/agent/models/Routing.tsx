@@ -1,3 +1,4 @@
+import { uiText } from '../../../shared/localization'
 import { useState } from 'react'
 import {
   validName,
@@ -34,14 +35,14 @@ function Primary({
 }) {
   return (
     <label>
-      Default route
+      {uiText("Default route")}
       <select
         className="field"
-        aria-label="Default route"
+        aria-label={uiText("Default route")}
         value={current}
         onChange={(e) => change(e.target.value)}
       >
-        <option value="">No preference</option>
+        <option value="">{uiText("No preference")}</option>
         {names.map((n, i) =>
           n.trim() ? (
             <option key={i} value={n}>
@@ -72,9 +73,9 @@ function Route({
   )
   return (
     <>
-      <Text label="Route name" value={value.name} change={(name) => set({ name })} />
+      <Text label={uiText("Route name")} value={value.name} change={(name) => set({ name })} />
       <Text
-        label="When to use this route"
+        label={uiText("When to use this route")}
         value={value.description}
         max={2048}
         change={(description) => set({ description })}
@@ -92,7 +93,7 @@ function Route({
       />
       <div className="setup-pair">
         <Level choice={value} value={value.effort} change={(effort) => set({ effort })} />
-        <Dropdown label="Speed" list={fast} value={value.speed} change={(speed) => set({ speed })} />
+        <Dropdown label={uiText("Speed")} list={fast} value={value.speed} change={(speed) => set({ speed })} />
       </div>
       {(value.daybreak || (supported && codex && caps?.daybreak !== false)) && (
         <Check label="Daybreak" value={value.daybreak} change={(daybreak) => set({ daybreak })} />
@@ -103,29 +104,29 @@ function Route({
         </p>
       )}
       <details>
-        <summary>Endpoint and credentials</summary>
+        <summary>{uiText("Endpoint and credentials")}</summary>
         <div className="setup-list">
           <EndPoint value={value.endpoint} change={(endpoint) => set({ endpoint, key: '' })} />
           <Dropdown
-            label="API mode"
+            label={uiText("API mode")}
             value={value.protocol}
             list={protocols}
             change={(protocol) => set({ protocol })}
           />
           {value.credential && (
             <Check
-              label="Clear saved key"
+              label={uiText("Clear saved key")}
               value={!!value.clearKey}
               change={(clearKey) => set({ clearKey, key: '' })}
             />
           )}
           {!value.clearKey && (
             <Text
-              label={value.credential ? 'Replace saved key' : 'API key'}
+              label={value.credential ? 'Replace saved key' : uiText("API key")}
               secret
               value={value.key}
               max={8192}
-              placeholder={value.credential ? 'Keep saved key' : 'Optional'}
+              placeholder={value.credential ? 'Keep saved key' : uiText("Optional")}
               change={(key) => set({ key })}
             />
           )}
@@ -253,7 +254,7 @@ function TeamRoutes({ data, protect, review }: Editor<'routing'>) {
   const removed = data.team.profiles.filter((p) => !profiles.some((row) => row.name === p.name))
   return (
     <div className="setup-list">
-      <p className="hint">Choose the Bot profiles that may receive delegated work.</p>
+      <p className="hint">{uiText("Choose the Bot profiles that may receive delegated work.")}</p>
       {profiles.map((p, i) => (
         <div className="setup-block" key={p.name}>
           <div className="setup-line">
@@ -272,10 +273,10 @@ function TeamRoutes({ data, protect, review }: Editor<'routing'>) {
         </div>
       ))}
       <label>
-        Add profile
+        {uiText("Add profile")}
         <select
           className="field"
-          aria-label="Add profile"
+          aria-label={uiText("Add profile")}
           value=""
           onChange={(e) => set([...profiles, { name: e.target.value, description: '' }])}
         >
@@ -294,7 +295,7 @@ function TeamRoutes({ data, protect, review }: Editor<'routing'>) {
         current={map.default}
         change={(name) => edit({ ...map, default: name })}
       />
-      {missing && <p className="hint">Remove unavailable profiles before saving.</p>}
+      {missing && <p className="hint">{uiText("Remove unavailable profiles before saving.")}</p>}
       <button
         className="primary"
         disabled={!dirty || missing}
@@ -329,7 +330,7 @@ function Presets({ data, protect, review }: Editor<'routing'>) {
   useProtection(!!title || !!rename, protect)
   return (
     <div className="setup-list">
-      <p className="hint">A preset saves the current subagent settings and routing rules for this Bot.</p>
+      <p className="hint">{uiText("A preset saves the current subagent settings and routing rules for this Bot.")}</p>
       <div className="setup-block">
         <Text
           label={rename ? 'New name for ' + rename : 'Routing preset name'}
@@ -355,7 +356,7 @@ function Presets({ data, protect, review }: Editor<'routing'>) {
                 type('')
               }}
             >
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button
               className="primary"
@@ -412,7 +413,7 @@ function Presets({ data, protect, review }: Editor<'routing'>) {
                 )
               }
             >
-              Apply
+              {uiText("Apply")}
             </button>
             <button
               className="secondary"
@@ -423,7 +424,7 @@ function Presets({ data, protect, review }: Editor<'routing'>) {
                 allow(false)
               }}
             >
-              Rename
+              {uiText("Rename")}
             </button>
             <button
               className="secondary danger"
@@ -436,7 +437,7 @@ function Presets({ data, protect, review }: Editor<'routing'>) {
                 )
               }
             >
-              Delete
+              {uiText("Delete")}
             </button>
           </div>
         </div>
@@ -476,10 +477,10 @@ export function Routing(props: Editor<'routing'> & { leave: (action: () => void)
           {data.blocked}
         </p>
       )}
-      <Section title="Active backend">
+      <Section title={uiText("Active backend")}>
         <Row
-          right={data.backend === 'default' ? <small>Selected</small> : undefined}
-          detail="Use the built-in subagent defaults"
+          right={data.backend === 'default' ? <small>{uiText("Selected")}</small> : undefined}
+          detail={uiText("Use the built-in subagent defaults")}
           action={
             data.backend === 'default'
               ? undefined
@@ -490,13 +491,13 @@ export function Routing(props: Editor<'routing'> & { leave: (action: () => void)
                   )
           }
         >
-          Default
+          {uiText("Default")}
         </Row>
         {available.map((b) => (
           <Row
             key={b.name}
             detail={(b.available ? b.summary : b.reason || 'Unavailable') || undefined}
-            right={data.backend === b.name ? <small>Selected</small> : undefined}
+            right={data.backend === b.name ? <small>{uiText("Selected")}</small> : undefined}
             action={
               !b.available || data.backend === b.name
                 ? undefined
@@ -512,7 +513,7 @@ export function Routing(props: Editor<'routing'> & { leave: (action: () => void)
         ))}
       </Section>
       {!data.legacy && (
-        <Section title="Routing rules">
+        <Section title={uiText("Routing rules")}>
           {available.some((b) => b.name === 'model_map') && (
             <Row action={() => choose('models')} detail={data.models.default || 'Choose models by task'}>
               Edit model routes
@@ -532,11 +533,11 @@ export function Routing(props: Editor<'routing'> & { leave: (action: () => void)
             </Row>
           )}
           {!data.presets && !available.some((b) => ['model_map', 'profile_routes'].includes(b.name)) && (
-            <Row>Enable the Advanced Delegation plugin in Hermes to configure routes.</Row>
+            <Row>{uiText("Enable the Advanced Delegation plugin in Hermes to configure routes.")}</Row>
           )}
         </Section>
       )}
-      {data.legacy && <p className="hint">Update Hermes to configure plugin routes and presets.</p>}
+      {data.legacy && <p className="hint">{uiText("Update Hermes to configure plugin routes and presets.")}</p>}
     </>
   )
 }

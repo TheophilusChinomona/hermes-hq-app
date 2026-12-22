@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useState} from 'react'
 import {Trash2} from 'lucide-react'
 import {get,pref,toast,useHQ} from '../store'
@@ -16,7 +17,7 @@ export function ProviderMenus({providers,current,onDone,catalogOnly}:{catalogOnl
  const [query,search]=useState('')
  const [error,fail]=useState('')
  const p=providers.find(p=>p.slug===provider)??providers[0]
- if(!p)return <p className="hint">Connect a provider to customize its menu.</p>
+ if(!p)return <p className="hint">{uiText("Connect a provider to customize its menu.")}</p>
  const slug=p.slug
  const off=hiddenKeys(draft)
  const extra=extras(draft,slug)
@@ -47,21 +48,21 @@ export function ProviderMenus({providers,current,onDone,catalogOnly}:{catalogOnl
  }
  return <form id="provider-menu-form" className="dialog-body provider-menus" onSubmit={e=>{e.preventDefault();save()}}>
    <div className="provider-options">
-     <Select label="Provider to customize" value={slug} options={providers.map(p=>[p.slug,p.name||p.slug])}
+     <Select label={uiText("Provider to customize")} value={slug} options={providers.map(p=>[p.slug,p.name||p.slug])}
         change={id=>{choose(id);enter('');search('');fail('')}}/>
    </div>
    <small>Labels and visibility apply to this gateway. The gateway still receives the original IDs. The current model stays visible.</small>
-   <Row detail={slug} right={<Toggle label="Show provider" on={!disabled} change={v=>set(hideModels(draft,slug,['*'],!v))}/>}>Show provider</Row>
-   <input className="field" aria-label="Provider label" maxLength={100} placeholder={p.name||slug}
+   <Row detail={slug} right={<Toggle label={uiText("Show provider")} on={!disabled} change={v=>set(hideModels(draft,slug,['*'],!v))}/>}>{uiText("Show provider")}</Row>
+   <input className="field" aria-label={uiText("Provider label")} maxLength={100} placeholder={p.name||slug}
      {...labelProps()}/>
    {!disabled&&<>
      <div className="provider-options">
-       <input type="search" className="field" aria-label="Filter model IDs" placeholder="Filter model IDs" value={query} onChange={e=>search(e.target.value)}/>
-       <button type="button" className="link" onClick={()=>set(hideModels(draft,slug,shown,false))}>Show all</button>
-       <button type="button" className="link" onClick={()=>set(hideModels(draft,slug,shown,true))}>Hide all</button>
+       <input type="search" className="field" aria-label={uiText("Filter model IDs")} placeholder={uiText("Filter model IDs")} value={query} onChange={e=>search(e.target.value)}/>
+       <button type="button" className="link" onClick={()=>set(hideModels(draft,slug,shown,false))}>{uiText("Show all")}</button>
+       <button type="button" className="link" onClick={()=>set(hideModels(draft,slug,shown,true))}>{uiText("Hide all")}</button>
      </div>
      {shown.map(id=><div className="model-name-edit" key={id}>
-       <label>{id}<input className="field" aria-label={'Label for '+id} placeholder="Default name" maxLength={100}
+       <label>{id}<input className="field" aria-label={'Label for '+id} placeholder={uiText("Default name")} maxLength={100}
          {...labelProps(id)}/></label>
        <Toggle label={'Show '+id} on={!off.has(menuKey(slug,id))} change={v=>set(hideModels(draft,slug,[id],!v))}/>
        {extra.includes(id)&&<Button plain icon={Trash2} label={'Remove '+id+' from menu'} onClick={()=>{
@@ -72,9 +73,9 @@ export function ProviderMenus({providers,current,onDone,catalogOnly}:{catalogOnl
        }}/>}
      </div>)}
      {!catalogOnly&&<div className="provider-options">
-       <input className="field" aria-label="Additional model ID" placeholder="Additional model ID" value={model} maxLength={256}
+       <input className="field" aria-label={uiText("Additional model ID")} placeholder={uiText("Additional model ID")} value={model} maxLength={256}
         onChange={e=>enter(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing){e.preventDefault();add()}}}/>
-       <button type="button" className="secondary" disabled={!model.trim()} onClick={add}>Add to menu</button>
+       <button type="button" className="secondary" disabled={!model.trim()} onClick={add}>{uiText("Add to menu")}</button>
      </div>}
    </>}
    {error&&<div role="alert" className="error">{error}</div>}

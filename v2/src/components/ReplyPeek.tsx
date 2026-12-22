@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { get, selectBot, set, toast, useHQ } from '../store'
@@ -33,7 +34,7 @@ export function ReplyPeek() {
   if (!peek || blocked || !bot) return null
   const dismiss = () => set({peek: undefined})
   return (
-    <aside className="reply-peek" aria-label="New reply" aria-live="polite"
+    <aside className="reply-peek" aria-label={uiText("New reply")} aria-live="polite"
       onMouseEnter={() => hold(true)} onMouseLeave={() => hold(false)}
       onFocus={() => keep(true)} onBlur={() => keep(false)}
       onKeyDown={e => { if(e.key === 'Escape') { e.stopPropagation(); dismiss() } }}>
@@ -47,7 +48,7 @@ export function ReplyPeek() {
           <span>{peek.detail}</span>
         </span>
       </button>
-      <Button plain label="Dismiss reply" icon={X} onClick={dismiss}/>
+      <Button plain label={uiText("Dismiss reply")} icon={X} onClick={dismiss}/>
     </aside>
   )
 }

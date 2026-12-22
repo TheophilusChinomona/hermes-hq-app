@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight,
@@ -141,7 +142,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
   const header = page && (
     <button className="secondary mac-back" data-access-back disabled={busy} onClick={back}>
       <ChevronLeft size={15} />
-      {dirty ? 'Cancel' : 'Device Access'}
+      {dirty ? uiText("Cancel") : uiText("Device Access")}
     </button>
   )
   const warning = error ? (
@@ -161,7 +162,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
           <Spinner />
         ) : (
           <button className="secondary" onClick={() => void invoke({ action: 'status' })}>
-            Try again
+            {uiText("Try again")}
           </button>
         )}
       </>
@@ -172,7 +173,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
   const reload = (
     <Button
       icon={RefreshCw}
-      label="Refresh permissions"
+      label={uiText("Refresh permissions")}
       plain
       disabled={busy}
       onClick={() => void invoke({ action: 'status' })}
@@ -189,15 +190,15 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
               disabled={readOnly || busy || changed || !view.available}
               onClick={() => void invoke({ action: 'save', ...draft }, true)}
             >
-              {busy ? 'Saving…' : 'Save access'}
+              {busy ? uiText("Saving…") : 'Save access'}
             </button>
           )}
         </div>
       )}
       {warning}
       {page === 'mail' ? (
-        <Section title="Email drafts">
-          {view.drafts.length === 0 && <Row>No pending drafts</Row>}
+        <Section title={uiText("Email drafts")}>
+          {view.drafts.length === 0 && <Row>{uiText("No pending drafts")}</Row>}
           {view.drafts.map((d) => (
             <div className="mac-mail" key={d.id}>
               <Row detail={d.profile + ' · ' + date(d.at)}>{d.subject || 'No subject'}</Row>
@@ -213,7 +214,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                 {confirm === d.id ? (
                   <>
                     <button className="secondary" disabled={busy} onClick={() => ask('')}>
-                      Cancel
+                      {uiText("Cancel")}
                     </button>
                     <button
                       className="secondary danger"
@@ -226,7 +227,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                 ) : (
                   <>
                     <button className="secondary" disabled={busy} onClick={() => ask(d.id)}>
-                      Discard
+                      {uiText("Discard")}
                     </button>
                     <button
                       className="primary"
@@ -246,8 +247,8 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
           <p className="settings-note">
             This Mac keeps the last 40 outcomes for {account}. The log leaves out request details and results.
           </p>
-          <Section title="Recent requests" action={reload}>
-            {!view.recent.length && <Row>No recent requests</Row>}
+          <Section title={uiText("Recent requests")} action={reload}>
+            {!view.recent.length && <Row>{uiText("No recent requests")}</Row>}
             {view.recent.map((r, i) => (
               <Row
                 key={i}
@@ -268,7 +269,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
             <div className="mac-access-actions">
               {confirm === 'clear' && (
                 <button className="secondary" disabled={busy} onClick={() => ask('')}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               )}
               <button
@@ -276,7 +277,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                 disabled={busy}
                 onClick={() => (confirm === 'clear' ? void invoke({ action: 'clear' }) : ask('clear'))}
               >
-                {confirm === 'clear' ? 'Clear recent requests' : 'Clear history'}
+                {confirm === 'clear' ? 'Clear recent requests' : uiText("Clear history")}
               </button>
             </div>
           )}
@@ -343,7 +344,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
               To share data, use the installed Mac app with Hermes HQ Push on the gateway.
             </p>
           ) : readOnly ? (
-            <p className="settings-note">Read-only mode pauses access. You can still turn sharing off.</p>
+            <p className="settings-note">{uiText("Read-only mode pauses access. You can still turn sharing off.")}</p>
           ) : null}
           {view.drafts.length > 0 && (
             <Section>
@@ -352,7 +353,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
               </Row>
             </Section>
           )}
-          <Section title="Shared on this Mac" action={busy ? <Spinner /> : reload}>
+          <Section title={uiText("Shared on this Mac")} action={busy ? <Spinner /> : reload}>
             {accessKinds.map((kind) => (
               <Row
                 key={kind}
@@ -368,19 +369,19 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
               </Row>
             ))}
           </Section>
-          <Section title="Activity">
+          <Section title={uiText("Activity")}>
             <Row
               action={() => go('recent')}
               detail={view.recent.length ? date(view.recent[0].at) : 'No requests yet'}
             >
-              Recent requests
+              {uiText("Recent requests")}
             </Row>
             {!readOnly && (view.grants.length > 0 || view.notice) && (
-              <Row action={() => void invoke({ action: 'sync' })}>Check for requests</Row>
+              <Row action={() => void invoke({ action: 'sync' })}>{uiText("Check for requests")}</Row>
             )}
             {view.grants.length > 0 && (
               <Row className="danger" action={() => void invoke({ action: 'stop' }, true)}>
-                Stop sharing
+                {uiText("Stop sharing")}
               </Row>
             )}
           </Section>

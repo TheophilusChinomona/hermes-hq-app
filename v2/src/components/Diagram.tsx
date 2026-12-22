@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {createContext,useContext,useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react'
 import {Code2,Copy,Image as ImageIcon, Maximize2,Minus,Plus} from 'lucide-react'
 import {canDraw,closedDiagramFence} from '../shared/diagram'
@@ -57,23 +58,23 @@ function Drawing({text,source}:{text:string;source:ReactNode}){
   return <div ref={area} className="chat-diagram" aria-busy={entry?.id!==id}>
     <div className="rich-toolbar"><span>{heading}</span>
       <Button size={16} plain icon={Code2} label={code?'Show diagram':'Show source'} aria-pressed={code} onClick={()=>toggle(!code)}/>
-      <Button size={16} plain icon={Copy} label="Copy diagram source" onClick={()=>void copy(text)}/>
-      <Button size={16} plain icon={ImageIcon} label="Copy diagram image" onClick={copyImage}/>
-      <Button size={16} plain icon={Maximize2} label="Expand diagram" onClick={()=>{scale(1);expand(true)}}/>
+      <Button size={16} plain icon={Copy} label={uiText("Copy diagram source")} onClick={()=>void copy(text)}/>
+      <Button size={16} plain icon={ImageIcon} label={uiText("Copy diagram image")} onClick={copyImage}/>
+      <Button size={16} plain icon={Maximize2} label={uiText("Expand diagram")} onClick={()=>{scale(1);expand(true)}}/>
     </div>
-    <button className="diagram-picture" hidden={code} onClick={()=>{scale(1);expand(true)}} aria-label="View diagram">
+    <button className="diagram-picture" hidden={code} onClick={()=>{scale(1);expand(true)}} aria-label={uiText("View diagram")}>
       <img ref={figure} src={image} alt={heading+' diagram'} onError={()=>{drawings.invalidate(entry!.id);show({id,url:'',text})}}/>
     </button>
     {code&&source}
-    {full&&<Dialog label="Diagram" className="diagram-sheet" onClose={()=>expand(false)} header>
+    {full&&<Dialog label={uiText("Diagram")} className="diagram-sheet" onClose={()=>expand(false)} header>
       <div className="rich-toolbar">
-        <Button plain label="Zoom out" icon={Minus} disabled={zoom<=0.5} onClick={()=>scale(zoom-0.25)}/>
-        <button className="secondary" onClick={()=>scale(1)} aria-label="Reset zoom">{Math.round(zoom*100)}%</button>
-        <Button plain label="Zoom in" icon={Plus} disabled={zoom>=4} onClick={()=>scale(zoom+0.25)}/>
-        <button className="secondary" onClick={copyImage}>Copy image</button>
-        <button className="secondary" onClick={()=>void copy(text)}>Copy source</button>
+        <Button plain label={uiText("Zoom out")} icon={Minus} disabled={zoom<=0.5} onClick={()=>scale(zoom-0.25)}/>
+        <button className="secondary" onClick={()=>scale(1)} aria-label={uiText("Reset zoom")}>{Math.round(zoom*100)}%</button>
+        <Button plain label={uiText("Zoom in")} icon={Plus} disabled={zoom>=4} onClick={()=>scale(zoom+0.25)}/>
+        <button className="secondary" onClick={copyImage}>{uiText("Copy image")}</button>
+        <button className="secondary" onClick={()=>void copy(text)}>{uiText("Copy source")}</button>
       </div>
-      <div className="diagram-content" tabIndex={0} role="region" aria-label="Diagram detail">
+      <div className="diagram-content" tabIndex={0} role="region" aria-label={uiText("Diagram detail")}>
         <img src={image} style={{width:(100*zoom)+'%'}} alt={heading+' diagram'}/>
       </div>
     </Dialog>}

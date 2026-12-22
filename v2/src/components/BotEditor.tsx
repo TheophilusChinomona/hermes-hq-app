@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import type { Room } from '../../vendor/hermes/gateway-contract.generated'
 import type { GroupCapabilities } from '../shared/appGroups'
@@ -258,7 +259,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
       footer={
         <>
           {readOnly ? (
-            <p className="bot-handle">This gateway is read-only.</p>
+            <p className="bot-handle">{uiText("This gateway is read-only.")}</p>
           ) : error ? (
             <p className="error" role="alert">
               {error}
@@ -271,7 +272,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             )
           )}
           <button className="secondary" disabled={busy} onClick={() => modal()}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             className="primary"
@@ -285,11 +286,11 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             ) : retry ? (
               'Retry appearance'
             ) : bot ? (
-              'Save'
+              uiText("Save")
             ) : source ? (
               'Duplicate'
             ) : (
-              'Create'
+              uiText("Create")
             )}
           </button>
         </>
@@ -301,8 +302,8 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             type="button"
             className="face-preview"
             data-focus={faceOnly || undefined}
-            title="Upload a photo"
-            aria-label="Upload a Bot photo"
+            title={uiText("Upload a photo")}
+            aria-label={uiText("Upload a Bot photo")}
             disabled={busy || reading}
             onClick={() => picker.current?.click()}
           >
@@ -340,7 +341,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             </div>
           )}
           <div className="face-tools">
-            <Button icon={Shuffle} label="Shuffle face" disabled={reading || busy} onClick={shuffle} />
+            <Button icon={Shuffle} label={uiText("Shuffle face")} disabled={reading || busy} onClick={shuffle} />
             <Button
               icon={moving ? Pause : Play}
               className="motion-preview"
@@ -350,7 +351,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             />
             <Button
               icon={Undo2}
-              label="Undo face change"
+              label={uiText("Undo face change")}
               disabled={!undo || reading || busy}
               onClick={restore}
             />
@@ -361,7 +362,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             disabled={busy || reading}
             onClick={() => picker.current?.click()}
           >
-            {image ? 'Change photo' : 'Upload photo'}
+            {image ? uiText("Change photo") : 'Upload photo'}
           </button>
           {image && (
             <button
@@ -373,7 +374,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
                 preview(false)
               }}
             >
-              Remove photo
+              {uiText("Remove photo")}
             </button>
           )}
           {bot && !image && current !== 'reset' && (
@@ -385,13 +386,13 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
         <fieldset className="face-choices" disabled={readOnly || busy || !!retry}>
           {!faceOnly && <>
             <label className="field-label" htmlFor="profile-name">
-              Bot name
+              {uiText("Bot name")}
             </label>
             <input
               id="profile-name"
               className="field"
-              aria-label="Bot name"
-              placeholder="Name your Bot"
+              aria-label={uiText("Bot name")}
+              placeholder={uiText("Name your Bot")}
               data-focus
               value={name}
               maxLength={80}
@@ -425,7 +426,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
               </>
             )}
             <label className="field-label" htmlFor="bot-description">
-              Description
+              {uiText("Description")}
             </label>
             <input
               className="field"
@@ -455,8 +456,8 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
               />
             ) : (
               <>
-                <div className="field-label">Shape</div>
-                <div className="shape-grid" role="group" aria-label="Bot shape">
+                <div className="field-label">{uiText("Shape")}</div>
+                <div className="shape-grid" role="group" aria-label={uiText("Bot shape")}>
                   {shapes.map((s) => (
                     <button
                       key={s}
@@ -473,8 +474,8 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
                     </button>
                   ))}
                 </div>
-                <div className="field-label">Color</div>
-                <div className="swatch-grid" role="group" aria-label="Bot color">
+                <div className="field-label">{uiText("Color")}</div>
+                <div className="swatch-grid" role="group" aria-label={uiText("Bot color")}>
                   {Object.entries(swatches).map(([label, value]) => (
                     <button
                       key={label}
@@ -551,7 +552,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
 }
 function UnavailableBot({title}:{title:string}) {
   return <Dialog header label={title}>
-    <div className="dialog-body" role="alert">This Bot is no longer available. Choose a Bot again.</div>
+    <div className="dialog-body" role="alert">{uiText("This Bot is no longer available. Choose a Bot again.")}</div>
   </Dialog>
 }
 // A closed room has no live thread in the renderer. Check its current
@@ -584,7 +585,7 @@ export function ChangeBotHandle({bot}:{bot:Bot}) {
   const target = useHQ(s=>s.target)
   const [opened] = useState(bot)
   if ((target && target !== bot.id) || bot.name !== opened.name || bot.primary || bot.id === 'default')
-    return <UnavailableBot title="Change handle" />
+    return <UnavailableBot title={uiText("Change handle")} />
   const issue = next && handleIssue(next, bots.map(b=>b.id))
   const disabled = busy || !!readOnly || !next || !!issue || confirmation !== bot.id
   async function submit() {
@@ -595,18 +596,18 @@ export function ChangeBotHandle({bot}:{bot:Bot}) {
     catch (e) { fail(errorText(e)); wait(false) }
   }
   return <Dialog header label={'Change handle for '+bot.name} onClose={()=>{if(!busy)modal()}} footer={<>
-    <button className="secondary" disabled={busy} onClick={()=>modal()}>Cancel</button>
-    <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?'Changing…':'Change handle'}</button>
+    <button className="secondary" disabled={busy} onClick={()=>modal()}>{uiText("Cancel")}</button>
+    <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?'Changing…':uiText("Change handle")}</button>
   </>}>
     <div className="dialog-body">
       <p>Hermes may stop this Bot’s gateway while it changes @{bot.id}. Chats and jobs stay with the Bot. Update any scripts that use the old handle.</p>
-      <p className="hint">Pins and text drafts follow this Bot. Saved website sessions and local caches stay separate.</p>
-      <label className="field-label" htmlFor="new-handle">New handle</label>
+      <p className="hint">{uiText("Pins and text drafts follow this Bot. Saved website sessions and local caches stay separate.")}</p>
+      <label className="field-label" htmlFor="new-handle">{uiText("New handle")}</label>
       <input className="field" id="new-handle" data-focus value={next} maxLength={64} autoComplete="off" spellCheck={false}
         aria-invalid={!!issue} aria-describedby={issue?'handle-issue':undefined} disabled={busy}
         onChange={e=>{setNext(e.currentTarget.value);fail('')}}/>
       {issue && <p className="error" id="handle-issue" role="alert">{issue}</p>}
-      <label className="field-label" htmlFor="old-handle">Type {bot.id} to confirm</label>
+      <label className="field-label" htmlFor="old-handle">{uiText("Type")} {bot.id} to confirm</label>
       <input className="field" id="old-handle" value={confirmation} autoComplete="off" spellCheck={false} disabled={busy}
         onChange={e=>confirm(e.currentTarget.value)}/>
       {error && <p className="error" role="alert">{error}</p>}
@@ -622,7 +623,7 @@ export function DeleteBot({bot}:{bot:Bot}){
  const target=useHQ(s=>s.target)
  const readOnly=useHQ(s=>s.host?.readOnly)
  if((target&&target!==bot.id)||bot.name!==opened.name||bot.primary||bot.id==='default')
-   return <UnavailableBot title="Delete Bot"/>
+   return <UnavailableBot title={uiText("Delete Bot")}/>
  const disabled=busy||!!readOnly||confirmation!==bot.id
  const cancel=()=>{if(!busy)modal()}
  const submit=async()=>{
@@ -632,12 +633,12 @@ export function DeleteBot({bot}:{bot:Bot}){
    catch(e){fail(errorText(e));wait(false)}
  }
  return <Dialog header label={'Delete '+bot.name+'?'} onClose={cancel} footer={<>
-   <button className="secondary" disabled={busy} onClick={cancel}>Cancel</button>
-   <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?<Spinner/>:'Delete Bot'}</button>
+   <button className="secondary" disabled={busy} onClick={cancel}>{uiText("Cancel")}</button>
+   <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?<Spinner/>:uiText("Delete Bot")}</button>
  </>}>
    <div className="dialog-body">
      <p>This deletes the Bot’s chats, memory, skills and settings on the gateway. This device will also lose its drafts and website data for this Bot. You can’t undo this.</p>
-     <label htmlFor="delete-confirm" className="field-label">Type {bot.id} to confirm</label>
+     <label htmlFor="delete-confirm" className="field-label">{uiText("Type")} {bot.id} to confirm</label>
      <input className="field" id="delete-confirm" data-focus value={confirmation} autoComplete="off" spellCheck={false} disabled={busy} onChange={e=>type(e.currentTarget.value)}/>
      {error&&<p role="alert" className="error">{error}</p>}
    </div>
@@ -678,15 +679,15 @@ export function SectionEditor() {
   }
   return (
     <Dialog
-      label={old ? 'Rename section' : 'New section'}
+      label={old ? uiText("Rename section") : uiText("New section")}
       header
       footer={
         <>
           <button className="secondary" disabled={busy} onClick={() => modal()}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button className="primary" disabled={busy || !valid} onClick={() => void change()}>
-            {busy ? <Spinner /> : old ? 'Save' : 'Create'}
+            {busy ? <Spinner /> : old ? uiText("Save") : uiText("Create")}
           </button>
         </>
       }
@@ -695,8 +696,8 @@ export function SectionEditor() {
         <input
           data-focus
           className="field"
-          aria-label="Section name"
-          placeholder="Name your section"
+          aria-label={uiText("Section name")}
+          placeholder={uiText("Name your section")}
           value={name}
           maxLength={60}
           onChange={(e) => type(e.target.value)}
@@ -806,13 +807,13 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
   return (
     <Dialog
       header
-      label={existing ? 'Edit group members' : 'Create group chat'}
+      label={existing ? uiText("Edit group members") : 'Create group chat'}
       className="group-editor"
       onClose={() => { if (!busy) modal() }}
       footer={
         <>
           <button className="secondary" disabled={busy} onClick={() => modal()}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button className="primary" disabled={blocked} onClick={() => void submit()}>
             {busy ? <Spinner /> : existing ? 'Save members' : appRun?'Create app-run group':'Create group'}
@@ -827,28 +828,28 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
           <input
             data-focus
             className="field"
-            placeholder="Group name"
+            placeholder={uiText("Group name")}
             maxLength={80}
-            aria-label="Group name"
+            aria-label={uiText("Group name")}
             value={name}
             onChange={(e) => type(e.target.value)}
           />
         )}
-        <div className="field-label">Choose 2 to 6 Hermes Bots · {picked.length} selected</div>
+        <div className="field-label">Choose 2 to 6 Hermes Bots · {picked.length} {uiText("selected")}</div>
         <label className="search-field">
           <Search size={15} />
           <input
             type="search"
-            aria-label="Search Bots"
-            placeholder="Search Bots"
+            aria-label={uiText("Search Bots")}
+            placeholder={uiText("Search Bots")}
             value={query}
             onChange={(e) => search(e.target.value)}
           />
         </label>
         <Feedback {...capabilities} />
-        {stale && <p role="alert" className="error">This group changed. Reopen Edit group members.</p>}
-        {unsupported && <p role="alert" className="error">This gateway doesn’t support changing group members.</p>}
-        {readOnly && <p className="hint">Connect to a writable gateway to change members.</p>}
+        {stale && <p role="alert" className="error">{uiText("This group changed. Reopen Edit group members.")}</p>}
+        {unsupported && <p role="alert" className="error">{uiText("This gateway doesn’t support changing group members.")}</p>}
+        {readOnly && <p className="hint">{uiText("Connect to a writable gateway to change members.")}</p>}
         {missing.map(id => <p key={id} className="hint">
           This Bot is no longer available.{' '}
           <button className="link" disabled={busy || readOnly || !!stale} onClick={() => choose(toggle(picked, id))}>
@@ -856,14 +857,14 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
           </button>
         </p>)}
         {appRun&&<p className="hint">HQ Bot will run this group while the app is open. Each member gets a separate group session. Shared history is saved on the gateway. Attachments aren’t available.</p>}
-        {appRun&&Array.from(name.trim()).length>64&&<p role="alert" className="error">Use up to 64 characters.</p>}
+        {appRun&&Array.from(name.trim()).length>64&&<p role="alert" className="error">{uiText("Use up to 64 characters.")}</p>}
         {data && !data.driver && !appRun && (
           <p className="hint" role="alert">
             The Hermes group service is unavailable. Start the main gateway and try again.
           </p>
         )}
         {!appRun&&data?.driver && profiles.filter((b) => seated(b.id)).length < 2 && (
-          <p className="hint">This gateway needs two available local profiles to host a group.</p>
+          <p className="hint">{uiText("This gateway needs two available local profiles to host a group.")}</p>
         )}
         {profiles
           .filter((b) => [b.name,b.id,opened?.handles?.[b.id]].some(value => value?.toLowerCase().includes(term)))
@@ -884,7 +885,7 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
                   {b.name}
                   {(repeated || alias && alias !== b.id || term && !b.name.toLowerCase().includes(term)) &&
                     <small>@{b.id}{alias && alias !== b.id ? ' · @' + alias + ' in this group' : ''}</small>}
-                  {data&&!available(b.id)?<small>Unavailable on this gateway</small>:data&&!seated(b.id)?<small>App-run groups</small>:null}
+                  {data&&!available(b.id)?<small>{uiText("Unavailable on this gateway")}</small>:data&&!seated(b.id)?<small>{uiText("App-run groups")}</small>:null}
                 </span>
                 {on ? <Check size={17} /> : <Plus size={17} className="muted" />}
               </button>

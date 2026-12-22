@@ -79,7 +79,7 @@ test('Ask Every Time keeps an unassigned first message local until a Bot is chos
   await openSessions(page)
   const composer = page.locator('#composer')
   await expect(page.getByRole('button', { name: 'Choose a Bot', exact: true })).toBeVisible()
-  await expect(page.locator('#session-list .session-conversation').first()).toBeVisible()
+  await expect(page.locator('#session-list')).toContainText('No matching chats.')
   await capture(page, 'new-ask')
   await composer.fill('Plan a book signing')
   await composer.press('Enter')
@@ -145,6 +145,8 @@ async function capture(page: Page, name: string) {
 test('Sessions takes the Bots width, keeps the project and switches chats in place', async ({
   hq: { app, page, server, resize },
 }) => {
+  server.threads.set('scout-travel', [{ role: 'assistant', row_id: 1, text: 'The travel options are ready.' }])
+  server.titles.set('scout-travel', 'Travel options')
   await isolateTestPointer(app, page)
   const data = [
     [
@@ -347,17 +349,19 @@ test('Sessions clears Working when a listed turn finishes and keeps other runs v
   server.threads.set('jasper-side', [])
   server.titles.set('jasper-side', 'Book outline')
   server.active.set('jasper-side', 'outline')
-  server.active.set('jasper-main', 'review')
-  server.send('jasper', 'jasper-main', 'message.start', {})
-  await expect(page.getByRole('button', { name: 'Stop reply' })).toBeVisible()
+  server.threads.set('jasper-review', [])
+  server.titles.set('jasper-review', 'Cover review')
+  server.active.set('jasper-review', 'review')
   await openSessions(page)
   const rows = page.locator('#session-list .session-subject')
-  const main = rows.filter({ hasText: 'Jasper' })
+  const main = rows.filter({ hasText: 'Cover review' })
   const side = rows.filter({ hasText: 'Book outline' })
+  await main.click()
+  await expect(page.getByRole('button', { name: 'Stop reply' })).toBeVisible()
   await expect(main).toContainText('Working')
   await expect(side).toContainText('Working')
-  server.complete('jasper', 'Review finished.')
-  await expect(main).toHaveText('Jasper')
+  server.complete('jasper', 'Review finished.', 'jasper-review')
+  await expect(main).toHaveText('Cover review')
   await expect(side).toContainText('Working')
   server.active.delete('jasper-side')
   server.send('jasper', 'jasper-side', 'sessions.changed', {})

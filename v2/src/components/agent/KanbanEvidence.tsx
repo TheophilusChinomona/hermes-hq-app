@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useState } from 'react'
 import { pretty, type CardEstimate, type TaskDetail } from '../../shared/agent'
 import { errorText } from '../../shared/identity'
@@ -46,7 +47,7 @@ export function Effort({ scope, task, estimates }: { scope: Scope; task: TaskDet
     <section className="agent-disclosure">
       {error && <p role="alert">{error}</p>}
       {request && !result ? (
-        <p role="status">Estimating effort…</p>
+        <p role="status">{uiText("Estimating effort…")}</p>
       ) : task.writable && confirm ? (
         <>
           <p>
@@ -54,10 +55,10 @@ export function Effort({ scope, task, estimates }: { scope: Scope; task: TaskDet
           </p>
           <div className="agent-actions">
             <button className="secondary" onClick={() => ask(false)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" onClick={estimate}>
-              Request estimate
+              {uiText("Request estimate")}
             </button>
           </div>
         </>
@@ -78,7 +79,7 @@ export function Effort({ scope, task, estimates }: { scope: Scope; task: TaskDet
           )}
           {task.writable && (
             <button className="secondary" onClick={() => ask(true)}>
-              {result ? 'Estimate again' : 'Estimate effort'}
+              {result ? uiText("Estimate again") : uiText("Estimate effort")}
             </button>
           )}
         </>
@@ -140,16 +141,16 @@ function EvidencePreview({ scope, file, close }: { scope: Scope; file: Attachmen
           <pre role="region" aria-label={'Preview of ' + file.name} tabIndex={0}>
             {preview.text}
           </pre>
-          {preview.shortened && <p>Preview shortened. Save the file to read it in full.</p>}
+          {preview.shortened && <p>{uiText("Preview shortened. Save the file to read it in full.")}</p>}
         </>
       )}
       <div className="agent-actions">
         <button className="secondary" onClick={close}>
-          Close preview
+          {uiText("Close preview")}
         </button>
         {url && (
           <a className="secondary" href={url} download={file.name}>
-            Save file
+            {uiText("Save file")}
           </a>
         )}
       </div>
@@ -184,7 +185,7 @@ export function CardEvidence({
       {(['parents', 'children'] as const).map(
         (group) =>
           task[group].length > 0 && (
-            <Section key={group} title={group === 'parents' ? 'Dependencies' : 'Dependent tasks'}>
+            <Section key={group} title={group === 'parents' ? uiText("Dependencies") : uiText("Dependent tasks")}>
               {task[group].map((link) => (
                 <Row key={link.id} detail={pretty(link.status)} action={() => follow(link.id)}>
                   {link.title}
@@ -194,7 +195,7 @@ export function CardEvidence({
           ),
       )}
       {task.files.length > 0 && (
-        <Section title="Evidence">
+        <Section title={uiText("Evidence")}>
           {task.files.map((file) => (
             <Row key={file.id} detail={file.size.toLocaleString() + ' bytes'} action={() => view(file)}>
               {file.name}
@@ -206,7 +207,7 @@ export function CardEvidence({
         <EvidencePreview key={preview.id} scope={scope} file={preview} close={() => view(undefined)} />
       )}
       <details className="agent-disclosure">
-        <summary>Activity · {task.events.length}</summary>
+        <summary>{uiText("Activity ·")} {task.events.length}</summary>
         {task.events
           .slice()
           .reverse()
@@ -217,13 +218,13 @@ export function CardEvidence({
           ))}
       </details>
       <details className="agent-disclosure kanban-evidence">
-        <summary>Worker log</summary>
+        <summary>{uiText("Worker log")}</summary>
         {task.log ? (
-          <pre role="region" aria-label="Worker log" tabIndex={0}>
+          <pre role="region" aria-label={uiText("Worker log")} tabIndex={0}>
             {task.log}
           </pre>
         ) : (
-          <p>No worker log yet.</p>
+          <p>{uiText("No worker log yet.")}</p>
         )}
       </details>
     </>

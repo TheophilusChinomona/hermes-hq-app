@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {useHQ} from '../../store'
 import {ChannelSetup} from './ChannelSetup'
 import { useEffect, useRef, useState } from 'react'
@@ -133,10 +134,10 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
             ) : (
               <>
                 <label>
-                  Variable name
+                  {uiText("Variable name")}
                   <input
                     className="field"
-                    aria-label="Variable name"
+                    aria-label={uiText("Variable name")}
                     value={name}
                     spellCheck={false}
                     autoCorrect="off"
@@ -174,7 +175,7 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                 <LockKeyhole size={14}/>Reveal with device approval
               </button>
             )}
-            {host?.readOnly ? <p>Read-only gateway.</p> : selected?.managed ? (
+            {host?.readOnly ? <p>{uiText("Read-only gateway.")}</p> : selected?.managed ? (
               <p>
                 <LockKeyhole size={13} /> This value is managed by Hermes or the system.
               </p>
@@ -195,7 +196,7 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                           if (input.current) input.current.value = ''
                         }}
                       >
-                        {k === 'save' ? 'Replace' : 'Remove'}
+                        {k === 'save' ? 'Replace' : uiText("Remove")}
                       </button>
                     ))}
                   </div>
@@ -206,11 +207,11 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                     <input
                       type="password"
                       className="field"
-                      aria-label="New variable value"
+                      aria-label={uiText("New variable value")}
                       autoComplete="new-password"
                       autoCorrect="off"
                       spellCheck={false}
-                      placeholder="Enter a value"
+                      placeholder={uiText("Enter a value")}
                       autoFocus={!!selected}
                       disabled={action.busy}
                       ref={input}
@@ -229,13 +230,13 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                 <label className="agent-ack">
                   <input
                     type="checkbox"
-                    aria-label="Confirm environment change"
+                    aria-label={uiText("Confirm environment change")}
                     checked={approval}
                     disabled={action.busy || !valid || (mode === 'save' && !hasInput)}
                     onChange={(e) => approve(e.target.checked)}
                   />
                   <span>
-                    {mode === 'remove' ? 'Remove' : 'Save'} {name || 'this variable'} for @{profile}
+                    {mode === 'remove' ? uiText("Remove") : uiText("Save")} {name || 'this variable'} for @{profile}
                   </span>
                 </label>
                 <div className="agent-actions">
@@ -247,7 +248,7 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                       action.reset()
                     }}
                   >
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                   <button
                     className="primary"
@@ -264,7 +265,7 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
           <>
             <div className="agent-filters">
               <AgentSearch
-                label="Search keys and environment"
+                label={uiText("Search keys and environment")}
                 value={q}
                 change={(v) => {
                   type(v)
@@ -272,19 +273,19 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                 }}
               />
               <Select
-                label="Variable category"
+                label={uiText("Variable category")}
                 value={category}
                 change={(v) => {
                   filter(v)
                   more(45)
                 }}
                 options={[
-                  ['', 'All categories'],
+                  ['', uiText("All categories")],
                   ...categories.map((c) => [c, pretty(c)] as [string, string]),
                 ]}
               />
               <Refresh
-                label="environment"
+                label={uiText("environment")}
                 refresh={() => {
                   receive(undefined)
                   data.reload()
@@ -331,7 +332,7 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                 Show more variables
               </button>
             )}
-            {!visible.length && <p className="agent-empty">No matching variables.</p>}
+            {!visible.length && <p className="agent-empty">{uiText("No matching variables.")}</p>}
             <p className="agent-copy">
               <ShieldCheck size={14} />
               Messaging platform credentials have dedicated controls in Channels.
@@ -400,11 +401,11 @@ function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invali
       <p className="agent-note">{c.description}</p>
       {!locked&&<ChannelSetup key={bot.id+':'+c.id} profile={bot.id} platform={c.id} revision={!catalog.remote && c.enabled && c.configured ? catalog.revision : undefined} disabled={action.busy||changed} done={()=>{invalidate();back()}}/>}
       {locked && (
-        <p className="agent-banner">This channel is managed through a shared gateway or administrator.</p>
+        <p className="agent-banner">{uiText("This channel is managed through a shared gateway or administrator.")}</p>
       )}
       {!catalog.remote && !c.fields.length && (
         <Section>
-          <Row action={() => go('setup', 'gateway')}>Open interactive gateway setup</Row>
+          <Row action={() => go('setup', 'gateway')}>{uiText("Open interactive gateway setup")}</Row>
         </Section>
       )}
       <div className="agent-form" hidden={review} ref={form}>
@@ -415,10 +416,10 @@ function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invali
             disabled={locked || action.busy}
             onChange={(e) => enable(e.target.checked)}
           />
-          Enable {c.name}
+          {uiText("Enable")} {c.name}
         </label>
         {c.fields.length > 0 && (
-          <small>Leave any field blank to keep its current value. Existing values are hidden.</small>
+          <small>{uiText("Leave any field blank to keep its current value. Existing values are hidden.")}</small>
         )}
         {c.fields.map((f) => (
           <div
@@ -471,7 +472,7 @@ function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invali
                     )
                   }}
                 >
-                  {clear.includes(f.key) ? 'Keep' : <Trash2 size={14} />}
+                  {clear.includes(f.key) ? uiText("Keep") : <Trash2 size={14} />}
                 </button>
               )}
             </div>
@@ -479,13 +480,13 @@ function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invali
         ))}
         {c.fields.some((f) => f.advanced) && (
           <button className="secondary" onClick={() => advanced(!all)}>
-            {all ? 'Hide' : 'Show'} advanced fields
+            {all ? uiText("Hide") : uiText("Show")} advanced fields
           </button>
         )}
-        {!ready && enabled && <p>Fill the required fields to enable this channel.</p>}
+        {!ready && enabled && <p>{uiText("Fill the required fields to enable this channel.")}</p>}
         <div className="agent-actions">
           <button className="secondary" disabled={action.busy} onClick={back}>
-            {changed ? 'Discard edits' : 'Back'}
+            {changed ? 'Discard edits' : uiText("Back")}
           </button>
           <button
             className="primary"
@@ -502,11 +503,11 @@ function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invali
       {review && (
         <div className="agent-form">
           <h3>
-            Apply to {c.name} for @{bot.id}?
+            {uiText("Apply to")} {c.name} for @{bot.id}?
           </h3>
-          {c.enabled !== enabled && <p>{enabled ? 'Enable' : 'Disable'} this channel.</p>}
+          {c.enabled !== enabled && <p>{enabled ? uiText("Enable") : uiText("Disable")} this channel.</p>}
           {!!keys.length && <p>Set {keys.join(', ')}</p>}
-          {!!clear.length && <p>Remove {clear.join(', ')}</p>}
+          {!!clear.length && <p>{uiText("Remove")} {clear.join(', ')}</p>}
           <p>
             Hermes may immediately reconnect the channel, start accepting messages, or disconnect a running
             integration. Check who has access before applying.
@@ -581,11 +582,11 @@ export function PlatformSettings(props: FeatureProps) {
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('channels')}>
           <ArrowLeft size={14} />
-          Gateway
+          {uiText("Gateway")}
         </button>
         <span className="spacer" />
         <Refresh
-          label="channel catalog"
+          label={uiText("channel catalog")}
           refresh={() => {
             setData(undefined)
             list.reload()
@@ -602,7 +603,7 @@ export function PlatformSettings(props: FeatureProps) {
       )}
       {data && (
         <>
-          <AgentSearch label="Search channels and variables" value={q} change={type} />
+          <AgentSearch label={uiText("Search channels and variables")} value={q} change={type} />
           <Section title={matches.length + ' messaging platforms'}>
             {matches.map((c) => (
               <Row
@@ -621,13 +622,13 @@ export function PlatformSettings(props: FeatureProps) {
           </Section>
           {install.feedback}
           {!!optional.length && (
-            <Section title="Available as plugins">
+            <Section title={uiText("Available as plugins")}>
               {optional.map((p) => review?.name === p.name ? (
                 <div key={p.name} className="agent-form">
-                  <p>Install and enable {p.title || p.name} ({p.name}) for @{bot.id}? Only install code you trust.</p>
+                  <p>{uiText("Install and enable")} {p.title || p.name} ({p.name}) for @{bot.id}? Only install code you trust.</p>
                   <p>{p.summary}</p>
                   {p.disclosure && <p>{p.disclosure}</p>}
-                  <button className="secondary" disabled={install.busy} onClick={() => inspect(undefined)}>Cancel</button>
+                  <button className="secondary" disabled={install.busy} onClick={() => inspect(undefined)}>{uiText("Cancel")}</button>
                   <button className="primary" disabled={locked || install.busy || p.blocked || review.revision !== data.revision}
                     onClick={() => void install.run(async () => {
                       const next = await window.hq.call('agentChannels', { profile: bot.id, edit: {
@@ -637,7 +638,7 @@ export function PlatformSettings(props: FeatureProps) {
                       list.reloadWith(next)
                       setData(undefined)
                       return 'Channel plugin installed. Open the channel to finish setup.'
-                    })}>Install and enable</button>
+                    })}>{uiText("Install and enable")}</button>
                 </div>
               ) : (
                 <Row
@@ -658,7 +659,7 @@ export function PlatformSettings(props: FeatureProps) {
               ))}
             </Section>
           )}
-          {!matches.length && !optional.length && <p className="agent-empty">No matching channels.</p>}
+          {!matches.length && !optional.length && <p className="agent-empty">{uiText("No matching channels.")}</p>}
         </>
       )}
     </>

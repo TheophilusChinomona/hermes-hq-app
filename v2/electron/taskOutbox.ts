@@ -93,13 +93,15 @@ export function taskOutbox(
   owner: () => string | undefined,
   writable: () => boolean,
   storage?: Storage,
+  accessible = () => true,
 ) {
   let tail = Promise.resolve()
   let identity: string | undefined, file: SealedFile<State> | undefined
   let state: State = { pending: [] }
-  function serialize<T>(work: (check: () => void) => Promise<T>) {
+  function serialize<T>(work: (check: () => void) => Promise<T>, retiring = false) {
     const expected = owner()
     const check = () => {
+      if (!retiring && !accessible()) throw Error('Tasks is unavailable on this gateway.')
       if (!expected || owner() !== expected) throw Error('Reconnect to the original gateway to sync Tasks.')
     }
     const run = tail.then(async () => {
@@ -218,6 +220,11 @@ export function taskOutbox(
     return show(false)
   }
   return {
+    // Keep unsent changes local, but never serve revoked rows on the next offline launch.
+    forgetTaskList: () => serialize(async () => {
+      state = { pending: state.pending }
+      file?.save(state)
+    }, true),
     tasks: ({ profile }: TaskOps['tasks'][0]) => serialize((check) => sync(profile, check)),
     reconnect: () =>
       serialize(async (check) => {

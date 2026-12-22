@@ -99,6 +99,36 @@ test('More puts available updates first and keeps the draft when review closes',
   await expect(restart).toHaveCount(0)
   await atlas.press('Enter')
   await expect(page.getByText('Plugins · @atlas')).toBeVisible()
+  const dialog = page.locator('dialog.agent-dialog[open]')
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    for (const scheme of ['light', 'dark']) {
+      const backdrop = async (transparency: string) => {
+        await cdp.send('Emulation.setEmulatedMedia', {
+          features: [
+            { name: 'prefers-color-scheme', value: scheme },
+            { name: 'prefers-reduced-motion', value: 'reduce' },
+            { name: 'prefers-reduced-transparency', value: transparency },
+          ],
+        })
+        await expect(page.locator('html')).toHaveAttribute('data-theme', scheme)
+        return dialog.evaluate((el) => {
+          const style = getComputedStyle(el, '::backdrop')
+          const alpha = style.backgroundColor.match(/^rgba\(0, 0, 0, ([\d.]+)\)$/)
+          return { filter: style.backdropFilter, alpha: Number(alpha?.[1]) }
+        })
+      }
+      const normal = await backdrop('no-preference')
+      expect(normal.filter).toContain('blur(')
+      expect(normal.alpha).toBeGreaterThan(0)
+      await expect(dialog).toHaveCSS('filter', 'none')
+      const reduced = await backdrop('reduce')
+      expect(reduced.filter).toBe('none')
+      expect(reduced.alpha).toBeGreaterThan(normal.alpha)
+    }
+  } finally {
+    await cdp.detach()
+  }
   await page.keyboard.press('Escape')
   await expect(page.locator('.chat-title')).toContainText('Jasper')
   await expect(draft).toHaveValue('Keep this update draft')

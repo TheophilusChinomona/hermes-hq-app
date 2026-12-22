@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useRef, useState } from 'react'
 import { LockKeyhole } from 'lucide-react'
 import { toast } from '../store'
@@ -61,10 +62,10 @@ export function ProtectedReport({ area }: { area: React.RefObject<HTMLDivElement
   }
   return (
     <>
-      <Button label="Save password-protected report" plain icon={LockKeyhole} onClick={prepare} />
+      <Button label={uiText("Save password-protected report")} plain icon={LockKeyhole} onClick={prepare} />
       {snapshot && (
         <Dialog
-          label="Save protected report"
+          label={uiText("Save protected report")}
           header
           onClose={() => {
             if (!busy) review('')
@@ -72,10 +73,10 @@ export function ProtectedReport({ area }: { area: React.RefObject<HTMLDivElement
           footer={
             <>
               <button className="secondary" disabled={busy} onClick={() => review('')}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button className="primary" disabled={busy} onClick={() => void save()}>
-                Save copy
+                {uiText("Save copy")}
               </button>
             </>
           }
@@ -86,11 +87,11 @@ export function ProtectedReport({ area }: { area: React.RefObject<HTMLDivElement
               open it offline. HQ cannot recover the password.
             </p>
             <label className="field-label">
-              Password
+              {uiText("Password")}
               <input className="field" type="password" autoComplete="new-password" ref={first} data-focus />
             </label>
             <label className="field-label">
-              Repeat password
+              {uiText("Repeat password")}
               <input className="field" type="password" autoComplete="new-password" ref={second} />
             </label>
             {error && <p role="alert">{error}</p>}

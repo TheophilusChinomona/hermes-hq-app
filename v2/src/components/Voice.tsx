@@ -1,3 +1,5 @@
+import { uiText } from '../shared/localization'
+import { isPolish } from '../shared/talkEndpoint'
 import { autoReadable, talkEngine, talkOpening } from '../shared/voicePreferences'
 import {LiveVoice} from './LiveVoice'
 import { createPortal } from 'react-dom'
@@ -28,13 +30,14 @@ type AnswerState = 'idle' | 'reading' | 'starting' | 'recording' | 'transcribing
 export function Voice({ bot, t }: { bot: Bot; t: Thread }) {
   const [engine]=useState(()=>talkEngine(get().prefs,bot.id))
   const [standard,useStandard]=useState(false)
-  if(!standard&&!bot.members&&(engine==='gpt-live'||engine==='grok-live'))
+  if(!standard&&!bot.members&&engine!=='standard')
     return <LiveVoice key={bot.id} bot={bot} t={t} engine={engine} standard={()=>useStandard(true)}/>
   return <StandardVoice bot={bot} t={t}/>
 }
 function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
   const [stage, change] = useState<Stage>('Connecting'),
     [error, fail] = useState('')
+  const [partial, showWords] = useState('')
   const [level, meter] = useState(0),
     [muted, mute] = useState(false),
     [silent, quiet] = useState(false)
@@ -64,7 +67,11 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
   const online = useHQ((s) => s.status === 'online')
   const last = useRef(t.rows.at(-1)?.id)
   const spoken = useRef<{ run: string; text: string }>(undefined)
+  const acknowledgement = useRef<number>(undefined)
+  const speakerOff = useRef(false)
+  speakerOff.current = silent
   function play(text: string) {
+    clearTimeout(acknowledgement.current)
     const id = ++attempt.current
     change('Speaking')
     void speak(text, bot.id)
@@ -77,6 +84,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
       })
   }
   function stop() {
+    clearTimeout(acknowledgement.current)
     attempt.current++
     if (spoken.current) request.current = false
     spoken.current = undefined
@@ -249,13 +257,14 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     const id = ++attempt.current
     opening.current = true
     const listen = async () => {
+      showWords('')
       const rec = await record(
         bot.id,
         true,
         (n) => {
           if (attempt.current === id) meter(n)
         },
-        undefined,
+        (words) => { if (attempt.current === id) showWords(words) },
         () => attempt.current === id,
       )
       if (id !== attempt.current) {
@@ -304,6 +313,17 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
       last.current = thread.rows.findLast((m) => m.role === 'assistant' || m.role === 'error')?.id
       request.current = true
       change('Thinking')
+      clearTimeout(acknowledgement.current)
+      if (get().prefs.shortAcknowledgement !== false && !speakerOff.current) {
+        acknowledgement.current = window.setTimeout(() => {
+          const state = get()
+          const head = state.threads[key]
+          if (attempt.current !== id || !request.current || speakerOff.current || spoken.current ||
+              state.modal !== 'voice' || state.key !== key || state.prefs.shortAcknowledgement === false ||
+              !head?.running || head.sid !== thread.sid || head.prompts.length || head.activity === 'Stopping…') return
+          void speak(isPolish(text) ? 'Mhm, chwilę.' : 'Mhm, one moment.', bot.id).catch(() => {})
+        }, 700)
+      }
       await send(text, true, undefined, key)
     }
     void listen().catch((e) => {
@@ -416,7 +436,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     return createPortal(
       <div
         role="group"
-        aria-label="Paused voice chat"
+        aria-label={uiText("Paused voice chat")}
         className="paused-voice call-controls"
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
@@ -444,7 +464,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
         >
           Resume call
         </button>
-        <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => modal()} />
+        <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => modal()} />
       </div>,
       slot,
     )
@@ -454,12 +474,12 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
     recording.current?.stop()
   }
   return (
-    <Dialog label="Voice chat" className="voice-dialog">
+    <Dialog label={uiText("Voice chat")} className="voice-dialog">
       <Button
         plain
         className="call-minimize"
         icon={Minimize2}
-        label="Pause and minimize call"
+        label={uiText("Pause and minimize call")}
         onClick={minimizeCall}
       />
       <div className={asking ? 'call with-question' : 'call'}>
@@ -481,6 +501,9 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
             : stage}
           {['Listening', 'Thinking', 'Connecting', 'Transcribing'].includes(stage) ? '…' : ''}
         </h3>
+        {!asking && !compact && stage === 'Listening' && partial && (
+          <div className="ellipsis" dir="auto">{partial}</div>
+        )}
         {asking && (
           <>
             <Prompt key={review} q={asking} t={t} chatKey={key} dictating={dictating} />
@@ -508,7 +531,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
               )}
               {answer !== 'idle' && (
                 <button className="secondary" onClick={stop}>
-                  {answer === 'reading' ? 'Stop reading' : 'Cancel dictation'}
+                  {answer === 'reading' ? uiText("Stop reading") : 'Cancel dictation'}
                 </button>
               )}
             </div>
@@ -533,7 +556,7 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
               change('Connecting')
             }}
           >
-            Try again
+            {uiText("Try again")}
           </button>
         )}
         <div className="call-controls">
@@ -550,16 +573,16 @@ function StandardVoice({bot,t}:{bot:Bot;t:Thread}){
               mute(!muted)
             }}
           />
-          {stage === 'Listening' && <Button icon={Check} label="Finish speaking" onClick={finish} />}
+          {stage === 'Listening' && <Button icon={Check} label={uiText("Finish speaking")} onClick={finish} />}
           {(stage === 'Thinking' || (stage === 'Speaking' && t.running)) && (
-            <Button icon={Square} label="Stop response" onClick={() => {
+            <Button icon={Square} label={uiText("Stop response")} onClick={() => {
               request.current = false
               stop()
               change('Thinking')
               void interrupt(key)
             }} />
           )}
-          <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => modal()} />
+          <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => modal()} />
           <Button
             label={silent ? 'Turn on speaker' : 'Turn off speaker'}
             icon={silent ? VolumeX : Volume2}

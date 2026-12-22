@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { isOpenClaw, isRemote } from '../../shared/availability'
 import { useHQ } from '../../store'
 import { Feedback, useResource } from '../ui'
@@ -18,10 +19,10 @@ export function TaskOptions({ a, set }: FormProps) {
   return (
     <>
       <Choices
-        label={add ? 'Task list' : 'Filter'}
+        label={add ? uiText("Task list") : uiText("Filter")}
         items={options}
         value={a.taskView || (add ? '' : 'today')}
-        empty={add ? 'No list' : 'Today'}
+        empty={add ? uiText("No list") : uiText("Today")}
         change={(key) =>
           set({
             taskView: key || (add ? undefined : 'today'),
@@ -32,9 +33,9 @@ export function TaskOptions({ a, set }: FormProps) {
       />
       {a.taskView !== 'mine' && a.taskView !== 'logbook' && (
         <Choices
-          label="Assign new tasks to"
+          label={uiText("Assign new tasks to")}
           value={a.bot}
-          empty={a.taskView === 'bots' ? 'Choose a Bot at entry' : 'Me'}
+          empty={a.taskView === 'bots' ? uiText("Choose a Bot at entry") : uiText("Me")}
           items={bots.filter((b) => !b.members && !b.hidden).map((b) => [b.id, b.name + ' · @' + b.id])}
           change={(bot) => set({ bot: bot || undefined, botName: bots.find((b) => b.id === bot)?.name })}
         />
@@ -42,7 +43,7 @@ export function TaskOptions({ a, set }: FormProps) {
       {!add && (
         <label className="qa-toggle">
           <input type="checkbox" checked={!!a.flag} onChange={(e) => set({ flag: e.target.checked })} />
-          Show task notes
+          {uiText("Show task notes")}
         </label>
       )}
       {request.error && <Feedback {...request} />}

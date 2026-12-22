@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import type { Thread, Ops } from '../../shared/types'
 import { get, loadChat, useHQ } from '../../store'
@@ -80,22 +81,22 @@ export function CompressionReview({
           type(e.target.value)
           review(undefined)
         }}
-        placeholder="Focus on a topic (optional)"
-        aria-label="Compression focus"
+        placeholder={uiText("Focus on a topic (optional)")}
+        aria-label={uiText("Compression focus")}
       />
       {preview && (
         <>
           <pre className="agent-pre">{preview.lines.join('\n')}</pre>
-          <p>Hermes may charge for this summary. It will replace earlier context for future turns.</p>
+          <p>{uiText("Hermes may charge for this summary. It will replace earlier context for future turns.")}</p>
         </>
       )}
       <div className="agent-actions">
         <button className="primary" disabled={locked} onClick={() => void change()}>
-          {action.busy ? <Spinner /> : preview ? 'Confirm compression' : 'Preview compression'}
+          {action.busy ? <Spinner /> : preview ? uiText("Confirm compression") : uiText("Preview compression")}
         </button>
       </div>
       {locked && !action.busy && (
-        <small>Wait for this chat to finish its current work before compressing.</small>
+        <small>{uiText("Wait for this chat to finish its current work before compressing.")}</small>
       )}
     </div>
   )

@@ -151,7 +151,7 @@ test('replies between completed tasks fold in order only once there is a later a
 })
 
 test('a reply to another bot stays with its message, while a report back to the person survives', () => {
-  const [peer] = toMessages([{ role: 'user', text: "Message from agent 'Ivy': Review this batch." }])
+  const [peer] = toMessages([{ role: 'user', display_kind: 'internal_notification', text: "Message from agent 'Ivy': Review this batch." }])
   const reply = assistant('Thanks, Ivy. I will check it.')
   const sent = result('message_agent', { target: '@ivy', message: 'Check this batch.' })
   assert.deepEqual(

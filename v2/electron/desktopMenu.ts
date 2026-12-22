@@ -42,15 +42,15 @@ export function goCommands(s:DesktopMenu,dispatch:Dispatch):Item[]{
    ...(s.terminal?[key('New Terminal Tab','desk.newTab','CmdOrCtrl+T')]:[]),
  ]
 }
-export function dockCommands(s:DesktopMenu,dispatch:Dispatch):Item[]{
+export function dockCommands(s:DesktopMenu,dispatch:Dispatch,text:(key:string)=>string=key=>key):Item[]{
  const memo=s.recent?.find(x=>!x.room)
- const button=(label:string,action:string):Item=>({label,click:()=>dispatch(action)})
+ const button=(label:string,action:string):Item=>({label:text(label),click:()=>dispatch(action)})
  return [
    ...s.talk?[button(s.talk==='muted'?'Unmute Talk':'Mute Talk','desk.talkMute'),button('End Talk','desk.talkEnd'),{type:'separator' as const}]:[],
    button(s.botChat?'Open Bot Chat':'New Chat','desk.new'),
    ...(s.canUseFavorites?[button('Favorites','desk.go.quick-actions')]:[]),
-   ...(memo&&s.canMemo?[button('Record Voice Memo for '+memo.label,'desk.memo.'+memo.id)]:[]),
-   ...(s.recent??[]).slice(0,2).map(x=>button('Open '+x.label,'desk.recent.'+x.id)),
+   ...(memo&&s.canMemo?[{label:text('Record Voice Memo for %@').replace('%@',()=>memo.label),click:()=>dispatch('desk.memo.'+memo.id)}]:[]),
+   ...(s.recent??[]).slice(0,2).map(x=>({label:text('Open %@').replace('%@',()=>x.label),click:()=>dispatch('desk.recent.'+x.id)})),
    button('Search Sessions','desk.searchChats'),
    ...(s.canUseTasks?[button('Tasks','desk.go.tasks')]:[]),
    button('Gateways','gateways')

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { get, send, useHQ } from '../store'
@@ -110,10 +111,10 @@ export function VoiceRecordReview({
       </div>
       <div className="live-choice">
         <button className="secondary" disabled={busy} onClick={done}>
-          {error ? 'Close' : 'Discard'}
+          {error ? uiText("Close") : uiText("Discard")}
         </button>
         <button className="primary" disabled={!ready || busy || !!error} onClick={() => void deliver()}>
-          {busy ? 'Sending…' : 'Send transcript'}
+          {busy ? uiText("Sending…") : 'Send transcript'}
         </button>
       </div>
     </>

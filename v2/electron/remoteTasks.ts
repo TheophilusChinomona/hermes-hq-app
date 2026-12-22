@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { record, string } from '../src/shared/identity'
 import { taskCalendar } from '../src/shared/taskSchedule'
 import { customRepeat, validPageId, normalizePage, repeatRules, taskPreferences } from '../src/shared/taskActions'
@@ -8,13 +9,17 @@ import type { StoreChatLink } from './taskChat'
 import { taskChange as validateTaskChange } from './taskChanges'
 import type { StoreDocument, StoreDocumentResponse } from './taskDocuments'
 
+export class TasksDisabled extends Error {
+  constructor(readonly rev: number) { super('Tasks is turned off in HQ.') }
+}
+
 const base = '/api/plugins/hermes-hq-push'
 const seg = (id: string) => encodeURIComponent(id)
 
 function translateTaskError(error: unknown): never {
   if (error instanceof GatewayHttpError) {
     if (error.status === 409) throw Error('This task or goal changed in HQ. Refresh and review it before saving.')
-    if (error.status === 404) throw Error('This task or goal is no longer available. Refresh the list.')
+    if (error.status === 404) throw new GatewayHttpError(404, 'This task or goal is no longer available. Refresh the list.')
   }
   throw error
 }
@@ -24,17 +29,51 @@ export function remoteTasks(
   profiles: Pick<Profiles, 'known'>,
   owner: (profile: string) => string | undefined,
   bytes?: GatewayBytes,
+  availability?: (available: boolean) => void,
 ) {
+  // Carry the original owner through the write queue, including follow-up
+  // reads and scheduler reconciliation after a multi-step change.
+  const transaction = new AsyncLocalStorage<string>()
+  let denied = false
+  let generation = 0
+  let snapshot: { identity: string; list: TaskList; pages: boolean } | undefined
+  let reading: { identity: string; generation: number; result: Promise<TaskList> } | undefined
+  function invalidate() {
+    generation++
+    snapshot = undefined
+  }
+  function publish(available: boolean) {
+    denied = !available
+    if (denied) invalidate()
+    availability?.(available)
+  }
+  function failure(error: unknown, root: boolean): never {
+    if (error instanceof GatewayHttpError &&
+        (error.status === 401 || error.status === 403 || (root && error.status === 404))) publish(false)
+    translateTaskError(error)
+  }
+
   let queue: Promise<unknown> = Promise.resolve()
   const serialized = <T>(fn: () => Promise<T>): Promise<T> => {
-    const work = queue.catch(() => {}).then(fn)
+    const identity = owner('default')
+    const work = queue.catch(() => {}).then(async () => {
+      if (!identity || identity !== ensureOwner('default')) throw Error('The connection changed. Reopen Tasks.')
+      if (denied) throw Error('Tasks is unavailable on this gateway.')
+      invalidate()
+      try {
+        return await transaction.run(identity, fn)
+      } finally {
+        invalidate()
+      }
+    })
     queue = work
     return work
   }
 
   function ensureOwner(profile: string) {
     if (!profiles.known(profile)) throw Error('Choose an existing Bot.')
-    const id = owner('default') ?? owner(profile)
+    const id = owner('default')
+    if (transaction.getStore() && id !== transaction.getStore()) throw Error('The connection changed. Reopen Tasks.')
     if (!id) throw Error('Reconnect to this gateway before opening Tasks.')
     return id
   }
@@ -45,10 +84,13 @@ export function remoteTasks(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' = 'GET',
     body?: unknown,
     timeout?: number,
+    query?: Record<string, string>,
   ) {
     const identity = ensureOwner(profile)
+    const current = () => owner('default') === identity && profiles.known(profile) &&
+      (method === 'GET' || !denied)
     const check = () => {
-      if ((owner('default') ?? owner(profile)) !== identity)
+      if (!current())
         throw Error('The connection changed. Refresh Tasks and try again.')
     }
     try {
@@ -59,12 +101,17 @@ export function remoteTasks(
         body,
         timeout,
         includeDefaultProfile: true,
-        current: () => (owner('default') ?? owner(profile)) === identity,
+        current, query,
       })
       check()
+      if (path === '/tasks' && method === 'GET' && (answer.enabled === false || record(answer.settings).enabled === false)) {
+        publish(false)
+        throw new TasksDisabled(typeof answer.rev === 'number' ? answer.rev : 0)
+      }
       return answer
     } catch (error) {
-      translateTaskError(error)
+      check()
+      failure(error, path === '/tasks' || path === '/tasks/settings')
     }
   }
 
@@ -105,7 +152,32 @@ export function remoteTasks(
   }
 
   async function loadList(profile: string, warning?: string): Promise<TaskList> {
-    const raw = await request(profile, '/tasks')
+    const identity = ensureOwner(profile)
+    const tick = generation
+    if (transaction.getStore()) return fetchList(profile, identity, tick, warning)
+    if (reading?.identity !== identity || reading.generation !== tick) {
+      const result = fetchList(profile, identity, tick).finally(() => {
+        if (reading?.result === result) reading = undefined
+      })
+      reading = { identity, generation: tick, result }
+    }
+    const list = await reading.result
+    if (tick !== generation || ensureOwner(profile) !== identity) throw Error('The connection changed. Refresh Tasks.')
+    return list
+  }
+
+  async function fetchList(profile: string, identity: string, tick: number, warning?: string) {
+    const check = () => {
+      if (tick !== generation || ensureOwner(profile) !== identity) throw Error('The connection changed. Refresh Tasks.')
+    }
+    const prior = snapshot?.identity === identity && !transaction.getStore() ? snapshot.list : undefined
+    const raw = await request(profile, '/tasks', 'GET', undefined, undefined, prior && { since: String(prior.rev) })
+    check()
+    if (raw.unchanged === true) {
+      if (!prior || prior.rev !== raw.rev) throw Error('Tasks changed in HQ. Refresh Tasks.')
+      return prior
+    }
+    if (!Array.isArray(raw.tasks) || (prior && Number(raw.rev) < prior.rev)) throw Error('Refresh Tasks to try again.')
     const data: Record<string, unknown> = {
       ...raw,
       repeats: Array.isArray(raw.repeats) ? raw.repeats : [...repeatRules],
@@ -115,12 +187,19 @@ export function remoteTasks(
         const ideasPage = await request(profile, '/tasks/ideas')
         data.available_sources = ideasPage.available_sources
         if (Array.isArray(ideasPage.ideas)) data.suggestions = ideasPage.ideas
-      } catch {
+      } catch (error) {
+        if (denied) throw error
         data.warning = warning || 'Couldn’t load suggestions. Refresh Tasks to try again.'
       }
     }
     if (warning && !data.warning) data.warning = warning
-    return normalizeTaskList(data)
+    check()
+    const list = normalizeTaskList(data)
+    if (new Set(list.tasks.map(t => t.id)).size !== list.tasks.length) throw Error('Refresh Tasks to try again.')
+    if (!transaction.getStore() && Number.isSafeInteger(raw.rev) && !data.warning)
+      snapshot = { identity, list, pages: raw.pages === true }
+    publish(true)
+    return list
   }
 
   async function reconcilePrep(profile: string, bots: (string | null | undefined)[]) {
@@ -151,9 +230,13 @@ export function remoteTasks(
         const page = normalizePage({ summary: goal.stands, next: goal.next })
         if (bytes) {
           const identity = ensureOwner(profile)
-          const current = () => ensureOwner(profile) === identity
+          const current = () => !denied && ensureOwner(profile) === identity
           const html = await bytes({ profile: 'default', includeDefaultProfile: true, current,
             path: base + '/goals/' + seg(goal.id) + '/page', query: { names: '{}' } }, 2 * 1024 * 1024)
+            .catch(error => {
+              if (!current()) throw Error('The connection changed. Reopen this goal.')
+              return failure(error, false)
+            })
           if (!current()) throw Error('The connection changed. Reopen this goal.')
           return { ...page, html: html.toString('utf8') }
         }
@@ -161,7 +244,17 @@ export function remoteTasks(
       }
       const task = list.tasks.find((t) => t.id === id)
       if (!task) throw Error('This task is no longer available.')
-      return normalizePage(task.page ?? {})
+      const summary = normalizePage(task.page ?? {})
+      if (!bytes || !snapshot?.pages || snapshot.list !== list) return summary
+      const identity = ensureOwner(profile)
+      const current = () => !denied && owner('default') === identity && snapshot?.list === list
+      const html = await bytes({ profile: 'default', includeDefaultProfile: true, current,
+        path: base + '/tasks/' + seg(id) + '/page' }, 2 * 1024 * 1024).catch(error => {
+          if (!current()) throw Error('The connection changed. Reopen this task.')
+          return failure(error, false)
+        })
+      if (!current()) throw Error('The connection changed. Reopen this task.')
+      return { ...summary, remotePage: html.toString('utf8') }
     },
 
     taskListCreate: ({ profile, rev, name }) =>
@@ -198,10 +291,21 @@ export function remoteTasks(
         if (typeof id !== 'string' || !id || id.length > 128 || !Number.isSafeInteger(rev) || rev < 0)
           throw Error('Refresh the task before making changes.')
         const clean = validatedFields(fields)
-        const anchor = await schedule(profile,clean,timezone,{id,rev})
+        const previous = 'who' in clean || 'bot' in clean
+          ? (await loadList(profile)).tasks.find(t => t.id === id && t.rev === rev) : undefined
+        if (('who' in clean || 'bot' in clean) && !previous) throw Error('This task changed in HQ. Refresh Tasks.')
+        const personal = (clean.who ?? previous?.who) === 'me'
+        const assigned = personal ? null : 'bot' in clean ? clean.bot : previous?.bot
+        const reassigned = previous && (assigned !== previous.bot || personal !== (previous.who === 'me'))
+        const anchor = {
+          ...await schedule(profile,clean,timezone,{id,rev}),
+          ...(personal && { bot: null, prep: false,
+            steps: (clean.steps ?? previous?.steps)?.map(step => ({ ...step, who: 'me' })) }),
+          ...(reassigned && previous.chat && { chat: null }),
+        }
         const updated = normalizeTask(await request(profile, `/tasks/${seg(id)}`, 'PATCH', { rev, ...clean, ...anchor }))
         if ('due' in clean || 'status' in clean || 'who' in clean || 'bot' in clean)
-          await reconcilePrep(profile, [clean.bot, updated.bot])
+          await reconcilePrep(profile, [previous?.bot, updated.bot])
         return updated
       }),
 
@@ -253,22 +357,23 @@ export function remoteTasks(
               throw Error('A task changed in HQ. Refresh Tasks and review the selection.')
           }
           const touched: (string | null | undefined)[] = []
-          if (change.kind === 'delete') {
+          let saved = 0
+          try {
             for (const item of change.items) {
               const task = byId.get(item.id)!
-              await request(profile, `/tasks/${seg(item.id)}`, 'DELETE')
+              if ('fields' in item) {
+                const anchor = await schedule(profile,item.fields,timezone,item,snapshot)
+                await request(profile, `/tasks/${seg(item.id)}`, 'PATCH', { rev: item.rev, ...item.fields, ...anchor })
+              } else await request(profile, `/tasks/${seg(item.id)}`, 'DELETE')
+              saved++
               if (task.prep) touched.push(task.bot)
             }
-          } else {
-            for (const item of change.items) {
-              const task = byId.get(item.id)!
-              const anchor = await schedule(profile,item.fields,timezone,item,snapshot)
-              await request(profile, `/tasks/${seg(item.id)}`, 'PATCH', { rev: item.rev, ...item.fields, ...anchor })
-              if (task.prep) touched.push(task.bot)
-            }
+            await reconcilePrep(profile, touched)
+            return await loadList(profile)
+          } catch (error) {
+            if (saved) throw Error('Some changes were saved. Refresh Tasks before making more changes.')
+            throw error
           }
-          await reconcilePrep(profile, touched)
-          return loadList(profile)
         }
         if (change.kind === 'promote') {
           const list = await loadList(profile)
@@ -345,6 +450,7 @@ export function remoteTasks(
         return { remote: true }
       }
       if (req.action === 'detach') {
+        if (!task.made?.some(item => item.id === req.item)) throw Error('Select a current task attachment.')
         await request(req.profile, `/tasks/${seg(req.id)}/made/${seg(req.item)}`, 'DELETE')
       } else if (req.action === 'link') {
         await request(req.profile, `/tasks/${seg(req.id)}/attach`, 'POST', {
@@ -364,5 +470,35 @@ export function remoteTasks(
       return { list: await loadList(req.profile) }
     })
 
-  return { ops, chatLink, documentStore }
+  return {
+    ops, chatLink, documentStore, invalidate,
+    // Read the gateway directly. The outbox can flush pending edits on a normal workspace read.
+    async readSnapshot() {
+      try { return await loadList('default') }
+      catch (error) {
+        if (error instanceof TasksDisabled) return { rev: error.rev, enabled: false, tasks: [] }
+        throw error
+      }
+    },
+    async probe() {
+      const tick = generation
+      try {
+        const settings = await request('default', '/tasks/settings')
+        if (tick === generation && typeof settings.enabled === 'boolean') publish(settings.enabled)
+      } catch {
+        // A transient outage must leave the encrypted offline list reachable.
+        // Definite denials and missing endpoints are handled by request().
+      }
+    },
+    async attachment(q: { profile: string; id: string; rev: number; item: string }) {
+      const list = await loadList(q.profile)
+      const task = list.tasks.find(t => t.id === q.id && t.rev === q.rev)
+      const items = task?.made?.filter(row => row.id === q.item) ?? []
+      const file = items[0]
+      const profile = file?.by === 'you' ? 'default' : task?.chat?.profile || task?.bot || q.profile
+      if (!task || items.length !== 1 || file.kind !== 'file' || !profiles.known(profile))
+        throw Error('Refresh Tasks and select an available file.')
+      return { profile, path: file.ref, sid: file.by === 'you' ? '' : task.chat?.session_id ?? '' }
+    },
+  }
 }

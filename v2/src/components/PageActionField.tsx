@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState, useSyncExternalStore } from 'react'
 import {localMainBot} from '../shared/mainBot'
 import { keyFor } from '../shared/identity'
@@ -28,15 +29,15 @@ function PageChoice({ page }: { page: InputPage }) {
   const value = useSyncExternalStore(subscribe, () => pageChoice(page, localStorage.getItem(key)))
   const options: [string, string][] = [['search','Search'],['chat','Chat with Main Bot'],['hidden','Hide field']]
   if (pageDefault(page) === 'create') options.unshift(['create','Quick add'])
-  return <Row right={<Select label={pageActions[page] + ' quick action'} value={value}
-    options={options} change={value => save(key, value)} />}>{pageActions[page]}</Row>
+  return <Row right={<Select label={uiText('%@ quick action').replace('%@', uiText(pageActions[page]))} value={value}
+    options={options.map(([v, label]) => [v, uiText(label)])} change={value => save(key, value)} />}>{uiText(pageActions[page])}</Row>
 }
 export function PageActionSettings() {
   const key = 'hq.showInputOutsideChats'
   const enabled = useSyncExternalStore(subscribe, () => localStorage.getItem(key) === 'true')
-  return <Section title="Quick actions by page">
-    <Row detail="On this device, across gateways." right={<Toggle label="Show Quick Action Field"
-      on={enabled} change={v => save(key, String(v))} />}>Show Quick Action Field</Row>
+  return <Section title={uiText("Quick actions by page")}>
+    <Row detail={uiText("On this device, across gateways.")} right={<Toggle label={uiText("Show Quick Action Field")}
+      on={enabled} change={v => save(key, String(v))} />}>{uiText("Show Quick Action Field")}</Row>
     {enabled && (Object.keys(pageActions) as InputPage[]).map(page => <PageChoice key={page} page={page} />)}
   </Section>
 }
@@ -81,7 +82,7 @@ function Field({ page, query, search, submit, create, close, main, action }: Pro
   }
   const name = useHQ(s => s.bots.find(b => b.id === main)?.name)
   const draft = action === 'create' ? create : undefined
-  const label = draft?.label || (action === 'chat' ? 'Chat with ' + name : 'Search ' + pageActions[page])
+  const label = draft?.label || (action === 'chat' ? uiText('Chat with %@').replace('%@', () => name ?? uiText('Main Bot')) : uiText('Search') + ' ' + uiText(pageActions[page]))
   const text = draft ? draft.text : action === 'chat' ? chat : query
   const change = draft ? draft.write : action === 'chat' ? write : search
   const limit = draft?.limit ?? (action === 'chat' ? 8000 : 200)
@@ -127,7 +128,7 @@ function Field({ page, query, search, submit, create, close, main, action }: Pro
     {main && action !== 'search' && <FieldDictation disabled={false} key={action} profile={main}
       append={words => change([text, words].filter(Boolean).join(' ').slice(0, limit))} />}
     {(action !== 'search' || submit) && <button className="secondary" disabled={!!draft && !text.trim()}>
-      {draft ? 'Review' : action === 'chat' ? 'Open chat' : 'Search'}
+      {draft ? 'Review' : action === 'chat' ? uiText("Open chat") : uiText("Search")}
     </button>}
   </form>
 }

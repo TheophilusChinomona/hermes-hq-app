@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Search, X, type LucideIcon } from 'lucide-react'
 import { configurationResults, fieldRoute, gatewayResults, preferenceResults } from '../../settingsSearch'
@@ -82,10 +83,10 @@ export function SettingsFinder({
     }
     for (const { name, entry, detail } of gatewayResults(term, host))
       add({ name, detail, icon: navigationIcons.gateway, open: () => openGateways(entry) })
-    const scope = (name: string) => (name === 'This Mac' ? name : name + ' · ' + bot)
+    const scope = (name: string) => (name === 'This Mac' ? name : uiText(name) + ' · ' + bot)
     for (const { name, items } of groups) {
       for (const item of items) {
-        if (matchWords(item.name, query))
+        if (matchWords(item.name + ' ' + uiText(item.name), query))
           add({
             ...item,
             detail: scope(name),
@@ -109,9 +110,9 @@ export function SettingsFinder({
     for (const { name, detail, section, route, fieldKey } of configurationResults(term, host, fields)) {
       if (section === 'Chat' && (!chat || (route.query === 'approvals' && !chat.approvalMode))) continue
       if (!fieldKey && section !== 'Chat' && results.some(item => item.name === name)) continue
-      add({ name, detail: (fieldKey ? detail : section) + ' · ' + bot, icon: configurationIcon(route), open: () => show(route) })
+      add({ name, detail: (fieldKey ? detail : uiText(section)) + ' · ' + bot, icon: configurationIcon(route), open: () => show(route) })
     }
-    const rank = (item: Result) => words(item.name) === query || words(item.detail.split(' · ')[0]) === query ? 0 :
+    const rank = (item: Result) => words(item.name) === query || words(uiText(item.name)) === query || words(item.detail.split(' · ')[0]) === query ? 0 :
       words(item.name).startsWith(query) ? 1 : 2
     results.sort((a, b) => rank(a) - rank(b))
     if (term.length > 1 && !isOpenClaw(host) && !term.startsWith('#'))
@@ -145,8 +146,8 @@ export function SettingsFinder({
           ref={field}
           type="search"
           role="combobox"
-          placeholder="Search settings"
-          aria-label="Search settings"
+          placeholder={uiText("Search settings")}
+          aria-label={uiText("Search settings")}
           aria-autocomplete="list"
           aria-expanded={!!term}
           aria-controls={term ? id : undefined}
@@ -175,10 +176,10 @@ export function SettingsFinder({
             }
           }}
         />
-        {text && <Button icon={X} label="Clear settings search" size={14} plain onClick={clear} />}
+        {text && <Button icon={X} label={uiText("Clear settings search")} size={14} plain onClick={clear} />}
       </div>
       {term ? (
-        <div ref={list} className="settings-results" role="listbox" aria-label="Settings results" id={id}>
+        <div ref={list} className="settings-results" role="listbox" aria-label={uiText("Settings results")} id={id}>
           {results.map(({ name, detail, icon: Icon }, i) => (
             <button
               role="option"
@@ -191,14 +192,14 @@ export function SettingsFinder({
             >
               <Icon className={Icon === Search || Icon === navigationIcons.gateway ? undefined : 'setting-mark'} size={20} />
               <span>
-                {name}
-                <small>{detail}</small>
+                {uiText(name)}
+                <small>{uiText(detail)}</small>
               </span>
             </button>
           ))}
           {!results.length && (
             <p className="hint" role="status">
-              No matching settings. Try a page or control name.
+              {uiText("No matching settings. Try a page or control name.")}
             </p>
           )}
         </div>
@@ -206,16 +207,16 @@ export function SettingsFinder({
         <>
           <button
             className="settings-gateway"
-            title={'Manage gateways · ' + gateway}
+            title={uiText('Manage gateways') + ' · ' + gateway}
             onClick={() => openGateways()}
           >
             <navigationIcons.gateway size={23} />
             <span>
               <span className="ellipsis">
-                <span className="sr-only">Gateways · </span>
+                <span className="sr-only">{uiText("Gateways ·")} </span>
                 {gateway}
               </span>
-              <small data-status={window.hq.utility ? undefined : status}>{state}</small>
+              <small data-status={window.hq.utility ? undefined : status}>{uiText(state)}</small>
             </span>
             <ChevronRight size={15} />
           </button>

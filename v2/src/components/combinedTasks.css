@@ -1,0 +1,57 @@
+.combined-tasks {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.combined-tasks-controls,
+.combined-task-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--gap-compact);
+  margin-block: 12px;
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.combined-tasks-controls input {
+  width: min(220px, 100%);
+}
+.combined-tasks .tasks-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+}
+.combined-tasks .tasks-views {
+  width: 200px;
+  flex: none;
+}
+.combined-tasks-results {
+  flex: 1;
+  min-width: 0;
+}
+.combined-task-source > h3 {
+  margin-block: 20px 12px;
+  font-size: var(--type-panel-title);
+  font-weight: 550;
+}
+.combined-task-state {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 28px;
+  color: var(--muted);
+}
+.combined-tasks .task-meta {
+  white-space: normal;
+}
+.combined-tasks .task-row > button {
+  min-height: 44px;
+}
+.work-header:has(+ .work-canvas .combined-tasks) .page-heading {
+  max-width: 45%;
+}
+@media (max-width: 839px) {
+  .combined-tasks .tasks-layout { display: block; }
+  .combined-tasks-controls { align-items: stretch; }
+  .combined-tasks-controls input { flex: 1; min-width: 120px; }
+}

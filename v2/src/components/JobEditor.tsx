@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useState } from 'react'
 import { Check } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -50,7 +51,7 @@ export function JobEditor(props: Props) {
       <>
         <Feedback {...existing} />
         <button className="secondary" onClick={props.cancel}>
-          Cancel
+          {uiText("Cancel")}
         </button>
       </>
     )
@@ -62,7 +63,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
   return (
     <div className="job-clock">
       <label className="job-cell">
-        Frequency
+        {uiText("Frequency")}
         <select
           className="field"
           value={frequency}
@@ -77,7 +78,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
       </label>
       {frequency === 'weekly' && (
         <label className="job-cell">
-          Day
+          {uiText("Day")}
           <select
             className="field"
             value={timing.day}
@@ -93,7 +94,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
       )}
       {frequency === 'monthly' && (
         <label className="job-cell">
-          Day of month
+          {uiText("Day of month")}
           <input
             className="field"
             type="number"
@@ -106,7 +107,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
       )}
       {frequency === 'once' && (
         <label className="job-cell">
-          Date
+          {uiText("Date")}
           <input
             type="date"
             className="field"
@@ -117,7 +118,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
       )}
       {frequency === 'interval' && (
         <label className="job-cell">
-          Minutes
+          {uiText("Minutes")}
           <input
             type="number"
             min={1}
@@ -130,7 +131,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
       )}
       {frequency === 'hourly' ? (
         <label className="job-cell">
-          Minute of the hour
+          {uiText("Minute of the hour")}
           <select
             className="field"
             value={timing.time.slice(-2)}
@@ -145,7 +146,7 @@ function Clock({ timing, change }: { timing: Timing; change: (timing: Timing) =>
         frequency !== 'custom' &&
         frequency !== 'interval' && (
           <label className="job-cell">
-            Time
+            {uiText("Time")}
             <input
               className="field"
               type="time"
@@ -282,11 +283,11 @@ function Form({
         {catalog.value?.warning&&<p className="hint" role="status">{catalog.value.warning}</p>}
         {!id && !preset && blueprints.length > 0 && (
           <div className="job-template">
-            <span>Blueprint</span>
+            <span>{uiText("Blueprint")}</span>
             <Select
-              label="Blueprint"
+              label={uiText("Blueprint")}
               options={[
-                ['', 'Start from scratch'],
+                ['', uiText("Start from scratch")],
                 ...blueprints.map((t): [string, string] => [t.key, t.title]),
               ]}
               value={key}
@@ -304,8 +305,8 @@ function Form({
           <div className="job-slots">
           <strong>{template.title} · {bot.name}</strong>
           <p className="hint">{template.description}</p>
-          {template.fields.map(f=><p key={f.name}>{f.label} · {review.values[f.name]||'Default'}</p>)}
-          <p className="hint">Hermes fills in the instructions and schedule on creation. Check your choices before saving.</p>
+          {template.fields.map(f=><p key={f.name}>{f.label} · {review.values[f.name]||uiText("Default")}</p>)}
+          <p className="hint">{uiText("Hermes fills in the instructions and schedule on creation. Check your choices before saving.")}</p>
           </div>
         ) : template ? (
           <div className="job-slots">
@@ -316,10 +317,10 @@ function Form({
               return (
                 <label key={f.name} className="job-cell">
                   {f.label}
-                  {f.optional ? ' (optional)' : ''}
+                  {f.optional ? " " + uiText("(optional)") : ''}
                   {f.options.length ? (
                     <select className="field" value={value} onChange={(e) => update(e.target.value)}>
-                      {!f.options.includes('') && <option value="">Choose…</option>}
+                      {!f.options.includes('') && <option value="">{uiText("Choose…")}</option>}
                       {[...new Set(f.options)].map((o) => (
                         <option key={o} value={o}>
                           {destinations.get(o) || o}
@@ -342,14 +343,14 @@ function Form({
         ) : (
           <>
             <label htmlFor="routine-name" className="field-label">
-              Name
+              {uiText("Name")}
             </label>
             <input
               autoFocus
               className="field"
               id="routine-name"
               maxLength={150}
-              placeholder="Morning briefing"
+              placeholder={uiText("Morning briefing")}
               value={draft.name}
               onChange={(e) => patch({ name: e.target.value })}
             />
@@ -363,13 +364,13 @@ function Form({
             {timing.frequency === 'custom' && (
               <>
                 <label className="field-label" htmlFor="routine-when">
-                  Schedule
+                  {uiText("Schedule")}
                 </label>
                 <input
                   className="field"
                   id="routine-when"
                   maxLength={256}
-                  placeholder="Every weekday at 8am"
+                  placeholder={uiText("Every weekday at 8am")}
                   value={draft.schedule}
                   onChange={(e) => patch({ schedule: e.target.value })}
                 />
@@ -390,14 +391,14 @@ function Form({
               id="routine-prompt"
               maxLength={64000}
               rows={5}
-              placeholder="What should your Bot do?"
+              placeholder={uiText("What should your Bot do?")}
               value={draft.prompt}
               onChange={(e) => patch({ prompt: e.target.value })}
             /></> }
-            {!!skills.length && <p className="hint">Skills · {skills.join(', ')}</p>}
+            {!!skills.length && <p className="hint">{uiText("Skills ·")} {skills.join(', ')}</p>}
             <div className="job-clock">
               <label className="job-cell">
-                Deliver results to
+                {uiText("Deliver results to")}
                 <select
                   className="field"
                   value={custom?'__custom':draft.deliver}
@@ -407,8 +408,8 @@ function Form({
                     patch({deliver:value==='__custom'?'':value})
                   }}
                 >
-                  {!draft.deliver && <option value="">Choose…</option>}
-                  <option value="__custom">Custom destinations…</option>
+                  {!draft.deliver && <option value="">{uiText("Choose…")}</option>}
+                  <option value="__custom">{uiText("Custom destinations…")}</option>
                   {[...destinations].map(([v, l]) => (
                     <option key={v} value={v}>
                       {l}
@@ -417,7 +418,7 @@ function Form({
                 </select>
               </label>
               {!scriptOnly&&<label className="job-cell">
-                Model
+                {uiText("Model")}
                 <select
                   className="field"
                   value={selected}
@@ -425,30 +426,30 @@ function Form({
                 >
                   {options.map(({ model, provider }, i) => (
                     <option key={i} value={i}>
-                      {i ? (alias(menus,provider,model)||model) + ' · ' + (alias(menus,provider)||provider) : 'Bot default'}
+                      {i ? (alias(menus,provider,model)||model) + ' · ' + (alias(menus,provider)||provider) : uiText("Bot default")}
                     </option>
                   ))}
                 </select>
               </label>}
             </div>
-            {custom&&<label className="job-cell">Destinations
+            {custom&&<label className="job-cell">{uiText("Destinations")}
               <input className="field" maxLength={256} value={draft.deliver} placeholder="inbox, telegram" onChange={e=>patch({deliver:e.target.value})}/>
-              <small>Separate multiple configured targets with commas.</small>
+              <small>{uiText("Separate multiple configured targets with commas.")}</small>
             </label>}
             {!scriptOnly&&id&&canFallback&&<label className="job-cell">
-              Fallback model
+              {uiText("Fallback model")}
               <select className="field" value={fallback===undefined?'keep':fallback===null?'clear':String(options.findIndex(o=>o.model===fallback.model&&o.provider===fallback.provider))}
                 onChange={e=>setFallback(e.target.value==='keep'?undefined:e.target.value==='clear'?null:options[Number(e.target.value)])}>
-                <option value="keep">{fallbacks.length?'Keep '+fallbacks.map(p=>p.model).join(', '):'Keep the current settings'}</option>
-                {!!fallbacks.length&&<option value="clear">Remove job fallback</option>}
+                <option value="keep">{fallbacks.length?'Keep '+fallbacks.map(p=>p.model).join(', '):uiText("Keep the current settings")}</option>
+                {!!fallbacks.length&&<option value="clear">{uiText("Remove job fallback")}</option>}
                 {options.map((o,i)=>i>0&&o.model&&o.provider&&<option key={i} value={i} disabled={o.model===draft.model&&o.provider===draft.provider}>{o.model} · {o.provider}</option>)}
               </select>
             </label>}
-            {!scriptOnly&&id&&!canFallback&&draft.model&&<small className="hint">This scheduler does not advertise a separate fallback for this job.</small>}
+            {!scriptOnly&&id&&!canFallback&&draft.model&&<small className="hint">{uiText("This scheduler does not advertise a separate fallback for this job.")}</small>}
             {!id && (
               <div className="job-template">
-                <span>Also run after creation</span>
-                <Toggle label="Also run after creation" on={immediate} change={runAfter} />
+                <span>{uiText("Also run after creation")}</span>
+                <Toggle label={uiText("Also run after creation")} on={immediate} change={runAfter} />
               </div>
             )}
             {immediate && (
@@ -458,7 +459,7 @@ function Form({
             )}
             {!catalog.value && catalog.error && (
               <p className="hint">
-                Could not load additional destinations or blueprints for this Bot. <button className="secondary" onClick={catalog.reload}>Retry</button>
+                Could not load additional destinations or blueprints for this Bot. <button className="secondary" onClick={catalog.reload}>{uiText("Retry")}</button>
               </p>
             )}
           </>
@@ -467,14 +468,14 @@ function Form({
       {action.feedback}
       <div className="job-buttons">
         <button className="secondary" disabled={action.busy} onClick={cancel}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         {template&&review ? <>
-          <button className="secondary" disabled={action.busy} onClick={()=>setReview(undefined)}>Back</button>
+          <button className="secondary" disabled={action.busy} onClick={()=>setReview(undefined)}>{uiText("Back")}</button>
           <button className="primary" disabled={action.busy} onClick={()=>void action.run(async()=>{
             const result=await window.hq.call('jobDetails',{profile,action:'instantiate',review})
             onSave(result.id)
-          })}>Create {token}</button>
+          })}>{uiText("Create")} {token}</button>
         </> : template ? (
           <button
             className="primary"
@@ -502,11 +503,11 @@ function Form({
               })
             }
           >
-            {action.busy ? <Spinner /> : <Check size={16} />}Review blueprint
+            {action.busy ? <Spinner /> : <Check size={16} />}{uiText("Review blueprint")}
           </button>
         ) : (
           <button className="primary" disabled={!ready || action.busy} onClick={save}>
-            {action.busy ? <Spinner /> : id ? 'Save changes' : 'Create ' + token}
+            {action.busy ? <Spinner /> : id ? uiText("Save changes") : 'Create ' + token}
           </button>
         )}
       </div>

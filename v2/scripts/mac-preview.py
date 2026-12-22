@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 
+from localization import write_strings
 from workspace import BASE, assemble, run
 
 BETA = '--beta' in sys.argv or (__name__ == 'mac-preview' and os.getenv('HQ_RELEASE_CHANNEL') == 'beta')
@@ -118,6 +119,8 @@ def compile_workspace(src, project, dest, identity):
     route.write_text(template.replace('"hqbot-workspace"', f'"{SCHEME}"') + '\n'
                      + (BASE / 'native/PreviewSignIn.swift').read_text() + '\n'
                      + (BASE / 'native/PreviewBrowser.swift').read_text())
+    # The preview adds its own sign-in flow after the shared workspace is assembled.
+    write_strings(src)
     strings = src / 'App/Resources/en.lproj/InfoPlist.strings'
     strings.write_text(strings.read_text().replace('= "HQ";', f'= "{HELPER}";'))
     dd = PREVIEW / 'derived'

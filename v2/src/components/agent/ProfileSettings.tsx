@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect } from 'react'
 import { BookOpen, History, PenLine, SlidersHorizontal } from 'lucide-react'
 import { isRemote } from '../../shared/availability'
@@ -30,14 +31,14 @@ export function ProfileSettings({ bot, go, leave, protect }: FeatureProps) {
             {bot.name} · @{profile}
           </span>
         </Row>
-        <Row action={() => leave(() => modal('editFace', profile))}>Edit Face</Row>
+        <Row action={() => leave(() => modal('editFace', profile))}>{uiText("Edit Face")}</Row>
         <MessageColor profile={profile} name={bot.name}/>
       </Section>
       <BotInstructions editor={editor} />
-      <Section title="This Bot">
+      <Section title={uiText("This Bot")}>
         {remote ? (
           <Row icon={BookOpen} action={() => go('memory', 'learning')}>
-            Learning history
+            {uiText("Learning history")}
           </Row>
         ) : (
           <>
@@ -45,12 +46,12 @@ export function ProfileSettings({ bot, go, leave, protect }: FeatureProps) {
               Personality and behavior
             </Row>
             <Row icon={BookOpen} action={() => leave(() => navigate('memory', profile))}>
-              Memory
+              {uiText("Memory")}
             </Row>
           </>
         )}
         <Row icon={History} action={() => leave(() => modal('sessions', profile))}>
-          Chat history
+          {uiText("Chat history")}
         </Row>
       </Section>
     </>

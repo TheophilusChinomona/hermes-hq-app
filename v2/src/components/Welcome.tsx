@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -138,16 +139,16 @@ function LocalGuide({
           set({ localGuide: false })
         }}
       >
-        <ArrowLeft size={16} /> Back
+        <ArrowLeft size={16} /> {uiText("Back")}
       </button>
-      <h1 tabIndex={-1}>Set up this Mac</h1>
+      <h1 tabIndex={-1}>{uiText("Set up this Mac")}</h1>
       {!installed && cloud && !readOnly && (
         <p>
-          Keep your Bot on this Mac or{' '}
+          {uiText("Keep your Bot on this Mac or")}{' '}
           <button className="link" onClick={() => set({ gatewayOpen: 'cloud' })} disabled={!!pending}>
-            use Hermes Cloud
+            {uiText("use Hermes Cloud")}
           </button>{' '}
-          if you want it available while this Mac sleeps. Hosting may cost money.
+          {uiText("if you want it available while this Mac sleeps. Hosting may cost money.")}
         </p>
       )}
       <ol className="welcome-steps">
@@ -156,61 +157,58 @@ function LocalGuide({
           done={installed}
           title={
             installed
-              ? 'Hermes Agent found'
+              ? uiText("Hermes Agent found")
               : override
-                ? 'Check your Hermes location'
-                : 'Install Hermes Agent'
+                ? uiText("Check your Hermes location")
+                : uiText("Install Hermes Agent")
           }
         >
           {!installed &&
             (override ? (
               <p>
-                HQ couldn’t run the command set in <code>HQ_BOT_HERMES</code>. Correct the absolute path or
-                remove the override, then reopen HQ.
+                {uiText("HQ couldn’t run the command set in")} <code>HQ_BOT_HERMES</code>{uiText(". Correct the absolute path or remove the override, then reopen HQ.")}
               </p>
             ) : (
               <>
                 <p>
-                  Open the guide and copy the macOS command under “Without Hermes Desktop”. Press ⌘ Space,
-                  open Terminal, paste the command and press Return.
+                  {uiText("Open the guide and copy the macOS command under “Without Hermes Desktop”. Press ⌘ Space, open Terminal, paste the command and press Return.")}
                 </p>
                 <button className="link" onClick={openGuide}>
-                  Open installation guide <ArrowUpRight size={15} />
+                  {uiText("Open installation guide")} <ArrowUpRight size={15} />
                 </button>
                 {linkError && (
                   <div role="alert">
-                    <p>HQ couldn’t open your browser. Copy this link instead.</p>
+                    <p>{uiText("HQ couldn’t open your browser. Copy this link instead.")}</p>
                     <Command text={installationGuide} />
                   </div>
                 )}
               </>
             ))}
         </Step>
-        <Step number={2} title="Choose a model">
+        <Step number={2} title={uiText("Choose a model")}>
           <p>
-            Your model writes the replies. Choose a provider in Hermes, sign in or create an account there,
-            then pick a model. Skip this step if you already have one.
+            {uiText("Your model writes the replies. Choose a provider in Hermes, sign in or create an account there, then pick a model. Skip this step if you already have one.")}
           </p>
           {installed &&
             !readOnly &&
             (profile ? (
               <button className="link" onClick={() => openAgent('setup', 'model', profile)}>
-                Set up a model in HQ <ChevronRight size={15} />
+                {uiText("Set up a model in HQ")} <ChevronRight size={15} />
               </button>
             ) : (
               <>
-                <p>To choose one now, run this in Terminal.</p>
+                <p>{uiText("To choose one now, run this in Terminal.")}</p>
                 <Command text="hermes --profile default model" />
               </>
             ))}
         </Step>
-        <Step number={3} title="Connect to your Bots">
+        <Step number={3} title={uiText("Connect to your Bots")}>
           <p>
             {readOnly
-              ? 'Start Hermes outside HQ, then try again. This window is read-only.'
+              ? uiText("Start Hermes outside HQ, then try again. This window is read-only.")
               : installed
-                ? 'Start Hermes to load your Bots. HQ checks the model in an empty first chat without sending a message.'
-                : 'When you finish, come back here. HQ will check for Hermes on this Mac.'}
+                ? uiText("Start Hermes to load your Bots. HQ checks the model in an empty first chat without sending a message.")
+                : uiText("When you finish, come back here. HQ will check for Hermes on this Mac.")}
           </p>
         </Step>
       </ol>
@@ -218,33 +216,32 @@ function LocalGuide({
         <div className="welcome-error" role="alert" ref={feedback}>
           <p>
             {installed
-              ? 'HQ couldn’t load your Bots. Check Hermes in Terminal, then try again.'
+              ? uiText("HQ couldn’t load your Bots. Check Hermes in Terminal, then try again.")
               : override
-                ? 'HQ still can’t run the selected command.'
-                : 'HQ couldn’t find Hermes yet. Finish the installation and open Hermes once.'}
+                ? uiText("HQ still can’t run the selected command.")
+                : uiText("HQ couldn’t find Hermes yet. Finish the installation and open Hermes once.")}
           </p>
           {installed && (
             <>
               <Command text="hermes doctor" />
               {profile && !readOnly && (
                 <button className="link" onClick={() => openAgent('system', 'maintenance', profile)}>
-                  Diagnose or update Hermes <ChevronRight size={15} />
+                  {uiText("Diagnose or update Hermes")} <ChevronRight size={15} />
                 </button>
               )}
               <details>
-                <summary>Repair a failed start</summary>
+                <summary>{uiText("Repair a failed start")}</summary>
                 <p>
-                  Open Terminal on this Mac. Run Doctor above and address any setup issues it reports. If HQ
-                  needs a newer gateway, review and install the update, then restart Hermes.
+                  {uiText("Open Terminal on this Mac. Run Doctor above and address any setup issues it reports. If HQ needs a newer gateway, review and install the update, then restart Hermes.")}
                 </p>
                 <Command text="hermes update" />
-                <p>Choose Try again here to reopen your previous Bot. Unsent drafts stay on this Mac.</p>
+                <p>{uiText("Choose Try again here to reopen your previous Bot. Unsent drafts stay on this Mac.")}</p>
               </details>
             </>
           )}
           {error && (
             <details>
-              <summary>Connection details</summary>
+              <summary>{uiText("Connection details")}</summary>
               <p>{error}</p>
             </details>
           )}
@@ -259,24 +256,24 @@ function LocalGuide({
           {pending ? (
             <>
               <Spinner />
-              {pending === 'start' ? 'Starting Hermes…' : 'Checking…'}
+              {pending === 'start' ? uiText("Starting Hermes…") : uiText("Checking…")}
             </>
           ) : (
             <>
-              {!installed ? 'Check installation' : readOnly ? 'Try again' : 'Start Hermes'}{' '}
+              {!installed ? uiText("Check installation") : readOnly ? uiText("Try again") : uiText("Start Hermes")}{' '}
               <ArrowRight size={16} />
             </>
           )}
         </button>
         {pending ? (
           <button className="secondary" onClick={cancel}>
-            Cancel connection
+            {uiText("Cancel connection")}
           </button>
         ) : (
           installed &&
           !readOnly && (
             <button className="secondary" disabled={!!pending} onClick={() => connect('retry')}>
-              Try again
+              {uiText("Try again")}
             </button>
           )
         )}
@@ -357,7 +354,7 @@ export function Welcome() {
   const skipSplash = useHQ((s) => s.prefs.skipIntroSplash)
   if (skipSplash && initial && !slow && !guide)
     return (
-      <main className="splash window-drag" role="status" aria-label="Connecting">
+      <main className="splash window-drag" role="status" aria-label={uiText("Connecting")}>
         <Spinner />
       </main>
     )
@@ -365,7 +362,7 @@ export function Welcome() {
   return (
     <main
       className="welcome"
-      aria-label="HQ setup"
+      aria-label={uiText("HQ setup")}
       data-state={status}
       onKeyDown={(event) => {
         if (advanced && !guide && event.key === 'Escape' && !event.defaultPrevented) {
@@ -383,7 +380,7 @@ export function Welcome() {
         <div className="welcome-content" key={guide ? 'local' : 'home'}>
           {!window.hq ? (
             <>
-              <h1>Open HQ Bot</h1>
+              <h1>{uiText("Open HQ Bot")}</h1>
               <p>{error}</p>
             </>
           ) : guide ? (
@@ -396,24 +393,24 @@ export function Welcome() {
             />
           ) : (
             <>
-              <h1>{remote ? 'Reconnect to ' + host?.gatewayName : 'Welcome to HQ'}</h1>
+              <h1>{remote ? 'Reconnect to ' + host?.gatewayName : uiText("Welcome to HQ")}</h1>
               <p>
                 {initial ? (
                   <span role="status">
-                    <Spinner /> {remote ? 'Connecting to your gateway…' : 'Looking for Hermes on this Mac…'}
+                    <Spinner /> {remote ? uiText("Connecting to your gateway…") : uiText("Looking for Hermes on this Mac…")}
                   </span>
                 ) : remote ? (
                   login ? (
-                    'Sign in again to open your Bots and chats.'
+                    uiText("Sign in again to open your Bots and chats.")
                   ) : (
-                    'Check your network and make sure the gateway is running.'
+                    uiText("Check your network and make sure the gateway is running.")
                   )
                 ) : readOnly ? (
-                  'This window is read-only. Start Hermes outside HQ, then try again.'
+                  uiText("This window is read-only. Start Hermes outside HQ, then try again.")
                 ) : installed ? (
-                  'HQ found Hermes on this Mac. Start it to open your chats, or connect to a Bot elsewhere.'
+                  uiText("HQ found Hermes on this Mac. Start it to open your chats, or connect to a Bot elsewhere.")
                 ) : (
-                  'Your Bot runs on a computer or in the cloud. HQ brings its chats to this Mac.'
+                  uiText("Your Bot runs on a computer or in the cloud. HQ brings its chats to this Mac.")
                 )}
               </p>
               {(!initial || slow) && (
@@ -424,11 +421,11 @@ export function Welcome() {
                         <Choice
                           primary
                           icon={login ? Server : RefreshCw}
-                          title={login ? 'Sign in again' : 'Try again'}
+                          title={login ? uiText("Sign in again") : uiText("Try again")}
                           detail={
                             login
-                              ? 'Use the address saved for this gateway.'
-                              : 'Check the connection to your gateway.'
+                              ? uiText("Use the address saved for this gateway.")
+                              : uiText("Check the connection to your gateway.")
                           }
                           disabled={login ? !!pending : busy}
                           action={() => {
@@ -446,8 +443,8 @@ export function Welcome() {
                           primary
                           icon={Laptop}
                           disabled={busy}
-                          title={startHere ? 'Start Hermes' : 'Try again'}
-                          detail={startHere ? 'Open the Bots on this Mac.' : 'Check for Hermes on this Mac.'}
+                          title={startHere ? uiText("Start Hermes") : uiText("Try again")}
+                          detail={startHere ? uiText("Open the Bots on this Mac.") : uiText("Check for Hermes on this Mac.")}
                           action={() => void connect(startHere ? 'start' : 'retry')}
                         />
                       )
@@ -455,29 +452,29 @@ export function Welcome() {
                     <Choice
                       primary={!remote && !installed && !readOnly}
                       icon={Link2}
-                      title="I have an address"
+                      title={uiText("I have an address")}
                       detail={
                         isOpenClaw(host)
-                          ? 'Enter a Hermes link to add another gateway.'
-                          : 'Enter a Hermes link and sign in.'
+                          ? uiText("Enter a Hermes link to add another gateway.")
+                          : uiText("Enter a Hermes link and sign in.")
                       }
                       action={() => set({ gatewayOpen: 'add' })}
                     />
                     <Choice
                       icon={Server}
-                      title="Help me connect my Bot"
-                      detail="Find the address on another computer."
+                      title={uiText("Help me connect my Bot")}
+                      detail={uiText("Find the address on another computer.")}
                       action={() => set({ gatewayOpen: 'guide' })}
                     />
                     {!remote && !initial && !installed && !readOnly && (
                       <Choice
                         guide
                         icon={Sparkles}
-                        title="I’m starting from scratch"
+                        title={uiText("I’m starting from scratch")}
                         detail={
                           host?.platform === 'darwin'
-                            ? 'Set up Hermes on this Mac or in the cloud.'
-                            : 'Install Hermes and choose a model.'
+                            ? uiText("Set up Hermes on this Mac or in the cloud.")
+                            : uiText("Install Hermes and choose a model.")
                         }
                         action={setup}
                         disabled={busy}
@@ -486,7 +483,7 @@ export function Welcome() {
                   </div>
                   <div className="welcome-links welcome-methods">
                     <button className="link" onClick={() => set({ gatewayOpen: 'openclaw' })}>
-                      <Network size={16} /> Connect to OpenClaw
+                      <Network size={16} /> {uiText("Connect to OpenClaw")}
                     </button>
                     <button
                       ref={advancedButton}
@@ -494,7 +491,7 @@ export function Welcome() {
                       aria-expanded={advanced}
                       onClick={() => expand(!advanced)}
                     >
-                      <Settings2 size={16} /> Advanced setup
+                      <Settings2 size={16} /> {uiText("Advanced setup")}
                     </button>
                   </div>
                   {advanced && (
@@ -504,13 +501,13 @@ export function Welcome() {
                           <Choice
                             icon={Cloud}
                             title="Hermes Cloud"
-                            detail="Open or create a hosted Bot with Nous."
+                            detail={uiText("Open or create a hosted Bot with Nous.")}
                             action={() => set({ gatewayOpen: 'cloud' })}
                           />
                           <Choice
                             icon={KeyRound}
-                            title="Connect with SSH"
-                            detail="Use a private Hermes dashboard."
+                            title={uiText("Connect with SSH")}
+                            detail={uiText("Use a private Hermes dashboard.")}
                             action={() => set({ gatewayOpen: 'ssh' })}
                           />
                         </>
@@ -518,7 +515,7 @@ export function Welcome() {
                       <Choice
                         icon={ShieldCheck}
                         title="Cloudflare Access"
-                        detail="Use an address and a service token."
+                        detail={uiText("Use an address and a service token.")}
                         action={() => set({ gatewayOpen: 'access' })}
                       />
                     </div>
@@ -526,12 +523,12 @@ export function Welcome() {
                   {pending ? (
                     <p role="status">
                       <Spinner />{' '}
-                      {pending === 'start' ? 'Starting Hermes on this Mac…' : 'Checking the connection…'}
+                      {pending === 'start' ? uiText("Starting Hermes on this Mac…") : uiText("Checking the connection…")}
                     </p>
                   ) : remote && !initial && (failed || error) ? (
                     <div className="welcome-error" role="alert">
                       <p>
-                        {error || 'HQ still can’t reach the gateway. Check that it’s running and try again.'}
+                        {error || uiText("HQ still can’t reach the gateway. Check that it’s running and try again.")}
                       </p>
                     </div>
                   ) : (
@@ -541,16 +538,16 @@ export function Welcome() {
                       <div className="welcome-error" role="alert">
                         <p>
                           {installation === 'override'
-                            ? 'Check the Hermes command selected for HQ.'
+                            ? uiText("Check the Hermes command selected for HQ.")
                             : failed === 'start'
-                              ? 'Hermes didn’t start. Open setup to check your model and diagnose the connection.'
+                              ? uiText("Hermes didn’t start. Open setup to check your model and diagnose the connection.")
                               : failed && installation === 'missing'
-                                ? 'HQ couldn’t find Hermes. Choose “I’m starting from scratch” for installation help.'
-                                : 'HQ still can’t reach the gateway. Check that it’s running and try again.'}
+                                ? uiText("HQ couldn’t find Hermes. Choose “I’m starting from scratch” for installation help.")
+                                : uiText("HQ still can’t reach the gateway. Check that it’s running and try again.")}
                         </p>
                         {error && (
                           <details>
-                            <summary>Connection details</summary>
+                            <summary>{uiText("Connection details")}</summary>
                             <p>{error}</p>
                           </details>
                         )}
@@ -560,7 +557,7 @@ export function Welcome() {
                   <div className="welcome-links">
                     {connecting && (pending || slow) && (
                       <button className="link" onClick={cancel}>
-                        Cancel connection
+                        {uiText("Cancel connection")}
                       </button>
                     )}
                     {remote ? (
@@ -575,29 +572,29 @@ export function Welcome() {
                           }
                         }}
                       >
-                        {login ? 'Try again' : 'Sign in again'}
+                        {login ? uiText("Try again") : uiText("Sign in again")}
                       </button>
                     ) : (
                       !initial && (
                         <>
                           {installed && !readOnly && (
                             <button className="link" data-guide disabled={busy} onClick={setup}>
-                              Set up Hermes
+                              {uiText("Set up Hermes")}
                             </button>
                           )}
                           {!readOnly && (
                             <button className="link" disabled={busy} onClick={() => void connect('retry')}>
-                              Try again
+                              {uiText("Try again")}
                             </button>
                           )}
                         </>
                       )
                     )}
                     <button className="link" onClick={() => openNative('gateway')}>
-                      Gateways
+                      {uiText("Gateways")}
                     </button>
                     <button className="link" onClick={() => modal('hq2Guide')}>
-                      HQ 2 guide
+                      {uiText("HQ 2 guide")}
                     </button>
                     {profile && (
                       <button
@@ -605,14 +602,14 @@ export function Welcome() {
                         disabled={busy}
                         onClick={() => openAgent('settings', undefined, profile)}
                       >
-                        Open local settings
+                        {uiText("Open local settings")}
                       </button>
                     )}
                   </div>
                   {!remote && !failed && installation !== 'override' && !pending && !initial && error && (
                     <div className="welcome-error">
                       <details>
-                        <summary>Connection details</summary>
+                        <summary>{uiText("Connection details")}</summary>
                         <p>{error}</p>
                       </details>
                     </div>
@@ -627,7 +624,7 @@ export function Welcome() {
               disabled={busy}
               onClick={() => openAgent('settings', undefined, profile)}
             >
-              <Settings2 size={15} /> Open local settings
+              <Settings2 size={15} /> {uiText("Open local settings")}
             </button>
           )}
         </div>

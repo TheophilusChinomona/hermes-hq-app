@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { CalendarDays, CheckCircle2, RefreshCw, CircleHelp, FileText, Scale, ListChecks, PencilLine, Search, CodeXml } from 'lucide-react'
 import { current, get, openAgent, setDraft, useHQ } from '../store'
 import { Button, useResource } from './ui'
@@ -45,7 +46,7 @@ export function SetupCheck({ profile }: { profile: string }) {
       <Button
         plain
         icon={RefreshCw}
-        label="Check model again"
+        label={uiText("Check model again")}
         disabled={check.loading}
         onClick={check.reload}
       />
@@ -66,7 +67,7 @@ export function FirstChat({ bot, thread }: { bot: Bot; thread: Thread }) {
   const remote = useHQ((s) => !!s.host?.account)
   const ready = check.value?.ready
   const checklist = (
-    <div className="setup-checklist" role="status" aria-label="Connection checks">
+    <div className="setup-checklist" role="status" aria-label={uiText("Connection checks")}>
       <span>
         <CheckCircle2 size={15} /> {remote ? 'Signed in to the gateway' : 'Gateway connected'}
       </span>
@@ -94,9 +95,9 @@ export function FirstChat({ bot, thread }: { bot: Bot; thread: Thread }) {
         </p>
         <div className="intro-actions">
           <button className="primary" onClick={() => openAgent('model', undefined, profile)}>
-            Models &amp; providers
+            {uiText("Models & providers")}
           </button>
-          <Button plain icon={RefreshCw} label="Check model again" onClick={check.reload} />
+          <Button plain icon={RefreshCw} label={uiText("Check model again")} onClick={check.reload} />
         </div>
       </>
     )
@@ -107,8 +108,8 @@ export function FirstChat({ bot, thread }: { bot: Bot; thread: Thread }) {
         {checklist}
         {!check.loading && (
           <div className="intro-actions">
-            <small>This gateway couldn’t confirm the model. You can still draft a message.</small>
-            <Button plain icon={RefreshCw} label="Check model again" onClick={check.reload} />
+            <small>{uiText("This gateway couldn’t confirm the model. You can still draft a message.")}</small>
+            <Button plain icon={RefreshCw} label={uiText("Check model again")} onClick={check.reload} />
           </div>
         )}
       </>
@@ -141,8 +142,8 @@ export function ChatStarters({ bot, thread, first, session }: { bot: Bot; thread
     document.getElementById('composer')?.focus()
   }
   return (
-    <div className="chat-starters" role="group" aria-label="Start with a draft">
-      {first && <button className="secondary" onClick={() => insert('What can you help me with?')}>Draft a first question</button>}
+    <div className="chat-starters" role="group" aria-label={uiText("Start with a draft")}>
+      {first && <button className="secondary" onClick={() => insert('What can you help me with?')}>{uiText("Draft a first question")}</button>}
       {suggestions.map(({ title, draft }) => {
         const Icon = sessionTips.get(title) ?? FileText
         return <button key={title} className="pill small" title={draft} onClick={() => insert(draft)}>

@@ -1,0 +1,306 @@
+diff --git a/App/Capabilities/PluginPages/GBrainAPI.swift b/App/Capabilities/PluginPages/GBrainAPI.swift
+index 5dc091411..b6db4e016 100644
+--- a/App/Capabilities/PluginPages/GBrainAPI.swift
++++ b/App/Capabilities/PluginPages/GBrainAPI.swift
+@@ -205,6 +205,14 @@ struct GBrainAPI {
+         return json
+     }
+ 
++    /// The availability probe uses the same profile-scoped status route without
++    /// depending on the currently focused More page.
++    static func serverStatus(client: any GatewayClient, profile: String) async throws -> Status {
++        let data = try await client.rest("GET", "/api/plugins/\(PluginCatalogEntry.gbrainPluginName)/status",
++                                         query: [.init(name: "profile", value: profile)], body: nil)
++        return try Status(JSONValue.parse(data))
++    }
++
+     func status() async throws -> Status {
+         do { return try Status(await request("status")) }
+         catch let error as HTTPError where error.status == 404 {
+diff --git a/App/Capabilities/PluginPages/GBrainAvailability.swift b/App/Capabilities/PluginPages/GBrainAvailability.swift
+new file mode 100644
+index 000000000..ed56d7ebe
+--- /dev/null
++++ b/App/Capabilities/PluginPages/GBrainAvailability.swift
+@@ -0,0 +1,76 @@
++import Foundation
++
++/// Installed, not ready: keep the page reachable so setup can be repaired there.
++/// Status is profile-scoped. A manifest alone is not proof the server has GBrain.
++@MainActor final class GBrainAvailability {
++    static let shared = GBrainAvailability()
++    static let didChange = Notification.Name("hq.gbrain.availability")
++    static let ttl: TimeInterval = 600
++
++    private struct Key: Hashable {
++        let account: String
++        let profile: String
++    }
++    private struct Entry {
++        var installed: Bool?
++        var checked: Date
++        var known: Bool
++    }
++    private struct Flight {
++        let id: UUID
++        let task: Task<Bool?, Never>
++    }
++    private var entries: [Key: Entry] = [:]
++    private var flights: [Key: Flight] = [:]
++
++    func showsRow(account: String, profiles: [String]) -> Bool {
++        profiles.contains { canAsk(account: account, profile: $0) }
++    }
++
++    func canAsk(account: String, profile: String) -> Bool {
++        guard let entry = entries[Key(account: account, profile: profile)] else { return false }
++        return entry.known && entry.installed == true
++    }
++
++    /// Piggyback on plugin-page discovery. Connect, foreground and switches share
++    /// the same TTL and in-flight read. Mutations explicitly supersede old reads.
++    func refresh(client: any GatewayClient, profile: String, force: Bool = false) async {
++        guard !client.account.isOpenClaw else { return }
++        let key = Key(account: client.account.id, profile: profile)
++        if force {
++            flights.removeValue(forKey: key)?.task.cancel()
++        } else if let flight = flights[key] {
++            _ = await flight.task.value
++            return
++        } else if let entry = entries[key], Date().timeIntervalSince(entry.checked) < Self.ttl {
++            return
++        }
++        let id = UUID()
++        let task = Task<Bool?, Never> {
++            do { return try await GBrainAPI.serverStatus(client: client, profile: profile).installed }
++            catch let error as HTTPError where error.status == 404 { return false }
++            catch { return nil }
++        }
++        flights[key] = Flight(id: id, task: task)
++        let installed = await task.value
++        guard flights[key]?.id == id else { return }
++        flights[key] = nil
++        let previous = entries[key]
++        entries[key] = Entry(installed: installed ?? previous?.installed, checked: Date(), known: installed != nil)
++        if previous?.installed != entries[key]?.installed || previous?.known != entries[key]?.known {
++            PagesTabs.moreRowsChanged()
++            NotificationCenter.default.post(name: Self.didChange, object: key.account)
++        }
++    }
++
++    static func refresh(_ context: MorePages.Context, profile: String? = nil, force: Bool = false) {
++        guard !context.account.isOpenClaw, context.isOnline else { return }
++        let profiles = profile.map { [$0] } ?? context.botChoices.filter { !$0.hidden }.map(\.id)
++        Task {
++            // No timer or extra discovery request; use the existing visible roster.
++            for profile in profiles {
++                await shared.refresh(client: context.client, profile: profile, force: force)
++            }
++        }
++    }
++}
+diff --git a/App/Capabilities/PluginPages/GBrainChat.swift b/App/Capabilities/PluginPages/GBrainChat.swift
+index 22e65e740..9eeb534a8 100644
+--- a/App/Capabilities/PluginPages/GBrainChat.swift
++++ b/App/Capabilities/PluginPages/GBrainChat.swift
+@@ -12,11 +12,16 @@ extension ChatMenus {
+               let screen, screen.menus === self, screen.composer.viewOnlyReason == nil, screen.sendOverride == nil
+         else { return nil }
+         let profile = live.profile.isEmpty ? "default" : live.profile
++        // The chat may open before More discovers this profile. Probe its exact
++        // scope without delaying presentation; the open Add sheet observes changes.
++        Task { await GBrainAvailability.shared.refresh(client: live.client, profile: profile) }
++        guard GBrainAvailability.shared.canAsk(account: live.account.id, profile: profile) else { return nil }
+         let api = GBrainAPI(context: context, profile: profile) { [weak self, weak live, weak screen] in
+             guard let self, let screen, let live else { return false }
+             return screen.menus === self && self.live === live && !self.isTaskChat && !self.offline &&
+                 screen.composer.viewOnlyReason == nil && screen.sendOverride == nil &&
+-                MorePages.context?.client === live.client && context.canWrite
++                MorePages.context?.client === live.client && context.canWrite &&
++                GBrainAvailability.shared.canAsk(account: live.account.id, profile: profile)
+         }
+         return api.current ? api : nil
+     }
+diff --git a/App/Capabilities/PluginPages/PluginPagesMore.swift b/App/Capabilities/PluginPages/PluginPagesMore.swift
+index db19e6313..3f7e9e7b6 100644
+--- a/App/Capabilities/PluginPages/PluginPagesMore.swift
++++ b/App/Capabilities/PluginPages/PluginPagesMore.swift
+@@ -54,8 +54,8 @@ enum PluginPagesMore {
+ 
+     static func rowID(_ name: String) -> String { "plugin-page.\(name)" }
+ 
+-    // GBrain keeps its own row before and after installation. Keep its manifest in listed() for
+-    // the bot picker, the page host and existing shortcuts.
++    // GBrain has its own installation-gated row. Keep its manifest in listed() for
++    // the bot picker, the page host and Marketplace setup shortcuts.
+     nonisolated static func genericRows(_ pages: [Listed]) -> [Listed] {
+         pages.filter { $0.page.name != PluginCatalogEntry.gbrainPluginName }
+     }
+@@ -140,6 +140,7 @@ enum PluginPagesMore {
+     /// Reads every bot's pages (attach; `gateway.ready` with `reconnect`, at most every `reconnectGap`).
+     static func refresh(reconnect: Bool = false) {
+         guard let context = MorePages.context else { return }
++        GBrainAvailability.refresh(context)
+         let client = context.client, account = context.account.id
+         let profiles = context.botChoices.filter { !$0.hidden }.map(\.id)
+         guard !profiles.isEmpty else { return }
+@@ -163,7 +164,8 @@ enum PluginPagesMore {
+ 
+     /// Capabilities read one bot's pages (Plugins opened, a plugin installed or turned on/off): More follows at once.
+     static func note(_ pages: [PluginDashboardPage], profile: String, account: String?) {
+-        guard let account, MorePages.context?.account.id == account else { return }
++        guard let account, let context = MorePages.context, context.account.id == account else { return }
++        GBrainAvailability.refresh(context, profile: profile, force: true)
+         var read = pagesByAccount[account] ?? [:]
+         read[profile] = pages
+         store(read, account: account)
+diff --git a/App/Chat/Attachments/ChatAttachmentsController.swift b/App/Chat/Attachments/ChatAttachmentsController.swift
+index 3ae604a89..e45e6d7e6 100644
+--- a/App/Chat/Attachments/ChatAttachmentsController.swift
++++ b/App/Chat/Attachments/ChatAttachmentsController.swift
+@@ -80,6 +80,7 @@ private extension AttachmentPrepareError {
+             let remaining = AttachmentStaging.maxPerMessage - self.count
+             self.importSources(providers.prefix(remaining).map { AttachmentPickerCoordinator.librarySource($0) })
+         }
++        sheet.bridge.contextRowsProvider = { [weak self] in self?.plusMenu.makeSheetParts(compact: compact).rows ?? [] }
+         sheet.bridge.modelCardProvider = { [weak screen] in screen?.menus?.composerModelCard() }
+         sheet.bridge.onSetEffort = { [weak screen] level in
+             await screen?.menus?.setEffort(level)
+diff --git a/App/Chat/Attachments/ComposerPlusMenu.swift b/App/Chat/Attachments/ComposerPlusMenu.swift
+index a889903ce..6ae7bf609 100644
+--- a/App/Chat/Attachments/ComposerPlusMenu.swift
++++ b/App/Chat/Attachments/ComposerPlusMenu.swift
+@@ -431,6 +431,8 @@ struct ComposerModelCard: Equatable {
+         @ObservationIgnored private var effortGeneration = 0
+         @ObservationIgnored private var committedEffort: String?
+         var modelCard: ComposerModelCard?
++        var contextRows: [UIMenuElement]?
++        @ObservationIgnored var contextRowsProvider: (() -> [UIMenuElement])?
+ 
+         func setInitialModelCard(_ card: ComposerModelCard?) {
+             modelCard = card
+@@ -593,6 +595,13 @@ struct ComposerModelCard: Equatable {
+             // background's bottom extension and exposes a separate band below the accessory.
+             // ScrollView clips its own content; the presentation clips the sheet's corners.
+             .hqGlassSheetPage()
++            .onAppear {
++                // Catch a status answer that arrived during sheet presentation.
++                bridge.contextRows = bridge.contextRowsProvider?()
++            }
++            .onReceive(NotificationCenter.default.publisher(for: GBrainAvailability.didChange)) { _ in
++                bridge.contextRows = bridge.contextRowsProvider?()
++            }
+         }
+ 
+         private var sheetContent: some View {
+@@ -624,7 +633,7 @@ struct ComposerModelCard: Equatable {
+                             ForEach(Array(quick.enumerated()), id: \.offset) { _, element in tile(element) }
+                         }
+                     }
+-                    let rest = visible(rows)
++                    let rest = visible(bridge.contextRows ?? rows)
+                     if !rest.isEmpty { card(rest) }
+                     if compact, let model = bridge.modelCard {
+                         modelEntryCard(model)
+diff --git a/App/Pages/More/Kit/MorePages.swift b/App/Pages/More/Kit/MorePages.swift
+index d1579ff3d..c5d50eac6 100644
+--- a/App/Pages/More/Kit/MorePages.swift
++++ b/App/Pages/More/Kit/MorePages.swift
+@@ -170,6 +170,13 @@ enum MorePages {
+             }
+         }
+         guard let factory = factories[page.id] else { return nil }
++        if page.id == PluginCatalogEntry.gbrainRowID {
++            // Attach can precede roster discovery; check again when More builds
++            // its rows with the visible bots. TTL/single-flight keep this cheap.
++            GBrainAvailability.refresh(context)
++            guard GBrainAvailability.shared.showsRow(account: context.account.id,
++                profiles: context.botChoices.filter { !$0.hidden }.map(\.id)) else { return nil }
++        }
+         if page.id == "tasks", TasksHub.isOff(context.account) { return nil }   // [tasks] Settings › Tasks is off
+         let missing = MoreAvailability.unavailable(context.account).contains(page.id)
+         if missing && !DeviceWord.isMac { return nil }
+diff --git a/App/Pages/PagesTabs.swift b/App/Pages/PagesTabs.swift
+index 8af393d6d..1177d434f 100644
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -888,6 +888,9 @@ final class PagesTabs {
+         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated {
+                 guard let self else { return }
++                if let context = MorePages.context, context.account.id == self.account?.id {
++                    GBrainAvailability.refresh(context)
++                }
+                 self.jobsStore?.appDidBecomeActive()
+                 self.showJobsTab()   // [jobs-badge] a job may have turned overdue while the app was away
+                 self.madeKanban?.appDidBecomeActive()
+diff --git a/Tests/Capabilities/GBrainAvailabilityTests.swift b/Tests/Capabilities/GBrainAvailabilityTests.swift
+new file mode 100644
+index 000000000..ca26d0c86
+--- /dev/null
++++ b/Tests/Capabilities/GBrainAvailabilityTests.swift
+@@ -0,0 +1,64 @@
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@MainActor @Suite(.serialized) struct GBrainAvailabilityTests {
++    @Test func unknownAndMissingStayHidden() async {
++        let store = GBrainAvailability()
++        let client = BotsFakeGatewayClient()
++        #expect(!store.showsRow(account: client.account.id, profiles: ["ivy"]))
++        #expect(!store.canAsk(account: client.account.id, profile: "ivy"))
++        client.onREST { _, _, _, _ in throw HTTPError(status: 404, body: nil) }
++        await store.refresh(client: client, profile: "ivy")
++        #expect(!store.showsRow(account: client.account.id, profiles: ["ivy"]))
++        #expect(!store.canAsk(account: client.account.id, profile: "ivy"))
++    }
++
++    @Test func installedNotReadyIsVisibleAndInstallEventBypassesTTL() async {
++        let store = GBrainAvailability()
++        let client = BotsFakeGatewayClient()
++        client.onREST { _, _, _, _ in Data(#"{"installed":false,"ready":false}"#.utf8) }
++        await store.refresh(client: client, profile: "ivy")
++        #expect(!store.showsRow(account: client.account.id, profiles: ["ivy"]))
++        client.onREST { _, _, _, _ in Data(#"{"installed":true,"ready":false}"#.utf8) }
++        await store.refresh(client: client, profile: "ivy")
++        #expect(client.restCalls.count == 1)
++        await store.refresh(client: client, profile: "ivy", force: true)
++        #expect(store.showsRow(account: client.account.id, profiles: ["ivy"]))
++        #expect(store.canAsk(account: client.account.id, profile: "ivy"))
++        #expect(client.restCalls.count == 2)
++        #expect(client.restCalls.allSatisfy { $0.query == [.init(name: "profile", value: "ivy")] })
++    }
++
++    @Test(arguments: [401, 403, 500, 503]) func authenticationAndServerErrorsNeverProveInstallation(status: Int) async {
++        let store = GBrainAvailability()
++        let client = BotsFakeGatewayClient()
++        client.onREST { _, _, _, _ in throw HTTPError(status: status, body: nil) }
++        await store.refresh(client: client, profile: "default")
++        #expect(!store.showsRow(account: client.account.id, profiles: ["default"]))
++        #expect(!store.canAsk(account: client.account.id, profile: "default"))
++        client.onREST { _, _, _, _ in Data(#"{"installed":true,"ready":true}"#.utf8) }
++        await store.refresh(client: client, profile: "default", force: true)
++        client.onREST { _, _, _, _ in throw HTTPError(status: status, body: nil) }
++        await store.refresh(client: client, profile: "default", force: true)
++        #expect(!store.showsRow(account: client.account.id, profiles: ["default"]))
++        #expect(!store.canAsk(account: client.account.id, profile: "default"))
++    }
++
++    @Test func offlineRetainsRowButHidesActionAndScopesNeverLeak() async {
++        let store = GBrainAvailability()
++        let client = BotsFakeGatewayClient()
++        client.onREST { _, _, _, _ in Data(#"{"installed":true,"ready":true}"#.utf8) }
++        await store.refresh(client: client, profile: "ivy")
++        #expect(store.showsRow(account: client.account.id, profiles: ["ivy"]))
++        #expect(!store.showsRow(account: "other-gateway", profiles: ["ivy"]))
++        #expect(!store.canAsk(account: client.account.id, profile: "otto"))
++        client.onREST { _, _, _, _ in throw URLError(.notConnectedToInternet) }
++        await store.refresh(client: client, profile: "ivy", force: true)
++        #expect(!store.showsRow(account: client.account.id, profiles: ["ivy"]))
++        #expect(!store.canAsk(account: client.account.id, profile: "ivy"))
++        client.onREST { _, _, _, _ in throw HTTPError(status: 404, body: nil) }
++        await store.refresh(client: client, profile: "ivy", force: true)
++        #expect(!store.showsRow(account: client.account.id, profiles: ["ivy"]))
++    }
++}

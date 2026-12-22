@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useEffect,useRef,useState} from 'react'
 import {ExternalLink,Film} from 'lucide-react'
 import {errorText} from '../shared/identity'
@@ -65,6 +66,6 @@ export function MediaPlayer({file,preview,onDetach}:{file:Attachment;preview:Fil
   return <div className="recording-preview">
     {preview.type==='video'?<video {...shared} playsInline onLoadedData={e=>frame(e.currentTarget,file)}/>:<audio {...shared}/>}
     {error?<p role="alert">{error}</p>:preview.ticket&&<button className="secondary" disabled={busy} onClick={()=>void detach()}>
-      <ExternalLink size={15}/>Open in separate window</button>}
+      <ExternalLink size={15}/>{uiText("Open in separate window")}</button>}
   </div>
 }

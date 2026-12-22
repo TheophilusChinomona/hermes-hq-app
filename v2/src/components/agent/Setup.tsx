@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -42,12 +43,12 @@ function Reference({ bot, query, go }: FeatureProps) {
       <div className="agent-actions">
         <button className="secondary" onClick={() => go('setup', topic ? 'help' : undefined)}>
           <ArrowLeft size={14} />
-          {topic ? 'All CLI commands' : 'Interactive setup'}
+          {topic ? 'All CLI commands' : uiText("Interactive setup")}
         </button>
         <span className="spacer" />
         <button className="secondary" onClick={() => go('console', topic)}>
           <SquareTerminal size={14} />
-          Hermes Console
+          {uiText("Hermes Console")}
         </button>
       </div>
       <p className="agent-note">
@@ -64,7 +65,7 @@ function Reference({ bot, query, go }: FeatureProps) {
               </code>
               <Button
                 plain
-                label="Copy CLI command"
+                label={uiText("Copy CLI command")}
                 icon={Copy}
                 onClick={() => void copy('hermes --profile ' + profile + (topic ? ' ' + topic : ''))}
               />
@@ -75,7 +76,7 @@ function Reference({ bot, query, go }: FeatureProps) {
           </>
         ) : (
           <>
-            <AgentSearch label="Search CLI reference" value={q} change={type} />
+            <AgentSearch label={uiText("Search CLI reference")} value={q} change={type} />
             <Section title={matches.length + ' commands'}>
               {matches.map((c) => (
                 <Row
@@ -88,9 +89,9 @@ function Reference({ bot, query, go }: FeatureProps) {
                 </Row>
               ))}
             </Section>
-            {!matches.length && <p className="agent-empty">No matching commands.</p>}
+            {!matches.length && <p className="agent-empty">{uiText("No matching commands.")}</p>}
             <details className="agent-disclosure">
-              <summary>Complete help</summary>
+              <summary>{uiText("Complete help")}</summary>
               <pre className="agent-pre" tabIndex={0}>
                 {help.value.text}
               </pre>
@@ -230,7 +231,7 @@ function Live({
           {status ? (
             <>
               <Check size={14} />
-              Done
+              {uiText("Done")}
             </>
           ) : (
             <>
@@ -242,10 +243,10 @@ function Live({
       </div>
       {stop && (
         <div className="agent-form">
-          <p>End this interactive session? Changes that Hermes already saved will remain.</p>
+          <p>{uiText("End this interactive session? Changes that Hermes already saved will remain.")}</p>
           <div className="agent-actions">
             <button className="secondary" autoFocus onClick={() => confirm(false)}>
-              Keep running
+              {uiText("Keep running")}
             </button>
             <button className="primary" onClick={close}>
               End session now
@@ -262,7 +263,7 @@ function Live({
         (wizard === 'model' || wizard === 'setup') &&
         (local ? (
           <div className="agent-actions">
-            <small>Return to setup to start Hermes and open your Bots.</small>
+            <small>{uiText("Return to setup to start Hermes and open your Bots.")}</small>
             <button className="primary" onClick={() => leave(() => modal())}>
               Back to connection
             </button>
@@ -270,7 +271,7 @@ function Live({
         ) : (
           <SetupCheck profile={profile} />
         ))}
-      <div className="hermes-tty" ref={el} role="region" aria-label="Hermes terminal" />
+      <div className="hermes-tty" ref={el} role="region" aria-label={uiText("Hermes terminal")} />
       <p className="agent-copy" role="status">
         {status ||
           'Type directly in Hermes. Use the arrow keys and Return to choose an option. Control C interrupts the current prompt.'}
@@ -334,8 +335,8 @@ function Launcher(props: FeatureProps & { wizard: Wizard }) {
         <p>{description}</p>
         {(wizard === 'model' || wizard === 'setup') && (
           <ol className="setup-instructions">
-            <li>Choose your AI provider. Use the arrow keys to move and Return to select.</li>
-            <li>Sign in when prompted. Enter a key only in the provider prompt. Keep it out of chat.</li>
+            <li>{uiText("Choose your AI provider. Use the arrow keys to move and Return to select.")}</li>
+            <li>{uiText("Sign in when prompted. Enter a key only in the provider prompt. Keep it out of chat.")}</li>
             <li>
               Pick a model for <strong>@{bot.id}</strong>.{' '}
               {wizard === 'setup' && 'You can skip optional integrations and add them later.'}
@@ -349,21 +350,21 @@ function Launcher(props: FeatureProps & { wizard: Wizard }) {
           <>
             <Feedback {...mcp} />
             {servers.length ? (
-              <Select label="MCP server" value={target || ''} change={pick} options={servers} />
+              <Select label={uiText("MCP server")} value={target || ''} change={pick} options={servers} />
             ) : (
-              mcp.value && <p>There are no configured servers. Add one using the MCP commands first.</p>
+              mcp.value && <p>{uiText("There are no configured servers. Add one using the MCP commands first.")}</p>
             )}
           </>
         )}
         {wizard === 'resume' && unavailable && (
-          <p>Open a saved conversation and wait for replies to finish before resuming here.</p>
+          <p>{uiText("Open a saved conversation and wait for replies to finish before resuming here.")}</p>
         )}
         <p className="agent-note">
           Hermes saves changes as you go. Other Bots can share these accounts and settings. HQ doesn’t keep a
           terminal transcript.
         </p>
         <div className="agent-actions">
-          {readOnly && <small>This gateway is read-only.</small>}
+          {readOnly && <small>{uiText("This gateway is read-only.")}</small>}
           <button
             className="primary"
             disabled={!!unavailable || readOnly}
@@ -415,19 +416,19 @@ export default function Setup(props: FeatureProps) {
     <>
       {!q && (
         <div className="agent-form">
-          <h3>Set up {props.bot.name}</h3>
+          <h3>{uiText("Set up")} {props.bot.name}</h3>
           <p>
             Start with a model so your Bot can reply. Choose Hermes setup to review the full configuration,
             including optional tools and messaging.
           </p>
           {props.local ? (
-            <small>Start Hermes to check the model after setup.</small>
+            <small>{uiText("Start Hermes to check the model after setup.")}</small>
           ) : (
             <SetupCheck profile={props.bot.id} />
           )}
         </div>
       )}
-      <AgentSearch label="Search interactive tools" value={q} change={type} />
+      <AgentSearch label={uiText("Search interactive tools")} value={q} change={type} />
       {toolGroups.map(([title, ids]) => {
         const tools = ids.flatMap((id) => available.filter(([key]) => key === id))
         return (
@@ -453,13 +454,13 @@ export default function Setup(props: FeatureProps) {
           )
         )
       })}
-      {!available.length && <p className="agent-empty">No matching tools.</p>}
+      {!available.length && <p className="agent-empty">{uiText("No matching tools.")}</p>}
       <Section>
         <Row icon={SquareTerminal} action={() => go('console')}>
-          Hermes Console
+          {uiText("Hermes Console")}
         </Row>
         <Row icon={BookOpen} action={() => go('setup', 'help')}>
-          Full CLI reference
+          {uiText("Full CLI reference")}
         </Row>
       </Section>
     </>

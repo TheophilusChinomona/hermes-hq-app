@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {
   defaultDictationKey,
@@ -17,7 +18,7 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
   useEffect(() => {
     if (!recording) {
       if (focus.current)
-        document.querySelector<HTMLSelectElement>('select[aria-label="Dictation shortcut"]')?.focus()
+        document.querySelector<HTMLSelectElement>(`select[aria-label="${CSS.escape(uiText('Dictation shortcut'))}"]`)?.focus()
       focus.current = false
       return
     }
@@ -52,7 +53,7 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
             {warning || 'Press a shortcut with Command, Control or Option. Escape cancels.'}
           </span>
         ) : (
-          'Press once to dictate and again to finish. The text stays in your draft.'
+          uiText("Press once to dictate and again to finish. The text stays in your draft.")
         )
       }
       right={
@@ -82,11 +83,11 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
               finish(candidate.value)
             }}
           >
-            Cancel
+            {uiText("Cancel")}
           </button>
         ) : (
           <Select
-            label="Dictation shortcut"
+            label={uiText("Dictation shortcut")}
             value={shortcut?.value || ''}
             options={options}
             change={(value) => {
@@ -99,7 +100,7 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
         )
       }
     >
-      Dictation shortcut
+      {uiText("Dictation shortcut")}
     </Row>
   )
 }

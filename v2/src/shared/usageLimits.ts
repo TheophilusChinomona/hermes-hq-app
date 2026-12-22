@@ -68,9 +68,10 @@ function claudeSubscription(row: ModelOptionProvider) {
 // A missing Claude reading may mean a throttled request. Leave another
 // attempt to the next ordinary refresh. API keys may have no quota at all.
 export function canWarmUsage(row: ModelOptionProvider) {
-  if (row.authenticated === false || row.is_user_defined || onDemand(row) || claudeSubscription(row))
+  if (row.authenticated === false || row.is_user_defined || onDemand(row) || row.usage?.unavailable ||
+      row.usage?.last_known || row.limit?.scope === 'account')
     return false
-  return !!row.usage || ['nous', 'nous-portal', 'openai-codex', 'codex'].includes(row.slug.toLowerCase())
+  return ['nous', 'nous-portal', 'openai-codex', 'codex'].includes(row.slug.toLowerCase())
 }
 
 export function onDemand(row: ModelOptionProvider) {
@@ -398,7 +399,7 @@ export function providerLimits({
     }
     if (
       row.authenticated === true && claudeSubscription(row) && !onDemand(row) &&
-      !accounts.length && !usage?.unavailable && !usage?.last_known && !plan &&
+      !accounts.length && !usage?.unavailable && usage?.show_unavailable !== false && !usage?.last_known && !plan &&
       !group.windows.length && !group.notes.length
     ) {
       group.status = 'Limits unavailable'

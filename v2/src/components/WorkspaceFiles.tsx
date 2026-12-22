@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { PageActionField } from './PageActionField'
 import { conversationFrame, threadList } from '../threadViews'
 import { placeTone } from '../icons/catalog'
@@ -304,52 +305,52 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
           <Search size={16} />
           <input
             type="search"
-            aria-label="Search files"
-            placeholder="Search files"
+            aria-label={uiText("Search files")}
+            placeholder={uiText("Search files")}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => setQuery('')} />}
+          {query && <Button label={uiText("Clear search")} icon={X} plain size={15} onClick={() => setQuery('')} />}
         </label>
         {!bot.members && (
           <Select
-            label="File scope"
+            label={uiText("File scope")}
             value={scope}
             change={setScope}
             options={[
-              ['all', 'All chats'],
-              ['account','All Bots'],
+              ['all', uiText("All chats")],
+              ['account',uiText("All Bots")],
               ...(active?[['current','Current chat'] as [string,string]]:[]),
             ]}
           />
         )}
         <Select
-          label="File type"
+          label={uiText("File type")}
           value={type}
           change={value=>{setType(value);if(!['all','Images','Media'].includes(value))layout(false)}}
-          options={[['all', 'All types'], ...Object.keys(icons)]}
+          options={[['all', uiText("All types")], ...Object.keys(icons)]}
         />
-        <Select label="File date" value={days} change={period} options={[['all','Any date'],['1','Last 24 hours'],['7','Last 7 days'],['30','Last 30 days'],['365','Last year']]}/>
-        <Button plain icon={grid?List:LayoutGrid} label={grid?'Show file list':'Show media gallery'} onClick={()=>{if(!grid&&!['all','Images','Media'].includes(type))setType('all');layout(!grid)}}/>
-        {!bot.members&&scope!=='current'&&<Button plain data-page-refresh label="Refresh file index" icon={RefreshCw} disabled={offline||!!index.pending} onClick={()=>refresh(v=>v+1)}/>}
+        <Select label={uiText("File date")} value={days} change={period} options={[['all',uiText("Any date")],['1',uiText("Last 24 hours")],['7',uiText("Last 7 days")],['30',uiText("Last 30 days")],['365',uiText("Last year")]]}/>
+        <Button plain icon={grid?List:LayoutGrid} label={grid?uiText("Show file list"):uiText("Show media gallery")} onClick={()=>{if(!grid&&!['all','Images','Media'].includes(type))setType('all');layout(!grid)}}/>
+        {!bot.members&&scope!=='current'&&<Button plain data-page-refresh label={uiText("Refresh file index")} icon={RefreshCw} disabled={offline||!!index.pending} onClick={()=>refresh(v=>v+1)}/>}
         {!bot.members && (
           <BrowseFolder profile={bot.id} sid={active ? t.sid : undefined} choose={choose} />
         )}
       </div>
       {opening&&<p role="status" className="hint">Finding {opening}…</p>}
-      {indexing&&<p role="status" className="hint">Checking loaded messages…</p>}
-      {index.pending>0&&<p role="status" className="hint">Checking saved chats… {profiles.size>1&&<>{profiles.size-index.pending} of {profiles.size} Bots</>}</p>}
-      {offline&&index.results.length>0&&<p className="hint">Offline · Showing the last saved index.</p>}
+      {indexing&&<p role="status" className="hint">{uiText("Checking loaded messages…")}</p>}
+      {index.pending>0&&<p role="status" className="hint">{uiText("Checking saved chats…")} {profiles.size>1&&<>{profiles.size-index.pending} of {profiles.size} {uiText("Bots")}</>}</p>}
+      {offline&&index.results.length>0&&<p className="hint">{uiText("Offline · Showing the last saved index.")}</p>}
       {index.errors.length>0&&<div className="hint" role="alert">{index.errors.join(' · ')}</div>}
       {(!!hidden.length || showHidden) && (
         <button className="earlier" onClick={() => reveal(!showHidden)}>
-          {showHidden ? 'Show visible files' : 'Hidden files (' + hidden.length + ')'}
+          {showHidden ? uiText("Show visible files") : 'Hidden files (' + hidden.length + ')'}
         </button>
       )}
       {active && <Feedback loading={!!t.loading} error={t.error} reload={() => void loadChat(key)} />}
       {!bot.members && !showHidden && !grid && days==='all' && scope==='all' && <PinnedFiles profile={bot.id} query={q} type={type} kind={kind}/>}
       {matches.length>0?<>
-        {grid?<div className="media-shelf" role="group" aria-label="Media gallery">
+        {grid?<div className="media-shelf" role="group" aria-label={uiText("Media gallery")}>
           {matches.slice(0,limit).map(row=>{
             const Icon=icons[kind(row.file)]
             return <button key={row.identity} disabled={row.file.cached||row.file.missing} onClick={()=>open(row)}>
@@ -358,7 +359,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
               <small className="ellipsis">{owners.get(row.profile)?.name} · {row.time?date.format(row.time):row.title}</small>
             </button>
           })}
-        </div>:<Section title={<span role="status">{matches.length===1?'1 file':matches.length+' files'}</span>} action={<span>Newest first</span>}>
+        </div>:<Section title={<span role="status">{matches.length===1?'1 file':matches.length+' files'}</span>} action={<span>{uiText("Newest first")}</span>}>
           {matches.slice(0,limit).map(row=>{
             const {file,time,title,author,count,identity,profile}=row
             const owner=owners.get(profile)?.name||profile
@@ -371,15 +372,15 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
             </Row>
           })}
         </Section>}
-        {matches.length>limit&&<button className="earlier" onClick={()=>extend(v=>v+100)}>Show more files</button>}
+        {matches.length>limit&&<button className="earlier" onClick={()=>extend(v=>v+100)}>{uiText("Show more files")}</button>}
         </>: (
         !indexing&&!index.pending&&!(active && (t.loading || t.error)) && (
           <div className="library-empty" role="status">
             <FolderOpen size={30} data-hq-tone={placeTone('files')} />
-            <h3>{filtered ? 'No matching files' : 'No files yet'}</h3>
+            <h3>{filtered ? uiText("No matching files") : uiText("No files yet")}</h3>
             <p>
               {filtered
-                ? 'Try another file name or file type.'
+                ? uiText("Try another file name or file type.")
                 : bot.members
                   ? 'Files shared in this group will appear here.'
                   : scope === 'current'
@@ -396,7 +397,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
                   layout(false)
                 }}
               >
-                Clear filters
+                {uiText("Clear filters")}
               </button>
             )}
           </div>
@@ -408,7 +409,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
           <Feedback loading={false} error={error} reload={more} />
         ) : (
           <button className="earlier" disabled={busy || t.loading} onClick={() => void more()}>
-            {busy ? <Spinner /> : 'Load earlier messages in this chat'}
+            {busy ? <Spinner /> : uiText("Load earlier messages in this chat")}
           </button>
         ))}
       <PageActionField page="artifacts" query={query} search={setQuery} />

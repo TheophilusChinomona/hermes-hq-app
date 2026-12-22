@@ -8,6 +8,8 @@ import { defaultHead, themed } from '../src/hq/heads/head'
 import { linkedSources, readLinkedBots } from '../src/shared/linkedBots'
 
 import { LinkedChats } from '../electron/linkedChat'
+import { OwnerReads } from '../electron/ownerReads'
+import { sidebarRows, type SidebarBatch } from '../electron/linkedHistory'
 import { Files } from '../electron/files'
 import type { Attachment, Bot, Chat, DesktopEvent, Ops, Outgoing } from '../src/shared/types'
 import type { LinkedSource, LinkedView } from '../src/shared/linkedBots'
@@ -224,6 +226,15 @@ function fixture(extended = false, hermes?: boolean) {
     },
     (id) => id === 'shop' && state.readOnly,
     (_, view) => events.push(view),
+    new OwnerReads<SidebarBatch>(() => ({
+      id: 'shop',
+      incarnation: 'first',
+      permits: (profile) => !state.hidden && profile === 'main',
+      read: async () => ({
+        rows: new Map([['main', sidebarRows(state.sessions, 'main', state.main)]]),
+        partial: false,
+      }),
+    })),
   )
   const open = { action: 'open', token: 'tab', id: 'shop', profile: 'main' } as const
   const send = { action: 'send', token: 'tab', text: 'Hello' } as const
@@ -594,6 +605,44 @@ function entry(id: string, extra: Record<string, unknown> = {}) {
     ...extra,
   }
 }
+
+test('linked children require a live link, the exact offer and fresh source history', async () => {
+  const { links, enable, open, state } = fixture()
+  const query = { id: 'shop', choices: [{ profile: 'main', mode: 'pinned' }] }
+  await assert.rejects(links.sidebar(query))
+  await enable()
+  await assert.rejects(links.sidebar({ ...query, id: '' }))
+  await assert.rejects(links.sidebar({ ...query, choices: [{ profile: 'maple', mode: 'pinned' }] }))
+  state.sessions = [
+    entry('owned'),
+    entry('older'),
+    entry('side', { pinned: true }),
+    entry('secret', { hidden: true }),
+  ]
+  const [group] = await links.sidebar(query)
+  assert.deepEqual(
+    group.shown.map((row) => row.sid),
+    ['side'],
+  )
+  assert.equal(group.more, 1)
+  await assert.rejects(links.request({ ...open, session: 'side' }))
+  await assert.rejects(links.request({ ...open, session: 'older', offer: group.offer }))
+  state.sessions = [entry('side', { archived: true })]
+  await assert.rejects(links.request({ ...open, session: 'side', offer: group.offer }))
+  assert.deepEqual(state.opened, [])
+  assert.deepEqual(await links.sidebar(query), [])
+  state.sessions = [entry('side', { unread: true })]
+  const [active] = await links.sidebar({ ...query, choices: [{ profile: 'main', mode: 'active' }] })
+  const pending = links.request({ ...open, session: 'side', offer: active.offer })
+  state.hidden = true
+  await assert.rejects(pending)
+  assert.deepEqual(state.opened, [])
+  state.hidden = false
+  const flight = links.sidebar(query)
+  links.invalidate('shop')
+  await assert.rejects(flight)
+  await assert.rejects(links.request({ ...open, directory: true, offer: active.offer }))
+})
 
 test('linked directory skips restricted pages, reconciles live aliases and checks the exact older selection', async () => {
   const { links, enable, open, send, state, sent } = fixture()

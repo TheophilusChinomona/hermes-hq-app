@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpRight,
@@ -83,7 +84,7 @@ export function Editable({
       saving(false)
     }
   }
-  const label = bot.members ? 'Rename group' : sharedName ? 'Rename Bot on OpenClaw' : field === 'name' ? 'Rename Bot' : 'Change description'
+  const label = uiText(bot.members ? 'Rename group' : sharedName ? 'Rename Bot on OpenClaw' : field === 'name' ? 'Rename Bot' : 'Change description')
   if (!editing || readOnly)
     return (
       <button
@@ -151,54 +152,54 @@ export function VoiceSelector({ profile }: { profile: string }) {
         right={
           <button
             className="select"
-            title="Voice and speed"
-            aria-description="Voice and speed"
+            title={uiText("Voice and speed")}
+            aria-description={uiText("Voice and speed")}
             aria-expanded={expanded}
             onClick={() => expand(!expanded)}
           >
-            <span className="ellipsis">{gatewaySpeech?'Gateway':current?.name || 'System'}</span>
+            <span className="ellipsis">{gatewaySpeech?uiText("Gateway"):current?.name || uiText("System")}</span>
             <small>{setting.speed.toFixed(1)}x</small>
             <ChevronDown size={13} />
           </button>
         }
       >
-        Voice
+        {uiText("Voice")}
       </Row>
       {expanded && (
         <>
           {!gatewaySpeech&&<Row
             right={
               <Select
-                label="Speaking voice"
+                label={uiText("Speaking voice")}
                 value={setting.voice}
                 change={(voice) => save({ voice })}
                 options={[
-                  ['', 'System'],
+                  ['', uiText("System")],
                   ...voices.map((v): [string, string] => [v.voiceURI, v.name + ' · ' + v.lang]),
                 ]}
               />
             }
           >
-            Voice
+            {uiText("Voice")}
           </Row>}
           <Row
             right={
               <Select
-                label="Speaking speed"
+                label={uiText("Speaking speed")}
                 value={String(setting.speed)}
                 change={(value) => save({ speed: Number(value) })}
                 options={[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((v) => [String(v), v + '×'])}
               />
             }
           >
-            Speed
+            {uiText("Speed")}
           </Row>
           <Row
             icon={Volume2}
             action={() => void speak('Hi, this is how I sound.', profile).catch(toast)}
             right={<Play size={13} />}
           >
-            Preview voice
+            {uiText("Preview voice")}
           </Row>
         </>
       )}
@@ -256,7 +257,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
     }
   }
   const preview = thumbnail ? (
-    <img alt="Computer preview" src={thumbnail} />
+    <img alt={uiText("Computer preview")} src={thumbnail} />
   ) : (
     <div className="sleep-face">
       <Face still bot={bot} size={full ? 84 : 25} />
@@ -271,7 +272,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
     return (
       <button className="computer-card" onClick={() => modal('computer', profile)}>
         <span>
-          Bot’s computer<small>{label}</small>
+          {uiText("Bot’s computer")}<small>{uiText(label)}</small>
         </span>
         <span className="computer-thumbnail">{preview}</span>
       </button>
@@ -283,7 +284,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
         {status?.running && (
           <button className="pill view-screen" onClick={() => modal('screen', profile)}>
             <Maximize2 size={15} />
-            View screen
+            {uiText("View screen")}
           </button>
         )}
       </div>
@@ -293,7 +294,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
         <Section
           title={bot.name + '’s computer'}
           action={
-            <Button icon={RefreshCw} data-page-refresh label="Refresh computer" size={15} plain onClick={resource.reload} />
+            <Button icon={RefreshCw} data-page-refresh label={uiText("Refresh computer")} size={15} plain onClick={resource.reload} />
           }
         >
           <Row
@@ -302,8 +303,8 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
               status.running
                 ? onMac
                   ? local
-                    ? 'Opens a live view of this Mac. You can take control separately.'
-                    : 'Opens a live view of the gateway Mac. You can take control separately.'
+                    ? uiText("Opens a live view of this Mac. You can take control separately.")
+                    : uiText("Opens a live view of the gateway Mac. You can take control separately.")
                   : [status.geometry?.replace(/^(\d+)x(\d+)$/, '$1×$2'), status.browser]
                       .filter(Boolean)
                       .join(' · ')
@@ -312,7 +313,7 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
             right={
               !onMac && status.supported && status.installed && status.lease?.holder !== 'human' ? (
                 <button className="secondary" disabled={busy} onClick={() => void change()}>
-                  {busy ? <Spinner /> : status.running ? confirm ? 'Confirm stop' : 'Stop' : 'Wake up'}
+                  {busy ? <Spinner /> : status.running ? confirm ? uiText("Confirm stop") : uiText("Stop") : uiText("Wake up")}
                 </button>
               ) : null
             }
@@ -323,15 +324,15 @@ export function Computer({ bot, full = false }: { bot: Bot; full?: boolean }) {
             <Row
               right={
                 <button className="link" onClick={() => request(false)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
               }
             >
-              Stopping the display can interrupt active work.
+              {uiText("Stopping the display can interrupt active work.")}
             </Row>
           )}
           {!status.installed && status.install_command && (
-            <Row detail={<code>{status.install_command}</code>}>Set up in Terminal</Row>
+            <Row detail={<code>{status.install_command}</code>}>{uiText("Set up in Terminal")}</Row>
           )}
         </Section>
       )}
@@ -362,8 +363,8 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
   if (bot.members)
     return (
       <Section
-        title="Group members"
-        action={bot.localRoom ? <button onClick={() => modal('members', bot.id)}>Edit</button> : undefined}
+        title={uiText("Group members")}
+        action={bot.localRoom ? <button onClick={() => modal('members', bot.id)}>{uiText("Edit")}</button> : undefined}
       >
         {bot.members.map((id) => (
           <Member key={id} id={id} room={bot} />
@@ -373,7 +374,7 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
   return (
     <>
       {t.running && (
-        <Section title="In progress">
+        <Section title={uiText("In progress")}>
           {recent.length ? (
             recent.map((m) => (
               <Row key={m.id} right={<Spinner size={14} />}>
@@ -382,31 +383,31 @@ function Activity({ bot, t }: { bot: Bot; t: Thread }) {
             ))
           ) : (
             <Row right={<Spinner size={14} />}>
-              {t.prompts.length ? 'Waiting for your reply' : t.activity || 'Thinking…'}
+              {t.prompts.length ? uiText("Waiting for your reply") : t.activity || uiText("Thinking…")}
             </Row>
           )}
         </Section>
       )}
       <SavedProgress t={t}/>
-      {(!!t.helpers?.length||files||tools)&&<Section title="In this chat">
-        {tools&&<Row icon={navigationIcons.workspace} action={()=>chooseInfo('tools')}>Steps</Row>}
-        {files&&<Row icon={navigationIcons.files} action={()=>chooseInfo('library')}>Files</Row>}
-        {!!t.helpers?.length&&<Row icon={navigationIcons.activity} action={()=>chooseInfo('helpers')}>Helpers</Row>}
+      {(!!t.helpers?.length||files||tools)&&<Section title={uiText("In this chat")}>
+        {tools&&<Row icon={navigationIcons.workspace} action={()=>chooseInfo('tools')}>{uiText("Steps")}</Row>}
+        {files&&<Row icon={navigationIcons.files} action={()=>chooseInfo('library')}>{uiText("Files")}</Row>}
+        {!!t.helpers?.length&&<Row icon={navigationIcons.activity} action={()=>chooseInfo('helpers')}>{uiText("Helpers")}</Row>}
       </Section>}
-      <Section title="Bot">
+      <Section title={uiText("Bot")}>
         {hasJobs && (
           <Row icon={navigationIcons.jobs} action={() => openWork('jobs', bot.id)}>
-            Jobs
+            {uiText("Jobs")}
           </Row>
         )}
         <Row icon={navigationIcons.history} action={() => modal('sessions', bot.id)}>
-          Chat history
+          {uiText("Chat history")}
         </Row>
       </Section>
-      {groups.length>0&&<Section title="Group chats">{groups.map(room=>
+      {groups.length>0&&<Section title={uiText("Group chats")}>{groups.map(room=>
         <Row key={room.id} action={()=>modal('roomInfo',room.id)}><span className="member"><GroupFace bot={room} size={28}/>{room.name}</span></Row>)}</Section>}
-      {!claw && <Section title="Computer"><Computer bot={bot} /></Section>}
-      <Section title={remote ? 'Read aloud' : 'Voice chat'}>
+      {!claw && <Section title={uiText("Computer")}><Computer bot={bot} /></Section>}
+      <Section title={remote ? uiText("Read aloud") : uiText("Voice chat")}>
         <VoiceSelector profile={bot.id} />
       </Section>
     </>
@@ -450,14 +451,14 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
     () => (
       <>
         {files.length > 0 && (
-          <Section title="Files">
+          <Section title={uiText("Files")}>
             {files.map((f) => (
               <Row
                 key={f.id}
                 icon={f.mime.startsWith('image/') ? FileImage : File}
                 detail={
                   f.cached || f.missing
-                    ? 'Preview unavailable'
+                    ? uiText("Preview unavailable")
                     : f.bytes > 0
                       ? formatBytes(f.bytes)
                       : undefined
@@ -470,7 +471,7 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
           </Section>
         )}
         {links.length > 0 && (
-          <Section title="Links">
+          <Section title={uiText("Links")}>
             {links.map(([url, host]) => (
               <Row
                 key={url}
@@ -513,22 +514,22 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
           <Search size={16} />
           <input
             type="search"
-            aria-label="Search library"
-            placeholder="Search"
+            aria-label={uiText("Search library")}
+            placeholder={uiText("Search")}
             value={query}
             onChange={(e) => type(e.target.value)}
           />
-          {query && <Button label="Clear search" icon={X} plain size={15} onClick={() => type('')} />}
+          {query && <Button label={uiText("Clear search")} icon={X} plain size={15} onClick={() => type('')} />}
         </label>
         {!expanded && (
-          <Button label="Expand library" icon={Maximize2} size={16} plain onClick={() => modal('library')} />
+          <Button label={uiText("Expand library")} icon={Maximize2} size={16} plain onClick={() => modal('library')} />
         )}
       </div>
       {saved.length > 0 && (
-        <Section title="Saved messages">
+        <Section title={uiText("Saved messages")}>
           {saved.map((m) => (
             <Row key={m.id} icon={Bookmark} action={() => jump(m)}>
-              {short(m.text, 105) || 'Attachment'}
+              {short(m.text, 105) || uiText("Attachment")}
             </Row>
           ))}
         </Section>
@@ -538,17 +539,17 @@ export function Library({ t, expanded = false }: { t: Thread; expanded?: boolean
       {!indexing && !saved.length && !files.length && !links.length && (
         <div className="library-empty">
           <FolderOpen size={28} />
-          <h3>{query ? 'No results' : 'Your library'}</h3>
+          <h3>{query ? uiText("No results") : uiText("Your library")}</h3>
           <p>
             {query
-              ? 'Try a different search.'
-              : 'Files, links and saved messages from this chat appear here.'}
+              ? uiText("Try a different search.")
+              : uiText("Files, links and saved messages from this chat appear here.")}
           </p>
         </div>
       )}
       {t.next && (
         <button className="earlier" disabled={busy} onClick={() => void more()}>
-          {busy ? <Spinner /> : 'Load earlier messages'}
+          {busy ? <Spinner /> : uiText("Load earlier messages")}
         </button>
       )}
     </div>
@@ -576,7 +577,7 @@ export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; 
       {bot.members ? (
         <GroupFace bot={bot} size={faceSize.header} />
       ) : (
-        <button aria-label="Edit Bot" onClick={() => modal('edit')}>
+        <button aria-label={uiText("Edit Bot")} onClick={() => modal('edit')}>
           <Face bot={bot} size={faceSize.header} working={t.running} />
         </button>
       )}
@@ -590,8 +591,8 @@ export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; 
   const scrollKey = sessions ? sessionsVisit : chatKey
   const panels = {
     activity: info==='helpers'&&!bot.members?<div className="inspector-helpers">
-      <Row action={()=>chooseInfo('activity')}>Back to activity</Row>
-      {t.sid&&t.helpers?.length?<Helpers key={chatKey} threadKey={chatKey} t={t} sid={t.sid} panel/>:<p>No helpers in this chat.</p>}
+      <Row action={()=>chooseInfo('activity')}>{uiText("Back to activity")}</Row>
+      {t.sid&&t.helpers?.length?<Helpers key={chatKey} threadKey={chatKey} t={t} sid={t.sid} panel/>:<p>{uiText("No helpers in this chat.")}</p>}
     </div>:<Activity bot={bot} t={t} />,
     library: <Library key={chatKey} t={t} />,
     tools: <ToolCalls key={chatKey} t={t} />,
@@ -601,28 +602,28 @@ export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; 
     if (scroll.current) scroll.current.scrollTop = 0
   }, [active, scrollKey])
   return (
-    <aside className={sessions ? 'inspector sessions-inspector' : 'inspector'} aria-label="Conversation details">
+    <aside className={sessions ? 'inspector sessions-inspector' : 'inspector'} aria-label={uiText("Conversation details")}>
       <header className="info-header window-drag">
         {identity}
         {!bot.members ? (
           <Button
             icon={Settings}
             plain
-            label="Manage Bot"
+            label={uiText("Manage Bot")}
             onClick={() => {
               closeOverlay()
               set({ manage: true })
             }}
           />
         ) : (
-          <Button icon={Settings} label="Group info" onClick={()=>modal('roomInfo',bot.id)}/>
+          <Button icon={Settings} label={uiText("Group info")} onClick={()=>modal('roomInfo',bot.id)}/>
         )}
         {sessions && !readOnly && (
-          <Button plain label="New chat" icon={SquarePen} disabled={recording} onClick={newChat} />
+          <Button plain label={uiText("New chat")} icon={SquarePen} disabled={recording} onClick={newChat} />
         )}
-        <Button plain icon={X} label="Close details" onClick={close} />
+        <Button plain icon={X} label={uiText("Close details")} onClick={close} />
       </header>
-      <div className="segment-strip info-tabs" role="tablist" aria-label="Conversation information">
+      <div className="segment-strip info-tabs" role="tablist" aria-label={uiText("Conversation information")}>
         {tabs.map(([id, label], index) => (
           <button
             key={id}
@@ -647,7 +648,7 @@ export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; 
               document.getElementById('info-tab-' + next[0])?.focus()
             }}
           >
-            {label}
+            {uiText(label)}
           </button>
         ))}
       </div>

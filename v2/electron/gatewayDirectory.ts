@@ -14,17 +14,29 @@ export class DirectoryReader{
   private flight?: Promise<GatewayPresence>
   private idle?:ReturnType<typeof setTimeout>
   private disposed=false
-  private last?:GatewayPresence
   constructor(private create:(profile:string)=>GatewayClient,
     private markers?: ReadonlyMap<string, GatewayMarker>,
     private openClaw?: () => AgentDirectory,
-    private sleeping: () => boolean = () => false) {}
+    private sleeping: () => boolean = () => false,
+    private changes?: {offline():void; reconnected():void}) {}
   private client(profile:string){
     if(this.disposed || this.sleeping())throw Error('Gateway changed.')
     const old=this.clients.get(profile)
     if(old)return old
     const c=this.create(profile)
     this.clients.set(profile,c)
+    let lost = false
+    c.on?.('exit', () => {
+      if (this.disposed || this.clients.get(profile) !== c) return
+      lost = true
+      this.changes?.offline()
+    })
+    c.on?.('event', event => {
+      if (lost && !this.disposed && this.clients.get(profile) === c && event.type === 'gateway.ready') {
+        lost = false
+        this.changes?.reconnected()
+      }
+    })
     c.start()
     c.drain()
     return c
@@ -72,16 +84,18 @@ export class DirectoryReader{
       return Promise.resolve({state:'offline' as const,bots:[]})
     }
     clearTimeout(this.idle)
-    this.idle=setTimeout(()=>this.reset(),90000)
+    // A broker owns the lifetime explicitly. Legacy standalone readers retain
+    // their idle cap; a broker connection must keep reporting transport loss.
+    if (!this.changes) this.idle=setTimeout(()=>this.reset(),90000)
     if(!rosterOnly && this.flight)return this.flight
     // All Gateways can share the roster with the picker. Only All Gateways
     // needs to wait for per-profile inboxes, and it enriches its own copy.
-    this.roster??=this.rows().then(rows=>this.last=rows).catch(()=>{
+    this.roster??=this.rows().catch(()=>{
       this.reset()
-      return {state:'offline' as const,bots:this.last?.bots??[]}
+      return {state:'offline' as const,bots:[]}
     }).finally(()=>{this.roster=undefined})
     if(rosterOnly || this.markers || this.openClaw)return this.roster
-    this.flight=this.roster.then(rows=>this.withInbox(rows)).then(rows=>this.last=rows)
+    this.flight=this.roster.then(rows=>this.withInbox(rows))
       .finally(()=>{this.flight=undefined})
     return this.flight
   }

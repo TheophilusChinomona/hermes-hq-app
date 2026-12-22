@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memoRecovery, memoScope } from '../memoRecovery'
 import { gatewayScope } from '../sessionReads'
 import { pauseOnOutputChange, watchAudioSession } from '../audioOutput'
@@ -88,7 +89,7 @@ function Review({ clip, rate, speed }: { clip: MemoClip; rate: number; speed: (r
         <time>{memoDuration(Math.round(clip.seconds))}</time>
         <Speed value={rate} change={speed} />
       </div>
-      <audio aria-label="Review voice memo" ref={player} controls />
+      <audio aria-label={uiText("Review voice memo")} ref={player} controls />
     </>
   )
 }
@@ -480,7 +481,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
   }
   return (
     <Dialog
-      label="Voice memo"
+      label={uiText("Voice memo")}
       header
       className="memo-sheet"
       onClose={dismiss}
@@ -510,7 +511,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
                 else close()
               }}
             >
-              {clip || live ? 'Discard' : 'Cancel'}
+              {clip || live ? uiText("Discard") : uiText("Cancel")}
             </button>
             {clip && (
               <button
@@ -519,7 +520,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
                 disabled={busy}
                 onClick={() => void keep(clip, 'draft', transcript)}
               >
-                Add to draft
+                {uiText("Add to draft")}
               </button>
             )}
             {clip && safeSend && (
@@ -533,7 +534,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
     >
       <div className="dialog-body">
         <strong className="ellipsis">{name}</strong>
-        {confirm && <p role="alert">Discard this recording?</p>}
+        {confirm && <p role="alert">{uiText("Discard this recording?")}</p>}
         {phase === 'decoding' && <Spinner />}
         {!clip && phase !== 'decoding' && (
           <>
@@ -549,7 +550,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
                 <button
                   type="button"
                   className={'memo-mic' + (live ? ' live' : '')}
-                  aria-label="Record voice memo"
+                  aria-label={uiText("Record voice memo")}
                   data-focus
                   onPointerDown={(e) => void begin(e)}
                   onPointerMove={move}
@@ -572,14 +573,14 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
                   type="button"
                   className="memo-mic live"
                   ref={primary}
-                  aria-label="Stop recording"
+                  aria-label={uiText("Stop recording")}
                   onClick={() => finish('review')}
                 >
                   <Square size={18} fill="currentColor" />
                 </button>
               )}
             </div>
-            <span role="status" aria-label="Microphone state">
+            <span role="status" aria-label={uiText("Microphone state")}>
               {phase === 'starting'
                 ? 'Starting microphone…'
                 : cancelArmed
@@ -598,7 +599,7 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
             <Review clip={clip} rate={rate} speed={speed} />
             {linked && !linked.canTranscribe ? null : transcript !== undefined ? (
               <label>
-                Transcript
+                {uiText("Transcript")}
                 <textarea
                   autoFocus
                   className="field"
@@ -630,8 +631,8 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
         {busy && <Spinner />}
         {(!linked || linked.canTranscribe) && !confirm && transcript === undefined && (
           <div className="memo-option">
-            Include transcript
-            <Toggle label="Include transcript" on={automatic} change={auto} disabled={busy || live} />
+            {uiText("Include transcript")}
+            <Toggle label={uiText("Include transcript")} on={automatic} change={auto} disabled={busy || live} />
           </div>
         )}
         {!confirm && (
@@ -769,7 +770,7 @@ export function MemoPlayer(props: MemoPlayerProps) {
       />
       <div className="memo-level">
         <Button
-          label={playing ? 'Pause voice memo' : 'Play voice memo'}
+          label={playing ? uiText("Pause voice memo") : uiText("Play voice memo")}
           icon={playing ? Pause : Play}
           disabled={busy || file?.cached || !active}
           onClick={() => void listen()}
@@ -777,7 +778,7 @@ export function MemoPlayer(props: MemoPlayerProps) {
         <div className="memo-scrub">
           {wave?.length ? <Wave wave={wave} /> : <AudioLines aria-hidden size={18} />}
           <input
-            aria-label="Seek in voice memo"
+            aria-label={uiText("Seek in voice memo")}
             type="range"
             min={0}
             step={0.1}
@@ -798,7 +799,7 @@ export function MemoPlayer(props: MemoPlayerProps) {
             if (audio.current) audio.current.playbackRate = v
           }}
         />
-        {remove && <Button icon={X} plain label="Remove voice memo" onClick={remove} />}
+        {remove && <Button icon={X} plain label={uiText("Remove voice memo")} onClick={remove} />}
       </div>
       {open ? (
         <button
@@ -809,19 +810,19 @@ export function MemoPlayer(props: MemoPlayerProps) {
             open()
           }}
         >
-          Voice memo
+          {uiText("Voice memo")}
         </button>
       ) : (
-        <span>Voice memo</span>
+        <span>{uiText("Voice memo")}</span>
       )}
       {text && (
         <details>
-          <summary>Transcript</summary>
+          <summary>{uiText("Transcript")}</summary>
           <p>
             {text === missingWords
-              ? 'No transcript'
+              ? uiText("No transcript")
               : text === offWords
-                ? 'Speech-to-text is off on this gateway.'
+                ? uiText("Speech-to-text is off on this gateway.")
                 : text}
           </p>
         </details>

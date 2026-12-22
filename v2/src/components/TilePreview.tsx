@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { InlinePage } from './InlinePage'
 import { fitsPage } from '../shared/inlinePage'
 import { windowHidden } from '../windowVisibility'
@@ -241,7 +242,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
     }catch(e){fail(errorText(e))}
   }
   let view
-  if (result.error && !preview) view = full ? <Feedback {...result} /> : <small>Preview unavailable</small>
+  if (result.error && !preview) view = full ? <Feedback {...result} /> : <small>{uiText("Preview unavailable")}</small>
   else if (!preview) view = <Spinner />
   else if (data) view = (
     <NativeTile
@@ -267,7 +268,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   )
   else if (interactive) view = <InlinePage source={source} name={tileName(pin)} />
   else if (page?.needsRun && preview.data && fitsPage(preview.data))
-    view = full ? <small>Run this interactive tile to see its contents.</small> : (
+    view = full ? <small>{uiText("Run this interactive tile to see its contents.")}</small> : (
       <InlinePage key={preview.data} source={preview.data} name={tileName(pin)}
         previewFallback={face ? <NativeTile data={{ cards: [face], seconds: 0 }} full={false} /> :
           <small>{tileName(pin)} · Open to run</small>} />
@@ -297,8 +298,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   else if (preview.type === 'text') view = <pre>{full ? preview.data : preview.data?.slice(0, 1000)}</pre>
   else if (full && preview.type === 'video') view = <video controls src={preview.data} />
   else if (full && preview.type === 'audio') view = <audio controls src={preview.data} />
-  else view = <small>No preview for this file</small>
-  if (!full) return <>{view}{result.error&&preview&&<small className="tile-stale">Last available preview</small>}</>
+  else view = <small>{uiText("No preview for this file")}</small>
+  if (!full) return <>{view}{result.error&&preview&&<small className="tile-stale">{uiText("Last available preview")}</small>}</>
   return (
     <>
       <div className="tile-document" ref={area}>
@@ -311,18 +312,18 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         </p>
       )}
       {receipt&&<p role="status">{receipt}</p>}
-      {candidate&&action&&bot&&<div className="tile-confirm" role="group" aria-label="Review tile request">
+      {candidate&&action&&bot&&<div className="tile-confirm" role="group" aria-label={uiText("Review tile request")}>
         <strong>{tileName(pin)} · {bot.name}</strong>
         <p>{action.text}</p>
         <div className="tile-actions">
-          <button className="secondary" disabled={sending} onClick={clear} autoFocus>Cancel</button>
+          <button className="secondary" disabled={sending} onClick={clear} autoFocus>{uiText("Cancel")}</button>
           <button className="primary" disabled={locked} onClick={()=>void submit()}>Send to {bot.name}</button>
         </div>
-        {running&&<small>Finish the current turn first.</small>}
+        {running&&<small>{uiText("Finish the current turn first.")}</small>}
       </div>}
       {source && !feedback && !candidate && !sent && !sending && (
         <div className="tile-actions">
-          <small>Runs this file’s scripts offline without access to HQ or your chats.</small>
+          <small>{uiText("Runs this file’s scripts offline without access to HQ or your chats.")}</small>
           <button className="secondary" aria-pressed={interactive} disabled={result.loading && !interactive}
             onClick={() => { enable(false); approve(interactive ? undefined : {identity,source}) }}>
             {interactive ? 'Stop interactive tile' : 'Run interactive tile'}
@@ -356,17 +357,17 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
           {pin.value}
         </small>
          {!interactive&&bot&&protect&&writable&&!candidate&&!sending&&!sent&&(data||page)&&
-          <button className="secondary" aria-pressed={feedback} disabled={editing} onClick={()=>{ask(!feedback);select('')}}>{feedback?'Close comments':'Ask Bot'}</button>}
+          <button className="secondary" aria-pressed={feedback} disabled={editing} onClick={()=>{ask(!feedback);select('')}}>{feedback?'Close comments':uiText("Ask Bot")}</button>}
         {preview&&!result.error&&!selectingMail&&<>
           {data&&<ProtectedReport area={area}/>}
-          <Button icon={Copy} plain label="Copy tile as image" disabled={result.loading} onClick={()=>void snapshot('copy')}/>
-          <Button icon={Download} plain label="Save tile as PNG" disabled={result.loading} onClick={()=>void snapshot('save')}/>
-          {apple&&<Button icon={Share} plain label="Share tile image" disabled={result.loading} onClick={()=>void snapshot('share')}/>}
+          <Button icon={Copy} plain label={uiText("Copy tile as image")} disabled={result.loading} onClick={()=>void snapshot('copy')}/>
+          <Button icon={Download} plain label={uiText("Save tile as PNG")} disabled={result.loading} onClick={()=>void snapshot('save')}/>
+          {apple&&<Button icon={Share} plain label={uiText("Share tile image")} disabled={result.loading} onClick={()=>void snapshot('share')}/>}
         </>}
         <Button
           icon={RefreshCw}
           plain
-          label="Refresh preview"
+          label={uiText("Refresh preview")}
           disabled={result.loading||sending||editing}
           onClick={()=>{clear();report('');result.reload()}}
         />

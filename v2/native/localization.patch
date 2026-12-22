@@ -1,0 +1,648 @@
+--- a/App/Bots/NewBotViewController.swift
++++ b/App/Bots/NewBotViewController.swift
+@@ -78,5 +78,5 @@
+         self.settings = settings
+         super.init(rootView: HQScaledRoot(NewBotView(model: model)))
+-        title = "New Bot"
++        title = hqText("New Bot")
+         navigationItem.largeTitleDisplayMode = .never
+         navigationItem.leftBarButtonItem = UIBarButtonItem.hqClose(.cancel, action: UIAction { [weak self] _ in
+@@ -85,5 +85,5 @@
+             self.confirmLeaving { [weak self] in self?.dismiss(animated: true) }
+         })
+-        createItem = UIBarButtonItem(title: "Create", style: .prominent, target: self, action: #selector(create))
++        createItem = UIBarButtonItem(title: hqText("Create"), style: .prominent, target: self, action: #selector(create))
+         createItem.accessibilityIdentifier = "new-bot.create"
+         navigationItem.rightBarButtonItem = createItem
+--- a/App/Capabilities/CapabilitiesViewController.swift
++++ b/App/Capabilities/CapabilitiesViewController.swift
+@@ -57,5 +57,5 @@
+         }])
+         let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: menu)
+-        item.accessibilityLabel = "More"
++        item.accessibilityLabel = hqText("More")
+         item.accessibilityIdentifier = "capabilities.more"
+         navigationItem.rightBarButtonItems = [item, searchCapsule?.searchItem].compactMap { $0 }   // [morepages] ⋯ at the edge, Search inside it
+@@ -64,5 +64,5 @@
+     private func menuItems() -> [UIMenuElement] {
+         let model = self.model
+-        var items: [UIMenuElement] = [UIAction(title: "Refresh", image: UIImage(systemName: "arrow.clockwise")) { _ in Task { await model.refresh() } }]
++        var items: [UIMenuElement] = [UIAction(title: hqText("Refresh"), image: UIImage(systemName: "arrow.clockwise")) { _ in Task { await model.refresh() } }]
+         switch model.tab {
+         case .skills:
+@@ -73,5 +73,5 @@
+                 items.append(check)
+             }
+-            items.append(UIAction(title: "Marketplace", image: UIImage(systemName: "bag")) { [weak self] _ in   // [marketplace]
++            items.append(UIAction(title: hqText("Marketplace"), image: UIImage(systemName: "bag")) { [weak self] _ in   // [marketplace]
+                 guard let self else { return }
+                 self.rootView.router.push(MarketplaceController(model: model, router: self.rootView.router, kind: .skills))
+@@ -99,5 +99,5 @@
+                 })
+             }
+-            items.append(UIAction(title: "Marketplace", image: UIImage(systemName: "bag")) { [weak self] _ in   // [marketplace]
++            items.append(UIAction(title: hqText("Marketplace"), image: UIImage(systemName: "bag")) { [weak self] _ in   // [marketplace]
+                 guard let self else { return }
+                 self.rootView.router.push(MarketplaceController(model: model, router: self.rootView.router, kind: .plugins))
+--- a/App/Chat/Menus/CommandsSheetViewController.swift
++++ b/App/Chat/Menus/CommandsSheetViewController.swift
+@@ -139,5 +139,5 @@
+         case .failed(let reason, let words):
+             // [glass-design] The sheets' one state: solid actions, never glass on the glass (GlassSheetKit).
+-            let retry = UIAction(title: "Try Again") { [weak self] _ in self?.load(fresh: true) }
++            let retry = UIAction(title: hqText("Try Again")) { [weak self] _ in self?.load(fresh: true) }
+             let details = UIAction(title: "Show Details") { [weak self] _ in
+                 self?.present(ChatErrorDetailsSheet.make(details: reason), animated: true)
+--- a/App/Onboarding/OnboardingCopy.swift
++++ b/App/Onboarding/OnboardingCopy.swift
+@@ -117,5 +117,5 @@
+         static let points: [(symbol: String, title: String, text: String)] = [
+             ("desktopcomputer", "Hermes stays on your computer.", "Your agents, chats and files stay there."),
+-            (device == "iPad" ? "ipad" : device == "Mac" ? "laptopcomputer" : "iphone", "HQ connects your \(device) to it.", "Set it up once; it takes a few minutes."),
++            (device == "iPad" ? "ipad" : device == "Mac" ? "laptopcomputer" : "iphone", String(format: NSLocalizedString("HQ connects your %@ to it.", comment: "Welcome"), device), "Set it up once; it takes a few minutes."),
+             ("lock", "Only you can get in.", "HQ never stores your password."),
+         ]
+--- a/App/Onboarding/OnboardingKit.swift
++++ b/App/Onboarding/OnboardingKit.swift
+@@ -112,5 +112,5 @@
+ 
+     var body: some View {
+-        let text = Text(GuideText.attributed(markup))
++        let text = Text(GuideText.attributed(hqText(markup)))
+             .font(font)
+             .foregroundStyle(color)
+@@ -124,5 +124,5 @@
+             })
+         if GuideText.hasKeys(markup) && !GuideText.hasLinks(markup) {
+-            text.accessibilityLabel(GuideText.spoken(markup))
++            text.accessibilityLabel(GuideText.spoken(hqText(markup)))
+         } else {
+             text
+@@ -337,5 +337,5 @@
+             } label: {
+                 HStack(spacing: dp(8)) {
+-                    Text(title).font(Font.hq(.body)).multilineTextAlignment(.leading)
++                    Text(hqText(title)).font(Font.hq(.body)).multilineTextAlignment(.leading)
+                     Spacer(minLength: 8)
+                     Image(systemName: "chevron.right")
+@@ -412,5 +412,5 @@
+             // ViewThatFits still measures them on one line, so they sit side by side only when both fit unwrapped.
+             // There the label is at least 44 pt tall too; the default sizes keep 30, so no setup screen moves.
+-            Text(title)
++            Text(hqText(title))
+                 .font(Font.hq(.body, weight: .medium))
+                 .multilineTextAlignment(.center)
+@@ -435,5 +435,5 @@
+     var body: some View {
+         let button = Button(action: action) {
+-            Text(title).font(Font.hq(.headline)).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: height)
++            Text(hqText(title)).font(Font.hq(.headline)).multilineTextAlignment(.center).frame(maxWidth: .infinity, minHeight: height)
+         }
+         .controlSize(.large)
+@@ -469,5 +469,5 @@
+             layout {
+                 VStack(alignment: .leading, spacing: dp(4)) {
+-                    Text(title).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
++                    Text(hqText(title)).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+                     Text(detail).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                 }
+@@ -508,6 +508,6 @@
+                     .accessibilityHidden(true)
+                 VStack(alignment: .leading, spacing: dp(4)) {
+-                    Text(title).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+-                    Text(text).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                    Text(hqText(title)).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
++                    Text(hqText(text)).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                 }
+                 .multilineTextAlignment(.leading)
+--- a/App/Pages/Jobs/CronInboxViewController.swift
++++ b/App/Pages/Jobs/CronInboxViewController.swift
+@@ -8,5 +8,5 @@
+     init(store: CronInboxStore, profile: String?, onOpen: @escaping (CronInboxItem) -> Void) {
+         super.init(rootView: CronInboxView(store: store, profile: profile, onOpen: onOpen))
+-        title = "Inbox"
++        title = hqText("Inbox")
+         navigationItem.largeTitleDisplayMode = .never
+     }
+--- a/App/Pages/Jobs/JobDetailViewController.swift
++++ b/App/Pages/Jobs/JobDetailViewController.swift
+@@ -137,5 +137,5 @@
+     // [jobs] Edit, and the run history's extra reads (docs/spec/3x-jobs.md §6.4).
+     private lazy var editItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Edit", primaryAction: UIAction { [weak self] _ in self?.model.edit() })
++        let item = UIBarButtonItem(title: hqText("Edit"), primaryAction: UIAction { [weak self] _ in self?.model.edit() })
+         item.accessibilityIdentifier = "job.edit"
+         return item
+@@ -173,5 +173,5 @@
+     private lazy var runItem: UIBarButtonItem = {
+         let item = UIBarButtonItem(image: UIImage(systemName: "play.fill"), primaryAction: UIAction { [weak self] _ in self?.model.run() })
+-        item.accessibilityLabel = "Run now"
++        item.accessibilityLabel = hqText("Run now")
+         item.accessibilityIdentifier = "job.run"
+         return item
+@@ -183,5 +183,5 @@
+         }])
+         let item = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: menu)
+-        item.accessibilityLabel = "More"
++        item.accessibilityLabel = hqText("More")
+         item.accessibilityIdentifier = "job.more"
+         return item
+@@ -194,5 +194,5 @@
+         let busy = store.isBusy(job)
+         let paused = JobActions.isPaused(job)
+-        let edit = UIAction(title: "Edit", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.model.edit() }
++        let edit = UIAction(title: hqText("Edit"), image: UIImage(systemName: "pencil")) { [weak self] _ in self?.model.edit() }
+         if model.isOpenClawReadOnly { edit.attributes = .disabled }
+         var main: [UIMenuElement] = [edit]
+--- a/App/Pages/More/Profiles/SoulEditorViewController.swift
++++ b/App/Pages/More/Profiles/SoulEditorViewController.swift
+@@ -20,5 +20,5 @@
+     private lazy var editBar = NavEditBar(host: self, onCancel: { [weak self] in self?.cancel() }, onSave: { [weak self] in self?.save() })
+     private lazy var editItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Edit", primaryAction: UIAction { [weak self] _ in
++        let item = UIBarButtonItem(title: hqText("Edit"), primaryAction: UIAction { [weak self] _ in
+             PagesHaptics.selection()
+             self?.beginEditing()
+@@ -219,9 +219,9 @@
+                                       message: "You were editing \(botName)’s Instructions and your changes were not saved.",
+                                       preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Discard", style: .destructive) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Discard"), style: .destructive) { [weak self] _ in
+             guard let self else { return }
+             self.drafts.remove(account: account, profile: self.profile)
+         })
+-        let restore = UIAlertAction(title: "Restore", style: .default) { [weak self] _ in
++        let restore = UIAlertAction(title: hqText("Restore"), style: .default) { [weak self] _ in
+             guard let self, self.loaded, !self.editBar.isEditing else { return }
+             // The Save that follows checks the gateway's file against what the draft was typed over.
+@@ -400,5 +400,5 @@
+             self?.adopt(now)
+         })
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         FailureAlert.topmost(self)?.present(alert, animated: true)
+     }
+@@ -457,5 +457,5 @@
+         reasonLabel.numberOfLines = 4
+         var config = UIButton.Configuration.hqMacPush(or: .tinted(), capsule: true)   // [mac] Stress test 2026-10-28 #55 (round 6)
+-        config.title = "Try Again"
++        config.title = hqText("Try Again")
+         if !DeviceWord.isMac { config.buttonSize = .small }
+         retry.configuration = config
+--- a/App/Root/ChatMenuBar.swift
++++ b/App/Root/ChatMenuBar.swift
+@@ -91,5 +91,5 @@
+         let groups = [compose, talking, [inspectorItem()] + chat, tools, more, danger]
+         #endif
+-        return UIMenu(title: "Chat", identifier: identifier, children: groups.map {
++        return UIMenu(title: hqText("Chat"), identifier: identifier, children: groups.map {
+             UIMenu(title: "", options: .displayInline, children: $0)
+         })
+@@ -229,5 +229,5 @@
+                 } else {
+                     switch id {
+-                    case .pin: command.title = "Pin"
++                    case .pin: command.title = hqText("Pin")
+                     case .unread: command.title = "Mark as Unread"
+                     default: break
+--- a/App/Root/KeyCommands.swift
++++ b/App/Root/KeyCommands.swift
+@@ -1011,5 +1011,5 @@
+             // window, as the red button does, and says so; a sheet over the form still holds it.
+             if command.action == KeyCommands.closeChat {
+-                command.title = "Close Window"
++                command.title = hqText("Close Window")
+                 command.attributes = KeyCommands.frontCovered ? .disabled : []
+             } else if command.action == KeyCommands.closeWindow {
+@@ -1057,5 +1057,5 @@
+             if !closes {
+                 enabled = !covered
+-                command.title = "Close Window"
++                command.title = hqText("Close Window")
+             }
+             #endif
+@@ -1124,5 +1124,5 @@
+                 command.title = KeyCommands.saveTitle(save)
+             } else {
+-                command.title = "Send"
++                command.title = hqText("Send")
+             }
+             #endif
+@@ -1294,5 +1294,5 @@
+             if MacSettingsWindow.controller != nil {
+                 enabled = top == nil
+-                command.title = "Close Window"
++                command.title = hqText("Close Window")
+             } else {
+                 command.attributes = .hidden   // ⌘W reads Close Window
+@@ -1350,5 +1350,5 @@
+         case KeyCommands.closeChat:
+             enabled = !covered   // a share menu or the save panel over the window holds it, as on a Mac
+-            command.title = "Close Window"
++            command.title = hqText("Close Window")
+         case KeyCommands.closeWindow:
+             command.attributes = .hidden   // ⌘W reads Close Window
+@@ -1358,5 +1358,5 @@
+         case KeyCommands.escape:
+             enabled = true
+-            command.title = "Close"
++            command.title = hqText("Close")
+         case KeyCommands.selectTab:
+             if let root = KeyCommands.root, KeyCommands.namePlace(command, root) == nil { command.attributes = .hidden; return true }
+@@ -1393,5 +1393,5 @@
+             if !tasksWin.hasDetail { command.attributes = .hidden; return true }
+             enabled = !covered
+-            command.title = "Close Window"
++            command.title = hqText("Close Window")
+         case KeyCommands.settings:
+             enabled = true
+@@ -1408,5 +1408,5 @@
+             } else if let chat = tasksWin.chatOnShow {
+                 enabled = chat.composer.primary == .send
+-                command.title = "Send"
++                command.title = hqText("Send")
+             }
+         case KeyCommands.nextChat, KeyCommands.previousChat:
+@@ -1423,5 +1423,5 @@
+             if let top {
+                 enabled = top is UIAlertController ? AlertCancel.typing(top) != nil : KeyCommands.canDismiss(top)
+-                command.title = "Close"
++                command.title = hqText("Close")
+             } else if tasksWin.chatOnShow?.findController != nil {
+                 enabled = true
+@@ -1432,5 +1432,5 @@
+             } else if tasksWin.hasDetail {
+                 enabled = true
+-                command.title = "Close"
++                command.title = hqText("Close")
+             }
+         case KeyCommands.selectTab:
+--- a/App/Settings/Config/SettingsComponents.swift
++++ b/App/Settings/Config/SettingsComponents.swift
+@@ -11,5 +11,5 @@
+     init(title: String, _ content: Content) {
+         super.init(rootView: HQScaledRoot(content, softEdgeOnlyScrolled: DeviceWord.isMac))
+-        self.title = title
++        self.title = hqText(title)
+         navigationItem.largeTitleDisplayMode = .never
+     }
+@@ -227,5 +227,5 @@
+ 
+     init(_ title: String, value: String) {
+-        self.title = title
++        self.title = hqText(title)
+         self.value = value
+     }
+--- a/App/Terminal/TerminalViewController.swift
++++ b/App/Terminal/TerminalViewController.swift
+@@ -120,5 +120,5 @@
+         current = min(max(TerminalSettings.selectedTab(account.id), 0), tabs.count - 1)
+         super.init(nibName: nil, bundle: nil)
+-        title = "Terminal"
++        title = hqText("Terminal")
+         navigationItem.largeTitleDisplayMode = .never
+         hidesBottomBarWhenPushed = false
+@@ -683,5 +683,5 @@
+             preferredStyle: .alert
+         )
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { [weak self] _ in
+             self?.focus()
+         })
+@@ -711,5 +711,5 @@
+             preferredStyle: .alert
+         )
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.focus() })
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { [weak self] _ in self?.focus() })
+         alert.addAction(UIAlertAction(title: "Copy Command", style: .default) { [weak self] _ in
+             UIPasteboard.general.string = command
+@@ -805,5 +805,5 @@
+         let alert = UIAlertController(title: "Close This Tab?", message: "Its shell ends, with anything still running in it.",
+                                       preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.focus() })
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { [weak self] _ in self?.focus() })
+         alert.addAction(UIAlertAction(title: "Close Tab", style: .destructive) { [weak self, weak tab] _ in
+             guard let self, let tab, !tab.closing, self.tabs.filter({ !$0.closing }).count > 1 else { return }
+@@ -863,6 +863,6 @@
+             field.accessibilityIdentifier = "terminal.tab.name"
+         }
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.focus() })
+-        let rename = UIAlertAction(title: "Rename", style: .default) { [weak self, weak alert, weak tab] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { [weak self] _ in self?.focus() })
++        let rename = UIAlertAction(title: hqText("Rename"), style: .default) { [weak self, weak alert, weak tab] _ in
+             guard let self, let tab else { return }
+             let text = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+@@ -1205,5 +1205,5 @@
+             ?? UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: menu)
+         item.menu = menu
+-        item.accessibilityLabel = "More"
++        item.accessibilityLabel = hqText("More")
+         item.accessibilityIdentifier = "terminal.more"
+         if navigationItem.rightBarButtonItems?.contains(where: { $0 === item }) != true {
+@@ -1229,5 +1229,5 @@
+         let live = isLive
+         let hasText = shellsOpen
+-        let paste = UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard"),
++        let paste = UIAction(title: hqText("Paste"), image: UIImage(systemName: "doc.on.clipboard"),
+                              attributes: live && UIPasteboard.general.hasStrings ? [] : .disabled) { [weak self] _ in
+             guard let text = UIPasteboard.general.string else { return }
+@@ -1238,5 +1238,5 @@
+         let select = UIAction(title: "Select Text…", image: UIImage(systemName: "text.cursor"),
+                               attributes: hasText ? [] : .disabled) { [weak self] _ in self?.showText() }
+-        let size = UIMenu(title: "Text Size", options: .displayInline, children: [
++        let size = UIMenu(title: hqText("Text Size"), options: .displayInline, children: [
+             UIAction(title: "Bigger", image: UIImage(systemName: "textformat.size.larger"),
+                      attributes: TerminalSettings.fontSize < TerminalSettings.sizes.upperBound ? [] : .disabled) { [weak self] _ in self?.textSize(+1) },
+@@ -1247,5 +1247,5 @@
+             },
+             {
+-                let font = UIMenu(title: "Font", image: UIImage(systemName: "textformat"),
++                let font = UIMenu(title: hqText("Font"), image: UIImage(systemName: "textformat"),
+                                   children: TerminalSettings.Face.allCases.map { face in
+                                       UIAction(title: face.title, state: face == TerminalSettings.face ? .on : .off) { [weak self] _ in self?.setFace(face) }
+@@ -1394,5 +1394,5 @@
+         let alert = UIAlertController(title: "Start a New Shell?", message: "The shell open now ends, with anything still running in it.",
+                                       preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         alert.addAction(UIAlertAction(title: "New Shell", style: .destructive) { _ in Haptics.play(.rigid); start() })   // the open one stops
+         present(alert, animated: true)
+@@ -1401,5 +1401,5 @@
+     private func endShell() {
+         let alert = UIAlertController(title: "End This Shell?", message: "Anything still running in it stops.", preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in self?.focus() })
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { [weak self] _ in self?.focus() })
+         let tab = self.frontTab
+         alert.addAction(UIAlertAction(title: "End Shell", style: .destructive) { [weak tab] _ in
+@@ -1883,6 +1883,6 @@
+             preferredStyle: .alert
+         )
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in onCancel?() })
+-        let open = UIAlertAction(title: "Open", style: .default) { [weak host] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { _ in onCancel?() })
++        let open = UIAlertAction(title: hqText("Open"), style: .default) { [weak host] _ in
+             guard let host else { return }
+             LinkOpener.open(url, from: host)
+@@ -1905,6 +1905,6 @@
+             preferredStyle: .alert
+         )
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in onCancel?() })
+-        let copy = UIAlertAction(title: "Copy", style: .default) { _ in onConfirm() }
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { _ in onCancel?() })
++        let copy = UIAlertAction(title: hqText("Copy"), style: .default) { _ in onConfirm() }
+         alert.addAction(copy)
+         alert.preferredAction = copy
+@@ -1919,6 +1919,6 @@
+             preferredStyle: .alert
+         )
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in onCancel?() })
+-        let go = UIAlertAction(title: "Paste", style: .default) { _ in onConfirm() }
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel) { _ in onCancel?() })
++        let go = UIAlertAction(title: hqText("Paste"), style: .default) { _ in onConfirm() }
+         alert.addAction(go)
+         alert.preferredAction = go
+--- a/App/Chat/DrawerActions.swift
++++ b/App/Chat/DrawerActions.swift
+@@ -93,5 +93,5 @@
+         var items: [UIMenuElement] = []
+         if !archived {
+-            items.append(UIAction(title: "New Chat With…", image: UIImage(systemName: "square.and.pencil"),
++            items.append(UIAction(title: hqText("New Chat With…"), image: UIImage(systemName: "square.and.pencil"),
+                                   attributes: canStart ? [] : .disabled) { [weak self] _ in
+                 guard let self, self.store != nil else { return }
+@@ -100,5 +100,5 @@
+             if let profile = ProjectSheets.filesProfile(store: store, key: key, preferred: preferredProfile ?? usual,
+                                                         choices: choices.map(\.id)) {
+-                items.append(UIAction(title: "Files", image: UIImage(systemName: "folder"),
++                items.append(UIAction(title: hqText("Files"), image: UIImage(systemName: "folder"),
+                                       attributes: online ? [] : .disabled) { [weak self] _ in
+                     guard let self, let store = self.store,
+@@ -119,5 +119,5 @@
+                 }
+             }
+-            items.append(UIMenu(title: "Default Bot", image: UIImage(systemName: "person.crop.circle.badge.checkmark"),
++            items.append(UIMenu(title: hqText("Default Bot"), image: UIImage(systemName: "person.crop.circle.badge.checkmark"),
+                                 options: .singleSelection, children: actions))
+         }
+--- a/App/Mac/MacSidebar.swift
++++ b/App/Mac/MacSidebar.swift
+@@ -607,5 +607,5 @@
+         footOutline(settingsButton)
+         settingsButton.accessibilityIdentifier = "mac-sidebar.settings"
+-        settingsButton.accessibilityLabel = "Settings"
++        settingsButton.accessibilityLabel = hqText("Settings")
+         settingsButton.toolTip = KeyCommands.tooltip("Settings", for: KeyCommands.settings)
+         settingsButton.addAction(UIAction { _ in MacSettingsWindow.toggle() }, for: .touchUpInside)
+@@ -638,5 +638,5 @@
+         gatewayButton.accessibilityIdentifier = "mac-sidebar.gateway-switcher"
+         gatewayButton.accessibilityHint = "Shows your gateways."
+-        gatewayButton.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] done in
++        gatewayButton.menu = UIMenu(title: hqText("Gateways"), children: [UIDeferredMenuElement.uncached { [weak self] done in
+             done(self?.tabs?.botsViewController.gatewaySwitcher?.menu([]).children ?? [])
+         }])
+@@ -656,5 +656,5 @@
+         railGatewayButton.accessibilityIdentifier = "mac-sidebar.rail-gateway"
+         railGatewayButton.addInteraction(railGatewayTip)
+-        railGatewayButton.menu = UIMenu(title: "Gateways", children: [UIDeferredMenuElement.uncached { [weak self] done in
++        railGatewayButton.menu = UIMenu(title: hqText("Gateways"), children: [UIDeferredMenuElement.uncached { [weak self] done in
+             done(self?.tabs?.botsViewController.gatewaySwitcher?.menu([]).children ?? [])
+         }])
+@@ -1186,5 +1186,5 @@
+         let button = UIButton(type: .custom).hqPad()
+         button.accessibilityIdentifier = "mac-sidebar.tools-menu"
+-        button.accessibilityLabel = "All Tools"
++        button.accessibilityLabel = hqText("All Tools")
+         button.toolTip = "All Tools"
+         button.addAction(UIAction { [weak self] _ in self?.showTools() }, for: .primaryActionTriggered)
+@@ -1197,5 +1197,5 @@
+         if folded {
+             // A row of its own (marked while a tool is on show), with a menu button over it that lists the tools.
+-            let item = UITabBarItem(title: "All Tools", image: UIImage(systemName: "square.grid.2x2"), tag: -1)
++            let item = UITabBarItem(title: hqText("All Tools"), image: UIImage(systemName: "square.grid.2x2"), tag: -1)
+             // Named as the places above it are, in the rail that shows names.
+             let named = Self.railNamed
+@@ -1209,5 +1209,5 @@
+             let button = toolsButton()
+             MacHover.drawsOwnHover(button)   // [Mac AAA 2026-11-16] the row under it draws the hover (as every rail row)
+-            button.menu = UIMenu(title: "Tools", children: [UIDeferredMenuElement.uncached { done in
++            button.menu = UIMenu(title: hqText("Tools"), children: [UIDeferredMenuElement.uncached { done in
+                 done(toolRows.map { tool in
+                     UIAction(title: tool.item.title ?? "", image: SidebarEditing.menuImage(tool.item),
+@@ -2856,5 +2856,5 @@
+             if let hit { return SidebarEditing.rowMenu(for: hit.choice) }
+             var lead: [UIMenuElement] = []
+-            if let gateways { lead.append(UIMenu(title: "Gateways", image: UIImage(systemName: "network"), children: gateways.menu([]).children)) }
++            if let gateways { lead.append(UIMenu(title: hqText("Gateways"), image: UIImage(systemName: "network"), children: gateways.menu([]).children)) }
+             if let bots, case let arrange = bots.arrangeMenus(changed: { self?.botsChanged() }), !arrange.isEmpty {
+                 // [chats-under] And Chats Under Bots, from the same Filter menu.
+--- a/App/Pages/Artifacts/ArtifactTextViewController.swift
++++ b/App/Pages/Artifacts/ArtifactTextViewController.swift
+@@ -174,5 +174,5 @@
+                                      loadingLabel.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor)])
+         let share = UIBarButtonItem(image: UIImage(systemName: "square.and.arrow.up"), primaryAction: UIAction { [weak self] _ in self?.share() })
+-        share.accessibilityLabel = "Share"
++        share.accessibilityLabel = hqText("Share")
+         share.isEnabled = false
+         navigationItem.rightBarButtonItem = share
+@@ -237,5 +237,5 @@
+         var config = HQEmptyState.configuration(symbol: "doc.questionmark", title: failureTitle ?? "Couldn’t Open This File", text: ArtifactFiles.failureText(error, image: false))
+         var retry = UIButton.Configuration.hqEmptyAction()   // [mac] Stress test 2026-10-28 #55 (round 6)
+-        retry.title = "Try Again"
++        retry.title = hqText("Try Again")
+         config.button = retry
+         config.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.reload() }
+--- a/App/QuickActions/QuickActionsViewController.swift
++++ b/App/QuickActions/QuickActionsViewController.swift
+@@ -77,5 +77,5 @@
+ 
+     private lazy var editItem: UIBarButtonItem = {
+-        let item = UIBarButtonItem(title: "Edit", primaryAction: UIAction { [weak self] _ in
++        let item = UIBarButtonItem(title: hqText("Edit"), primaryAction: UIAction { [weak self] _ in
+             guard let self else { return }
+             self.setEditing(!self.isEditing, animated: true)
+@@ -674,6 +674,6 @@
+             field.autocapitalizationType = .words
+         }
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Create", style: .default) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Create"), style: .default) { [weak self] _ in
+             guard let self, let name = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return }
+             PagesHaptics.success()
+@@ -691,6 +691,6 @@
+             field.autocapitalizationType = .words
+         }
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Save"), style: .default) { [weak self] _ in
+             guard let name = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return }
+             self?.change { $0.renamePage(page.id, name: name) }
+@@ -703,5 +703,5 @@
+         let msg = count == 0 ? "This page has no tiles." : "Its \(count) \(count == 1 ? "tile" : "tiles") will move back to Home."
+         let alert = UIAlertController(title: "Delete “\(page.name)”?", message: msg, preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         alert.addAction(UIAlertAction(title: "Delete Page", style: .destructive) { [weak self] _ in
+             guard let self else { return }
+@@ -721,6 +721,6 @@
+             field.autocapitalizationType = .words
+         }
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Add", style: .default) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Add"), style: .default) { [weak self] _ in
+             guard let self, let name = alert.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return }
+             var tile = QuickTile(kind: .section, name: name)
+@@ -1455,7 +1455,7 @@
+         let id = tile.id
+         var actions = [
+-            UIAccessibilityCustomAction(name: "Edit") { [weak self] _ in self?.showSetup(editing: id); return true },
++            UIAccessibilityCustomAction(name: hqText("Edit")) { [weak self] _ in self?.showSetup(editing: id); return true },
+             UIAccessibilityCustomAction(name: "Duplicate") { [weak self] _ in self?.duplicate(id); return true },
+-            UIAccessibilityCustomAction(name: "Remove") { [weak self] _ in self?.remove(id); return true },
++            UIAccessibilityCustomAction(name: hqText("Remove")) { [weak self] _ in self?.remove(id); return true },
+         ]
+         let index = list.tiles.firstIndex { $0.id == id } ?? 0
+@@ -1530,5 +1530,5 @@
+                                       message: "\(ProactivityBeta.featureSentence)\n\n\(ProactivityBeta.disclosure)",
+                                       preferredStyle: .alert)
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         let turnOn = UIAlertAction(title: "Turn On", style: .default) { [weak self] _ in
+             self?.liveModel.enableProactivity(profile: profile) { [weak self] ok, words in
+@@ -1594,5 +1594,5 @@
+             // Dashboard tiles & live widgets: Open, Size (Small / Wide / Vertical / Large … — never Tall/Short!), Edit…, Duplicate, Move, Remove
+             if self.isWidget(tile) {
+-                let open = UIAction(title: "Open", image: UIImage(systemName: "arrow.up.forward.app")) { [weak self] _ in
++                let open = UIAction(title: hqText("Open"), image: UIImage(systemName: "arrow.up.forward.app")) { [weak self] _ in
+                     guard let self else { return }
+                     QuickActionsRouter.run(tile, from: self, live: self.liveModel) { [weak self] said in self?.say(said) }
+--- a/App/Sessions/SessionsOrganizer.swift
++++ b/App/Sessions/SessionsOrganizer.swift
+@@ -373,5 +373,5 @@
+     /// Trailing, outermost first for UIKit: Archive, Delete, More. A full swipe archives (UX study #66), as Mail's does.
+     func trailingActions(for session: SessionSummary, key: String) -> UISwipeActionsConfiguration {
+-        let delete = UIContextualAction(style: .normal, title: "Delete") { [weak self] _, _, done in
++        let delete = UIContextualAction(style: .normal, title: hqText("Delete")) { [weak self] _, _, done in
+             done(true)
+             self?.deleteChat(session)
+@@ -379,5 +379,5 @@
+         delete.image = UIImage(systemName: "trash.fill")
+         delete.backgroundColor = .systemRed
+-        let more = UIContextualAction(style: .normal, title: "More") { [weak self] _, _, done in
++        let more = UIContextualAction(style: .normal, title: hqText("More")) { [weak self] _, _, done in
+             done(true)
+             RowMoreMenu.afterSwipe { self?.openMenu(key: key) }
+@@ -502,6 +502,6 @@
+             preferredStyle: .alert
+         )
+-        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Reset", style: .destructive) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
++        alert.addAction(UIAlertAction(title: hqText("Reset"), style: .destructive) { [weak self] _ in
+             guard let self else { return }
+             Task { @MainActor in
+@@ -555,5 +555,5 @@
+         }
+         add(nodes)
+-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        sheet.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         if let popover = sheet.popoverPresentationController {
+             let cell = host.cell(forKey: key)
+@@ -1118,5 +1118,5 @@
+         if session.isRunning || session.status == .working { lines.append("Work already running may still use the original folder.") }
+         let prompt = UIAlertController(title: "Move to \(label)?", message: lines.joined(separator: "\n\n"), preferredStyle: .alert)
+-        prompt.addAction(UIAlertAction(title: "Cancel", style: .cancel))
++        prompt.addAction(UIAlertAction(title: hqText("Cancel"), style: .cancel))
+         prompt.addAction(UIAlertAction(title: "Move Chat", style: .default) { _ in onMove() })
+         FailureAlert.topmost(host)?.present(prompt, animated: true)
+--- a/App/Settings/TabOrderPage.swift
++++ b/App/Settings/TabOrderPage.swift
+@@ -484,5 +484,5 @@
+     /// A full bar still lets the user choose a page first. The menu lists only legal swaps.
+     private func replacementMenu(for tab: TabChoice, in current: [TabChoice], pages: [PageChoice]) -> some View {
+-        let title = name(tab, pages: pages)
++        let title = hqText(name(tab, pages: pages))
+         let accountID = currentAccount?.id
+         let page: PageChoice? = if case .page(let id) = tab { pages.first { $0.id == id } } else { nil }
+@@ -523,5 +523,5 @@
+             Label {
+                 VStack(alignment: .leading, spacing: dp(2)) {
+-                    Text(name(tab, pages: pages)).foregroundStyle(Color.hqLabel)
++                    Text(hqText(name(tab, pages: pages))).foregroundStyle(Color.hqLabel)
+                     if case .page(let id) = tab, isOn, !pages.contains(where: { $0.id == id }) {
+                         Text("Not on this gateway").font(Font.hqDetail).foregroundStyle(Color.hqDetail)
+--- a/App/SignIn/SignInDriving.swift
++++ b/App/SignIn/SignInDriving.swift
+@@ -218,8 +218,8 @@
+     enum OpenClaw {
+         static let addressLabel = "OpenClaw Address"
+         static var addressPlaceholder: String { DeviceWord.isMac ? "ws://127.0.0.1:18789" : "wss://my-mac.tail1234.ts.net" }
+-        static let subtitle = "Pair this \(DeviceWord.name) with your gateway to use your OpenClaw agents in HQ."
+-        static let footnote = "HQ keeps your device key and sign-in details in the \(DeviceWord.system) Keychain."
++        static let subtitle = String(format: NSLocalizedString("Pair this %@ with your gateway to use your OpenClaw agents in HQ.", comment: "Sign-in"), DeviceWord.name)
++        static let footnote = String(format: NSLocalizedString("HQ keeps your device key and sign-in details in the %@ Keychain.", comment: "Sign-in"), DeviceWord.system)
+         static let howToPairTitle = "Get a setup code"
+         static let pairChatLead = "In your OpenClaw chat"
+         static let pairChatCommand = "/pair qr"
+@@ -245,7 +245,7 @@
+         static let authRejected = "OpenClaw didn’t accept those credentials. Check the gateway token or password, or use a fresh setup code."
+         static let bootstrapTokenInvalid = "That setup code expired or was already used. Get a new code with /pair qr or openclaw qr."
+         static let pairingTitle = "Waiting for approval"
+-        static let pairingBody = "Check that this request is for HQ on your \(DeviceWord.name), then approve it in OpenClaw chat or Terminal."
++        static let pairingBody = String(format: NSLocalizedString("Check that this request is for HQ on your %@, then approve it in OpenClaw chat or Terminal.", comment: "Sign-in"), DeviceWord.name)
+         static let pairingAutoNote = "HQ checks for approval every few seconds while this screen is open and when you return."
+         static let pairingConfirm = "Resume After Approval"
+         static let scanAgain = DeviceWord.isMac ? "Choose QR Image" : "Scan Again"
+@@ -331,8 +331,8 @@
+ 
+     static func footnote(_ ways: SignInWays?) -> String {
+         ways == .nous
+-            ? "Nous handles the sign-in in a secure sheet; HQ never sees your Nous password. Your session stays in \(DeviceWord.system) Keychain to reconnect."
+-            : "HQ keeps your session in \(DeviceWord.system) Keychain to reconnect. Your password is never stored."
++            ? String(format: NSLocalizedString("Nous handles the sign-in in a secure sheet; HQ never sees your Nous password. Your session stays in %@ Keychain to reconnect.", comment: "Sign-in"), DeviceWord.system)
++            : String(format: NSLocalizedString("HQ keeps your session in %@ Keychain to reconnect. Your password is never stored.", comment: "Sign-in"), DeviceWord.system)
+     }
+ }
+ 

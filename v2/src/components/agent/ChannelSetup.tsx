@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { QRCodeSVG } from 'qrcode.react'
 import { useEffect, useState } from 'react'
 import type { Ops } from '../../shared/types'
@@ -55,7 +56,7 @@ export function ChannelSetup({
       </button>
       {revision && !['webhook', 'api_server', 'cli', 'local'].includes(platform) && (
         <details className="agent-disclosure">
-          <summary>Test message delivery</summary>
+          <summary>{uiText("Test message delivery")}</summary>
           <p>
             This sends one real message from @{profile} through {platform}. Provider charges may apply.
           </p>
@@ -80,7 +81,7 @@ export function ChannelSetup({
           <div className="agent-actions">
             {review && (
               <button className="secondary" disabled={busy} onClick={() => preview(undefined)}>
-                Back
+                {uiText("Back")}
               </button>
             )}
             <button
@@ -107,14 +108,14 @@ export function ChannelSetup({
       )}
       {platform === 'telegram' && (
         <details className="agent-disclosure">
-          <summary>Connect using Telegram</summary>
+          <summary>{uiText("Connect using Telegram")}</summary>
           {!ticket ? (
             <>
               <label>
                 Telegram Bot name
                 <input className="field" maxLength={64} value={name} onChange={(e) => type(e.target.value)} />
               </label>
-              <p>Hermes shares this name with its Telegram setup service to create a private link.</p>
+              <p>{uiText("Hermes shares this name with its Telegram setup service to create a private link.")}</p>
               <button
                 className="secondary"
                 disabled={busy || !name.trim()}
@@ -135,7 +136,7 @@ export function ChannelSetup({
               {!pair.ready ? (
                 <>
                   {pair.url && pair.url.length <= 1000 && <QRCodeSVG value={pair.url} marginSize={4}
-                    size={184} title="Scan this private setup link with Telegram" />}
+                    size={184} title={uiText("Scan this private setup link with Telegram")} />}
                   <button
                     className="secondary"
                     disabled={busy}
@@ -169,7 +170,7 @@ export function ChannelSetup({
                       className="field"
                       value={users}
                       onChange={(e) => allow(e.target.value)}
-                      placeholder="Numeric IDs, comma separated"
+                      placeholder={uiText("Numeric IDs, comma separated")}
                     />
                   </label>
                   <p>

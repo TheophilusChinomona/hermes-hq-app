@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { allowance, usageTitle, type UsageDirection } from '../shared/allowance'
 import { useUsageDirection } from './useUsage'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
@@ -267,16 +268,16 @@ function UsageOverview({
           plain
           icon={RefreshCw}
           size={15}
-          label="Refresh usage limits"
+          label={uiText("Refresh usage limits")}
           aria-disabled={loading}
           className={loading ? 'limit-refreshing' : ''}
           onClick={() => {
             if (!loading) reload()
           }}
         />
-        <Button plain icon={X} size={16} label="Close usage details" onClick={close} />
+        <Button plain icon={X} size={16} label={uiText("Close usage details")} onClick={close} />
       </header>
-      <div className="limit-providers" role="group" aria-label="Provider accounts" onKeyDown={navigate}>
+      <div className="limit-providers" role="group" aria-label={uiText("Provider accounts")} onKeyDown={navigate}>
         {rows.map(({ key, item }) => {
           if (!item.windows.length)
             return (
@@ -291,7 +292,7 @@ function UsageOverview({
               className="limit-summary"
               aria-expanded={key === active?.key}
               aria-controls={key === active?.key ? detailID : undefined}
-              aria-description="Show usage and reset details"
+              aria-description={uiText("Show usage and reset details")}
               data-source={item === source || undefined}
               onClick={() => choose(key === active?.key ? undefined : key)}
               data-account={key}
@@ -327,7 +328,7 @@ function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window
           <time dateTime={new Date(resetsAt).toISOString()}>
             <ResetIcon size={14} aria-hidden="true" />
             <span key={String(exact)}>
-              Resets {exact ? resetDate.format(resetsAt) : 'in ' + timeLeft(resetsAt, now)}
+              {uiText("Resets")} {exact ? resetDate.format(resetsAt) : 'in ' + timeLeft(resetsAt, now)}
             </span>
           </time>
         )}
@@ -356,7 +357,7 @@ function Allowances({ group, now }: { group: ProviderLimits; now: number }) {
   const windows = keyed(group.windows, (w) => [w.label, !!w.modelOnly, !!w.expiresAt])
   if (!windows.length) return null
   return (
-    <div className="limit-allowances" role="group" aria-label="Allowance windows">
+    <div className="limit-allowances" role="group" aria-label={uiText("Allowance windows")}>
       {windows.map(({ key, item }) => (
         <AllowanceRow key={key} group={group} window={item} now={now} />
       ))}
@@ -368,7 +369,7 @@ function ModelShares({ group }: { group: ProviderLimits }) {
   if (!group.shares.length) return null
   return (
     <div className="limit-shares">
-      <h4>Share of usage by model</h4>
+      <h4>{uiText("Share of usage by model")}</h4>
       <div className="limit-segments" aria-hidden="true">
         {group.shares.map((s, i) => (
           <span key={i} style={{ width: s.percent + '%' }} />
@@ -405,7 +406,7 @@ export function ProviderDetails({
       {group.notes.map((note, i) => (
         <div className="limit-note" key={i}>
           {note.label}
-          {note.resetsAt != null && <div>Resets {resetDate.format(note.resetsAt)}</div>}
+          {note.resetsAt != null && <div>{uiText("Resets")} {resetDate.format(note.resetsAt)}</div>}
         </div>
       ))}
       {group.windows.map((w, i) => {
@@ -589,7 +590,7 @@ export function UsageMeter({
               />
             ) : mode === 'preview' && (
               <>
-                <header><h3>Usage</h3></header>
+                <header><h3>{uiText("Usage")}</h3></header>
                 <div className="limit-providers">
                   {groups.map((group, i) => (
                     <ProviderDetails key={i} group={group} mode="preview" now={now} />

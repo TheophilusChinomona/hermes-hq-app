@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Feedback, Row, Section, Select, useResource } from '../ui'
 import { useAction } from './Workspace'
@@ -87,7 +88,7 @@ export function ProviderLogins({
     return () => clearTimeout(timer)
   }, [profile, login, tick, failed, disabled, action.busy])
   return (
-    <Section title="Provider sign-ins">
+    <Section title={uiText("Provider sign-ins")}>
       <Feedback {...accounts} />
       {notice && (
         <p role="status" className="agent-banner">
@@ -96,7 +97,7 @@ export function ProviderLogins({
       )}
       {action.feedback}
       {accounts.value?.cards?.length === 0 && (
-        <p className="agent-empty">This gateway has no sign-in providers.</p>
+        <p className="agent-empty">{uiText("This gateway has no sign-in providers.")}</p>
       )}
       {accounts.value?.cards
         ?.filter((c) => !dirty || c.id === (login?.provider ?? review?.card.id))
@@ -126,7 +127,7 @@ export function ProviderLogins({
                     This request expires at {new Date(login.expires).toLocaleTimeString()}.
                   </p>
                   {login.code && (
-                    <Row detail="Enter this code on the provider’s website.">
+                    <Row detail={uiText("Enter this code on the provider’s website.")}>
                       <code>{login.code}</code>
                     </Row>
                   )}
@@ -137,7 +138,7 @@ export function ProviderLogins({
                         void run({ profile, action: 'open', ticket: login.ticket, host: login.host! })
                       }
                     >
-                      Open {login.host}
+                      {uiText("Open")} {login.host}
                     </button>
                   )}
                   {login.canPaste && (
@@ -172,7 +173,7 @@ export function ProviderLogins({
                     className="secondary"
                     onClick={() => void run({ profile, action: 'cancel', ticket: login.ticket })}
                   >
-                    Cancel sign-in
+                    {uiText("Cancel sign-in")}
                   </button>
                 </>
               ) : review ? (
@@ -204,7 +205,7 @@ export function ProviderLogins({
                       action.reset()
                     }}
                   >
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                 </>
               ) : (
@@ -223,17 +224,17 @@ export function ProviderLogins({
                           : void run({ profile, action: 'start', provider: card.id, version: card.version })
                       }
                     >
-                      {card.connected ? 'Sign in again' : 'Sign in'}
+                      {card.connected ? uiText("Sign in again") : uiText("Sign in")}
                     </button>
                   )}
                   {card.canDisconnect && (
                     <button className="secondary" onClick={() => ask({ card, action: 'sign_out' })}>
-                      Sign out
+                      {uiText("Sign out")}
                     </button>
                   )}
                   {card.canDisconnect && card.split && (
                     <button className="secondary" onClick={() => ask({ card, action: 'disconnect' })}>
-                      Disconnect
+                      {uiText("Disconnect")}
                     </button>
                   )}
                   {card.management && (

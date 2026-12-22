@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import { useHQ } from '../../store'
 import { errorText } from '../../shared/identity'
@@ -84,7 +85,7 @@ export function Review({ action, run, close, completed }: Props) {
       footer={
         <>
           <button data-focus className="secondary" onClick={close}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button
             className="primary"
@@ -109,7 +110,7 @@ export function Review({ action, run, close, completed }: Props) {
                   : 'Open a new draft for review. Nothing will be sent.'}
             </p>
             {action.promptId && action.message !== template && !error && (
-              <p role="status">The saved prompt changed. Review its current text below.</p>
+              <p role="status">{uiText("The saved prompt changed. Review its current text below.")}</p>
             )}
             {fields.filter(Boolean).map((k) => (
               <label key={k}>
@@ -126,7 +127,7 @@ export function Review({ action, run, close, completed }: Props) {
               </p>
             ) : (
               <div className="qa-step">
-                <strong>Message</strong>
+                <strong>{uiText("Message")}</strong>
                 <p>{ready ? fillMessage(template, values) : template}</p>
               </div>
             )}
@@ -144,7 +145,7 @@ export function Review({ action, run, close, completed }: Props) {
         ) : action.kind === 'routine' ? (
           <>
             {action.steps?.map(summary)}
-            <p>Steps run in order. Stopping leaves completed steps in place.</p>
+            <p>{uiText("Steps run in order. Stopping leaves completed steps in place.")}</p>
           </>
         ) : (
           summary(action, 0)

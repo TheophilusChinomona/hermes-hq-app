@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Phone, PhoneOff } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -127,7 +128,7 @@ export function ReviewPhone({
       <div className="phone-actions">
         {review.recipient && <strong dir="ltr">{review.recipient}</strong>}
         <button className="secondary" disabled={busy} onClick={cancel}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button className="primary" disabled={busy} onClick={confirm}>
           {review.confirm}
@@ -153,7 +154,7 @@ export function PhoneHistory({ calls, choose }: { calls: PhoneCall[]; choose: (c
       (digits && c.to.includes(digits)),
   )
   return (
-    <Section title="Call history">
+    <Section title={uiText("Call history")}>
       {(calls.length > 1 || query) && (
         <Row>
           <label>
@@ -162,7 +163,7 @@ export function PhoneHistory({ calls, choose }: { calls: PhoneCall[]; choose: (c
               className="field"
               type="search"
               value={query}
-              placeholder="Name, number, purpose or outcome"
+              placeholder={uiText("Name, number, purpose or outcome")}
               onChange={(e) => search(e.target.value)}
             />
           </label>

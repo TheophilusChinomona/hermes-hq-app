@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUp,
@@ -85,7 +86,7 @@ function Report({ h }: { h: Helper }) {
       {h.steps.length > 0 && (
         <>
           <div className="helper-steps-title">
-            <strong>Steps</strong>
+            <strong>{uiText("Steps")}</strong>
             {h.steps.length > 12 && (
               <button onClick={() => expand(!all)}>{all ? 'Latest 12' : 'Show all ' + h.steps.length}</button>
             )}
@@ -124,11 +125,11 @@ function Report({ h }: { h: Helper }) {
       )}
       {h.output && (
         <details open>
-          <summary>Output</summary>
+          <summary>{uiText("Output")}</summary>
           <pre>{h.output}</pre>
         </details>
       )}
-      {!h.summary && !h.steps.length && !h.output && !h.files.length && <small>No steps reported yet.</small>}
+      {!h.summary && !h.steps.length && !h.output && !h.files.length && <small>{uiText("No steps reported yet.")}</small>}
     </>
   )
 }
@@ -261,7 +262,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
   const h = current
   return (
     <section
-      aria-label={panel?'Chat helpers':'Helpers'}
+      aria-label={panel?'Chat helpers':uiText("Helpers")}
       className={'helpers' + (open ? ' expanded' : '')}
       onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open || e.nativeEvent.isComposing) return
@@ -289,7 +290,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
             onClick={() => (open ? collapse() : show(true))}
           >
             <GitFork size={16} />
-            <strong>{open ? 'Activity' : count}</strong>
+            <strong>{open ? uiText("Activity") : count}</strong>
             <span className="ellipsis">{states}</span>
             {!open && (
               <>
@@ -306,11 +307,11 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
             Reports &amp; Steps
           </button>
         )}
-        {open && <Button plain icon={ChevronUp} label="Collapse activity" size={15} onClick={collapse} />}
+        {open && <Button plain icon={ChevronUp} label={uiText("Collapse activity")} size={15} onClick={collapse} />}
       </div>
       {open && (
         <div className="helper-scroll" key={reports ? 'reports' : target}>
-          {unavailable && <small role="status">Can’t refresh helpers. Showing recent activity.</small>}
+          {unavailable && <small role="status">{uiText("Can’t refresh helpers. Showing recent activity.")}</small>}
           {reports ? (
             <>
               <h3>Reports &amp; Steps</h3>
@@ -350,7 +351,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
                 {!readonly && liveHelper(h) && !confirm && (
                   <button className="helper-stop" disabled={h.busy} onClick={() => ask(true)}>
                     <Square size={10} fill="currentColor" />
-                    Stop
+                    {uiText("Stop")}
                   </button>
                 )}
               </div>
@@ -360,12 +361,12 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
               </small>
               {confirm && liveHelper(h) && (
                 <div className="helper-confirm">
-                  <strong>Stop this helper?</strong>
+                  <strong>{uiText("Stop this helper?")}</strong>
                   <button className="secondary" onClick={() => ask(false)}>
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                   <button className="helper-stop" onClick={() => void act(h, true)}>
-                    Confirm stop
+                    {uiText("Confirm stop")}
                   </button>
                 </div>
               )}
@@ -377,15 +378,15 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
                   }}
                 >
                   <input
-                    aria-label="Steer this helper"
-                    placeholder="Steer this helper…"
+                    aria-label={uiText("Steer this helper")}
+                    placeholder={uiText("Steer this helper…")}
                     value={h.draft ?? ''}
                     readOnly={!liveHelper(h) || h.steer === false}
                     onChange={(e) => change(h.id, () => ({ draft: e.target.value, feedback: undefined }))}
                   />
                   <button
                     type="submit"
-                    aria-label="Send guidance"
+                    aria-label={uiText("Send guidance")}
                     disabled={!liveHelper(h) || h.steer === false || !h.draft?.trim() || h.busy}
                   >
                     <ArrowUp size={17} />

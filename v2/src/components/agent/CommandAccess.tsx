@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import type { Bot, Thread } from '../../shared/types'
 import type { ModelChange } from '../../shared/modelPreferences'
@@ -79,7 +80,7 @@ export function CommandAccess({
       {action.feedback}
       <Feedback {...data} />
       {data.value && (
-        <Section title="Approvals">
+        <Section title={uiText("Approvals")}>
           {review ? (
             <ApprovalReview
               name={bot.name}
@@ -122,7 +123,7 @@ export function CommandAccess({
                   </button>
                 ) : (
                   <button className="secondary" onClick={() => modal()}>
-                    Close
+                    {uiText("Close")}
                   </button>
                 )
               }

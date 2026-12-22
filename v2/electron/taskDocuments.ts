@@ -15,6 +15,8 @@ export type StoreDocument = Target &
 export type StoreDocumentResponse = { list?: TaskList; path?: string; root?: string; remote?: boolean }
 type DocumentHost = {
   available: (profile: string, write: boolean) => boolean
+  scope?: (write: boolean) => string | undefined
+  remotePreview?: (request: Target & { item: string }) => Promise<FilePreview>
   store: (request: StoreDocument) => Promise<StoreDocumentResponse>
   pick: () => Promise<string | undefined>
   files: Pick<Files, 'inspectTile' | 'inspect'>
@@ -30,7 +32,9 @@ export function taskDocuments(host: DocumentHost) {
   return async (request: TaskDocumentInput): Promise<{ list?: TaskList; preview?: FilePreview }> => {
     const { profile, id, rev, action } = request
     const write = action !== 'preview'
+    const lease = host.scope?.(write)
     const check = () => {
+      if (host.scope && (!lease || lease !== host.scope(write))) throw Error('Reopen the original task.')
       if (!host.available(profile, write) || !valid(id) || !Number.isSafeInteger(rev) || rev < 0)
         throw Error('Reopen the task on its original gateway.')
     }
@@ -74,6 +78,12 @@ export function taskDocuments(host: DocumentHost) {
         throw Error('Choose a task attachment.')
       }
       check()
+      if (change.action === 'preview' && host.remotePreview) {
+        // Never send a gateway path to the Mac's local file inspector.
+        const preview = await host.remotePreview({ profile, id, rev, item: change.item })
+        check()
+        return { preview }
+      }
       const result = await host.store(change)
       if (action === 'preview') {
         check()
@@ -87,7 +97,9 @@ export function taskDocuments(host: DocumentHost) {
         return { preview: await host.files.inspectTile(path, true, root) }
       }
       if (!result.list) throw Error('Refresh Tasks to check the current attachments.')
-      return { list: normalizeTaskList(result.list) }
+      // The scoped gateway adapter already normalized the HTTP response.
+      // Projecting it a second time drops sourceProfile and suggestions.
+      return { list: host.scope ? result.list : normalizeTaskList(result.list) }
     } finally {
       if (write) active.delete(id)
     }

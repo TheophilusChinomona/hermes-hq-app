@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useState } from 'react'
 import { useHQ } from '../../store'
 import type { Operation, Run, UpdateChange, UpdateChannel, updateActivity } from '../../../electron/maintenance'
@@ -11,12 +12,12 @@ const labels = {
   backup: 'Create backup',
 }
 function ActiveWork({ work }: { work: Awaited<ReturnType<typeof updateActivity>> }) {
-  if (!work) return <Row>This gateway did not report active work.</Row>
-  if (!work.count) return <Row>No active work reported</Row>
+  if (!work) return <Row>{uiText("This gateway did not report active work.")}</Row>
+  if (!work.count) return <Row>{uiText("No active work reported")}</Row>
   return <>
     <Row>{work.count === 1 ? '1 active task' : work.count + ' active tasks'}</Row>
     {work.labels.map((label, i) => <Row key={i}>{label}</Row>)}
-    {work.count > work.labels.length && <Row>Other tasks are also active.</Row>}
+    {work.count > work.labels.length && <Row>{uiText("Other tasks are also active.")}</Row>}
   </>
 }
 
@@ -83,7 +84,7 @@ export function Maintenance({ profile }: { profile: string }) {
         change.action === 'cancel' ? 'Hermes will stop the update and finish any required cleanup.' :
         'This can interrupt the listed tasks and lose unfinished work. Hermes will continue updating.'}
       right={<>
-        <button className="secondary" onClick={() => reviewChange()}>Back</button>
+        <button className="secondary" onClick={() => reviewChange()}>{uiText("Back")}</button>
         <button className={change.action === 'force' ? 'danger' : 'primary'} disabled={!currentChange || busy}
           onClick={() => void apply(change)}>
           {change.action === 'force' ? 'Stop work' : change.action === 'cancel' ? 'Cancel update' : 'Change channel'}
@@ -114,7 +115,7 @@ export function Maintenance({ profile }: { profile: string }) {
   return (
     <>
       <Section
-        title="Gateway maintenance"
+        title={uiText("Gateway maintenance")}
         action={
           <button
             className="secondary"
@@ -125,7 +126,7 @@ export function Maintenance({ profile }: { profile: string }) {
               setForce(force + 1)
             }}
           >
-            Refresh
+            {uiText("Refresh")}
           </button>
         }
       >
@@ -144,16 +145,16 @@ export function Maintenance({ profile }: { profile: string }) {
         )}
         {v?.rollback && <Row>Updating moves Hermes back to {v.rollback}.</Row>}
         {v?.selectable && !locked && <Select
-          label="Hermes update channel"
+          label={uiText("Hermes update channel")}
           disabled={running || check.loading}
           value={change?.action === 'channel' ? change.channel : v.channel || ''}
-          options={[...(!v.channel ? [['', 'Choose a channel'] as [string,string]] : []), ['stable','Stable'], ['canary','Canary'], ['main','Main']]}
+          options={[...(!v.channel ? [['', 'Choose a channel'] as [string,string]] : []), ['stable',uiText("Stable")], ['canary',uiText("Canary")], ['main',uiText("Main")]]}
           change={(name) => reviewChange(!name || v.channel === name ? undefined :
             { action: 'channel', channel: name as UpdateChannel, review: JSON.stringify(v) })}
         />}
         {change?.action === 'channel' && confirmation}
         {locked ? (
-          <Row>Read-only gateway</Row>
+          <Row>{uiText("Read-only gateway")}</Row>
         ) : (
           (Object.keys(labels) as Operation[]).map((op) => (
             <Row
@@ -192,10 +193,10 @@ export function Maintenance({ profile }: { profile: string }) {
             right={
               <>
                 <button className="secondary" onClick={() => choose(undefined)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button className="primary" disabled={running} onClick={() => void start(review)}>
-                  Confirm
+                  {uiText("Confirm")}
                 </button>
               </>
             }
@@ -203,17 +204,17 @@ export function Maintenance({ profile }: { profile: string }) {
             {labels[review]}
           </Row>
         )}
-        {busy && <Row>Requesting operation…</Row>}
+        {busy && <Row>{uiText("Requesting operation…")}</Row>}
         {notice && <Row><span role="status">{notice}</span></Row>}
         <Feedback loading={false} error={error} />
       </Section>
-      <Section title="Operation status">
+      <Section title={uiText("Operation status")}>
         <Select
-          label="Check operation"
+          label={uiText("Check operation")}
           disabled={busy || !!r?.running}
           value={operation || ''}
           options={[
-            ['', 'Choose operation'],
+            ['', uiText("Choose operation")],
             ...Object.entries(labels).map(([k, v]): [string, string] => [k, v]),
           ]}
           change={(v) => {
@@ -224,7 +225,7 @@ export function Maintenance({ profile }: { profile: string }) {
         {operation && (
           <>
             <Feedback {...status} />
-            {status.error && <Row action={status.reload}>Check again after reconnecting</Row>}
+            {status.error && <Row action={status.reload}>{uiText("Check again after reconnecting")}</Row>}
             {r && (
               <>
                 <Row
@@ -236,23 +237,23 @@ export function Maintenance({ profile }: { profile: string }) {
                   {r.reason || (update?.cancelling ? 'Cancelling update…' :
                     update?.cancelled ? 'Update cancelled' :
                     update?.waiting ? 'Waiting for active work' + (update.remaining === undefined ? '' : ' · up to ' + Math.ceil(update.remaining) + 's') :
-                    r.running ? 'Running…' :
+                    r.running ? uiText("Running…") :
                     r.receipt.outcome && !['success', 'succeeded', 'updated'].includes(r.receipt.outcome.toLowerCase())
                       ? 'Update result · ' + r.receipt.outcome
                     : r.code === 0
-                      ? 'Completed'
+                      ? uiText("Completed")
                       : r.code === undefined
-                        ? 'Result unavailable'
+                        ? uiText("Result unavailable")
                         : 'Stopped with code ' + r.code)}
                 </Row>
                 {update?.waiting && <ActiveWork work={update.work} />}
                 {update?.id && !locked && !busy && !change && (update.canCancel || update.canForce) && (
                   <Row right={<>
                     {update.canCancel && <button className="secondary"
-                      onClick={() => reviewChange({action:'cancel',actionId:update.id!})}>Cancel update…</button>}
+                      onClick={() => reviewChange({action:'cancel',actionId:update.id!})}>{uiText("Cancel update…")}</button>}
                     {update.canForce && <button className="secondary"
-                      onClick={() => reviewChange({action:'force',actionId:update.id!,revision:update.work!.revision!})}>Stop work…</button>}
-                  </>}>Update options</Row>
+                      onClick={() => reviewChange({action:'force',actionId:update.id!,revision:update.work!.revision!})}>{uiText("Stop work…")}</button>}
+                  </>}>{uiText("Update options")}</Row>
                 )}
                 {change && change.action !== 'channel' && confirmation}
                 {r.lines.length > 0 && (
@@ -263,7 +264,7 @@ export function Maintenance({ profile }: { profile: string }) {
           </>
         )}
       </Section>
-      <Section title="Last update receipt">
+      <Section title={uiText("Last update receipt")}>
         <Feedback {...last} />
         {last.value && (
           <Row detail={[last.value.version, ...last.value.followup].filter(Boolean).join(' · ')}>

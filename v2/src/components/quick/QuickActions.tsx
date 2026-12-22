@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { windowHidden } from '../../windowVisibility'
 import { placeTone } from '../../icons/catalog'
 import {useEffect,useRef,useState} from 'react'
@@ -26,13 +27,13 @@ function PageDialog({source,close,save,remove}:{source:QuickPage;close:()=>void;
  const [name,change]=useState(source.name)
  const [symbol,pick]=useState(source.symbol)
  const [confirm,ask]=useState(false)
- return <Dialog label={source.id?'Edit page':'New page'} onClose={close} className="qa-dialog"
- footer={<>{source.id&&source.id!=='main'&&<button className="danger" onClick={()=>confirm?remove():ask(true)}>{confirm?'Confirm removal':'Remove page'}</button>}
- <button className="secondary" onClick={close}>Cancel</button>
- <button className="primary" disabled={!name.trim()} onClick={()=>save({...source,symbol:symbol||undefined,id:source.id||crypto.randomUUID(),name:name.trim()})}>Save page</button></>}>
+ return <Dialog label={source.id?uiText("Edit page"):uiText("New page")} onClose={close} className="qa-dialog"
+ footer={<>{source.id&&source.id!=='main'&&<button className="danger" onClick={()=>confirm?remove():ask(true)}>{confirm?uiText("Confirm removal"):uiText("Remove page")}</button>}
+ <button className="secondary" onClick={close}>{uiText("Cancel")}</button>
+ <button className="primary" disabled={!name.trim()} onClick={()=>save({...source,symbol:symbol||undefined,id:source.id||crypto.randomUUID(),name:name.trim()})}>{uiText("Save page")}</button></>}>
  <div className="qa-form"><label>Page name<input maxLength={60} value={name} onChange={e=>change(e.target.value)} data-focus/></label>
- <Choices label="Page symbol" value={symbol} items={pageSymbols} empty="None" change={pick}/>
- {confirm && <p>Actions on this page will move to your first page.</p>}</div></Dialog>
+ <Choices label={uiText("Page symbol")} value={symbol} items={pageSymbols} empty={uiText("None")} change={pick}/>
+ {confirm && <p>{uiText("Actions on this page will move to your first page.")}</p>}</div></Dialog>
 }
 
 // Renaming a routine or repairing a later step must not replay a completed
@@ -151,34 +152,34 @@ export function QuickActions({bot}:{bot:Bot}){
  return <ActivityProvider profile={bot.id} enabled={activity} tick={tick}>
  <div className="quick-actions">
  <div className="qa-toolbar">
-  <div className="qa-pages" role="group" aria-label="Favorites pages">
+  <div className="qa-pages" role="group" aria-label={uiText("Favorites pages")}>
   {board.pages.map(p=>{
     const Icon=p.symbol&&workIcons.get(p.symbol)
     return <button key={p.id} aria-pressed={page.id===p.id} className="secondary" onClick={()=>show(p.id)}>
       {Icon&&<Icon size={15} aria-hidden="true"/>}{p.name}
     </button>
   })}
-  <Button icon={Plus} label="New page" plain onClick={()=>manage({id:'',name:''})}/>
-  <Button icon={Pencil} label="Edit page" plain onClick={()=>manage(page)}/>
+  <Button icon={Plus} label={uiText("New page")} plain onClick={()=>manage({id:'',name:''})}/>
+  <Button icon={Pencil} label={uiText("Edit page")} plain onClick={()=>manage(page)}/>
   </div>
   <div className="qa-buttons">
-   <Button icon={RefreshCw} data-page-refresh label="Refresh cards" plain onClick={refreshCards}/>
-   <button className="secondary" aria-pressed={arrange} onClick={()=>arranging(!arrange)}>{arrange?'Done':'Arrange'}</button>
+   <Button icon={RefreshCw} data-page-refresh label={uiText("Refresh cards")} plain onClick={refreshCards}/>
+   <button className="secondary" aria-pressed={arrange} onClick={()=>arranging(!arrange)}>{arrange?uiText("Done"):'Arrange'}</button>
    <button className="primary" onClick={()=>browse(true)}><Plus size={15}/> Add action</button>
   </div>
  </div>
- {board.tiles.length>5&&<input type="search" value={query} aria-label="Filter Favorites" onChange={e=>filter(e.target.value)} placeholder="Filter this page"/>}
- {!online && <p role="status">Offline · Reconnect for live updates.</p>}
+ {board.tiles.length>5&&<input type="search" value={query} aria-label={uiText("Filter Favorites")} onChange={e=>filter(e.target.value)} placeholder={uiText("Filter this page")}/>}
+ {!online && <p role="status">{uiText("Offline · Reconnect for live updates.")}</p>}
  {removed&&<div className="qa-buttons" role="status">Removed {removed.action.name}<button className="link" onClick={()=>{
    if(!board.tiles.some(t=>t.id===removed.action.id))write({...board,tiles:board.tiles.toSpliced(removed.at,0,removed.action)})
    undo(undefined)
- }}>Undo</button></div>}
+ }}>{uiText("Undo")}</button></div>}
  {!rows.length&&!query&&<div className="qa-empty">
-  <Star size={30} data-hq-tone={placeTone('favorites')}/><h3>Add to Favorites</h3>
+  <Star size={30} data-hq-tone={placeTone('favorites')}/><h3>{uiText("Add to Favorites")}</h3>
   <p>Choose a starter set or add a single action for {bot.name}.</p>
-  <button className="secondary" onClick={()=>browse(true)}>Browse actions</button>
+  <button className="secondary" onClick={()=>browse(true)}>{uiText("Browse actions")}</button>
  </div>}
- {!rows.length&&query&&<p>No matching actions on this page.</p>}
+ {!rows.length&&query&&<p>{uiText("No matching actions on this page.")}</p>}
  <div className="qa-grid">
  {rows.map((a,i)=>{
    const problem=unavailable(a),live=liveKinds.has(a.kind)
@@ -205,8 +206,8 @@ export function QuickActions({bot}:{bot:Bot}){
      </div>}
      {problem?<small role="status">{problem}</small>:a.kind==='limits'?<LimitsCard key={bot.id} bot={bot} action={a} open={()=>expand(a.id)}/>:live&&size!=='mini'?<LiveCards a={a} tick={tick} refresh={refresh} launch={launch}/>:
        size!=='section'&&size!=='mini'&&<small>{[a.name!==tag(a)?tag(a):'',a.bot?'@'+a.bot:'',a.folderName,a.jobName,a.kind==='page'?a.pageName||a.page:a.kind==='search'?'All chats':a.projectName,a.steps?.length?a.steps.length+' steps':''].filter(Boolean).join(' · ')}</small>}
-     {running===a.id && <small role="status">Working…</small>}
-     {running===a.id&&a.kind==='routine'&&<button className="secondary" onClick={()=>owner.current?.abort()}>Stop routine</button>}
+     {running===a.id && <small role="status">{uiText("Working…")}</small>}
+     {running===a.id&&a.kind==='routine'&&<button className="secondary" onClick={()=>owner.current?.abort()}>{uiText("Stop routine")}</button>}
      {!!hints?.length && <div role="status">{hints.map((line,i)=><p key={i}>{line}</p>)}</div>}
    </article>
  })}
@@ -229,7 +230,7 @@ export function QuickActions({bot}:{bot:Bot}){
 function ChatSearch({close}:{close:()=>void}){
  const body=useRef<HTMLDivElement>(null)
  useEffect(()=>{body.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus()},[])
- return <Dialog label="Search all chats" className="qa-dialog qa-search" onClose={close} header>
+ return <Dialog label={uiText("Search all chats")} className="qa-dialog qa-search" onClose={close} header>
   <div className="dialog-body" ref={body}><AllChats/></div>
  </Dialog>
 }

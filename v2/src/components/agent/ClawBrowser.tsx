@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUp, RotateCw, X } from 'lucide-react'
 import type { LiveAction, LiveView } from '../../shared/clawLive'
@@ -180,7 +181,7 @@ export function ClawBrowser({
           <Button
             plain
             icon={ArrowLeft}
-            label="Go back"
+            label={uiText("Go back")}
             size={16}
             disabled={!control}
             onClick={() => send({ action: 'back' })}
@@ -188,7 +189,7 @@ export function ClawBrowser({
           <Button
             plain
             icon={ArrowRight}
-            label="Go forward"
+            label={uiText("Go forward")}
             size={16}
             disabled={!control}
             onClick={() => send({ action: 'forward' })}
@@ -196,7 +197,7 @@ export function ClawBrowser({
           <Button
             plain
             icon={RotateCw}
-            label="Reload page"
+            label={uiText("Reload page")}
             size={16}
             disabled={!control}
             onClick={() => send({ action: 'reload' })}
@@ -204,13 +205,13 @@ export function ClawBrowser({
           <Button
             plain
             icon={X}
-            label="Stop loading"
+            label={uiText("Stop loading")}
             size={16}
             disabled={!control}
             onClick={() => send({ action: 'stopLoading' })}
           />
           <input
-            aria-label="Tab address"
+            aria-label={uiText("Tab address")}
             value={draft ?? address}
             autoCapitalize="none"
             autoComplete="off"
@@ -226,7 +227,7 @@ export function ClawBrowser({
               }
             }}
           />
-          <Button plain label="Go to address" icon={ArrowUp} size={16} disabled={!control} type="submit" />
+          <Button plain label={uiText("Go to address")} icon={ArrowUp} size={16} disabled={!control} type="submit" />
         </form>
       )}
       <div className="claw-browser-row">
@@ -241,7 +242,7 @@ export function ClawBrowser({
         )}
         {(image?.fallback || phase === 'stopped') && (
           <button className="secondary" onClick={() => send({ action: 'retry' })}>
-            Reconnect
+            {uiText("Reconnect")}
           </button>
         )}
       </div>
@@ -304,8 +305,8 @@ export function ClawBrowser({
           }}
         >
           <input
-            aria-label="Text for browser"
-            placeholder="Type on page"
+            aria-label={uiText("Text for browser")}
+            placeholder={uiText("Type on page")}
             autoComplete="off"
             autoCapitalize="none"
             spellCheck={false}
@@ -318,13 +319,13 @@ export function ClawBrowser({
             Send text
           </button>
           <select
-            aria-label="Send browser key"
+            aria-label={uiText("Send browser key")}
             value=""
             disabled={!control}
             onChange={(e) => send({ action: 'press', value: e.target.value })}
           >
             <option disabled value="">
-              Keys
+              {uiText("Keys")}
             </option>
             {shortcuts.map((key) => (
               <option key={key} value={key}>

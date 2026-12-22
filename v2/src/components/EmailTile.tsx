@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { FolderInput, Trash2 } from 'lucide-react'
 import { emailDraft, type Card, type EmailList } from '../shared/dashboard'
@@ -88,7 +89,7 @@ export function EmailTile({ card, index, bot, disabled, activate, review }: Prop
                 firstRow.current?.focus()
               }}
             >
-              Clear
+              {uiText("Clear")}
             </button>
           )}
           <div className="tile-mail-actions">
@@ -114,7 +115,7 @@ export function EmailTile({ card, index, bot, disabled, activate, review }: Prop
                 fail('')
               }}
             >
-              <FolderInput size={15} aria-hidden="true" /> File
+              <FolderInput size={15} aria-hidden="true" /> {uiText("File")}
             </button>
           </div>
         </div>
@@ -129,7 +130,7 @@ export function EmailTile({ card, index, bot, disabled, activate, review }: Prop
                   value={folder}
                   maxLength={120}
                   disabled={checking}
-                  placeholder="e.g. Receipts"
+                  placeholder={uiText("e.g. Receipts")}
                   onChange={(e) => {
                     name(e.target.value)
                     fail('')
@@ -139,7 +140,7 @@ export function EmailTile({ card, index, bot, disabled, activate, review }: Prop
             )}
             <div className="tile-mail-bar">
               <span>
-                Ask {bot} to {action === 'trash' ? 'move' : 'file'} {count}
+                {uiText("Ask")} {bot} to {action === 'trash' ? 'move' : 'file'} {count}
                 {count === 1 ? ' email' : ' emails'}
                 {action === 'trash' && ' to Trash'}.
               </span>
@@ -154,14 +155,14 @@ export function EmailTile({ card, index, bot, disabled, activate, review }: Prop
                     name('')
                   }}
                 >
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button
                   className="primary"
                   disabled={checking || disabled || (action === 'file' && !folder.trim())}
                   onClick={() => void prepare()}
                 >
-                  {checking ? 'Checking…' : 'Review in chat'}
+                  {checking ? uiText("Checking…") : uiText("Review in chat")}
                 </button>
               </div>
             </div>

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { get, pref, useHQ } from '../store'
 import { errorText } from '../shared/identity'
@@ -101,16 +102,16 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
     return () => { stopped = true; off() }
   }, [profile, follow, mac])
   return <>
-    <Row detail="Apply OpenClaw theme changes while connected to this gateway."
-      right={<Toggle label="Follow gateway theme" on={follow} change={on => pref({followGatewayTheme:on})}/>}>
-      Follow gateway theme
+    <Row detail={uiText("Apply OpenClaw theme changes while connected to this gateway.")}
+      right={<Toggle label={uiText("Follow gateway theme")} on={follow} change={on => pref({followGatewayTheme:on})}/>}>
+      {uiText("Follow gateway theme")}
     </Row>
     <Row detail={[catalog?.id, catalog?.mode].filter(Boolean).join(' · ')}
-      right={<button className="secondary" disabled={busy} onClick={()=>request.current('pull')}>Load from gateway</button>}>
+      right={<button className="secondary" disabled={busy} onClick={()=>request.current('pull')}>{uiText("Load from gateway")}</button>}>
       Gateway theme
     </Row>
-    {catalog?.writable && !readOnly && <Row detail="Choose an OpenClaw look to update your Control UI on other devices."
-      right={<button className="secondary" disabled={busy || gatewaySkin(skin) !== skin} onClick={()=>request.current('save')}>Save to Gateway</button>}>
+    {catalog?.writable && !readOnly && <Row detail={uiText("Choose an OpenClaw look to update your Control UI on other devices.")}
+      right={<button className="secondary" disabled={busy || gatewaySkin(skin) !== skin} onClick={()=>request.current('save')}>{uiText("Save to Gateway")}</button>}>
       Share this look
     </Row>}
     {error ? <p role="alert" className="error">{error}</p> : notice && <p role="status">{notice}</p>}

@@ -41,10 +41,20 @@ export function turnBoundary(thread: Thread, mid: string, action: TurnAction) {
 
 export function turnBlocker(thread: Thread) {
   if (thread.readonly || thread.archived) return 'This chat is read-only. Restore it or check access first.'
-  if (thread.loading || thread.error || thread.revision === undefined)
+  if (thread.next) return 'Load the full conversation before changing history.'
+  if (thread.cachedAt || thread.loading || thread.error || thread.revision === undefined)
     return 'Refresh this chat before changing history.'
-  if (thread.running || thread.submitting || thread.held || thread.prompts.length || thread.queued.length)
+  if (thread.running || thread.submitting || thread.compacting || thread.interruptedReply || thread.held || thread.prompts.length || thread.queued.length)
     return 'Wait for the current work and pending requests to finish.'
-  if (thread.draft || thread.quoted || thread.files.length || thread.rows.some((row) => row.delivery))
+  if (thread.draft || thread.links?.length || thread.quoted || thread.files.length || thread.rows.some((row) => row.delivery))
     return 'Review unsent messages and clear the draft before changing chat history.'
+}
+
+// Count only complete, saved turns. Never silently move past a protected
+// request and remove an older turn in its place.
+export function slashTurn(thread: Thread, count: number) {
+  if (thread.next || thread.cachedAt || !Number.isSafeInteger(count) || count < 1) return
+  const target = thread.rows.filter(row => row.role === 'user').at(-count)
+  if (!target || target.partialOutput || target.voiceTitle || /@(file|image):/.test(target.text)) return
+  return turnBoundary(thread, target.id, 'edit')
 }

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast, useHQ } from '../store'
@@ -21,19 +22,19 @@ export function SessionUndo() {
             {pending.length === 1 ? 'Chat deleted · ' + pending[0].name : pending.length + ' chats deleted'}
           </span>
           <button className="secondary" onClick={undoDeletes}>
-            Undo
+            {uiText("Undo")}
           </button>
         </>
       ) : (
         restore && (
           <>
-            <span>Chat archived</span>
+            <span>{uiText("Chat archived")}</span>
             <button
               className="secondary"
               disabled={busy.length > 0}
               onClick={() => void changeSession(restore.profile, restore.row, 'restore').catch(toast)}
             >
-              Undo
+              {uiText("Undo")}
             </button>
           </>
         )

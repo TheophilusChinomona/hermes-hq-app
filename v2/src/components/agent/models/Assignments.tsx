@@ -1,3 +1,4 @@
+import { uiText } from '../../../shared/localization'
 import { useLayoutEffect, useState } from 'react'
 import { pretty } from '../../../shared/agent'
 import { errorText } from '../../../shared/identity'
@@ -47,8 +48,8 @@ export function Helpers({ data, review, protect }: Editor<'helpers'>) {
         <input
           type="search"
           className="field"
-          aria-label="Find a helper"
-          placeholder="Find a helper"
+          aria-label={uiText("Find a helper")}
+          placeholder={uiText("Find a helper")}
           value={query}
           onChange={(e) => search(e.target.value)}
         />
@@ -104,11 +105,11 @@ export function Helpers({ data, review, protect }: Editor<'helpers'>) {
           aria-pressed={task.provider === 'auto' && !task.model}
           onClick={() => patch({ model: '', provider: 'auto', effort: '', endpoint: '' })}
         >
-          Automatic
+          {uiText("Automatic")}
         </button>
       </div>
       <Choice
-        label="Helper model"
+        label={uiText("Helper model")}
         value={task}
         clear={task.provider === 'main' ? 'Main model' : 'Automatic'}
         change={(next) =>
@@ -122,7 +123,7 @@ export function Helpers({ data, review, protect }: Editor<'helpers'>) {
       <Level choice={task} value={task.effort} change={(effort) => patch({ effort })} />
       {task.model && <EndPoint value={task.endpoint} change={(endpoint) => patch({ endpoint })} />}
       {source?.endpoint && source.endpoint !== task.endpoint && (
-        <p className="hint">Switching endpoints may clear the previous endpoint’s credentials.</p>
+        <p className="hint">{uiText("Switching endpoints may clear the previous endpoint’s credentials.")}</p>
       )}
       <button
         className="primary"
@@ -229,8 +230,8 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
         model calls.
       </p>
       <label>
-        Preset
-        <select className="field" aria-label="Preset" value={name} onChange={(e) => change(e.target.value)}>
+        {uiText("Preset")}
+        <select className="field" aria-label={uiText("Preset")} value={name} onChange={(e) => change(e.target.value)}>
           {value.presets.map((p) => (
             <option key={p.name} value={p.name}>
               {p.name}
@@ -243,7 +244,7 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
       {adding ? (
         <div className="setup-block">
           <Text
-            label="Preset name"
+            label={uiText("Preset name")}
             max={80}
             value={title}
             change={(v) => {
@@ -259,7 +260,7 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
           )}
           <div className="setup-actions">
             <button className="secondary" onClick={() => change(name)}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" disabled={!title.trim()} onClick={add}>
               Create preset
@@ -268,7 +269,7 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
         </div>
       ) : removing ? (
         <div className="setup-block">
-          <strong>Remove {name}?</strong>
+          <strong>{uiText("Remove")} {name}?</strong>
           <p className="hint">
             Deleting a preset affects every chat that uses it. Review and save to finish.
           </p>
@@ -312,11 +313,11 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
           </button>
         </div>
       )}
-      <Check label="Show in model menus" value={current.enabled} change={(enabled) => patch({ enabled })} />
+      <Check label={uiText("Show in model menus")} value={current.enabled} change={(enabled) => patch({ enabled })} />
       <div className="setup-block">
-        <strong>Aggregator</strong>
+        <strong>{uiText("Aggregator")}</strong>
         <Picker
-          label="Aggregator model"
+          label={uiText("Aggregator model")}
           value={current.aggregator}
           set={(aggregator) => patch({ aggregator })}
         />
@@ -348,31 +349,31 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
         Add reference
       </button>
       <label>
-        Run references
+        {uiText("Run references")}
         <select
           className="field"
-          aria-label="Run references"
+          aria-label={uiText("Run references")}
           value={current.cadence.split(':')[0]}
           onChange={(e) => patch({ cadence: e.target.value === 'every_n' ? 'every_n:2' : e.target.value })}
         >
-          <option value="user_turn">Once per message</option>
-          <option value="per_iteration">Every iteration</option>
-          <option value="every_n">Every few iterations</option>
+          <option value="user_turn">{uiText("Once per message")}</option>
+          <option value="per_iteration">{uiText("Every iteration")}</option>
+          <option value="every_n">{uiText("Every few iterations")}</option>
         </select>
       </label>
       {current.cadence.startsWith('every_n:') && (
         <NumberField
-          label="Iterations between runs"
+          label={uiText("Iterations between runs")}
           min={2}
           value={Number(current.cadence.split(':')[1])}
           change={(n) => patch({ cadence: 'every_n:' + (n || 0) })}
         />
       )}
       <details>
-        <summary>Timeout, temperature and failed references</summary>
+        <summary>{uiText("Timeout, temperature and failed references")}</summary>
         <div className="setup-list">
           <NumberField
-            label="Reference timeout in seconds"
+            label={uiText("Reference timeout in seconds")}
             min={1}
             value={current.timeout}
             change={(timeout) => patch({ timeout })}
@@ -380,14 +381,14 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
           />
           <div className="setup-pair">
             <NumberField
-              label="Reference temperature"
+              label={uiText("Reference temperature")}
               step={0.1}
               value={current.referenceTemperature}
               optional
               change={(referenceTemperature) => patch({ referenceTemperature })}
             />
             <NumberField
-              label="Aggregator temperature"
+              label={uiText("Aggregator temperature")}
               step={0.1}
               value={current.aggregatorTemperature}
               optional
@@ -395,7 +396,7 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
             />
           </div>
           <Check
-            label="Report failed references"
+            label={uiText("Report failed references")}
             value={current.degraded === 'loud'}
             change={(v) => patch({ degraded: v ? 'loud' : 'silent' })}
           />
@@ -465,7 +466,7 @@ export function Fallbacks({ data, protect, review }: Editor<'fallbacks'>) {
         </div>
       )}
       <Chain entries={entries} change={(rows) => change(rows || [])} />
-      {issue && <p className="hint">Complete each model before saving.</p>}
+      {issue && <p className="hint">{uiText("Complete each model before saving.")}</p>}
       <button
         className="primary"
         disabled={!dirty || issue || (!!legacy && !reconcile)}
@@ -517,7 +518,7 @@ export function Defaults({ data, protect, review }: Editor<'delegation'>) {
       </p>
       <div className="setup-block">
         <Choice
-          label="Subagent model"
+          label={uiText("Subagent model")}
           value={value}
           clear="Follow the parent"
           change={(m) =>
@@ -526,10 +527,10 @@ export function Defaults({ data, protect, review }: Editor<'delegation'>) {
         />
         <Level choice={value} value={value.effort} change={(effort) => patch({ effort })} />
         <details>
-          <summary>Model endpoint</summary>
+          <summary>{uiText("Model endpoint")}</summary>
           <EndPoint value={value.endpoint} change={(endpoint) => patch({ endpoint })} />
           <Dropdown
-            label="API mode"
+            label={uiText("API mode")}
             list={protocols}
             value={value.protocol}
             change={(protocol) => patch({ protocol })}
@@ -537,7 +538,7 @@ export function Defaults({ data, protect, review }: Editor<'delegation'>) {
         </details>
       </div>
       <Chain inherited entries={value.fallbacks} change={(fallbacks) => patch({ fallbacks })} />
-      <strong>Limits</strong>
+      <strong>{uiText("Limits")}</strong>
       <div className="setup-pair">
         {fields.map(([key, label, min]) => (
           <NumberField
@@ -553,16 +554,16 @@ export function Defaults({ data, protect, review }: Editor<'delegation'>) {
         ))}
       </div>
       <Check
-        label="Inherit MCP tools"
+        label={uiText("Inherit MCP tools")}
         value={limits.inherit_mcp_toolsets}
         change={(inherit_mcp_toolsets) => patch({ limits: { ...limits, inherit_mcp_toolsets } })}
       />
       <Check
-        label="Report each completion"
+        label={uiText("Report each completion")}
         value={limits.independent_completions}
         change={(independent_completions) => patch({ limits: { ...limits, independent_completions } })}
       />
-      {invalid && <p className="hint">Check the subagent limits.</p>}
+      {invalid && <p className="hint">{uiText("Check the subagent limits.")}</p>}
       <button
         className="primary"
         disabled={!dirty || invalid}

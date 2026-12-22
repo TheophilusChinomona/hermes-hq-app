@@ -5,6 +5,7 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 // A newly introduced IPC or RPC is never allowed implicitly. A read that
 // supports an edit payload is tested with the actual arguments at dispatch.
 const reads=new Set<keyof Ops>([
+  'combinedTaskClose', 'combinedTaskSources', 'combinedTaskRead', 'combinedTaskOpen',
   'historyThumbnail','verifySession','replyAudience','settingsIndex','menuCommands',
   'commandHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
@@ -12,7 +13,7 @@ const reads=new Set<keyof Ops>([
   'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
   'toolOutput','modelContext','modelControls','recentChats','keepChats','clearChats','draftIndex','draftFiles','restoreFiles','recoveryList',
   'recoveryRemove','recoveryCheck','recoveryReview','recoveryDraft','gatewayRename','gatewayList','sshInspect','sshConnect','cancelSetup','gatewayProbe','gatewayAdd','openClawFind','openClawInspect','openClawAdd','gatewayCancel',
-  'gatewayUse','gatewayTabs','gatewayPresence','gatewayBackground','gatewayDirectory','gatewayRemove','gatewayReadOnly',
+  'gatewayUse','gatewayTabs','gatewayPresence','gatewayBackground','gatewayDirectory','gatewayBrowse','gatewayRemove','gatewayReadOnly',
   'attachmentLimit','hardware','relaunch','notify','clearNotices','liveTool','notices','external','openWorkspace','browser','browserHistory','terminalClose',
   'screenCheck','screenShots','screenClose','folderOpen','folderClose','folderRead','folderChanges','folderDiff','folderPreview','folderReveal',
   'pick','stage','inspect','showFile','mediaClose','memoAudio','mediaWindow','mediaThumb','fileRelease','fileExport','linkedNote','savePhoto','export','shareText','shareTable','linkPreview','hermesHelp'
@@ -29,8 +30,10 @@ const queries=new Set<RpcName>([
 export function allowsRead(key:keyof Ops,payload:unknown){
   const q=record(payload)
   switch(key){
+    case 'gatewaySessions': return q.action === 'list' || q.action === 'open' || q.action === 'close'
+    case 'linkedSidebar':
     case 'linkedBots':return true
-    case 'linkedChat':return (q.action==='side'&&record(q.request).action==='history')||['open','close','sessions','saveFile','remove'].includes(String(q.action))||(q.action==='select'&&!q.fresh)
+    case 'linkedChat':return (q.action==='side'&&record(q.request).action==='history')||['open','close','read','sessions','saveFile','remove'].includes(String(q.action))||(q.action==='select'&&!q.fresh)
     case 'favoriteStatus':return true
     // A local, already authorized call can always be stopped, including after a mode switch.
     case 'macShortcut':return q.action==='ready'||q.action==='reply'

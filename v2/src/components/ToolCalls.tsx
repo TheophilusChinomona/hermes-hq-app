@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { memo, useMemo, useState } from 'react'
 import { ChevronDown, Wrench } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -44,7 +45,7 @@ const Step = memo(function Step({ call, date }: { call: Message; date: Intl.Date
           {call.result || call.outputToken || call.partialOutput ? (
             <ToolValue key={call.outputToken||call.id} label="Output" value={call.result||""} call={call} />
           ) : (
-            <small>{call.pending ? 'Waiting for output…' : call.outcomeUnavailable ? 'The gateway omitted the result. Check the original before trying again.' : 'No output was recorded for this step.'}</small>
+            <small>{call.pending ? uiText("Waiting for output…") : call.outcomeUnavailable ? uiText("The gateway omitted the result. Check the original before trying again.") : uiText("No output was recorded for this step.")}</small>
           )}
         </div>
       )}
@@ -90,15 +91,15 @@ export function ToolCalls({ t }: { t: Thread }) {
       <Section>
         <Row
           right={
-            <Toggle label="Show steps in all chats" on={showSteps} change={(on) => pref({ showSteps: on })} />
+            <Toggle label={uiText("Show steps in all chats")} on={showSteps} change={(on) => pref({ showSteps: on })} />
           }
         >
-          Show steps in all chats
+          {uiText("Show steps in all chats")}
         </Row>
       </Section>
       <Feedback loading={!!t.loading} error={t.error} reload={() => void loadChat(get().key)} />
       {calls.length ? (
-        <Section title="Steps" action={<small>{calls.length}</small>}>
+        <Section title={uiText("Steps")} action={<small>{calls.length}</small>}>
           {steps}
         </Section>
       ) : (
@@ -106,11 +107,11 @@ export function ToolCalls({ t }: { t: Thread }) {
         !t.error && (
           <div className="library-empty" role="status">
             <Wrench size={28} />
-            <h3>No tool calls</h3>
+            <h3>{uiText("No tool calls")}</h3>
             <p>
               {t.next
-                ? 'No steps in the loaded messages.'
-                : 'Tool calls from this conversation will appear here.'}
+                ? uiText("No steps in the loaded messages.")
+                : uiText("Tool calls from this conversation will appear here.")}
             </p>
           </div>
         )
@@ -118,7 +119,7 @@ export function ToolCalls({ t }: { t: Thread }) {
       {error && <Feedback loading={false} error={error} reload={more} />}
       {t.next && !error && (
         <button className="earlier" disabled={busy || t.loading} onClick={() => void more()}>
-          {busy ? <Spinner /> : 'Load earlier messages'}
+          {busy ? <Spinner /> : uiText("Load earlier messages")}
         </button>
       )}
     </div>

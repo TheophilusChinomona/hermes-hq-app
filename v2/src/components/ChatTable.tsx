@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import {ArrowDown, ArrowUp, ArrowUpDown, Copy, Download, FileText, Maximize2, Share} from 'lucide-react'
 import {replyCSV,replyMarkdown,type ColumnAlignment} from '../shared/replyTable'
@@ -29,7 +30,7 @@ export function ChatTable({children}:{children:ReactNode}){
   return <div className="message-table" data-keep-history={!!data || undefined}>
     <div className="table-scroll"><table ref={table}>{children}</table></div>
     <button className="table-expand" onClick={()=>{if(table.current)open(readTable(table.current))}}>
-      <Maximize2 size={13} aria-hidden="true"/> Expand table
+      <Maximize2 size={13} aria-hidden="true"/> {uiText("Expand table")}
     </button>
     {data&&<WorkingTable data={data} close={()=>open(undefined)}/>}
   </div>
@@ -52,17 +53,17 @@ function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
   const shown=()=>[header,...list.map(i=>rows[i])]
   const tsv=()=>shown().map(row=>row.join('\t')).join('\n')
   const copyItems=cell?[
-    {label:'Copy cell',action:()=>void copy(rows[cell.row][cell.cell])},
-    {label:'Copy row',action:()=>void copy(rows[cell.row].join('\t'))},
-    {label:'Copy column',action:()=>void copy([column(cell.cell),...list.map(i=>rows[i][cell.cell])].join('\n'))}
+    {label:uiText("Copy cell"),action:()=>void copy(rows[cell.row][cell.cell])},
+    {label:uiText("Copy row"),action:()=>void copy(rows[cell.row].join('\t'))},
+    {label:uiText("Copy column"),action:()=>void copy([column(cell.cell),...list.map(i=>rows[i][cell.cell])].join('\n'))}
   ]:[]
   const shareItems=menuGroups([
-    {label:'Copy as Markdown',icon:FileText,action:()=>void copy(replyMarkdown(shown(),alignments))},
-    {label:'Copy as CSV',icon:Copy,action:()=>void copy(replyCSV(shown()))}
+    {label:uiText("Copy as Markdown"),icon:FileText,action:()=>void copy(replyMarkdown(shown(),alignments))},
+    {label:uiText("Copy as CSV"),icon:Copy,action:()=>void copy(replyCSV(shown()))}
   ],[
-    {label:'Save CSV file…',icon:Download,action:()=>void window.hq.call('export',{name:'Table.csv',content:replyCSV(shown())})
+    {label:uiText("Save CSV file…"),icon:Download,action:()=>void window.hq.call('export',{name:'Table.csv',content:replyCSV(shown())})
       .then(saved=>{if(saved)toast('Table saved')}).catch(toast)},
-    ...(mac?[{label:'Share CSV file…',icon:Share,action:()=>void window.hq.call('shareTable',{rows:shown()}).catch(toast)}]:[])
+    ...(mac?[{label:uiText("Share CSV file…"),icon:Share,action:()=>void window.hq.call('shareTable',{rows:shown()}).catch(toast)}]:[])
   ])
   useLayoutEffect(()=>{
     const el=grid.current
@@ -89,19 +90,19 @@ function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
   useLayoutEffect(()=>{
     if (grid.current) grid.current.scrollLeft = 0
   },[fit,query])
-  return <Dialog className="chat-table" header label={data.title||'Table'} onClose={close}>
+  return <Dialog className="chat-table" header label={data.title||uiText("Table")} onClose={close}>
     <div className="rich-toolbar">
-      <input className="field" type="search" aria-label="Filter table" placeholder="Filter rows" value={filter} data-focus onChange={e=>search(e.target.value)}/>
+      <input className="field" type="search" aria-label={uiText("Filter table")} placeholder={uiText("Filter rows")} value={filter} data-focus onChange={e=>search(e.target.value)}/>
       <span>{list.length===1?'1 row':list.length+' rows'}</span>
-      <button className="secondary" aria-pressed={fit} onClick={()=>wrap(!fit)}>Fit columns</button>
-      <button className="secondary" onClick={()=>void copy(tsv())}><Copy size={14}/> Copy TSV</button>
-      <Button plain icon={Share} label="Share table" aria-haspopup="menu" aria-expanded={!!menu&&!menu.cell}
+      <button className="secondary" aria-pressed={fit} onClick={()=>wrap(!fit)}>{uiText("Fit columns")}</button>
+      <button className="secondary" onClick={()=>void copy(tsv())}><Copy size={14}/> {uiText("Copy TSV")}</button>
+      <Button plain icon={Share} label={uiText("Share table")} aria-haspopup="menu" aria-expanded={!!menu&&!menu.cell}
         onClick={event=>showMenu(anchor(event,false,true))}/>
     </div>
-    <div className="working-grid" ref={grid} tabIndex={0} role="region" aria-label="Table contents">
-      <table onKeyDown={moveCell} aria-description="Use arrow keys to move. Press Return to track a cell or Shift+F10 for copy options." className={fit?'wrap':''} style={{minWidth:fit?Math.max(310,header.length*84):undefined}}>
+    <div className="working-grid" ref={grid} tabIndex={0} role="region" aria-label={uiText("Table contents")}>
+      <table onKeyDown={moveCell} aria-description={uiText("Use arrow keys to move. Press Return to track a cell or Shift+F10 for copy options.")} className={fit?'wrap':''} style={{minWidth:fit?Math.max(310,header.length*84):undefined}}>
         <thead><tr>
-          <th scope="col" aria-label="Original row number">#</th>
+          <th scope="col" aria-label={uiText("Original row number")}>#</th>
           {header.map((_,i)=>{
             const here=sort?.column===i
             const Icon=here?(sort.ascending?ArrowUp:ArrowDown):ArrowUpDown
@@ -126,13 +127,13 @@ function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
           </tr>)}
         </tbody>
       </table>
-      {!list.length&&<p className="empty-table">No matching rows</p>}
-      {list.length>limit&&<button className="secondary" onClick={()=>show(limit+200)}>Show more rows</button>}
+      {!list.length&&<p className="empty-table">{uiText("No matching rows")}</p>}
+      {list.length>limit&&<button className="secondary" onClick={()=>show(limit+200)}>{uiText("Show more rows")}</button>}
     </div>
     <div className="rich-toolbar table-tools">
-      {cell?<><strong>Row {cell.row+1}</strong>
+      {cell?<><strong>{uiText("Row")} {cell.row+1}</strong>
         {copyItems.map(item=><button className="secondary" key={item.label} onClick={item.action}>{item.label}</button>)}</>:
-        <span>Select a cell to track its row or copy a value.</span>}
+        <span>{uiText("Select a cell to track its row or copy a value.")}</span>}
     </div>
     {menu&&<Menu at={menu} items={menu.cell?copyItems:shareItems} close={()=>showMenu(undefined)}/>}
   </Dialog>

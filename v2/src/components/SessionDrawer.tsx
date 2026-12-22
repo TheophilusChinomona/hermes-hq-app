@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { SquarePen } from 'lucide-react'
@@ -150,7 +151,7 @@ export function SessionEdge({
   const recording = useHQ((s) => !!s.recording)
   useEdgeSwipe(show, hide, inspectorOpen)
   if (inspectorOpen) return null
-  const label = 'Other chats with ' + bot.name
+  const label = uiText('Other chats with %@').replace('%@', () => bot.name)
   return (
     <button
       className="session-edge"
@@ -170,11 +171,11 @@ export function SessionDrawer({ bot, t }: { bot: Bot; t: Thread }) {
     <>
       <SessionEdge bot={bot} />
       {open && (
-        <Dialog label={'Other chats with ' + bot.name} className="session-drawer">
+        <Dialog label={uiText('Other chats with %@').replace('%@', () => bot.name)} className="session-drawer">
           <header>
             <Face bot={bot} size={faceSize.header} />
             <h2 className="ellipsis">Chats with {bot.name}</h2>
-            <Button label="New chat" icon={SquarePen} plain onClick={newChat} />
+            <Button label={uiText("New chat")} icon={SquarePen} plain onClick={newChat} />
           </header>
           <div className="info-scroll">
             <OtherSessions bot={bot} t={t} />

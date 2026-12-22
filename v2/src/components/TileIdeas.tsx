@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {
   ChartColumn,
   Calendar,
@@ -152,13 +153,13 @@ export function TileIdeas({ bot, choose }: { bot: Bot; choose: (text: string, fo
 
   return (
     <>
-      <span className="field-label">Ideas</span>
-      <div className="tile-ideas" aria-label="Tile ideas" role="group">
+      <span className="field-label">{uiText("Ideas")}</span>
+      <div className="tile-ideas" aria-label={uiText("Tile ideas")} role="group">
         {(expanded ? ideas : ideas.slice(0, 6)).map(({ words, Icon, tone, fit, format }, index) => (
           <button ref={index === 6 ? next : undefined} key={words} onClick={() => choose(words, format)}>
             <Icon size={16} data-hq-tone={tone} />
             {words}
-            {fit && <span title="Matches this Bot’s role">Fit</span>}
+            {fit && <span title={uiText("Matches this Bot’s role")}>{uiText("Fit")}</span>}
           </button>
         ))}
         {!expanded && (

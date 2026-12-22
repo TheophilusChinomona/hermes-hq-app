@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { moveCell, orderedRows, type Grid, type Sort } from './tableGrid'
 import { Copy } from 'lucide-react'
@@ -30,7 +31,7 @@ export function TablePreview({ name, text }: { name: string; text: string }) {
     return (
       <>
         <button className="secondary" onClick={() => void copy(text)}>
-          Copy text
+          {uiText("Copy text")}
         </button>
         <pre>{text}</pre>
       </>
@@ -102,14 +103,14 @@ function TableGrid({ data, rows, firstRow, limit, query, sort, order }: GridProp
   }
 
   return (
-    <div className="table-scroll" role="region" aria-label="File rows" ref={scroll}>
+    <div className="table-scroll" role="region" aria-label={uiText("File rows")} ref={scroll}>
       <table
         onKeyDown={moveCell}
-        aria-description="Use arrow keys to move, Page Up and Page Down to read long cells, and Return to copy a cell."
+        aria-description={uiText("Use arrow keys to move, Page Up and Page Down to read long cells, and Return to copy a cell.")}
       >
         <thead>
           <tr>
-            <th scope="col" aria-label="Original row number">
+            <th scope="col" aria-label={uiText("Original row number")}>
               #
             </th>
             {data.header.map((col, i) => {
@@ -120,14 +121,14 @@ function TableGrid({ data, rows, firstRow, limit, query, sort, order }: GridProp
                   scope="col"
                   aria-sort={!active ? 'none' : sort.ascending ? 'ascending' : 'descending'}
                 >
-                  <button tabIndex={i === 0 ? 0 : -1} title="Sort column" onClick={() => toggle(i)}>
+                  <button tabIndex={i === 0 ? 0 : -1} title={uiText("Sort column")} onClick={() => toggle(i)}>
                     {col || 'Column ' + (i + 1)}
                     {active ? (sort.ascending ? ' ↑' : ' ↓') : ''}
                   </button>
                 </th>
               )
             })}
-            <th scope="col">Copy</th>
+            <th scope="col">{uiText("Copy")}</th>
           </tr>
         </thead>
         <tbody>
@@ -141,7 +142,7 @@ function TableGrid({ data, rows, firstRow, limit, query, sort, order }: GridProp
                   <td key={i}>
                     <button
                       className="copy-cell"
-                      title="Copy cell"
+                      title={uiText("Copy cell")}
                       tabIndex={-1}
                       aria-label={'Copy ' + headings[i] + ' in row ' + number + ' · ' + (cell || 'Empty')}
                       onClick={() => void copy(cell)}
@@ -189,7 +190,7 @@ function FileTable(props: { table: Grid; text: string } | { sheets: Sheet[] }) {
         {'sheets' in props && (
           <select
             className="field"
-            aria-label="Sheet"
+            aria-label={uiText("Sheet")}
             title={sheet?.name}
             value={at}
             onChange={(e) => {
@@ -209,7 +210,7 @@ function FileTable(props: { table: Grid; text: string } | { sheets: Sheet[] }) {
         )}
         {!empty && (
           <button className="secondary" onClick={() => setRaw(!raw)}>
-            {raw ? 'Show table' : 'Show text'}
+            {raw ? uiText("Show table") : uiText("Show text")}
           </button>
         )}
         {!empty && !raw && (
@@ -217,8 +218,8 @@ function FileTable(props: { table: Grid; text: string } | { sheets: Sheet[] }) {
             className="field"
             type="search"
             value={filter}
-            aria-label="Filter rows"
-            placeholder="Filter rows"
+            aria-label={uiText("Filter rows")}
+            placeholder={uiText("Filter rows")}
             onChange={(e) => {
               search(e.target.value)
               show(100)
@@ -228,7 +229,7 @@ function FileTable(props: { table: Grid; text: string } | { sheets: Sheet[] }) {
       </div>
       {empty ? (
         <p className="hint" role="status">
-          This sheet is empty.
+          {uiText("This sheet is empty.")}
         </p>
       ) : (
         <>
@@ -254,33 +255,33 @@ function FileTable(props: { table: Grid; text: string } | { sheets: Sheet[] }) {
               />
               <p className="hint" role="status">
                 {query && !rows.length
-                  ? 'No matching rows'
+                  ? uiText("No matching rows")
                   : rows.length + ' of ' + data.rows.length + (data.rows.length === 1 ? ' row' : ' rows')}
               </p>
               {rows.length > limit && (
                 <button className="secondary" onClick={() => show(limit + 100)}>
-                  Show more rows
+                  {uiText("Show more rows")}
                 </button>
               )}
             </>
           )}
           <div className="file-tools">
             <button className="secondary" onClick={() => void copy(raw ? source : shown('\t'))}>
-              {raw ? 'Copy text' : query ? 'Copy filtered rows' : 'Copy table'}
+              {raw ? uiText("Copy text") : query ? uiText("Copy filtered rows") : uiText("Copy table")}
             </button>
             {!raw && (
               <button className="secondary" onClick={() => void copy(shown(','))}>
-                Copy CSV
+                {uiText("Copy CSV")}
               </button>
             )}
             {!raw && (
               <button className="secondary" onClick={() => void copy(original())}>
-                Copy original order
+                {uiText("Copy original order")}
               </button>
             )}
             {!raw && sort && (
               <button className="secondary" onClick={() => order(undefined)}>
-                Clear sort
+                {uiText("Clear sort")}
               </button>
             )}
           </div>

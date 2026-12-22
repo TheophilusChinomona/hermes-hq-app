@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { openAgent, useHQ, workProfile } from '../store'
 import { isOpenClaw } from '../shared/availability'
@@ -72,32 +73,32 @@ export function ConnectorHealth({ bot, leave, go }: FeatureProps) {
   return (
     <>
       <Section
-        title="MCP connectors"
+        title={uiText("MCP connectors")}
         action={
           <button className="secondary" disabled={data.loading} onClick={data.refresh}>
-            Check again
+            {uiText("Check again")}
           </button>
         }
       >
         <Row
           right={
             <Select
-              label="Filter by Bot"
+              label={uiText("Filter by Bot")}
               value={focus}
-              options={[['', 'All Bots'], ...data.profiles.map((p): [string, string] => [p, '@' + p])]}
+              options={[['', uiText("All Bots")], ...data.profiles.map((p): [string, string] => [p, '@' + p])]}
               change={choose}
             />
           }
         >
-          Bot
+          {uiText("Bot")}
         </Row>
         <Row
           right={
             <Select
-              label="Filter by status"
+              label={uiText("Filter by status")}
               value={filter}
               options={[
-                ['all', 'All statuses'],
+                ['all', uiText("All statuses")],
                 ...['sign-in', 'failed', 'disabled', 'configured', 'connecting', 'lazy', 'connected'].map(
                   (s): [string, string] => [s, label(s)],
                 ),
@@ -106,7 +107,7 @@ export function ConnectorHealth({ bot, leave, go }: FeatureProps) {
             />
           }
         >
-          Status
+          {uiText("Status")}
         </Row>
       </Section>
       <Feedback {...data} />
@@ -117,7 +118,7 @@ export function ConnectorHealth({ bot, leave, go }: FeatureProps) {
             {data.profiles.length > 30 ? 'Select a Bot to include it in the first 30. ' : ''}These checks read
             status only.
           </p>
-          {report.pending && <p role="status">Checking again shortly to confirm connection failures.</p>}
+          {report.pending && <p role="status">{uiText("Checking again shortly to confirm connection failures.")}</p>}
           {report.unavailable.length > 0 && (
             <p role="status">
               Couldn’t check {report.unavailable.map((p) => '@' + p).join(', ')}. Previous alerts expire after
@@ -125,7 +126,7 @@ export function ConnectorHealth({ bot, leave, go }: FeatureProps) {
             </p>
           )}
           {report.issues.length > 0 && (
-            <Section title="Needs attention">
+            <Section title={uiText("Needs attention")}>
               {report.issues
                 .filter((r) => !focus || focus === r.profile)
                 .map((r) => (
@@ -145,7 +146,7 @@ export function ConnectorHealth({ bot, leave, go }: FeatureProps) {
                 ))}
             </Section>
           )}
-          <Section title="Details">
+          <Section title={uiText("Details")}>
             {rows.map((r) => (
               <Row
                 key={r.profile + ':' + r.name}

@@ -9,9 +9,52 @@ const draft = 'Send the final schedule to the design team.'
 const fact = 'The Atlas launch demo starts at 10 a.m. Central on May 21.'
 const question = 'Why did we move the Atlas launch to May 21?'
 const shots = process.env.HQ_GBRAIN_SHOTS
+
+test('GBrain entry points require authenticated installation and refresh an already open composer menu', async ({ hq }) => {
+  await settingsGateway(hq, async (app, server) => {
+    await prepare(app, server)
+    await app.evaluate(() => { (globalThis as State).brainStatus = 404 })
+  }, async page => {
+    const more = page.locator('.place-bar').getByRole('button', { name: 'More', exact: true })
+    const menu = page.getByRole('group', { name: 'More destinations' })
+    const change = async (code: number) => {
+      await hq.app.evaluate(({}, code) => { (globalThis as State).brainStatus = code }, code)
+      await page.evaluate(() => window.dispatchEvent(new Event('hq-gbrain-changed')))
+    }
+    await page.locator('#composer').fill('Keep this draft.')
+    for (const code of [404, 401, 403, 503]) {
+      await change(code)
+      await more.click()
+      await expect(menu.getByRole('button', { name: 'GBrain', exact: true })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'Composer actions' }).click()
+      await expect(page.getByRole('menuitem', { name: 'Ask GBrain', exact: true })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await page.getByRole('button', { name: 'Search', exact: true }).click()
+      await page.getByRole('dialog', { name: 'Search' }).getByRole('combobox').fill('GBrain')
+      await expect(page.locator('#result-list .result strong').filter({ hasText: /^GBrain$/ })).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Escape')
+    }
+    await page.getByRole('button', { name: 'Composer actions' }).click()
+    await change(200)
+    await expect(page.getByRole('menuitem', { name: 'Ask GBrain', exact: true })).toBeVisible()
+    const probes = await hq.app.evaluate(() => (globalThis as State).brainProbes)
+    expect(probes).toContain('jasper')
+    expect(probes).not.toContain('atlas')
+    await page.screenshot({ path: 'test-results/gbrain-installed-menu.png', animations: 'disabled' })
+    await change(403)
+    await expect(page.getByRole('menuitem', { name: 'Ask GBrain', exact: true })).toHaveCount(0)
+    await page.screenshot({ path: 'test-results/gbrain-unknown-menu.png', animations: 'disabled' })
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#composer')).toHaveValue('Keep this draft.')
+  })
+})
 type State = typeof globalThis & {
   savedFacts: { fact: string; visibility: string }[]
   failSave: boolean
+  brainStatus?: number
+  brainProbes: string[]
 }
 
 async function prepare(app: ElectronApplication, studio: Fixture) {
@@ -38,6 +81,7 @@ async function prepare(app: ElectronApplication, studio: Fixture) {
     ({}, { base, plugin, question }) => {
       const state = globalThis as State
       state.savedFacts = []
+      state.brainProbes = []
       state.failSave = false
       const next = globalThis.fetch
       const root = '/api/plugins/' + plugin
@@ -85,6 +129,9 @@ async function prepare(app: ElectronApplication, studio: Fixture) {
               has_api: true,
             },
           ])
+        if (path === root + '/status' && profile) state.brainProbes.push(profile)
+        if (path === root + '/status' && state.brainStatus && state.brainStatus !== 200)
+          return new Response(null, { status: state.brainStatus })
         if (path === root + '/status')
           return Response.json({
             installed: true,

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {DetachButton,useUtilityEdits} from '../utilityWindows'
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ChevronLeft,ChevronRight,File,FolderOpen,Download,Share,MessagesSquare} from 'lucide-react'
@@ -191,41 +192,41 @@ export function FileViewer(){
   })
   const leave=()=>{if(displace&&origin&&sourceSid)void selectBot(origin.profile,sourceSid);else modal()}
   return <Dialog label={linked?.name||file.name} className="file-dialog" header onClose={()=>{chooseDisplace(false);draftChanged?askDiscard(true):modal()}}
-    footer={discard?<div className="file-tools" role="alert"><span>Discard unsaved edits?</span>
-      <button className="secondary" onClick={()=>askDiscard(false)}>Keep editing</button>
-      <button className="secondary danger" onClick={leave}>Discard</button>
+    footer={discard?<div className="file-tools" role="alert"><span>{uiText("Discard unsaved edits?")}</span>
+      <button className="secondary" onClick={()=>askDiscard(false)}>{uiText("Keep editing")}</button>
+      <button className="secondary danger" onClick={leave}>{uiText("Discard")}</button>
     </div>:path?<><span className="file-path ellipsis muted" title={path}>{path}</span>
-      <button className="secondary" onClick={()=>void copy(path)}>{link?'Copy link':'Copy path'}</button>
+      <button className="secondary" onClick={()=>void copy(path)}>{link?uiText("Copy link"):uiText("Copy path")}</button>
       {v&&v.size>0&&<small>{formatBytes(v.size)}</small>}
       {!linked&&!link&&!remote&&!pin&&<button className="secondary" onClick={()=>void(file.folderRef?window.hq.call('folderReveal',file.folderRef):window.hq.call('showFile',{path})).catch(toast)}>
-        <FolderOpen size={15}/>Show in Finder</button>}
+        <FolderOpen size={15}/>{uiText("Show in Finder")}</button>}
     </>:undefined}>
     <div className="dialog-body">
       <div className="viewer-head">
       {!linked&&<DetachButton profile={profile} disabled={draftChanged||exporting} view={{kind:'file',preview:file,viewer,fileSource:origin}}/>}
       {gallery&&<div className="file-tools">
-        <Button icon={ChevronLeft} plain label="Previous photo" disabled={!index||discard} onClick={()=>page(index-1)}/>
+        <Button icon={ChevronLeft} plain label={uiText("Previous photo")} disabled={!index||discard} onClick={()=>page(index-1)}/>
         <span role="status">{index+1} of {photos.length}</span>
-        <Button icon={ChevronRight} plain label="Next photo" disabled={index+1===photos.length||discard} onClick={()=>page(index+1)}/>
+        <Button icon={ChevronRight} plain label={uiText("Next photo")} disabled={index+1===photos.length||discard} onClick={()=>page(index+1)}/>
       </div>}
       {v?.sourceId&&v.type!=='image'&&<div className="file-tools file-transfers">
-        <Button plain label="Save a copy" icon={Download} disabled={exporting} onClick={()=>void transfer()}/>
-        {apple&&<Button plain label="Share file" icon={Share} disabled={exporting} onClick={()=>void transfer(true)}/>}
+        <Button plain label={uiText("Save a copy")} icon={Download} disabled={exporting} onClick={()=>void transfer()}/>
+        {apple&&<Button plain label={uiText("Share file")} icon={Share} disabled={exporting} onClick={()=>void transfer(true)}/>}
       </div>}
       {(origin||!claw&&path&&!file.roomFile&&!file.folderRef&&!readOnly)&&<div className="file-source">
-        {origin&&origin.sources&&origin.sources.length>1&&<select className="field" aria-label="Source chat" value={sourceSid} onChange={e=>chooseSource(e.target.value)}>
+        {origin&&origin.sources&&origin.sources.length>1&&<select className="field" aria-label={uiText("Source chat")} value={sourceSid} onChange={e=>chooseSource(e.target.value)}>
           {origin.sources.map(s=><option value={s.sid} key={s.sid}>{s.title}</option>)}
         </select>}
-        {origin&&sourceSid&&!file.roomFile&&<button type="button" className="secondary open-source-chat" title="Open source chat" aria-label="Open source chat" onClick={()=>{
+        {origin&&sourceSid&&!file.roomFile&&<button type="button" className="secondary open-source-chat" title={uiText("Open source chat")} aria-label={uiText("Open source chat")} onClick={()=>{
           if(draftChanged){chooseDisplace(true);askDiscard(true)}
           else void selectBot(origin.profile,sourceSid)
-        }}><MessagesSquare size={15}/><span>Open source chat</span></button>}
+        }}><MessagesSquare size={15}/><span>{uiText("Open source chat")}</span></button>}
         {!claw&&origin&&!linked&&<HideArtifact source={origin} dirty={draftChanged}/>}
         {!linked&&!file.taskFile&&!file.roomFile&&!file.folderRef&&!draftChanged&&<PinControl key={file.id} profile={profile} file={file} thread={thread} sid={origin?.sid} pin={pin}/>}
       </div>}
       </div>
       <Feedback {...resource}/>
-      {v?.truncated&&<p className="hint">Preview shortened. Save a copy for the complete file.</p>}
+      {v?.truncated&&<p className="hint">{uiText("Preview shortened. Save a copy for the complete file.")}</p>}
       {v?.type==='image'&&v.data&&<PhotoMarkup key={file.id} source={v.data} name={file.name} edits={edits}
         update={next=>mark(old=>({...old,[index]:next}))} attach={canDraft?attach:undefined}/>}
       {(v?.type==='video'||v?.type==='audio')&&<MediaPlayer file={file} preview={v}/>}
@@ -239,12 +240,12 @@ export function FileViewer(){
         <TablePreview name={file.name} text={v.data||''}/>)}
       {blockedNotice && <p className="hint" role="status">{blockedNotice}</p>}
       {canAsk&&path&&v&&v.type!=='image'&&<form className="file-question" ref={questionForm} onSubmit={e=>{e.preventDefault();ask()}}>
-        <label>{generated?(point?.selector?'Comment on selection':'Ask about this page'):'Ask about this file'}
-          <input className="field" disabled={changingPage} placeholder={newDraft?'Ask '+otherBot.name+' in a new draft':'Add a question to the current chat'} onFocus={()=>questionForm.current?.scrollIntoView({block:'nearest'})} value={question} onChange={e=>write(e.target.value)}/>
+        <label>{generated?(point?.selector?uiText("Comment on selection"):uiText("Ask about this page")):uiText("Ask about this file")}
+          <input className="field" disabled={changingPage} placeholder={newDraft?'Ask '+otherBot.name+' in a new draft':uiText("Add a question to the current chat")} onFocus={()=>questionForm.current?.scrollIntoView({block:'nearest'})} value={question} onChange={e=>write(e.target.value)}/>
         </label>
-        <button className="secondary" disabled={changingPage||!question.trim()}>{newDraft?'Add to '+otherBot.name+' draft':'Add to draft'}</button>
+        <button className="secondary" disabled={changingPage||!question.trim()}>{newDraft?'Add to '+otherBot.name+' draft':uiText("Add to draft")}</button>
       </form>}
-      {link&&path&&<button className="secondary" onClick={()=>openWebLink(path)}>Open link</button>}
+      {link&&path&&<button className="secondary" onClick={()=>openWebLink(path)}>{uiText("Open link")}</button>}
       {!link&&v?.type==='other'&&<div className="unsupported"><File size={48}/><span>{remote?'Preview unavailable. Save a copy to open this item.':'Preview unavailable. Open this item in Finder.'}</span></div>}
     </div>
   </Dialog>

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useMemo, useState } from 'react'
 import {
   Circle,
@@ -95,11 +96,11 @@ export function KanbanColumns({
   return (
     <>
       <div className="agent-filters kanban-filters">
-        <AgentSearch label="Search this board" value={query} change={search} />
-        <Select label="Filter by assignee" value={assignee} change={filter} options={options} />
+        <AgentSearch label={uiText("Search this board")} value={query} change={search} />
+        <Select label={uiText("Filter by assignee")} value={assignee} change={filter} options={options} />
         <button className="secondary" onClick={toggle}>{list ? 'Board view' : 'List view'}</button>
-        <small title="Boards are shared across Hermes profiles on this Mac">
-          <UsersRound size={14} /> Shared board
+        <small title={uiText("Boards are shared across Hermes profiles on this Mac")}>
+          <UsersRound size={14} /> {uiText("Shared board")}
         </small>
       </div>
       {!filtered.length ? (
@@ -107,19 +108,19 @@ export function KanbanColumns({
           <Columns3 size={24} />
           {searching ? (
             <>
-              No matching tasks.
+              {uiText("No matching tasks.")}
               <button className="secondary" onClick={reset}>
-                Clear filters
+                {uiText("Clear filters")}
               </button>
             </>
           ) : (
             <>
-              {archived ? 'No archived tasks.' : 'No tasks here yet. Choose New task to add one for review.'}
+              {archived ? uiText("No archived tasks.") : 'No tasks here yet. Choose New task to add one for review.'}
             </>
           )}
         </div>
       ) : (
-        <div className={list ? 'kanban-list' : 'kanban-columns'} role="region" aria-label={list ? 'Kanban list' : 'Kanban columns'}>
+        <div className={list ? 'kanban-list' : 'kanban-columns'} role="region" aria-label={list ? 'Kanban list' : uiText("Kanban columns")}>
           {statuses.filter(s => !list || columns.has(s)).map((status) => {
             const Icon = stages.get(status) || Circle
             const rows = columns.get(status) || []
@@ -140,7 +141,7 @@ export function KanbanColumns({
                   {pretty(status)}
                   <span>{rows.length}</span>
                 </h3>
-                {!rows.length && <p>{dragged ? 'Drop to review' : searching ? 'No matches' : empty.get(status)}</p>}
+                {!rows.length && <p>{dragged ? 'Drop to review' : searching ? uiText("No matches") : empty.get(status)}</p>}
                 {rows.map((row) => {
                   const bot = row.assignee && byID.get(row.assignee)
                   const name = bot ? bot.name : row.assignee ? '@' + row.assignee : 'Unassigned'
@@ -166,7 +167,7 @@ export function KanbanColumns({
                       <span className="kanban-meta">
                         {bot ? <Face bot={bot} size={20} still /> : <UserRound size={16} />}
                         <span title={row.assignee ? '@' + row.assignee : undefined}>{name}</span>
-                        <span>Priority {row.priority}</span>
+                        <span>{uiText("Priority")} {row.priority}</span>
                       </span>
                     </button>
                   )

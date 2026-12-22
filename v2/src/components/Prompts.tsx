@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { FieldDictation } from './FieldDictation'
 import {OnePassword} from './agent/OnePassword'
 import type { ManagerResponse } from '../../electron/onePassword'
@@ -99,7 +100,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
         onClick={() => choose({ ...picks, [key]: toggle(picks[key] || [], choice) })}
       >
         {picked && <Check size={14} />}
-        {bareChoice(choice)}{(choice!==bareChoice(choice)||choice===q.recommended)&&<small>Recommended</small>}
+        {bareChoice(choice)}{(choice!==bareChoice(choice)||choice===q.recommended)&&<small>{uiText("Recommended")}</small>}
       </button>
     )
   }
@@ -191,9 +192,9 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
   if(q.minimized) return <div ref={container} className="prompt compact-prompt">
     {needsContext && <small>{name || t.profile} has a question</small>}
     <button type="button" className="link" onClick={toggleSize}><ChevronUp size={14}/>
-      {expired?'Request expired':approval?'Review approval':needsContext?'Review question':'Answer request'}{count>1?' ('+count+')':''}
+      {expired?uiText("Request expired"):approval?uiText("Review approval"):needsContext?uiText("Review question"):uiText("Answer request")}{count>1?' ('+count+')':''}
     </button>
-    {count>1 && <button className="link" onClick={rotate}>Next request</button>}
+    {count>1 && <button className="link" onClick={rotate}>{uiText("Next request")}</button>}
   </div>
   return (
     <div ref={container} className={clarify ? 'prompt question-prompt' : 'prompt'} role="group"
@@ -203,16 +204,16 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
           event.preventDefault()
           toggleSize()
         }
-      }} aria-label={claw ? 'OpenClaw request' : 'Hermes request'}>
+      }} aria-label={claw ? uiText("OpenClaw request") : uiText("Hermes request")}>
       <div className="request-toolbar">
         {clarify && <CircleHelp size={16} aria-hidden="true" />}
         <small>{name||t.profile}{clarify && questionCount > 1 ? ' · ' + questionCount + ' questions' : ''}{q.site?' · '+q.site:''}</small>
         {nativeEntry && !expired && !t.promptDisconnected && !t.error &&
           <button type="button" className="link" disabled={busy} onClick={() => void submit('', undefined, 'mac')}>
-            {q.protectedKind === 'code' ? 'Enter code on Mac…' : 'Enter login on Mac…'}
+            {q.protectedKind === 'code' ? uiText("Enter code on Mac…") : uiText("Enter login on Mac…")}
           </button>}
-        {count>1 && <button className="link" disabled={sending} onClick={rotate}>Next request · {count}</button>}
-        <Button plain icon={ChevronDown} label="Minimize request" disabled={sending||dictating} onClick={toggleSize} />
+        {count>1 && <button className="link" disabled={sending} onClick={rotate}>{uiText("Next request ·")} {count}</button>}
+        <Button plain icon={ChevronDown} label={uiText("Minimize request")} disabled={sending||dictating} onClick={toggleSize} />
       </div>
       {q.rpc && q.frame && !claw && !busy && (q.onePasswordUnlock || q.vaultOrigin) && (
         manager?.frame===q.frame ? <OnePassword profile={t.profile} status={manager.status} close={()=>showManager(undefined)}
@@ -230,18 +231,18 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
       {clarify ? <>
         {sending && <Spinner />}
         {(q.detail || q.toolExplanation) && <p className="question-context">{q.detail || q.toolExplanation}</p>}
-        {needsContext && <p className="question-context">Check the chat above for context.</p>}
+        {needsContext && <p className="question-context">{uiText("Check the chat above for context.")}</p>}
         {!q.questions?.length && <QuestionHeading text={q.title} />}
-        {q.multi && <small>Choose any that apply.</small>}
+        {q.multi && <small>{uiText("Choose any that apply.")}</small>}
       </> : <h3>
         {approval ? <ShieldCheck size={18} /> : <AlertCircle size={18} />}
         {q.title}
         {sending && <Spinner />}
       </h3>}
-      {!clarify && !repeatsHost && q.detail && q.detail!==q.title && q.detail!==q.site && <pre tabIndex={0} aria-label="Request details">{q.detail}</pre>}
+      {!clarify && !repeatsHost && q.detail && q.detail!==q.title && q.detail!==q.site && <pre tabIndex={0} aria-label={uiText("Request details")}>{q.detail}</pre>}
       {expired || t.promptDisconnected || t.error ? (
         <div className="prompt-options" role="status">
-          <span>{expired ? 'This request expired.' : 'Reconnect to review this request.'}</span>
+          <span>{expired ? uiText("This request expired.") : uiText("Reconnect to review this request.")}</span>
           <button
             className="secondary"
             disabled={refreshing || (t.loading && !t.promptDisconnected)}
@@ -253,20 +254,20 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                 .finally(() => setRefreshing(false))
             }}
           >
-            Refresh chat
+            {uiText("Refresh chat")}
           </button>
         </div>
       ) : (
         <>
-          {q.restored && <small>Restored after Hermes restarted</small>}
-          {!!q.expiresAt && <small>Expires at {new Date(q.expiresAt).toLocaleTimeString()}</small>}
+          {q.restored && <small>{uiText("Restored after Hermes restarted")}</small>}
+          {!!q.expiresAt && <small>{uiText("Expires at")} {new Date(q.expiresAt).toLocaleTimeString()}</small>}
           {q.reasonAllowed && choices.includes('deny') && (
             <input
               className="field"
               disabled={busy}
               maxLength={1000}
-              aria-label="Reason for denying"
-              placeholder="Reason for denying (optional)"
+              aria-label={uiText("Reason for denying")}
+              placeholder={uiText("Reason for denying (optional)")}
               autoComplete="off"
               value={answer}
               onChange={(e) => setAnswer(e.target.value)}
@@ -274,13 +275,13 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
           )}
           {q.questions?.map((item) => Object.hasOwn(q.locked??{},item.qid)?(
             <div className="locked-answer" key={item.qid}><p>{item.question}</p>
-              <small><Check size={14}/> {readableChoice(q.locked![item.qid])} · Saved</small>
+              <small><Check size={14}/> {readableChoice(q.locked![item.qid])} {uiText("· Saved")}</small>
             </div>
           ):(
             <div key={item.qid}>
               <QuestionHeading text={item.question} />
-              {item.optional && <small>Optional</small>}
-              {item.multi_select && <small>Choose any that apply.</small>}
+              {item.optional && <small>{uiText("Optional")}</small>}
+              {item.multi_select && <small>{uiText("Choose any that apply.")}</small>}
               <div className="prompt-options">
                 {item.choices?.map((choice) =>
                   item.multi_select ? (
@@ -293,7 +294,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                       aria-pressed={answers[item.qid]===bareChoice(choice)}
                       onClick={() => setAnswers({ ...answers, [item.qid]: answers[item.qid]===bareChoice(choice)?'':bareChoice(choice) })}
                     >
-                      {bareChoice(choice)}{choice!==bareChoice(choice)&&<small>Recommended</small>}
+                      {bareChoice(choice)}{choice!==bareChoice(choice)&&<small>{uiText("Recommended")}</small>}
                     </button>
                   ),
                 )}
@@ -303,15 +304,15 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                 aria-label={item.question}
                 className="field"
                 value={answers[item.qid] || ''}
-                placeholder="Your answer"
+                placeholder={uiText("Your answer")}
                 onChange={(e) => setAnswers({ ...answers, [item.qid]: e.target.value })}
               />}
               {clarify && !secure && !item.closed && <FieldDictation key={reviewKey + item.qid} profile={t.profile}
                 disabled={busy} append={text => setAnswers({...answers, [item.qid]: [answers[item.qid], text].filter(Boolean).join(' ')})} />}
               {!claw && q.rpc && (q.questions?.length||0)>1 && <div className="prompt-options">
                 <button className="secondary" type="button" disabled={busy || (item.multi_select ? !multi(item.qid,answers[item.qid]).length:!answers[item.qid]?.trim())}
-                  onClick={()=>void submit('',{qid:item.qid,answer:item.multi_select?JSON.stringify(multi(item.qid,answers[item.qid])):answers[item.qid]})}>Save answer</button>
-                <button className="link" disabled={busy} type="button" onClick={()=>void submit('',{qid:item.qid,answer:null})}>Skip question</button>
+                  onClick={()=>void submit('',{qid:item.qid,answer:item.multi_select?JSON.stringify(multi(item.qid,answers[item.qid])):answers[item.qid]})}>{uiText("Save answer")}</button>
+                <button className="link" disabled={busy} type="button" onClick={()=>void submit('',{qid:item.qid,answer:null})}>{uiText("Skip question")}</button>
               </div>}
             </div>
           ))}
@@ -324,7 +325,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                     className="secondary"
                     onClick={() => void window.hq.call('external', { url: t.connect_url! }).catch(toast)}
                   >
-                    Connect
+                    {uiText("Connect")}
                   </button>
                 )}
               </div>
@@ -336,7 +337,7 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                   claw ? 'Respond in OpenClaw.' : 'No decisions are available for this request.'}
               </small>
             )}
-            {q.multi && <small>Choose all that apply</small>}
+            {q.multi && <small>{uiText("Choose all that apply")}</small>}
             {choices.map((choice) =>
               q.multi ? (
                 selection(q.id, choice)
@@ -351,17 +352,17 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                   onClick={() => approval?void submit(choice):setAnswer(answer===bareChoice(choice)?'':bareChoice(choice))}
                 >
                   {approval ? (labels[choice] ?? choice) : bareChoice(choice)}
-                  {!approval && (q.recommended===choice||bareChoice(choice)!==choice) && <small>Recommended</small>}
+                  {!approval && (q.recommended===choice||bareChoice(choice)!==choice) && <small>{uiText("Recommended")}</small>}
                 </button>
               ),
             )}
             {q.type === 'connection' ? (
               <>
                 <button className="secondary" disabled={busy} onClick={() => void submit('skip')}>
-                  Skip
+                  {uiText("Skip")}
                 </button>
                 <button className="primary" disabled={busy} onClick={() => void submit('approve')}>
-                  Continue
+                  {uiText("Continue")}
                 </button>
               </>
             ) : (
@@ -374,26 +375,26 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                     void submit(q.multi ? JSON.stringify(multi(q.id, answer)) : answer)
                   }}
                 >
-                  {q.protectedKind==='save' && <input className="field" autoComplete="off" disabled={busy} value={identifier} onChange={e=>identify(e.target.value)} aria-label="Login name" placeholder="Login name"/>}
+                  {q.protectedKind==='save' && <input className="field" autoComplete="off" disabled={busy} value={identifier} onChange={e=>identify(e.target.value)} aria-label={uiText("Login name")} placeholder={uiText("Login name")}/>}
                   {clarify && !secure && !q.questions && <FieldDictation key={reviewKey} profile={t.profile}
                     disabled={busy} append={text => setAnswer([answer, text].filter(Boolean).join(' '))} />}
                   {!q.questions && (
                     <input
-                      aria-label={q.protectedKind==='code'?'Verification code':secure ? 'Secure response' : 'Your answer'}
+                      aria-label={q.protectedKind==='code'?uiText("Verification code"):secure ? uiText("Secure response") : uiText("Your answer")}
                       spellCheck={false}
                       type={secure ? 'password' : 'text'}
                       disabled={busy}
                       autoComplete={q.protectedKind === 'code' ? 'one-time-code' : 'off'}
                       autoFocus={!clarify}
                       className="field"
-                      placeholder={q.protectedKind==='code'?'One-time code':q.protectedKind==='save'?'Password':secure ? 'Enter securely' : 'Your answer'}
+                      placeholder={q.protectedKind==='code'?uiText("One-time code"):q.protectedKind==='save'?uiText("Password"):secure ? uiText("Enter securely") : uiText("Your answer")}
                       value={answer}
                       onChange={(e) => setAnswer(e.target.value)}
                     />
                   )}
                   {canExplain && <button type="button" className="link" disabled={busy}
                     title={explainFirst} onClick={() => void submit(explainFirst, undefined, 'explain')}>
-                    Ask for context
+                    {uiText("Ask for context")}
                   </button>}
                   {q.type === 'clarify' && (
                     <DismissQuestion disabled={busy} onDismiss={() => void submit('', undefined, 'dismiss')} />
@@ -406,10 +407,10 @@ export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; c
                       (q.questions ? !complete : q.multi ? !multi(q.id, answer).length : !answer.trim())
                     }
                   >
-                    Submit
+                    {uiText("Submit")}
                   </button>
                   {secure && (
-                    <Button type="button" plain disabled={busy} icon={X} label="Cancel" onClick={() => void submit('')} />
+                    <Button type="button" plain disabled={busy} icon={X} label={uiText("Cancel")} onClick={() => void submit('')} />
                   )}
                 </form>
               )
@@ -475,9 +476,9 @@ function InterruptedReply({ t, chatKey }: { t: Thread; chatKey: string }) {
       <span>{reply.detached ? 'A reply may still be running.' : confirming
         ? 'End the interrupted reply? Queued messages can continue. The original won’t be resent.'
         : 'An interrupted reply is holding the queue.'}</span>
-      {confirming && <button disabled={busy} onClick={() => confirm(false)}>Cancel</button>}
+      {confirming && <button disabled={busy} onClick={() => confirm(false)}>{uiText("Cancel")}</button>}
       <button disabled={disabled} onClick={() => reply.detached || confirming ? void recover() : confirm(true)}>
-        {reply.detached ? 'Check again' : confirming ? 'End reply' : 'Review'}
+        {reply.detached ? uiText("Check again") : confirming ? 'End reply' : 'Review'}
       </button>
     </div>
   )
@@ -582,7 +583,7 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
                 disabled={busy}
                 rows={2}
                 autoFocus
-                aria-label="Queued message"
+                aria-label={uiText("Queued message")}
                 value={edit.text}
                 onChange={(e) => change({ ...edit, text: e.target.value, request: crypto.randomUUID() })}
                 onKeyDown={(e) => {
@@ -598,28 +599,28 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
                   }
                 }}
               />
-              <small>Saving moves this message to the end of the queue.</small>
+              <small>{uiText("Saving moves this message to the end of the queue.")}</small>
               <button className="secondary" disabled={busy} type="button" onClick={() => change(undefined)}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button
                 className="primary"
                 disabled={busy || !edit.text.trim() || edit.text.trim() === requestText(row.text)}
                 type="submit"
               >
-                Save
+                {uiText("Save")}
               </button>
             </form>
           ) : (
             <>
-              <span className="ellipsis">Queued · {requestText(row.text) || 'Message'}</span>
+              <span className="ellipsis">{uiText("Queued ·")} {requestText(row.text) || uiText("Message")}</span>
               {!decisionMark(row.text) &&
                 row.controls?.includes('replace') &&
                 !t.rows.some((m) => m.run === row.admission_id && m.files?.length) && (
                   <Button
                     plain
                     icon={Pencil}
-                    label="Edit queued message"
+                    label={uiText("Edit queued message")}
                     disabled={busy || (!!edit && messages.some((q) => q.admission_id === edit.id))}
                     onClick={() =>
                       change({ id: row.admission_id, text: requestText(row.text), request: crypto.randomUUID() })
@@ -627,25 +628,25 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
                   />
                 )}
               {get().key===(chatKey??get().key)&&available(t)&&!row.steering&&!decisionMark(row.text)&&canQueueToThread(row.text)&&(
-                <button aria-label="Send queued message in thread" className="queue-to-thread" disabled={busy||!!edit}
-                  onClick={()=>{working(true);void moveToThread(chatKey??get().key,row.admission_id).catch(toast).finally(()=>working(false))}}>In thread</button>
+                <button aria-label={uiText("Send queued message in thread")} className="queue-to-thread" disabled={busy||!!edit}
+                  onClick={()=>{working(true);void moveToThread(chatKey??get().key,row.admission_id).catch(toast).finally(()=>working(false))}}>{uiText("In thread")}</button>
               )}
               {t.interruptedReply ? null : t.held ? (
                 <button disabled={busy} onClick={() => void act(row.admission_id, 'resume')}>
-                  Resume
+                  {uiText("Resume")}
                 </button>
               ) : (
                 !decisionMark(row.text) &&
                 row.controls?.includes('steer') && (
                   <button disabled={busy} onClick={() => void act(row.admission_id, 'steer')}>
-                    Send now
+                    {uiText("Send now")}
                   </button>
                 )
               )}
               <Button
                 plain
                 icon={X}
-                label="Cancel queued message"
+                label={uiText("Cancel queued message")}
                 disabled={busy || !canCancelQueuedMessage(t, row.admission_id, readOnly)}
                 onClick={() => void act(row.admission_id, 'cancel')}
               />

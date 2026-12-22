@@ -58,6 +58,7 @@ export function defaultRail(host?:HostInfo):Pins {
 }
 
 export function railAvailable(id:string,host?:HostInfo){
+ if(id==='plugin-page.hermes-hq-gbrain')return !isOpenClaw(host)&&!!host?.gbrainProfile&&host.gbrainInstalled?.[host.gbrainProfile]===true
  if(id==='command-center')return !isOpenClaw(host)
  if(id==='device-access')return host?.platform==='darwin'&&!isOpenClaw(host)
  if(!isOpenClaw(host)&&Object.hasOwn(desktopTools,id))return false

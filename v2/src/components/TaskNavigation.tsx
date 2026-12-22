@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, Fragment } from 'react'
 import {
   Bot,
@@ -92,7 +93,7 @@ export function TaskNavigation({
   if (list.sections && newList)
     lists.push({
       key: 'new',
-      label: 'New list',
+      label: uiText("New list"),
       leading: <Plus size={17} />,
       disabled: pending || list.sections.length >= 50,
       action: newList,
@@ -101,7 +102,7 @@ export function TaskNavigation({
   if (list.goals && list.settings?.goals)
     planning.push({
       key: 'goals',
-      label: 'Goals',
+      label: uiText("Goals"),
       leading: <Target size={17} data-hq-tone={taskTones.goals} />,
       disabled: pending,
       action: () => launch('goals'),
@@ -109,7 +110,7 @@ export function TaskNavigation({
   if (list.ideas || list.offers?.length)
     planning.push({
       key: 'suggestions',
-      label: 'Suggestions',
+      label: uiText("Suggestions"),
       hint: list.ideas?.length ? String(list.ideas.length) : undefined,
       leading: <Sparkles size={17} data-hq-tone={taskTones.suggested} />,
       disabled: pending,
@@ -129,10 +130,10 @@ export function TaskNavigation({
     const items = groups.flatMap(({ title, items }) =>
       items.map((entry, index) => ({ ...entry, divider: !!title && index === 0 })),
     )
-    return <ViewMenu as="span" label="Task views" title={heading} items={items} />
+    return <ViewMenu as="span" label={uiText("Task views")} title={heading} items={items} />
   }
   return (
-    <div className="tasks-views" ref={nav} role="group" aria-label="Task views">
+    <div className="tasks-views" ref={nav} role="group" aria-label={uiText("Task views")}>
       {groups.map(({ title, items }) => (
         <Fragment key={title}>
           {title && <h3>{title}</h3>}

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useState, useRef } from 'react'
 import { errorText } from '../../shared/identity'
 import { countsForPluginBadge, pluginOrigin, type PluginManagement, type PluginReport } from '../../shared/plugins'
@@ -64,7 +65,10 @@ export function InstallPlugin({
     try {
       const result = await managePlugin(q)
       show(result)
-      if (result.outcome === 'done') done()
+      if (result.outcome === 'done') {
+        window.dispatchEvent(new Event('hq-gbrain-changed'))
+        done()
+      }
     } catch (e) {
       fail(errorText(e))
       show(undefined)
@@ -76,7 +80,7 @@ export function InstallPlugin({
     <div className="agent-disclosure plugin-manager">
       {installed && !busy && !report && (
         <button className="secondary" onClick={() => void request({ profile, action: 'updates' })}>
-          Refresh installed plugins
+          {uiText("Refresh installed plugins")}
         </button>
       )}
       {!installed && !report && (
@@ -84,20 +88,20 @@ export function InstallPlugin({
           {!source && (
             <>
               <label className="config-copy">
-                {catalog ? 'Catalog name' : 'GitHub repository'}
+                {catalog ? uiText("Catalog name") : uiText("GitHub repository")}
                 <input
-                  aria-label={catalog ? 'Catalog name' : 'GitHub repository'}
+                  aria-label={catalog ? uiText("Catalog name") : uiText("GitHub repository")}
                   className="field"
                   type="text"
                   value={address}
                   onChange={(e) => type(e.target.value)}
                   disabled={locked}
                   spellCheck={false}
-                  placeholder={catalog ? 'Plugin name' : 'owner/repository or owner/repository/folder'}
+                  placeholder={catalog ? uiText("Plugin name") : 'owner/repository or owner/repository/folder'}
                 />
               </label>
               <Toggle
-                label="Use a catalog name"
+                label={uiText("Use a catalog name")}
                 disabled={locked}
                 on={catalog}
                 change={(value) => {
@@ -113,7 +117,7 @@ export function InstallPlugin({
               disabled={locked || !pluginOrigin(address, catalog)}
               onClick={() => void request({ action: 'inspect', source: address, catalog, profile })}
             >
-              {label ?? (source && !catalogEntry ? 'Review Proactivity plugin' : 'Review plugin')}
+              {label ?? (source && !catalogEntry ? uiText("Review Proactivity plugin") : uiText("Review plugin"))}
             </button>
             {!source && (
               <button
@@ -121,13 +125,13 @@ export function InstallPlugin({
                 disabled={busy}
                 onClick={() => void request({ action: 'updates', profile })}
               >
-                Manage installed plugins
+                {uiText("Manage installed plugins")}
               </button>
             )}
           </div>
         </>
       )}
-      {busy && <p role="status">Waiting for Hermes…</p>}
+      {busy && <p role="status">{uiText("Waiting for Hermes…")}</p>}
       {error && (
         <p role="alert" className="error">
           {error}
@@ -149,10 +153,10 @@ export function InstallPlugin({
             </ul>
           )}
           {main && !locked && computer.length > 0 &&
-            <Row detail="Open a draft to review the new Python packages on the Hermes computer."
+            <Row detail={uiText("Open a draft to review the new Python packages on the Hermes computer.")}
               action={() => startDraft(main.id, 'Please review the Python dependencies needed to update ' +
                 computer.join(', ') + ' for @' + profile + '. Show me the changes and ask for approval before installing.')}>
-              Ask {main.name} to Update
+              {uiText("Ask")} {main.name} to Update
             </Row>}
           {report.plugins && (
             <div className="agent-actions left">
@@ -161,7 +165,7 @@ export function InstallPlugin({
                 disabled={locked}
                 onClick={() => void request({ profile, action: 'check' })}
               >
-                Check for plugin updates
+                {uiText("Check for plugin updates")}
               </button>
               {updated > 1 && (
                 <button
@@ -169,17 +173,17 @@ export function InstallPlugin({
                   disabled={locked}
                   onClick={() => void request({ profile, action: 'prepare-updates' })}
                 >
-                  Review all updates
+                  {uiText("Review all updates")}
                 </button>
               )}
             </div>
           )}
-          {rows?.length === 0 && <p>{addOns ? 'No HQ add-ons reported for this Bot.' : 'No installed plugins.'}</p>}
+          {rows?.length === 0 && <p>{addOns ? 'No HQ add-ons reported for this Bot.' : uiText("No installed plugins.")}</p>}
           {addOns && main && !locked && rows && !rows.some(p=>['hermes-hq-push','dispatch-push'].includes(p.name)) && (
-            <Row detail="Opens a draft for review. Nothing is sent automatically."
+            <Row detail={uiText("Opens a draft for review. Nothing is sent automatically.")}
               action={()=>startDraft(main.id, 'Please check whether the Hermes HQ push add-on is installed on @' + profile +
                 ' and review the installation steps with me before making any changes.')}>
-              Ask {main.name} about push setup
+              {uiText("Ask")} {main.name} about push setup
             </Row>
           )}
           {rows?.map((p) => (
@@ -212,7 +216,7 @@ export function InstallPlugin({
                         void request({ profile, key: p.key, action: 'prepare', change: 'update' })
                       }
                     >
-                      Update
+                      {uiText("Update")}
                     </button>
                   )}
                   {!addOns && p.removable && (
@@ -224,7 +228,7 @@ export function InstallPlugin({
                         void request({ profile, key: p.key, action: 'prepare', change: 'remove' })
                       }
                     >
-                      Remove
+                      {uiText("Remove")}
                     </button>
                   )}
                 </div>
@@ -243,14 +247,14 @@ export function InstallPlugin({
               }
               right={
                 <Toggle
-                  label="Automatic plugin updates"
+                  label={uiText("Automatic plugin updates")}
                   disabled={locked}
                   on={automatic ?? report.automatic}
                   change={(value) => confirm(value === report.automatic ? undefined : value)}
                 />
               }
             >
-              Automatic plugin updates
+              {uiText("Automatic plugin updates")}
             </Row>
           )}
           <div className="agent-actions left">
@@ -276,12 +280,12 @@ export function InstallPlugin({
                   })
                 }
               >
-                Save automatic updates
+                {uiText("Save automatic updates")}
               </button>
             )}
             {report.restart && maintenance && (
               <button className="secondary" disabled={locked} onClick={maintenance}>
-                Review gateway restart
+                {uiText("Review gateway restart")}
               </button>
             )}
             {installed && !report.plugins && (
@@ -290,7 +294,7 @@ export function InstallPlugin({
                 disabled={busy}
                 onClick={() => void request({ profile, action: 'updates' })}
               >
-                {report.token ? 'Cancel' : 'Refresh installed plugins'}
+                {report.token ? uiText("Cancel") : uiText("Refresh installed plugins")}
               </button>
             )}
             {!installed && (
@@ -302,7 +306,7 @@ export function InstallPlugin({
                   confirm(undefined)
                 }}
               >
-                {report.token ? 'Cancel' : 'Done'}
+                {report.token ? uiText("Cancel") : uiText("Done")}
               </button>
             )}
           </div>

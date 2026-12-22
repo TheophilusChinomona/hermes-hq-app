@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { FolderOpen, Star } from 'lucide-react'
 import type { ProjectInfo } from '../../vendor/hermes/gateway-contract.generated'
@@ -60,15 +61,15 @@ export function ProjectOptions({
     }
   }
   return (
-    <Section title="Project options">
+    <Section title={uiText("Project options")}>
       <Row
         right={
           <Select
-            label="Default Bot"
+            label={uiText("Default Bot")}
             value={choice}
             disabled={others.loading}
             options={[
-              ['ask', 'Ask every time'],
+              ['ask', uiText("Ask every time")],
               ...bots.filter((b) => holders.has(b.id)).map((b) => [b.id, b.name] as [string, string]),
             ]}
             change={(value) =>
@@ -82,10 +83,10 @@ export function ProjectOptions({
             : undefined
         }
       >
-        Default Bot
+        {uiText("Default Bot")}
       </Row>
       {!!others.value?.failures.length && (
-        <Row action={others.reload}>Some Bots couldn’t load projects. Try again</Row>
+        <Row action={others.reload}>{uiText("Some Bots couldn’t load projects. Try again")}</Row>
       )}
       <ProjectDefaults id={id} name={item.name} profile={choice === 'ask' ? profile : choice} />
       {id.startsWith('/') && id !== '/' && (
@@ -97,11 +98,11 @@ export function ProjectOptions({
       )}
       {!remote && (
         <Row icon={FolderOpen} action={files} detail={item.primary_path}>
-          Project files
+          {uiText("Project files")}
         </Row>
       )}
       {folder && (
-        <Dialog header className="project-browse" label="Project files" onClose={() => browse(undefined)}>
+        <Dialog header className="project-browse" label={uiText("Project files")} onClose={() => browse(undefined)}>
           <div className="workspace-files">
             <FolderBrowser source={folder} back={() => browse(undefined)} />
           </div>
@@ -109,7 +110,7 @@ export function ProjectOptions({
       )}
       {failure && <p role="alert">{failure}</p>}
       <Row icon={Star} action={() => saveView({ favoriteProjects: toggle(favorites, id) })}>
-        {favorites.includes(id) ? 'Remove from favorites' : 'Add to favorites'}
+        {favorites.includes(id) ? uiText("Remove from favorites") : uiText("Add to favorites")}
       </Row>
     </Section>
   )
@@ -140,79 +141,79 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
       <Row
         right={
           <Select
-            label="Project notifications"
+            label={uiText("Project notifications")}
             value={string(read('projectNotify')) || 'all'}
             options={[
-              ['all', 'All'],
-              ['needsMe', 'Only when needed'],
-              ['mute', 'Mute'],
+              ['all', uiText("All")],
+              ['needsMe', uiText("Only when needed")],
+              ['mute', uiText("Mute")],
             ]}
             change={(v) => write('projectNotify', v)}
           />
         }
-        detail="Approvals and questions still appear."
+        detail={uiText("Approvals and questions still appear.")}
       >
-        Notifications
+        {uiText("Notifications")}
       </Row>
       <Row
         right={
           <Select
-            label="Move quiet chats to Done"
+            label={uiText("Move quiet chats to Done")}
             value={rule[0] || 'never'}
             options={[
-              ['never', 'Never'],
-              ['3', 'After 3 days'],
-              ['7', 'After 7 days'],
-              ['14', 'After 14 days'],
+              ['never', uiText("Never")],
+              ['3', uiText("After 3 days")],
+              ['7', uiText("After 7 days")],
+              ['14', uiText("After 14 days")],
             ]}
             change={(v) => write('projectAutoDone', v + (rule.includes('merged') ? '+merged' : ''))}
           />
         }
-        detail="Only in this project. Chats stay in history."
+        detail={uiText("Only in this project. Chats stay in history.")}
       >
-        Move quiet chats to Done
+        {uiText("Move quiet chats to Done")}
       </Row>
       <Row
-        detail="Use the pull request status reported by the HQ gateway add-on."
+        detail={uiText("Use the pull request status reported by the HQ gateway add-on.")}
         right={
           <Toggle
-            label="Move merged chats to Done"
+            label={uiText("Move merged chats to Done")}
             on={rule.includes('merged')}
             change={(v) => write('projectAutoDone', (rule[0] || 'never') + (v ? '+merged' : ''))}
           />
         }
       >
-        Move merged chats to Done
+        {uiText("Move merged chats to Done")}
       </Row>
       <Row
-        detail="Hide quiet chats in this project from Recent. Search and requests stay available."
+        detail={uiText("Hide quiet chats in this project from Recent. Search and requests stay available.")}
         right={
           <Toggle
-            label="Keep chats in this project"
+            label={uiText("Keep chats in this project")}
             on={read('projectKeep') === true}
             change={(v) => write('projectKeep', v)}
           />
         }
       >
-        Keep chats in this project
+        {uiText("Keep chats in this project")}
       </Row>
       <Row
         right={
           <Toggle
-            label="Pins stay in project"
+            label={uiText("Pins stay in project")}
             on={read('projectPinsLocal') === true}
             change={(v) => write('projectPinsLocal', v)}
           />
         }
       >
-        Pins stay in project
+        {uiText("Pins stay in project")}
       </Row>
       <Row
         right={
-          <Toggle label="Show branch on rows" on={branch} change={(v) => write('projectBranchRows', v)} />
+          <Toggle label={uiText("Show branch on rows")} on={branch} change={(v) => write('projectBranchRows', v)} />
         }
       >
-        Show branch on rows
+        {uiText("Show branch on rows")}
       </Row>
       <Row action={() => open(!expand)}>
         {expand ? 'Hide appearance and defaults' : 'Appearance and new chat defaults'}
@@ -224,10 +225,10 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
           <Row
             right={
               <Select
-                label="Project model"
+                label={uiText("Project model")}
                 value={selected < 0 ? '' : String(selected)}
                 options={[
-                  ['', 'Bot default'],
+                  ['', uiText("Bot default")],
                   ...models.map((m, i) => [String(i), m.provider + ' · ' + m.model] as [string, string]),
                 ]}
                 change={(v) =>
@@ -244,26 +245,26 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
                 : 'Applies to new drafts. Model prices vary.'
             }
           >
-            Model
+            {uiText("Model")}
           </Row>
           <Row
             right={
               <Select
-                label="Project reasoning"
+                label={uiText("Project reasoning")}
                 value={string(defaults.reasoning)}
                 options={[
-                  ['', 'Bot default'],
-                  ['none', 'None'],
-                  ['low', 'Low'],
-                  ['medium', 'Medium'],
-                  ['high', 'High'],
-                  ['xhigh', 'Extra high'],
+                  ['', uiText("Bot default")],
+                  ['none', uiText("None")],
+                  ['low', uiText("Low")],
+                  ['medium', uiText("Medium")],
+                  ['high', uiText("High")],
+                  ['xhigh', uiText("Extra high")],
                 ]}
                 change={(v) => write('projectNewChat', { ...defaults, reasoning: v || undefined })}
               />
             }
           >
-            Reasoning
+            {uiText("Reasoning")}
           </Row>
         </>
       )}

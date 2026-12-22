@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { type usePluginNotices } from '../pluginUpdates'
 import { openRail } from '../rail'
 import { isOpenClaw } from '../shared/availability'
@@ -59,9 +60,9 @@ export function MoreUpdates({ open, close, groups, addOns }: Props) {
   }
   return (
     <section className="more-updates" aria-labelledby="more-updates-title">
-      <h3 id="more-updates-title">Updates available</h3>
+      <h3 id="more-updates-title">{uiText("Updates available")}</h3>
       <div className="inset-group">
-        {app === 'downloading' && <div role="status">Downloading HQ update…</div>}
+        {app === 'downloading' && <div role="status">{uiText("Downloading HQ update…")}</div>}
         {app === 'ready' &&
           action('app', 'about', 'Restart to update HQ…', () => {
             void window.hq.call('reviewAppUpdate', undefined).catch(toast)

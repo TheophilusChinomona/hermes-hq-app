@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { windowHidden } from '../windowVisibility'
 import { useEffect, useRef, useState, type PointerEvent, type MouseEvent } from 'react'
 import { ArrowDownRight, GripVertical, MoreHorizontal, RefreshCw, Eye, Minus } from 'lucide-react'
@@ -152,7 +153,7 @@ function GridItem({
         {bot && <Face bot={bot} size={20} still />}
         <span className="tile-caption">
           <span className={view==='grid'&&!names?'sr-only':'ellipsis'}>
-            <span className="sr-only">{editing ? 'Edit ' : 'Open '}</span>
+            <span className="sr-only">{editing ? uiText("Edit") + " " : uiText("Open") + " "}</span>
             {title}
           </span>
           <small className="ellipsis" data-failed={failed || undefined}>
@@ -180,7 +181,7 @@ function GridItem({
             approve(pin)
           }}
         >
-          <Eye size={15} /> Show preview
+          <Eye size={15} /> {uiText("Show preview")}
         </button>
       )}
       {editing && (

@@ -1,3 +1,4 @@
+import { uiText } from '../../../shared/localization'
 import { createContext, useContext, useId } from 'react'
 import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
 import type { ModelOptionProvider } from '../../../../vendor/hermes/gateway-contract.generated'
@@ -45,7 +46,7 @@ export function Choice({
           onChange={(e) => change(options[Number(e.target.value)] || { provider: '', model: '' })}
         >
           <option value={-1} disabled={!clear}>
-            {clear || 'Choose a model'}
+            {clear || uiText("Choose a model")}
           </option>
           {options.map(({ model, provider }, i) => (
             <option key={i} value={i}>
@@ -56,15 +57,15 @@ export function Choice({
       </label>
       {manual && (
         <details>
-          <summary>Enter model IDs</summary>
+          <summary>{uiText("Enter model IDs")}</summary>
           <div className="setup-pair">
             <Text
-              label="Provider ID"
+              label={uiText("Provider ID")}
               value={value.provider}
               change={(provider) => change({ provider, model: value.model })}
             />
             <Text
-              label="Model ID"
+              label={uiText("Model ID")}
               value={value.model}
               change={(model) => change({ provider: value.provider, model })}
             />
@@ -175,7 +176,7 @@ export function NumberField({
         step={step}
         min={min}
         value={value ?? ''}
-        placeholder={optional ? 'Inherit' : ''}
+        placeholder={optional ? uiText("Inherit") : ''}
         required={!optional}
         onChange={(e) => change(e.target.value === '' ? undefined : e.target.valueAsNumber)}
       />
@@ -238,7 +239,7 @@ export function Ordering<T>({
   )
 }
 export function EndPoint({ value, change }: { value: string; change: (url: string) => void }) {
-  return <Text label="Endpoint" value={value} change={change} max={2048} placeholder="Provider default" />
+  return <Text label={uiText("Endpoint")} value={value} change={change} max={2048} placeholder={uiText("Provider default")} />
 }
 export function Chain({
   entries,
@@ -269,9 +270,9 @@ export function Chain({
               )
             }
           >
-            <option value="inherit">Inherit</option>
-            <option value="none">No fallback</option>
-            <option value="ordered">Ordered list</option>
+            <option value="inherit">{uiText("Inherit")}</option>
+            <option value="none">{uiText("No fallback")}</option>
+            <option value="ordered">{uiText("Ordered list")}</option>
           </select>
         </label>
       )}

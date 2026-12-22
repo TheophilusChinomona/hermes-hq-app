@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import type { CloudEdit, CloudState } from '../../electron/cloudBrowser'
 import { useHQ } from '../store'
@@ -35,7 +36,7 @@ export function BrowserCloud({ changed }: { changed: () => void }) {
       <Feedback {...state} />
       {before && (
         <>
-          <Row detail={before.all ? 'All current and future Bots' : 'Each Bot chooses separately'}>
+          <Row detail={before.all ? uiText("All current and future Bots") : 'Each Bot chooses separately'}>
             {before.keySet ? 'Key saved on gateway' : 'No key saved'}
           </Row>
           {!!before.skipped.length && <p role="status">Could not switch {before.skipped.join(', ')}.</p>}
@@ -59,7 +60,7 @@ export function BrowserCloud({ changed }: { changed: () => void }) {
                       : 'This can restart active browsers. Cloud browsing sends browser data to Browser Use and can incur charges.'}
                 </p>
                 <button className="secondary" disabled={busy} onClick={() => ask(undefined)}>
-                  Cancel
+                  {uiText("Cancel")}
                 </button>
                 <button className="primary" disabled={busy} onClick={() => void apply()}>
                   Confirm cloud change
@@ -85,7 +86,7 @@ export function BrowserCloud({ changed }: { changed: () => void }) {
                   Review key
                 </button>
                 {before.keySet && !before.all && (
-                  <Row action={() => ask({ before, kind: 'forget' })}>Forget cloud key…</Row>
+                  <Row action={() => ask({ before, kind: 'forget' })}>{uiText("Forget cloud key…")}</Row>
                 )}
                 {before.canApplyAll && (before.keySet || before.all) && (
                   <Row action={() => ask({ before, kind: 'all', enabled: !before.all })}>

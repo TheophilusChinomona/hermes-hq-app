@@ -1,8 +1,9 @@
+import { uiText } from '../shared/localization'
 import { autoReadable, defaultEngine, engineKey } from '../shared/voicePreferences'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Mic, MicOff, Minimize2, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react'
-import { get, loadMain, modal, pref, selectBot, send, set, toast, useHQ } from '../store'
+import { get, interrupt, loadMain, modal, pref, selectBot, send, set, toast, useHQ } from '../store'
 import { errorText, keyFor } from '../shared/identity'
 import type { Bot, Receipt, Thread } from '../shared/types'
 import {
@@ -55,15 +56,15 @@ export function EngineSetting({ bot }: { bot: Bot }) {
   const fallback=defaultEngine(prefs)
   const choices:[string,string][]=[['standard','Standard'],...(Object.entries(liveEngines) as [string,string][])]
   return (<>
-    <Row right={<Select label="Default voice engine" value={fallback} options={choices}
+    <Row right={<Select label={uiText("Default voice engine")} value={fallback} options={choices}
       change={engine=>pref({appearance:{...prefs.appearance,[engineKey]:engine==='standard'?'chained':engine}})}/>}>
-       Default voice engine
+       {uiText("Default voice engine")}
     </Row>
     <Row
-      detail="Live calls use two-way audio. Review the provider, shared history and destination before starting."
+      detail={uiText("Live calls use two-way audio. Review the provider, shared history and destination before starting.")}
       right={
         <Select
-          label="Voice chat engine"
+          label={uiText("Voice chat engine")}
           options={[['','Default · '+(fallback==='standard'?'Standard':liveEngines[fallback])],...choices]}
           value={engines?.[bot.id] || ''}
           change={engine=>{
@@ -76,6 +77,11 @@ export function EngineSetting({ bot }: { bot: Bot }) {
       }
     >
       Voice chat with {bot.name}
+    </Row>
+    <Row detail={uiText("Say a short line if a Standard voice reply takes more than a moment.")}
+      right={<Toggle label={uiText("Short acknowledgement")} on={prefs.shortAcknowledgement !== false}
+        change={shortAcknowledgement => pref({shortAcknowledgement})}/>}>
+      {uiText("Short acknowledgement")}
     </Row></>
   )
 }
@@ -105,6 +111,9 @@ export function LiveVoice({
   const [lines, show] = useState<Spoken[]>([])
   const [request, review] = useState<VoiceRequest>()
   const [pending, wait] = useState<Pending>()
+  const working = useRef<Pending>(undefined)
+  working.current = pending
+  const correction = request?.tool === 'steer_hermes' || request?.tool === 'cancel_hermes'
   const [busy, submit] = useState(false)
   const [error, fail] = useState('')
   const [destination, choose] = useState(bot.id)
@@ -231,7 +240,7 @@ export function LiveVoice({
       pause('Continue in chat to review the pending request. The microphone is off.')
   }, [current, recording, online, t.sid, t.readonly, t.archived, t.profile, bot.id, bot.gatewayReadOnly, t.prompts.length, running])
   useEffect(() => {
-    if (!pending || !active.current) return
+    if (!pending || !active.current || (correction && busy)) return
     if (
       !receiving ||
       receiving.sid !== pending.sid ||
@@ -250,6 +259,11 @@ export function LiveVoice({
     if (receiving.submitting || receiving.running || receiving.queued.length || receiving.loading) return
     const row = quickReply(receiving.rows, pending)
     if (!row || row.commentary || row.pending) return
+    if (correction && request) {
+      active.current.answer(request.call, 'The original request has finished.', 'not_sent')
+      review(undefined)
+      active.current.setMuted(muted)
+    }
     wait(undefined)
     requesting.current = false
     change('Listening')
@@ -257,7 +271,7 @@ export function LiveVoice({
     const prompt = receiving.rows.find(m => m.id === pending.id && m.role === 'user')
     if (pending.key === key && prompt && autoReadable(row)) exchange.current?.heardReply(prompt.text, text)
     active.current.answer(pending.call, text || 'The request finished without a spoken result.')
-  }, [pending, receiving])
+  }, [pending, receiving, correction, busy])
   function start() {
     if (active.current || !original || !current || !online || get().recording || !accepting(t) || !selected) return
     const words = new SpokenExchange(get().prefs.wordFixes)
@@ -275,7 +289,9 @@ export function LiveVoice({
       (event) => {
         if (active.current !== call) return
         if (event.kind === 'ready') change('Listening')
-        const answer = words.accept(event, !requesting.current && !microphoneMuted.current)
+        const updating = event.kind === 'ask' && (event.tool === 'steer_hermes' || event.tool === 'cancel_hermes')
+        const answer = words.accept(event, !microphoneMuted.current && (!requesting.current ||
+          (!!working.current && (event.kind === 'input' || updating))))
         if (event.kind === 'input' || event.kind === 'output') show(words.transcript)
         if (answer === 'finish') return finish()
         if (answer === 'unheard') {
@@ -285,10 +301,15 @@ export function LiveVoice({
               requesting.current
                 ? 'A request is already pending. No new work was sent.'
                 : 'Wait for the user to speak. No request was sent.',
+              'not_sent',
             )
           return
         }
         if (answer) {
+          if (updating && (!working.current || working.current.key !== key || get().key !== key)) {
+            call.answer(answer.call, 'No matching spoken request is active.', 'not_sent')
+            return
+          }
           requesting.current = true
           call.setMuted(true)
           call.interrupt()
@@ -310,15 +331,15 @@ export function LiveVoice({
   }
   function decline() {
     if (!request || !active.current || submitting.current) return
-    active.current.answer(request.call, 'The user declined this request. Do not act on it.')
+    active.current.answer(request.call, 'The user declined this request. Do not act on it.', 'not_sent')
     active.current.setMuted(muted)
     review(undefined)
-    requesting.current = false
+    requesting.current = !!pending
   }
   // A per-call grant covers only the original chat, without extra context.
   // A minimized call, another destination or a changed session needs review.
   useEffect(() => {
-    if (request && autoRequests && !compact && original && current && online && destination === bot.id &&
+    if (request && !correction && autoRequests && !compact && original && current && online && destination === bot.id &&
         session.current === t.sid && !document.hidden && document.hasFocus()) {
       void approve(false)
     }
@@ -331,6 +352,35 @@ export function LiveVoice({
     submit(true)
     fail('')
     try {
+      if (correction) {
+        const chat = get().threads[key]
+        if (!pending?.run || !Number.isSafeInteger(chat?.generation) || chat.generation <= 0 || pending.key !== key || get().key !== key || get().modal !== 'voice' ||
+            chat?.sid !== pending.sid || chat.profile !== bot.id || chat.turn?.id !== pending.run ||
+            !chat.running || chat.branch || chat.submitting || chat.prompts.length || chat.held || chat.queued.length || chat.compacting ||
+            chat.readonly || chat.archived || chat.cachedAt || chat.error || chat.loading)
+          throw Error('This spoken request changed. Check the original chat.')
+        const cancel = request.tool === 'cancel_hermes'
+        if (cancel) {
+          if (!await interrupt(key)) throw Error('Could not stop the reply.')
+        } else {
+          const pass: { id: string; correctionGeneration: number; receipt?: Receipt } =
+            { id: crypto.randomUUID(), correctionGeneration: chat.generation }
+          await send(request.request, false, undefined, key, false, pass)
+          if (!pass.receipt || !['scheduled', 'steered'].includes(pass.receipt.status))
+            throw Error('Check the correction in chat before trying again.')
+          if (active.current === call) wait({ ...pending, id: pass.id })
+        }
+        if (active.current !== call) return
+        call.answer(request.call, '', cancel ? 'cancelled' : 'steered')
+        if (cancel) {
+          call.answer(pending.call, 'The user stopped this request.')
+          wait(undefined)
+          requesting.current = false
+        }
+        review(undefined)
+        call.setMuted(muted)
+        return
+      }
       const target = destination === bot.id ? key : keyFor(destination)
       if (target !== key) await loadMain(destination)
       if (active.current !== call || get().key !== key || get().modal !== 'voice') return
@@ -361,6 +411,7 @@ export function LiveVoice({
         pause('Delivery is unconfirmed. Check the conversation before retrying.')
         return
       }
+      if (request.tool === 'ask_hermes') call.answer(request.call, '', 'working')
       open({ profile: destination, sid: chat.sid })
       wait({
         key: target,
@@ -393,7 +444,7 @@ export function LiveVoice({
     mute(next)
   }
   if (finished && !compact) return (
-    <Dialog label="Review voice transcript" className="voice-dialog live-voice" onClose={completeReview}>
+    <Dialog label={uiText("Review voice transcript")} className="voice-dialog live-voice" onClose={completeReview}>
       <VoiceRecordReview record={finished} bot={bot} chat={key} session={session.current}
         ready={original && current && online && accepting(t)} done={completeReview}
         thenOpen={afterReview.current && bots.find((b) => b.id === afterReview.current?.profile)?.name} />
@@ -401,14 +452,14 @@ export function LiveVoice({
   )
   if (compact)
     return createPortal(
-      <div className="paused-voice call-controls floating-call" role="group" aria-label="Live voice chat">
+      <div className="paused-voice call-controls floating-call" role="group" aria-label={uiText("Live voice chat")}>
         {running && <Button plain data-mute disabled={!!request || stage === 'Connecting'}
           label={muted ? 'Unmute microphone' : 'Mute microphone'} icon={muted || request ? MicOff : Mic} onClick={toggleMute}/>}
-        <span role="status" className="ellipsis">{bot.name} · {finished ? 'Transcript' : request ? 'Review request' : muted ? 'Muted' : stage}</span>
+        <span role="status" className="ellipsis">{bot.name} · {finished ? uiText("Transcript") : request ? uiText("Review request") : muted ? uiText("Muted") : stage}</span>
         <button className="secondary" onClick={() => modal('voice')}>
           Open call
         </button>
-        {!finished && <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => finish()} />}
+        {!finished && <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => finish()} />}
       </div>,
       document.body,
     )
@@ -418,7 +469,7 @@ export function LiveVoice({
         <summary><ChevronDown size={15} />{label}</summary>
         {messages.map((m, i) => (
           <p key={i}>
-            <strong>{m.role === 'user' ? 'You' : bot.name}</strong> {m.text}
+            <strong>{m.role === 'user' ? uiText("You") : bot.name}</strong> {m.text}
           </p>
         ))}
       </details>
@@ -428,7 +479,7 @@ export function LiveVoice({
     <Row
       right={
         <Select
-          label="Bot for voice requests"
+          label={uiText("Bot for voice requests")}
           options={options.map((b) => [b.id, b.name])}
           value={destination}
           change={id => { allowRequests(false); choose(id) }}
@@ -440,13 +491,13 @@ export function LiveVoice({
     </Row>
   )
   return (
-    <Dialog label="Live voice chat" className="voice-dialog live-voice" onClose={() => finish()}>
+    <Dialog label={uiText("Live voice chat")} className="voice-dialog live-voice" onClose={() => finish()}>
       {running && (
         <Button
           plain
           className="call-minimize"
           icon={Minimize2}
-          label="Minimize call"
+          label={uiText("Minimize call")}
           onClick={() => modal()}
         />
       )}
@@ -460,26 +511,26 @@ export function LiveVoice({
           <>
             {stage === 'Paused' && lines.length > 0 && transcript('Review recent transcript', lines)}
             {stage === 'Paused' && recent && (
-              <button className="secondary" onClick={() => finishReview(recent)}>Review for chat</button>
+              <button className="secondary" onClick={() => finishReview(recent)}>{uiText("Review for chat")}</button>
             )}
             <p>
-              The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : 'xAI'}. You can talk over the
+              The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : engine === 'elevenlabs-live' ? 'ElevenLabs' : 'xAI'}. You can talk over the
               voice. Provider charges may apply.
             </p>
             {picker}
             {destination === bot.id && <Row
               detail="For this call only, send requests to this chat without review while the call is in focus. The voice provider receives replies. Extra spoken context stays out."
-              right={<Toggle label="Send spoken requests automatically" on={autoRequests} change={allowRequests} />}>
-              Send spoken requests automatically
+              right={<Toggle label={uiText("Send spoken requests automatically")} on={autoRequests} change={allowRequests} />}>
+              {uiText("Send spoken requests automatically")}
             </Row>}
-            <Row right={<Toggle label="Share recent chat" on={share} change={include} />}>
+            <Row right={<Toggle label={uiText("Share recent chat")} on={share} change={include} />}>
               Share recent chat with the voice provider
             </Row>
             {share && transcript('Review shared text', voiceHistory(t.rows))}
-            <Row right={<Toggle label="Review transcript after call" on={reviewAfter} change={askAfter} />}>
-              Review transcript after call
+            <Row right={<Toggle label={uiText("Review transcript after call")} on={reviewAfter} change={askAfter} />}>
+              {uiText("Review transcript after call")}
             </Row>
-            {!accepting(t) && <p>Finish the current turn or review pending prompts in chat first.</p>}
+            {!accepting(t) && <p>{uiText("Finish the current turn or review pending prompts in chat first.")}</p>}
             <button
               className="primary"
               disabled={!current || !original || !online || !accepting(t) || !selected}
@@ -493,18 +544,19 @@ export function LiveVoice({
           </>
         ) : request ? (
           <>
-            <h3>Review spoken request</h3>
-            {!original && <p>Return to the original chat to send this request.</p>}
+            <h3>{uiText("Review spoken request")}</h3>
+            {!original && <p>{uiText("Return to the original chat to send this request.")}</p>}
             <p>{request.request}</p>
+            {correction ? <p>{uiText("Apply this to the active voice request in this chat.")}</p> : <>
             {picker}
             <Row
-              right={<Toggle label="Include spoken context" on={context} change={attach} disabled={busy} />}
+              right={<Toggle label={uiText("Include spoken context")} on={context} change={attach} disabled={busy} />}
             >
               Include recent spoken context
             </Row>
             {context && (
               <details>
-                <summary><ChevronDown size={15} />Review spoken context</summary>
+                <summary><ChevronDown size={15} />{uiText("Review spoken context")}</summary>
                 <p>{request.context}</p>
               </details>
             )}
@@ -514,7 +566,7 @@ export function LiveVoice({
                 ? 'this chat'
                 : 'the main chat with ' + (selected?.name || 'the selected Bot')}
               . The voice provider will receive the reply. The microphone is paused.
-            </p>
+            </p></>}
           </>
         ) : (
           <>
@@ -525,12 +577,12 @@ export function LiveVoice({
                   ? 'Microphone muted'
                   : stage === 'Listening'
                     ? 'Listening · Speak to interrupt'
-                    : 'Connecting…'}
+                    : uiText("Connecting…")}
             </p>
             <div className="live-lines">
               {lines.slice(-3).map((line, i) => (
                 <p key={i}>
-                  <strong>{line.role === 'user' ? 'You' : bot.name}</strong> {line.text.slice(-340)}
+                  <strong>{line.role === 'user' ? uiText("You") : bot.name}</strong> {line.text.slice(-340)}
                 </p>
               ))}
             </div>
@@ -549,10 +601,10 @@ export function LiveVoice({
       {request && (
         <div className="live-choice">
           <button className="secondary" disabled={busy} onClick={decline}>
-            Decline
+            {uiText("Decline")}
           </button>
           <button className="primary" disabled={!original || !selected || busy} onClick={() => void approve()}>
-            Send to {selected?.name}
+            {correction ? request.tool === 'cancel_hermes' ? uiText("Stop reply") : uiText("Steer reply") : 'Send to ' + selected?.name}
           </button>
         </div>
       )}
@@ -567,11 +619,11 @@ export function LiveVoice({
           />
           <Button
             icon={Square}
-            label="Interrupt voice"
+            label={uiText("Interrupt voice")}
             disabled={stage === 'Connecting'}
             onClick={() => active.current?.interrupt()}
           />
-          <Button className="hang-up" icon={PhoneOff} label="End call" onClick={() => finish()} />
+          <Button className="hang-up" icon={PhoneOff} label={uiText("End call")} onClick={() => finish()} />
           <Button
             label={silent ? 'Turn on speaker' : 'Turn off speaker'}
             icon={silent ? VolumeX : Volume2}

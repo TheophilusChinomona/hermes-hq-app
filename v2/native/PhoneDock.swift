@@ -395,6 +395,16 @@ final class PhoneDock: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    // The capsule keeps its glass effect across appearance changes.
+    private static let glassTint = UIColor { @Sendable traits in
+        let high = traits.accessibilityContrast == .high || HQAccessibility.overrides.contrast
+        if traits.userInterfaceStyle == .dark, !high,
+           ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self], { $0.isStandardLook }) {
+            return RGBA(hex: 0x4A4A4E, alpha: 0.56).uiColor
+        }
+        return ChatPalette.promptCard.resolvedColor(with: traits).withAlphaComponent(0.56)
+    }
+
     // Chat owns a permanent input area. On other pages, search or Quick Add
     // can appear on demand and a page can hide its normally visible field.
     private func updatePlatter(on page: UIViewController?, solid: Bool) {
@@ -411,7 +421,7 @@ final class PhoneDock: UIView, UIGestureRecognizerDelegate {
             // Keep scrolling rows visible through the glass without letting
             // their text compete with the tab artwork.
             let glass = UIGlassEffect(style: .clear)
-            glass.tintColor = ChatPalette.promptCard.withAlphaComponent(0.56)
+            glass.tintColor = Self.glassTint
             platter.effect = glass
         }
         platter.backgroundColor = solid ? ChatPalette.promptCard : nil

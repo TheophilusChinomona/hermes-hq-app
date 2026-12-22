@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { ArrowUpRight, Copy } from 'lucide-react'
 import { Button, copy } from './ui'
@@ -68,7 +69,7 @@ export function HostGuide() {
   ].join('\n\n')
   return (
     <details className="gateway-assist host-guide">
-      <summary>Set up or repair a host</summary>
+      <summary>{uiText("Set up or repair a host")}</summary>
       <label className="field-label">
         Computer running Hermes
         <select
@@ -86,11 +87,11 @@ export function HostGuide() {
       </label>
       <h3>1. Check Hermes</h3>
       <p>
-        Open {shell} on the host.{' '}
+        {uiText("Open")} {shell} on the host.{' '}
         {windows ? 'Use the same Windows or WSL environment where you installed Hermes. ' : ''}If the command
         is missing, install Hermes and choose a model there.
       </p>
-      <Command label="version check" text="hermes --version" />
+      <Command label={uiText("version check")} text="hermes --version" />
       <button
         type="button"
         className="link"
@@ -104,29 +105,29 @@ export function HostGuide() {
       ) : (
         <>
           <p>{common} Check for an existing site before using Serve.</p>
-          <Command label="Serve status" text="tailscale serve status" />
+          <Command label={uiText("Serve status")} text="tailscale serve status" />
           <label className="gateway-check">
             <input type="checkbox" checked={occupied} onChange={(e) => alternate(e.target.checked)} />
             Another site already uses the default port
           </label>
           <p>{port}</p>
-          <Command label="private address command" text={occupied ? other : serve} />
+          <Command label={uiText("private address command")} text={occupied ? other : serve} />
         </>
       )}
       <h3>3. Configure dashboard sign-in</h3>
       <p>{login}</p>
-      <Command label="secret generator" text={secret} />
+      <Command label={uiText("secret generator")} text={secret} />
       <p>{configure}</p>
-      <Command label="dashboard template" text={env} />
+      <Command label={uiText("dashboard template")} text={env} />
       <h3>4. Check the connection</h3>
       <p>{restart}</p>
-      <Command label="dashboard command" text={dashboard} />
+      <Command label={uiText("dashboard command")} text={dashboard} />
       <p>
         If the connection fails, check that the host is awake, both devices are on the same network and the
         port matches. For an older gateway, update Hermes on the host and restart the dashboard before
         retrying.
       </p>
-      <Command label="gateway update" text="hermes update" />
+      <Command label={uiText("gateway update")} text="hermes update" />
       <button type="button" className="secondary" onClick={() => void copy(setup)}>
         Copy setup steps
       </button>

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import {useLayoutEffect,useRef,useState} from 'react'
 import {ClipboardPaste,Copy,LockKeyhole,Plus,SlidersHorizontal,SquareTerminal} from 'lucide-react'
 import {terminalKeys as keys,faces,maxKeys,maxShells,pasteText,type Face,type ShellRequest,type ShellView} from '../../shared/shells'
@@ -118,39 +119,39 @@ export function ShellPage(){
       setStatus(s=>{const next={...s};delete next[key];return next})
     }
  }
- const forget=<button type="button" className="secondary" disabled={pending} onClick={()=>void run({action:'forget'})}>Remove access</button>
- const add=<Button data-new-shell icon={Plus} plain label="New shell" disabled={pending||current?.tabs.length===maxShells}
+ const forget=<button type="button" className="secondary" disabled={pending} onClick={()=>void run({action:'forget'})}>{uiText("Remove access")}</button>
+ const add=<Button data-new-shell icon={Plus} plain label={uiText("New shell")} disabled={pending||current?.tabs.length===maxShells}
     onClick={()=>void run({action:'add',page})}/>
  const warning=failure&&<div className="shell-error" role="alert">{failure}</div>
  if(!current?.open||restricted)return <section className="shell-entry">
    {current?.allowed?<LockKeyhole size={30}/>:<SquareTerminal size={30}/>}
-   <h3>{current?.computer||'Terminal'}</h3>
-   {restricted?<p>Terminal is unavailable while this gateway is read-only.</p>:
-    current?.allowed?<p>Open a shell on this computer. When you leave, disconnected shells can keep running for up to 15 minutes.</p>:
+   <h3>{current?.computer||uiText("Terminal")}</h3>
+   {restricted?<p>{uiText("Terminal is unavailable while this gateway is read-only.")}</p>:
+    current?.allowed?<p>{uiText("Open a shell on this computer. When you leave, disconnected shells can keep running for up to 15 minutes.")}</p>:
     current?<p>Terminal can run commands and change files as the user running Hermes. All Bots on this computer share the same shells. This Mac will ask you to unlock Terminal when you open it.</p>:null}
    {warning}
    <div className="shell-buttons">
-    {current?.allowed?forget:<button className="secondary" type="button" onClick={()=>navigate('chat')}>Back to chat</button>}
+    {current?.allowed?forget:<button className="secondary" type="button" onClick={()=>navigate('chat')}>{uiText("Back to chat")}</button>}
     {!restricted&&<button className="primary" type="button" disabled={pending} onClick={()=>{
       if(!current)void run({action:'inspect'})
       else if(!current.allowed)void run({action:'allow'})
       else void run({action:'open',page})
-    }}>{pending?<Spinner/>:!current?'Try again':!current.allowed?'Enable Terminal':current.requireUnlock?'Unlock Terminal':'Open Terminal'}</button>}
+    }}>{pending?<Spinner/>:!current?uiText("Try again"):!current.allowed?uiText("Enable Terminal"):current.requireUnlock?uiText("Unlock Terminal"):uiText("Open Terminal")}</button>}
    </div>
  </section>
  const connected=phase==='connected'
  const accepting=connected||phase==='retrying'
  return <div className="shell-deck">
    <div className="shell-head">
-    <div className="shell-tabs" role="group" aria-label="Shell tabs">
+    <div className="shell-tabs" role="group" aria-label={uiText("Shell tabs")}>
       {current.tabs.map(t=><button type="button" key={t.key} title={t.name} aria-pressed={t.key===key} disabled={pending}
         onClick={()=>t.key===key?screen()?.focus():void run({action:'select',page,key:t.key})}>{t.name}</button>)}
     </div>
     {add}
-    {tab&&<Button plain label="Shell settings" icon={SlidersHorizontal} onClick={()=>{
+    {tab&&<Button plain label={uiText("Shell settings")} icon={SlidersHorizontal} onClick={()=>{
       setActive({kind:'options',key,value:tab.name});editFont({face:current.face,size:current.size})
     }}/>}
-    <Button icon={LockKeyhole} plain label="Close and hide Terminal" onClick={()=>void run({action:'close',page})}/>
+    <Button icon={LockKeyhole} plain label={uiText("Close and hide Terminal")} onClick={()=>void run({action:'close',page})}/>
    </div>
    {current.tabs.map(t=><Screen key={t.key} page={page} id={t.key} name={t.name} face={current.face} size={current.size}
      api={api} selected={t.key===key} mode={mode} reset={()=>setMode(undefined)}
@@ -163,59 +164,59 @@ export function ShellPage(){
      }}
      onCopyOffer={value=>{if(!active && phase==='connected')setOffer(old=>old??{key:t.key,value})}}
      onPaste={text=>paste(text,t.key)} onError={error}/>)}
-   {!current.tabs.length?<div className="shell-entry"><p>No open shells.</p>
-    <button className="primary" disabled={pending} onClick={()=>void run({action:'add',page})}>Start a shell</button></div>:
+   {!current.tabs.length?<div className="shell-entry"><p>{uiText("No open shells.")}</p>
+    <button className="primary" disabled={pending} onClick={()=>void run({action:'add',page})}>{uiText("Start a shell")}</button></div>:
     <>
      <div className="shell-status">
       <span className="ellipsis" title={current.computer}>{current.computer}</span>
       <span role="status">{status[key]?.message}</span>
-      {offer?.key===key && connected && <button className="secondary" onClick={()=>{setActive({...offer,kind:'copy'});setOffer(undefined)}}>Review copy</button>}
-      {phase==='stopped'&&<button className="secondary" onClick={()=>screen()?.retry()}>Reconnect</button>}
-      {(phase==='stopped'||phase==='ended')&&<button className="secondary" onClick={()=>void finish('remove')}>Close tab</button>}
+      {offer?.key===key && connected && <button className="secondary" onClick={()=>{setActive({...offer,kind:'copy'});setOffer(undefined)}}>{uiText("Review copy")}</button>}
+      {phase==='stopped'&&<button className="secondary" onClick={()=>screen()?.retry()}>{uiText("Reconnect")}</button>}
+      {(phase==='stopped'||phase==='ended')&&<button className="secondary" onClick={()=>void finish('remove')}>{uiText("Close tab")}</button>}
      </div>
      <div className="shell-tools">
-      <div role="group" aria-label="Terminal keys">
+      <div role="group" aria-label={uiText("Terminal keys")}>
        {(['Ctrl','Alt'] as const).map(m=><button type="button" key={m} disabled={!accepting} aria-pressed={mode===m}
          onClick={()=>{setMode(mode===m?undefined:m);screen()?.focus()}}>{m}</button>)}
        {keys.map(([label,s])=><button type="button" key={label} disabled={!accepting} onClick={()=>{screen()?.send(s);screen()?.focus()}}>{label}</button>)}
       </div>
-      <Button plain label="Copy selection or screen" icon={Copy} onClick={()=>{
+      <Button plain label={uiText("Copy selection or screen")} icon={Copy} onClick={()=>{
         const text=screen()?.copy()
-        if(text)void navigator.clipboard.writeText(text).then(()=>toast('Copied')).catch(()=>error('Couldn’t copy this selection.'))
+        if(text)void navigator.clipboard.writeText(text).then(()=>toast(uiText("Copied"))).catch(()=>error('Couldn’t copy this selection.'))
       }}/>
-      <Button plain label="Paste" disabled={!accepting} icon={ClipboardPaste} onClick={()=>void pasteClipboard()}/>
+      <Button plain label={uiText("Paste")} disabled={!accepting} icon={ClipboardPaste} onClick={()=>void pasteClipboard()}/>
      </div>
     </>}
    {!active&&warning}
-   {active&&tab&&active.key===key&&<Dialog label={active.kind==='copy'?'Review copy':active.kind==='options'?'Shell settings':active.kind==='paste'?'Review paste':'End this shell?'} header className="shell-dialog" onClose={resume}
+   {active&&tab&&active.key===key&&<Dialog label={active.kind==='copy'?uiText("Review copy"):active.kind==='options'?uiText("Shell settings"):active.kind==='paste'?uiText("Review paste"):uiText("End this shell?")} header className="shell-dialog" onClose={resume}
      footer={<>
-       <button type="button" className="secondary" data-focus={active.kind!=='options'||undefined} onClick={resume}>Cancel</button>
+       <button type="button" className="secondary" data-focus={active.kind!=='options'||undefined} onClick={resume}>{uiText("Cancel")}</button>
        {active.kind==='copy'?<button className="primary" disabled={!connected} onClick={()=>{
-         void navigator.clipboard.writeText(active.value).then(()=>toast('Copied')).catch(()=>toast('Couldn’t copy this text.'))
+         void navigator.clipboard.writeText(active.value).then(()=>toast(uiText("Copied"))).catch(()=>toast('Couldn’t copy this text.'))
          resume()
-       }}>Copy text</button>:active.kind==='options'?<button type="button" className="primary" disabled={pending||!active.value.trim()} onClick={()=>void save()}>Done</button>:
-        active.kind==='paste'?<button type="button" className="primary" disabled={!connected||!active.value} onClick={()=>{screen()?.paste(active.value);resume()}}>Paste into shell</button>:
-        <button className="primary" type="button" disabled={pending||!connected} onClick={()=>void finish('end')}>End shell</button>}
+       }}>{uiText("Copy text")}</button>:active.kind==='options'?<button type="button" className="primary" disabled={pending||!active.value.trim()} onClick={()=>void save()}>{uiText("Done")}</button>:
+        active.kind==='paste'?<button type="button" className="primary" disabled={!connected||!active.value} onClick={()=>{screen()?.paste(active.value);resume()}}>{uiText("Paste into shell")}</button>:
+        <button className="primary" type="button" disabled={pending||!connected} onClick={()=>void finish('end')}>{uiText("End shell")}</button>}
      </>}>
      <div className="dialog-body">
       {active.kind==='copy'?<>
        <p>A program in {tab.name} on {current.computer} wants to replace your clipboard.</p>
-       <textarea readOnly aria-label="Text to copy" rows={7} value={active.value}/>
+       <textarea readOnly aria-label={uiText("Text to copy")} rows={7} value={active.value}/>
       </>:active.kind==='paste'?<>
        <p>Pasting into {tab.name} on {current.computer} could run commands immediately.</p>
-       <textarea aria-label="Text to paste" value={active.value} rows={7} spellCheck={false} onChange={e=>setActive({...active,value:pasteText(e.target.value)})}/>
+       <textarea aria-label={uiText("Text to paste")} value={active.value} rows={7} spellCheck={false} onChange={e=>setActive({...active,value:pasteText(e.target.value)})}/>
       </>:active.kind==='end'?<p>This stops {tab.name} and any commands still running in it. Other shells stay open.</p>:<>
-       <label>Tab name<input data-focus maxLength={60} value={active.value} onChange={e=>setActive({...active,value:e.target.value})}/></label>
+       <label>{uiText("Tab name")}<input data-focus maxLength={60} value={active.value} onChange={e=>setActive({...active,value:e.target.value})}/></label>
        {current.tabs.length>1&&<div className="shell-buttons">
-        <button className="secondary" disabled={pending||current.tabs[0]===tab} onClick={()=>void run({action:'move',page,key,by:-1})}>Move left</button>
-        <button className="secondary" disabled={pending||current.tabs.at(-1)===tab} onClick={()=>void run({action:'move',page,key,by:1})}>Move right</button>
+        <button className="secondary" disabled={pending||current.tabs[0]===tab} onClick={()=>void run({action:'move',page,key,by:-1})}>{uiText("Move left")}</button>
+        <button className="secondary" disabled={pending||current.tabs.at(-1)===tab} onClick={()=>void run({action:'move',page,key,by:1})}>{uiText("Move right")}</button>
        </div>}
-       <label>Font<select aria-label="Font" value={font.face} onChange={e=>editFont({...font,face:e.target.value as Face})}>{faces.map(f=><option key={f}>{f}</option>)}</select></label>
-       <label>Text size<select aria-label="Text size" value={font.size} onChange={e=>editFont({...font,size:Number(e.target.value)})}>{Array.from({length:25},(_,i)=><option key={i}>{i+8}</option>)}</select></label>
-       <div className="shell-lock">Require device unlock<Toggle label="Require device unlock" disabled={pending} on={current.requireUnlock} change={enabled=>void run({action:'lock',enabled})}/></div>
+       <label>{uiText("Font")}<select aria-label={uiText("Font")} value={font.face} onChange={e=>editFont({...font,face:e.target.value as Face})}>{faces.map(f=><option key={f}>{f}</option>)}</select></label>
+       <label>{uiText("Text size")}<select aria-label={uiText("Text size")} value={font.size} onChange={e=>editFont({...font,size:Number(e.target.value)})}>{Array.from({length:25},(_,i)=><option key={i}>{i+8}</option>)}</select></label>
+       <div className="shell-lock">{uiText("Require device unlock")}<Toggle label={uiText("Require device unlock")} disabled={pending} on={current.requireUnlock} change={enabled=>void run({action:'lock',enabled})}/></div>
        <div className="shell-buttons">
-        <button className="secondary" onClick={()=>{screen()?.clear();resume()}}>Clear screen</button>
-        <button className="secondary" disabled={!connected} onClick={()=>setActive({kind:'end',key,value:''})}>End shell…</button>
+        <button className="secondary" onClick={()=>{screen()?.clear();resume()}}>{uiText("Clear screen")}</button>
+        <button className="secondary" disabled={!connected} onClick={()=>setActive({kind:'end',key,value:''})}>{uiText("End shell…")}</button>
         {forget}
        </div>
       </>}

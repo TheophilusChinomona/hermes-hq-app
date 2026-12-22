@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowUpRight, Cloud, Monitor, RefreshCw, Server } from 'lucide-react'
 import {
@@ -202,10 +203,10 @@ export function CloudGateways({ cancel, close, inline }: Props) {
             {pending
               ? pending === 'confirm'
                 ? 'Stop waiting'
-                : 'Cancel'
+                : uiText("Cancel")
               : review || agent || form
-                ? 'Back'
-                : 'Done'}
+                ? uiText("Back")
+                : uiText("Done")}
           </button>
           {!pending && review && account ? (
             <button
@@ -213,7 +214,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
               disabled={locked || (needsName && spelling !== review.name) || (review.paid && !paid)}
               onClick={() => void run({ kind: 'confirm', account, review: review.id, name: spelling, paid })}
             >
-              Confirm {cloudLabels[review.action].toLowerCase()}
+              {uiText("Confirm")} {cloudLabels[review.action].toLowerCase()}
             </button>
           ) : !pending && form ? (
             <button className="primary" form={id} type="submit" disabled={locked}>
@@ -221,7 +222,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
             </button>
           ) : !pending && !account ? (
             <button className="primary" onClick={() => void run({ kind: 'login' })}>
-              Sign in with Nous
+              {uiText("Sign in with Nous")}
             </button>
           ) : !pending && agent && account && ready ? (
             <button
@@ -253,7 +254,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
             )}
             {!account || !state ? (
               <>
-                <p>Sign in to see your hosted Hermes agents, wake a stopped agent or create a new one.</p>
+                <p>{uiText("Sign in to see your hosted Hermes agents, wake a stopped agent or create a new one.")}</p>
                 <p className="hint">
                   HQ saves your Cloud sign-in in secure storage on this Mac. Each dashboard has its own
                   sign-in.
@@ -274,8 +275,8 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                   {review.lines.map((line) => (
                     <Row key={line}>{line}</Row>
                   ))}
-                  {state.organization && <Row detail={state.organization}>Organization</Row>}
-                  {review.cost && <Row detail={review.cost}>Current estimate</Row>}
+                  {state.organization && <Row detail={state.organization}>{uiText("Organization")}</Row>}
+                  {review.cost && <Row detail={review.cost}>{uiText("Current estimate")}</Row>}
                   {review.paid && (
                     <Row detail={state.balance ?? 'Balance not reported by Nous Portal.'}>
                       Current balance
@@ -343,10 +344,10 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                         required={f.required}
                         onChange={(e) => put(e.target.value)}
                       >
-                        <option value="">{f.required ? 'Choose…' : 'Use default'}</option>
+                        <option value="">{f.required ? uiText("Choose…") : 'Use default'}</option>
                         {options.map((x) => (
                           <option value={x} key={x}>
-                            {x === 'true' ? 'On' : x === 'false' ? 'Off' : x}
+                            {x === 'true' ? uiText("On") : x === 'false' ? uiText("Off") : x}
                           </option>
                         ))}
                       </select>
@@ -367,7 +368,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                   )
                 })}
                 {!form.fields.length && (
-                  <p className="hint">Review this action and its effect before confirming.</p>
+                  <p className="hint">{uiText("Review this action and its effect before confirming.")}</p>
                 )}
               </form>
             ) : (
@@ -379,7 +380,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                 )}
                 <Section
                   title={agent ? 'Agent details' : state.organization || 'Hosted agents'}
-                  action={<Button plain icon={RefreshCw} label="Refresh Cloud" onClick={refresh} />}
+                  action={<Button plain icon={RefreshCw} label={uiText("Refresh Cloud")} onClick={refresh} />}
                 >
                   {agent ? (
                     <>
@@ -402,8 +403,8 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                       {(agent.model || agent.version) && (
                         <Row detail={[agent.model, agent.version].filter(Boolean).join(' · ')}>Hermes</Row>
                       )}
-                      {agent.deletes && <Row detail={agent.deletes}>Scheduled deletion</Row>}
-                      <Row detail={agent.cost ?? 'No current estimate reported'}>Estimated spend</Row>
+                      {agent.deletes && <Row detail={agent.deletes}>{uiText("Scheduled deletion")}</Row>}
+                      <Row detail={agent.cost ?? 'No current estimate reported'}>{uiText("Estimated spend")}</Row>
                       {agent.team !== undefined && (
                         <Row detail={[agent.team ? 'On' : 'Off', ...(agent.platforms ?? [])].join(' · ')}>
                           Team Gateway
@@ -412,7 +413,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                       {ready && !locked && (
                         <Row
                           icon={Monitor}
-                          detail="Keeps this agent’s sign-in on this Mac until you sign out of Hermes Cloud or stop the agent."
+                          detail={uiText("Keeps this agent’s sign-in on this Mac until you sign out of Hermes Cloud or stop the agent.")}
                           action={() => void run({ kind: 'desktop', account, agent: agent.id })}
                         >
                           Open hosted Desktop
@@ -431,12 +432,12 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                           {a.name}
                         </Row>
                       ))}
-                      {!state.agents.length && <Row>No agents on this Cloud account.</Row>}
+                      {!state.agents.length && <Row>{uiText("No agents on this Cloud account.")}</Row>}
                     </>
                   )}
                 </Section>
                 {locked ? (
-                  <p className="hint">This window is read-only.</p>
+                  <p className="hint">{uiText("This window is read-only.")}</p>
                 ) : (
                   forms.length > 0 && (
                     <Section title={agent ? 'Manage agent' : 'Provision'}>
@@ -467,9 +468,9 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                   </Row>
                   {!agent && (
                     <>
-                      <Row action={() => void run({ kind: 'login' })}>Switch Cloud account</Row>
+                      <Row action={() => void run({ kind: 'login' })}>{uiText("Switch Cloud account")}</Row>
                       <Row
-                        detail="Closes hosted desktops. Saved dashboard connections stay on this Mac."
+                        detail={uiText("Closes hosted desktops. Saved dashboard connections stay on this Mac.")}
                         action={() => void run({ kind: 'logout', account })}
                       >
                         Sign out of Hermes Cloud

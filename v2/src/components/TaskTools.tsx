@@ -1,3 +1,5 @@
+import { uiText } from '../shared/localization'
+import { taskPageData } from './remoteTaskPage'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clipboard, Share } from 'lucide-react'
 import { get, selectBot, setDraft, shareText, toast, useHQ } from '../store'
@@ -84,16 +86,16 @@ export function TaskDates({
     <>
       {list.fields && (
         <label>
-          Start date
+          {uiText("Start date")}
           <DateField value={value.starts || ''} change={(day) => change({ starts: day || null })} />
         </label>
       )}
       <label>
-        Due date
+        {uiText("Due date")}
         <DateField value={day} change={(day) => schedule(day, time)} />
       </label>
       <label>
-        Due time
+        {uiText("Due time")}
         <input
           type="time"
           className="field"
@@ -104,7 +106,7 @@ export function TaskDates({
       </label>
       {list.fields && (
         <label>
-          Reminder
+          {uiText("Reminder")}
           <select
             className="field"
             disabled={!day || value.who === 'bot'}
@@ -115,8 +117,8 @@ export function TaskDates({
               <option key={n} value={n}>
                 {!n
                   ? time
-                    ? 'At due time'
-                    : 'At 9 AM'
+                    ? uiText("At due time")
+                    : uiText("At 9 AM")
                   : n % 1440 === 0
                     ? n / 1440 + (n === 1440 ? ' day before' : ' days before')
                     : n % 60 === 0
@@ -129,14 +131,14 @@ export function TaskDates({
       )}
       {!!choices.length && (
         <label>
-          Repeat
+          {uiText("Repeat")}
           <select
             className="field"
             disabled={value.who === 'bot'}
             value={value.repeat || ''}
             onChange={(e) => change({ repeat: e.target.value || null })}
           >
-            <option value="">Never</option>
+            <option value="">{uiText("Never")}</option>
             {value.repeat && (!list.customRepeat || value.repeat !== 'every:1:days') && !choices.includes(value.repeat) && (
               <option value={value.repeat}>{repeatLabel(value.repeat)}</option>
             )}
@@ -145,15 +147,15 @@ export function TaskDates({
                 {repeatLabel(key)}
               </option>
             ))}
-            {list.customRepeat && <option value="every:1:days">Custom interval…</option>}
+            {list.customRepeat && <option value="every:1:days">{uiText("Custom interval…")}</option>}
           </select>
         </label>
       )}
       {interval && value.who !== 'bot' && <>
         <label>Repeat from
           <select className="field" value={interval[1]} onChange={e=>change({repeat: e.target.value+':'+interval[2]+':'+interval[3]+'s'})}>
-            <option value="every">Due date</option>
-            <option value="after">Completion</option>
+            <option value="every">{uiText("Due date")}</option>
+            <option value="after">{uiText("Completion")}</option>
           </select>
         </label>
         <label>Interval
@@ -164,7 +166,7 @@ export function TaskDates({
             }}
             onBlur={() => setIntervalInput(undefined)} />
         </label>
-        <label>Unit
+        <label>{uiText("Unit")}
           <select className="field" value={interval[3]} onChange={e=>change({repeat: interval[1]+':'+interval[2]+':'+e.target.value+'s'})}>
             {['day','week','month','year'].map(unit=><option key={unit} value={unit}>{unit}s</option>)}
           </select>
@@ -172,13 +174,13 @@ export function TaskDates({
       </>}
       {list.settings?.goals && !!list.goals?.length && (
         <label>
-          Goal
+          {uiText("Goal")}
           <select
             className="field"
             value={value.goal || ''}
             onChange={(e) => change({ goal: e.target.value || null, milestone: null })}
           >
-            <option value="">No goal</option>
+            <option value="">{uiText("No goal")}</option>
             {list.goals.map((g) => (
               <option key={g.id} value={g.id}>
                 {g.title}
@@ -189,13 +191,13 @@ export function TaskDates({
       )}
       {goal && !!goal.milestones.length && (
         <label>
-          Milestone
+          {uiText("Milestone")}
           <select
             className="field"
             value={value.milestone || ''}
             onChange={(e) => change({ milestone: e.target.value || null })}
           >
-            <option value="">No milestone</option>
+            <option value="">{uiText("No milestone")}</option>
             {goal.milestones.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.title}
@@ -269,7 +271,7 @@ export function TaskWeek({
     <div className="task-week">
       <div className="task-inline">
         <Button
-          label="Previous week"
+          label={uiText("Previous week")}
           plain
           icon={ChevronLeft}
           onClick={() => select(offsetDate(anchor, -7))}
@@ -277,17 +279,17 @@ export function TaskWeek({
         <span>
           {dates.label(monday)} – {dates.label(offsetDate(monday, 6))}
         </span>
-        <Button label="Next week" icon={ChevronRight} plain onClick={() => select(offsetDate(anchor, 7))} />
+        <Button label={uiText("Next week")} icon={ChevronRight} plain onClick={() => select(offsetDate(anchor, 7))} />
         <button type="button" onClick={() => select(dates.today)}>
-          Jump to today
+          {uiText("Jump to today")}
         </button>
         {chosen && (
           <button type="button" onClick={() => select('')}>
-            All upcoming
+            {uiText("All upcoming")}
           </button>
         )}
       </div>
-      <div role="group" aria-label="Week">
+      <div role="group" aria-label={uiText("Week")}>
         {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((name, i) => {
           const day = offsetDate(monday, i)
           const total = counts.get(day) || 0
@@ -324,7 +326,7 @@ export function TaskResults({
   setLink:(value:string)=>void
 }) {
   const page = useResource(
-    () => window.hq.call('taskPage', { profile, id: task.id }),
+    () => window.hq.call('taskPage', { profile, id: task.id }).then(taskPageData),
     [profile, task.id, task.rev],
   )
   const data = page.value
@@ -375,18 +377,18 @@ export function TaskResults({
             disabled={disabled || !target}
             onClick={() => void selectBot(chat.profile, chat.session_id)}
           >
-            Continue task chat
+            {uiText("Continue task chat")}
           </button>
           {!readOnly && <button type="button" className="secondary" disabled={disabled || !!linkDraft || !target} onClick={()=>revise()}>
-            Request changes
+            {uiText("Request changes")}
           </button>}
           {!readOnly && task.status==='needs_you' && task.choices?.map(choice=>
             <button type="button" key={choice} className="secondary" disabled={disabled || !!linkDraft || !target}
-              title="Prepare this reply in the task chat" onClick={()=>void prepare(choice).catch(toast)}>{choice}</button>)}
+              title={uiText("Prepare this reply in the task chat")} onClick={()=>void prepare(choice).catch(toast)}>{choice}</button>)}
         </div>
       )}
       <details className="task-panel">
-        <summary>Task page and deliverables</summary>
+        <summary>{uiText("Task page and deliverables")}</summary>
         <TaskAttachments task={task} profile={profile} files={files} disabled={disabled} document={document}
           linkDraft={linkDraft} setLink={setLink} revise={chat&&target&&!readOnly?revise:undefined}/>
         {page.error || page.loading ? (
@@ -395,10 +397,10 @@ export function TaskResults({
           <>
             <div className="task-inline">
               <button type="button" className="secondary" onClick={() => void copy(text)}>
-                <Clipboard size={14} /> Copy result
+                <Clipboard size={14} /> {uiText("Copy result")}
               </button>
               <button type="button" className="secondary" onClick={()=>void shareText(text).catch(toast)}>
-                <Share size={14}/> Share result
+                <Share size={14}/> {uiText("Share result")}
               </button>
               <button
                 type="button"
@@ -407,7 +409,7 @@ export function TaskResults({
                   void window.hq.call('export', { name: 'Task result.txt', content: text }).catch(toast)
                 }
               >
-                Export result
+                {uiText("Export result")}
               </button>
             </div>
             {data?.summary && <p>{data.summary}</p>}
@@ -446,18 +448,18 @@ export function TaskResults({
               </section>
             ))}
             {!data?.summary && !data?.next && !data?.blocks.length && !task.made?.length && (
-              <p>No deliverables yet.</p>
+              <p>{uiText("No deliverables yet.")}</p>
             )}
           </>
         )}
       </details>
-      {task.watch && <Row detail={task.watch}>Watching for</Row>}
-      {task.nextCheck && <Row detail={task.nextCheck}>Next check</Row>}
-      {task.pageAt && <Row detail={task.pageAt}>Page updated</Row>}
-      {task.from && <Row detail={task.from}>Found in</Row>}
+      {task.watch && <Row detail={task.watch}>{uiText("Watching for")}</Row>}
+      {task.nextCheck && <Row detail={task.nextCheck}>{uiText("Next check")}</Row>}
+      {task.pageAt && <Row detail={task.pageAt}>{uiText("Page updated")}</Row>}
+      {task.from && <Row detail={task.from}>{uiText("Found in")}</Row>}
       <details className="task-panel">
-        <summary>Task history</summary>
-        {task.created_at && <Row detail={new Date(task.created_at).toLocaleString()}>Created</Row>}
+        <summary>{uiText("Task history")}</summary>
+        {task.created_at && <Row detail={new Date(task.created_at).toLocaleString()}>{uiText("Created")}</Row>}
         {task.log
           ?.slice()
           .reverse()
@@ -466,7 +468,7 @@ export function TaskResults({
               {item.text}
             </Row>
           ))}
-        {!task.log?.length && !task.created_at && <p>No changes recorded yet.</p>}
+        {!task.log?.length && !task.created_at && <p>{uiText("No changes recorded yet.")}</p>}
       </details>
     </>
   )
@@ -508,11 +510,11 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
         if (dirty && (await apply({ kind: 'preferences', before, fields: patch }, 'Task settings saved'))) back()
       }}
     >
-      <h3>Task settings</h3>
+      <h3>{uiText("Task settings")}</h3>
       {reminders && (
         <div className="task-actions">
           <button type="button" className="secondary" disabled={busy} onClick={reminders}>
-            Import from Apple Reminders
+            {uiText("Import from Apple Reminders")}
           </button>
         </div>
       )}
@@ -527,7 +529,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
             checked={value.enabled}
             onChange={(e) => change({ enabled: e.target.checked })}
           />{' '}
-          Enable Tasks
+          {uiText("Enable Tasks")}
         </label>
         {list.goals && (
           <label>
@@ -536,23 +538,23 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
               checked={value.goals}
               onChange={(e) => change({ goals: e.target.checked })}
             />{' '}
-            Enable Goals
+            {uiText("Enable Goals")}
           </label>
         )}
         <label>
-          Capture from chat
+          {uiText("Capture from chat")}
           <select
             className="field"
             value={value.capture}
             onChange={(e) => change({ capture: e.target.value as TaskPreferences['capture'] })}
           >
-            <option value="ask">Ask first</option>
-            <option value="auto">Automatically</option>
-            <option value="off">Off</option>
+            <option value="ask">{uiText("Ask first")}</option>
+            <option value="auto">{uiText("Automatically")}</option>
+            <option value="off">{uiText("Off")}</option>
           </select>
         </label>
         <label>
-          Preparation runs per day
+          {uiText("Preparation runs per day")}
           <input
             type="number"
             className="field"
@@ -564,7 +566,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
           />
         </label>
         <label>
-          Preparation interval in hours
+          {uiText("Preparation interval in hours")}
           <input
             type="number"
             className="field"
@@ -576,7 +578,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
           />
         </label>
         <label>
-          Quiet hours start
+          {uiText("Quiet hours start")}
           <input
             className="field"
             required
@@ -586,7 +588,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
           />
         </label>
         <label>
-          Quiet hours end
+          {uiText("Quiet hours end")}
           <input
             className="field"
             required
@@ -609,7 +611,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
             {value.ideas && (
               <>
                 <div className="task-notes">
-                  <strong>Bots that suggest tasks</strong>
+                  <strong>{uiText("Bots that suggest tasks")}</strong>
                   <div className="task-inline">{people.map(id => (
                     <label key={id}><input type="checkbox" checked={selected.includes(id)}
                       disabled={selected.length === 1 && selected[0] === id}
@@ -618,7 +620,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
                         change({ ideas_bots: ids, ideas_bot: ids[0] })
                       }} /> {label(id)}{selected[0] === id && ' (primary)'}</label>
                   ))}</div>
-                  <strong>Sources</strong>
+                  <strong>{uiText("Sources")}</strong>
                   <div className="task-inline">{(['chats', 'memory', 'files', 'web'] as const).map(key => (
                     <label key={key}><input type="checkbox" checked={sources[key]}
                       onChange={e => change({ ideas_sources: { ...sources, [key]: e.target.checked } })} />
@@ -656,7 +658,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
                   </label>
                 </div>
                 <label>
-                  Suggestion time
+                  {uiText("Suggestion time")}
                   <input
                     className="field"
                     type="time"
@@ -666,7 +668,7 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
                   />
                 </label>
                 <label>
-                  Suggestions per day
+                  {uiText("Suggestions per day")}
                   <input
                     className="field"
                     type="number"
@@ -684,10 +686,10 @@ export function TaskSettings({ list, bots, apply, protect, busy, back, reminders
       </fieldset>
       <div className="task-actions">
         <button type="button" className="secondary" onClick={back}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button className="primary" disabled={busy || !dirty}>
-          Save settings
+          {uiText("Save settings")}
         </button>
       </div>
     </form>
@@ -729,10 +731,10 @@ export function TaskLists({
           back()
       }}
     >
-      <h3>Edit list</h3>
+      <h3>{uiText("Edit list")}</h3>
       <fieldset className="task-fields" disabled={busy || remove}>
         <label>
-          List name
+          {uiText("List name")}
           <input
             className="field"
             required
@@ -748,7 +750,7 @@ export function TaskLists({
         </label>
         <label>Bot that manages this list
           <select className="field" value={value.bot || ''} onChange={e => change({ ...value, bot: e.target.value })}>
-            <option value="">None</option>
+            <option value="">{uiText("None")}</option>
             {value.bot && !bots.some(b => b.id === value.bot) && <option>{value.bot}</option>}
             {bots.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
           </select>
@@ -757,13 +759,13 @@ export function TaskLists({
           onChange={e => change({ ...value, adds: e.target.checked ? 'ask' : 'auto' })} /> Ask before adding tasks</label>}
         {section.checked_at && <p>Last checked · {section.checked_at}</p>}
         <label>
-          List color
+          {uiText("List color")}
           <select
             className="field"
             value={value.color || ''}
             onChange={(e) => change({ ...value, color: e.target.value })}
           >
-            <option value="">Default</option>
+            <option value="">{uiText("Default")}</option>
             {taskColors.map((c) => (
               <option key={c} value={c}>
                 {c[0].toUpperCase() + c.slice(1)}
@@ -777,21 +779,21 @@ export function TaskLists({
             checked={value.today !== false}
             onChange={(e) => change({ ...value, today: e.target.checked })}
           />{' '}
-          Show next tasks in Today
+          {uiText("Show next tasks in Today")}
         </label>
       </fieldset>
       {remove && <p>Delete “{section.name}”? Tasks stay in your workspace without a list.</p>}
       <div className="task-actions">
         {!remove && (
           <button type="button" className="danger" disabled={busy} onClick={() => confirm(true)}>
-            Delete list
+            {uiText("Delete list")}
           </button>
         )}
         <button className="secondary" type="button" onClick={() => (remove ? confirm(false) : back())}>
-          Cancel
+          {uiText("Cancel")}
         </button>
         <button className="primary" disabled={busy || (!remove && (!dirty || !value.name.trim()))}>
-          {remove ? 'Confirm deletion' : 'Save list'}
+          {remove ? uiText("Confirm deletion") : uiText("Save list")}
         </button>
       </div>
     </form>
@@ -832,10 +834,10 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
       check(false)
     }
   }
-  if (list.enabled === false) return <p className="tasks-empty">Tasks is turned off in HQ.</p>
+  if (list.enabled === false) return <p className="tasks-empty">{uiText("Tasks is turned off in HQ.")}</p>
   return (
     <>
-      <Section title="Suggested tasks">
+      <Section title={uiText("Suggested tasks")}>
         {list.ideas?.length ? (
           list.ideas.map((i) => (
             <Row
@@ -850,20 +852,20 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
                         void apply({ kind: 'idea', id: i.id, action: 'dismiss' }, 'Suggestion dismissed')
                       }
                     >
-                      Dismiss
+                      {uiText("Dismiss")}
                     </button>
                     <button
                       disabled={busy}
                       onClick={() => void apply({ kind: 'idea', id: i.id, action: 'add' }, 'Task saved')}
                     >
-                      Add task
+                      {uiText("Add task")}
                     </button>
                     {i.who !== 'me' && (
                       <button
                         disabled={busy}
                         onClick={() => void apply({ kind: 'idea', id: i.id, action: 'start' }, 'Task saved')}
                       >
-                        Add and start
+                        {uiText("Add and start")}
                       </button>
                     )}
                   </span>
@@ -875,11 +877,11 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
           ))
         ) : (
           <Row>
-            {list.settings?.ideas ? 'No new suggestions.' : 'Enable daily suggestions in Task settings.'}
+            {list.settings?.ideas ? uiText("No new suggestions.") : 'Enable daily suggestions in Task settings.'}
           </Row>
         )}
       </Section>
-      <Section title="Proposals from Bots">
+      <Section title={uiText("Proposals from Bots")}>
         {list.offers?.length ? (
           list.offers.map((o) => (
             <Row
@@ -896,14 +898,14 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
                           disabled={busy}
                           onClick={(e) => void answer(e.currentTarget, o, 'decline', 'Proposal declined')}
                         >
-                          Decline
+                          {uiText("Decline")}
                         </button>
                         <button
                           className="primary"
                           disabled={busy}
                           onClick={(e) => void answer(e.currentTarget, o, 'accept', 'Proposal accepted')}
                         >
-                          Accept proposal
+                          {uiText("Accept proposal")}
                         </button>
                         {offerAlternatives(o.kind, !!(o.tasks.length || o.milestones.length)).map(([label, options]) =>
                           <button key={label} className="secondary" disabled={busy}
@@ -919,7 +921,7 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
                                 void apply({ kind: 'offer', id: o.id, action: 'move' }, 'Tasks moved')
                               }
                             >
-                              Move existing tasks
+                              {uiText("Move existing tasks")}
                             </button>
                             <button
                               disabled={busy}
@@ -927,14 +929,14 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
                                 void apply({ kind: 'offer', id: o.id, action: 'leave' }, 'Tasks kept')
                               }
                             >
-                              Leave in place
+                              {uiText("Leave in place")}
                             </button>
                           </>
                         )}
                         {undo === o.id ? (
                           <>
-                            <span>Remove unchanged items added by this proposal?</span>
-                            <button onClick={() => confirm('')}>Keep</button>
+                            <span>{uiText("Remove unchanged items added by this proposal?")}</span>
+                            <button onClick={() => confirm('')}>{uiText("Keep")}</button>
                             <button
                               className="danger"
                               disabled={busy}
@@ -959,7 +961,7 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
             </Row>
           ))
         ) : (
-          <Row>No pending proposals.</Row>
+          <Row>{uiText("No pending proposals.")}</Row>
         )}
       </Section>
     </>

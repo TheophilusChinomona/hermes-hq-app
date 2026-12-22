@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Laptop, LockKeyhole } from 'lucide-react'
 import { openClawAddress, openClawSetup } from '../shared/openClaw'
@@ -181,22 +182,22 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
 
   return (
     <Dialog
-      label={gateway ? 'Sign in to OpenClaw again' : 'Connect to OpenClaw'}
+      label={gateway ? 'Sign in to OpenClaw again' : uiText("Connect to OpenClaw")}
       header
       className="gateways-dialog gateway-login openclaw-login"
       onClose={back}
       footer={
         pending ? (
           <button ref={stop} className="secondary" onClick={back}>
-            Cancel sign-in
+            {uiText("Cancel sign-in")}
           </button>
         ) : (
           <>
             <button className="secondary" onClick={back}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" type="submit" form={form} disabled={!ready}>
-              {error && ready ? 'Try again' : 'Connect'}
+              {error && ready ? uiText("Try again") : uiText("Connect")}
             </button>
           </>
         )
@@ -225,7 +226,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
             {!setup && (
               <div className="openclaw-address">
                 <Field
-                  label="Gateway address"
+                  label={uiText("Gateway address")}
                   inputMode="url"
                   dir="ltr"
                   placeholder="wss://studio.example.com"
@@ -308,7 +309,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
             )}
             {!gateway && (
               <Field
-                label="Gateway name (optional)"
+                label={uiText("Gateway name (optional)")}
                 placeholder="Studio"
                 value={name}
                 maxLength={64}
@@ -316,7 +317,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                 change={setName}
               />
             )}
-            <div className="gateway-method" role="group" aria-label="Sign-in method">
+            <div className="gateway-method" role="group" aria-label={uiText("Sign-in method")}>
               {(['token', 'password', 'setup'] as const).map((id) => (
                 <button
                   key={id}
@@ -333,13 +334,13 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                     }
                   }}
                 >
-                  {id === 'setup' ? 'Setup code' : id === 'token' ? 'Token' : 'Password'}
+                  {id === 'setup' ? 'Setup code' : id === 'token' ? uiText("Token") : uiText("Password")}
                 </button>
               ))}
             </div>
             <Field
               label={
-                setup ? 'OpenClaw setup code' : method === 'token' ? 'Gateway token' : 'Gateway password'
+                setup ? 'OpenClaw setup code' : method === 'token' ? 'Gateway token' : uiText("Gateway password")
               }
               placeholder={setup ? 'Paste your code from OpenClaw' : undefined}
               type="password"
@@ -353,7 +354,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                 setSecret(v)
               }}
             />
-            {limited && <p className="hint">This setup code allows chat access only.</p>}
+            {limited && <p className="hint">{uiText("This setup code allows chat access only.")}</p>}
             {mac && !limited && <label className="gateway-check">
               <input type="checkbox" checked={management} onChange={e=>manage(e.target.checked)}/>
               Request management access

@@ -1,3 +1,4 @@
+import { interfaceLanguage, uiText } from '../src/shared/localization'
 import {
   app,
   BrowserWindow,
@@ -108,6 +109,7 @@ import { MacAccess, macFile, forgetMacAccess } from './macAccess'
 import { nativeMacAccess, nativeMacPush, macPrivacy } from './macBridge'
 import { MacPush } from './macPush'
 import { Phone, assertPhoneIdle, phoneFile } from './phone'
+import { talkTiming } from '../src/shared/talkEndpoint'
 import { LiveVoice } from './liveVoice'
 import { LiveWords, openRecognizer, languageModel } from './liveWords'
 import {remoteMessaging} from './remoteMessaging'
@@ -123,6 +125,9 @@ import {DashboardWindows} from './dashboardWindow'
 import {dashboardManager} from './dashboard'
 import {dashboardTransport,gatewayHttp,gatewayBytes,gatewayUpload,captureDownload,GatewayHttpError,responseJSON} from './gatewayHttp'
 import {taskOutbox} from './taskOutbox'
+import { CombinedTaskReads, type TaskSource } from './combinedTasks'
+import { normalizeTaskList } from '../src/shared/tasks'
+import { repeatRules } from '../src/shared/taskActions'
 import {remoteTasks} from './remoteTasks'
 import {remoteKanban} from './remoteKanban'
 import { gbrainService } from './gbrain'
@@ -151,6 +156,12 @@ import { clawService } from './claw'
 import { clawHost } from './claw/host'
 import { openClawClient, openClawOperations, OpenClawSignIn } from './openClawAccount'
 import {DirectoryReader} from './gatewayDirectory'
+import { conversationClient } from './conversationClient'
+import { GatewaySourceBroker } from './gatewaySourceBroker'
+import { GatewaySessions, readGatewaySessions } from './gatewaySessions'
+import { OwnerReads, type ReadOwner } from './ownerReads'
+import { hermesSidebar, type SidebarBatch } from './linkedHistory'
+import { toBot } from '../src/shared/identity'
 import { LinkedChats } from './linkedChat'
 import { readLinkedBots } from '../src/shared/linkedBots'
 import {BackgroundGateways} from './backgroundGateways'
@@ -218,6 +229,7 @@ const cloudSleep = new CloudSleep((hostname, asleep) => {
     if (new URL(gateway.base).hostname.toLowerCase().replace(/\.$/, '') !== hostname) continue
     if (asleep) forgetReader(gateway.id)
     background.sleepChanged(gateway.id, asleep)
+    sourceBroker.changed(gateway.id)
   }
 })
 const cloud=new CloudManager(new CloudPortal(new PrivateRecord(join(root,'cloud-portal.bin'),safeStorage,validGrant),(input,init)=>fetch(input,init)),cloudSleep)
@@ -374,8 +386,97 @@ if (!startupHardware) app.disableHardwareAcceleration()
 const index = join(__dirname, '../renderer/index.html')
 const entry = pathToFileURL(index).href
 
+const combinedReads = new CombinedTaskReads()
+const taskIncarnations = new WeakMap<object, string>()
+function taskSources(): TaskSource[] {
+  const roots = [{ id: '', name: 'This Mac', engine: undefined }, ...accounts.list().gateways]
+  return roots.map(({ id, name, engine }) => {
+    if (engine === 'openclaw') return { id, name, incarnation: 'unsupported:' + id, unsupported: true,
+      current: () => accounts.list().gateways.some(row => row.id === id && row.engine === 'openclaw'),
+      read: async () => { throw Error('unsupported') }, open: async () => { throw Error('unsupported') } }
+    const open = windows.get(id)
+    if (open) return open.taskSource(name)
+    if (!id || sleeping(id)) return { id, name, incarnation: 'local-closed', current: () => !windows.has(id) && (!id || sleeping(id)),
+      read: async () => { throw Error('offline') }, open: async () => { throw Error('offline') } }
+    const session = accounts.session(id)
+    const fetch = session.authenticatedFetch
+    let incarnation = taskIncarnations.get(fetch)
+    if (!incarnation) { incarnation = randomUUID(); taskIncarnations.set(fetch, incarnation) }
+    const current = () => {
+      try { return !windows.has(id) && accounts.session(id).authenticatedFetch === fetch }
+      catch { return false }
+    }
+    return { id, name, incarnation, current,
+      read: async () => {
+        if (!current()) throw Error('unavailable')
+        const answer = await responseJSON(await fetch('/api/plugins/hermes-hq-push/tasks?profile=default', {
+          method: 'GET', headers: { accept: 'application/json' }, redirect: 'error',
+          credentials: 'omit', signal: AbortSignal.timeout(25000),
+        }))
+        if (!current()) throw Error('unavailable')
+        if (answer.enabled === false || record(answer.settings).enabled === false)
+          return { rev: 0, tasks: [], enabled: false }
+        if (!Number.isSafeInteger(answer.rev) || answer.unchanged === true || !Array.isArray(answer.tasks))
+          throw Error('unavailable')
+        const list = normalizeTaskList({ repeats: repeatRules, ...answer })
+        if (new Set(list.tasks.map(t => t.id)).size !== list.tasks.length) throw Error('unavailable')
+        return list
+      },
+      open: async task => {
+        if (!current()) throw Error('unavailable')
+        openDesktop(id)
+        windows.get(id)?.openTask(task, () => {
+          try { return accounts.session(id).authenticatedFetch === fetch }
+          catch { return false }
+        })
+      },
+    }
+  })
+}
+
 const directory=new Map<string, DirectoryReader>()
-const background=new BackgroundGateways(connectionFor,updateBadge,directoryFor)
+const directoryGeneration = new Map<string, string>()
+const directoryMarkers = new Map<string, ReadonlyMap<string, import('../src/shared/gateways').GatewayMarker>>()
+const sourceBroker = new GatewaySourceBroker(() => {
+  const roots = [{id:'', name:'Local Hermes', engine:undefined}, ...(accounts.canSwitchGateways ? accounts.list().gateways : [])]
+  return roots.map(({id,name,engine}) => {
+    const open = windows.get(id)
+    const generation = JSON.stringify([id ? accounts.directoryGrant(id) : identityFor(''), open?.sourceGeneration() ?? 'closed'])
+    const asleep = sleeping(id)
+    const permissions = JSON.stringify(['directory', open?.readOnly() ?? false, asleep])
+    return {id,name,engine,generation,permissions,
+      ...(asleep ? {sleeping:true, presence: ():GatewayPresence => ({state:'offline', bots:[]})} : open ? {presence: () => open.presence()} : {}),
+      read: () => {
+        if (directoryGeneration.get(id) !== generation) forgetReader(id)
+        let reader = directory.get(id)
+        if (!reader) {
+          reader = directoryFor(id, directoryMarkers.get(id))
+          directory.set(id, reader)
+          directoryGeneration.set(id, generation)
+        }
+        // profiles.list already includes current canonical sessions. Never fan
+        // out inbox/history reads for every Bot just to display this directory.
+        return reader.read(true)
+      },
+      close: () => {
+        if (directoryGeneration.get(id) !== generation) return
+        forgetReader(id)
+        if (!windows.has(id)) releaseGateway(id)
+      },
+    }
+  })
+}, undefined, undefined, (id,value) => background.report(id,value))
+// Closed accounts may advertise labels, never an authenticated read handle.
+const sidebarReads: OwnerReads<SidebarBatch> = new OwnerReads(source => windows.get(source)?.sessionOwner(), sourceBroker.budget)
+accounts.onDirectoryChange = () => sourceBroker.changed()
+const background=new BackgroundGateways(connectionFor,updateBadge,(id, markers) => {
+  directoryMarkers.set(id, markers)
+  const release = sourceBroker.retain(id)
+  return {read: () => sourceBroker.read(id), close: () => {
+    directoryMarkers.delete(id)
+    release()
+  }}
+})
 function sleeping(id: string) {
   return !!id && !accounts.isOpenClaw(id) && !accounts.sshRecord(id) && cloudSleep.has(accounts.base(id))
 }
@@ -388,11 +489,16 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
         roster: async () => profiles.apply(await chat.roster({}, true)),
         close: () => chat.close(),
       }
-    } : undefined, () => sleeping(id))
+    } : undefined, () => sleeping(id), {
+      offline: () => sourceBroker.offline(id),
+      reconnected: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
+    })
+  if (!windows.has(id) && ![...windows.values()].some(window => window.linked.uses(id))) accounts.release(id)
 }
-function connectionFor(id:string):typeof clientFor {
+function connectionFor(id:string, current: () => void = () => {}):typeof clientFor {
   return id
     ? (profile='default',_start=false,rooms=false)=>clientFor(profile,false,rooms,()=>{
+        current()
         const session=accounts.session(id)
         if(session.ssh)return session.ssh.attach(profile,rooms)
         return remoteAttach(accounts.base(id),profile,session.authenticatedFetch,rooms,session.access)
@@ -400,45 +506,19 @@ function connectionFor(id:string):typeof clientFor {
     :clientFor
 }
 function releaseGateway(id: string) {
-  if (![...windows.values()].some(window => window.linked.uses(id))) accounts.release(id)
+  if (!windows.has(id) && ![...windows.values()].some(window => window.linked.uses(id))) accounts.release(id)
 }
 function forgetReader(id:string){
   directory.get(id)?.close()
   directory.delete(id)
+  directoryGeneration.delete(id)
 }
 async function gatewayDirectory(refresh:boolean, linkedSource?:string):Promise<GatewaySection[]>{
-  const roots=[{id:'',name:'Local Hermes',engine:undefined},...accounts.list().gateways]
-  const requested = linkedSource === undefined ? roots : roots.filter(g => g.id === linkedSource)
-  return Promise.all(requested.map(async({id,name,engine})=>{
-    const source = {id,name,...(engine ? {engine} : {})}
-    if (sleeping(id)) return {...source, sleeping:true, state:'offline' as const, bots:[]}
-    const open=windows.get(id)
-    if(open)return {...source,...open.presence()}
-    const closed:GatewayPresence={state:'closed',bots:[]}
-    const tracked=background.refreshing(id)
-    const prior=background.last(id)
-    if(!refresh)return tracked?{...source,background:true,...(prior??{state:'connecting' as const,bots:[]})}:{...source,...closed}
-    const read=()=>{
-      if(tracked)return background.refresh(id)!
-      let reader=directory.get(id)
-      if(!reader) {reader=directoryFor(id);directory.set(id,reader)}
-      const current=reader
-      return reader.read(linkedSource !== undefined).then(status=>directory.get(id)===current?status:closed).finally(()=>{
-        if(!windows.has(id)&&directory.get(id)===current&&accounts.sshRecord(id)){
-          forgetReader(id)
-          releaseGateway(id)
-        }
-      })
-    }
-    let timer:ReturnType<typeof setTimeout>|undefined
-    const deadline=new Promise<GatewayPresence>(resolve=>{
-      timer=setTimeout(()=>resolve({state:'connecting',bots:[]}),7500)
-    })
-    try {
-      const status=await Promise.race([read(),deadline])
-      return {...source,...(tracked?{background:true}:{}),...status}
-    } finally{clearTimeout(timer)}
-  }))
+  const sections = sourceBroker.sections().filter(s => linkedSource === undefined || s.id === linkedSource)
+    .map(s => background.refreshing(s.id) ? {...s, background:true} : s)
+  if (!refresh) return sections.map(s => !s.sleeping && !windows.has(s.id) && !background.refreshing(s.id)
+    ? {...s, state:'closed' as const, bots:[]} : s)
+  return Promise.all(sections.map(async source => ({...source, ...await sourceBroker.read(source.id)})))
 }
 function openDesktop(id: string, refresh = false, stayInPicker = false) {
   if (refresh) for (const window of windows.values()) window.linked.invalidate(id)
@@ -459,6 +539,7 @@ function openDesktop(id: string, refresh = false, stayInPicker = false) {
   }
   const context = desktop(id)
   windows.set(id, context)
+  sourceBroker.changed(id)
   context.createWindow()
 }
 
@@ -644,8 +725,12 @@ function desktop(id: string) {
   })
   let resumeTasks: (() => void) | undefined
   function emit(event: DesktopEvent) {
+    if (event.kind === 'remoteTasks' || event.kind === 'connection' && event.profile === 'default' ||
+        event.kind === 'refresh' && event.tasks) {
+      for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
+    }
     if (event.kind === 'clawChange' || event.kind === 'clawProgress') utilities.send(event)
-    if ((event.kind === 'refresh' && event.tasks) || event.kind === 'serviceChanged') utilities.send(event)
+    if (event.kind === 'remoteTasks' || (event.kind === 'refresh' && event.tasks) || event.kind === 'serviceChanged') utilities.send(event)
     if (event.kind === 'connection' && event.profile === 'default' && event.state === 'online') resumeTasks?.()
     if (event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
         event.kind === 'macPushChanged' || event.kind === 'guideBookmark')
@@ -720,9 +805,17 @@ function desktop(id: string) {
   let setupId:string|undefined
   const profiles = claw ? new OpenClawProfiles(dataRoot,safeStorage) : undefined
   let summary:GatewayPresence={state:'connecting',bots:[]}
+  let sourceGeneration = randomUUID()
   let markers:Ops['gatewayPresence'][0]['markers']=[]
   let destination:GatewaySelection|undefined
+  let combinedTaskDestination: { id: string; valid: () => boolean } | undefined
   const deliverSelection=()=>{
+    if (combinedTaskDestination && !combinedTaskDestination.valid()) combinedTaskDestination = undefined
+    if (combinedTaskDestination && summary.state === 'online' && navigation.ready && (!id || taskAccess)) {
+      const task = combinedTaskDestination.id
+      combinedTaskDestination = undefined
+      emit({ kind: 'navigate', action: 'task', profile: 'default', task })
+    }
     if(!destination || summary.state!=='online' || !summary.bots.some(bot=>bot.profile===destination?.profile))return
     if (gatewayTabs.sharing(id))
       emit({kind:'gatewayTabPage',...destination})
@@ -848,15 +941,20 @@ function desktop(id: string) {
       ...section,
       bots: section.bots.map(({profile, name, face}) => ({profile, name, face, unread: 0, working: false})),
     })),
-    (source, notify) => {
+    (source, notify) => conversationClient(sourceBroker, alertScope(source), source, (source, check) => {
       if (source) accounts.name(source) // Validate the saved account before deriving a path.
       const path = source ? join(root, 'gateways', source) : root
       const appearance = accounts.isOpenClaw(source) ? new OpenClawProfiles(path, safeStorage) : undefined
       const sourceFiles = new Files(path, !!source, undefined, attachmentLimit.read)
-      const client = appearance ? openClawClient(accounts, source, notify, sourceFiles)
-        : new Hermes(sourceFiles, notify, connectionFor(source))
-      const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) =>
-        accounts.session(source).authenticatedFetch(route, init)
+      const deliver = (event: DesktopEvent) => { try { check(); notify(event) } catch { /* Revoked source. */ } }
+      const connect = connectionFor(source, check)
+      const ownedConnection: typeof clientFor = (...args) => { check(); return connect(...args) }
+      const client = appearance ? openClawClient(accounts, source, deliver, sourceFiles, check)
+        : new Hermes(sourceFiles, deliver, ownedConnection)
+      const fetch: import('./remoteTransport').AuthenticatedFetch = (route, init) => {
+        check()
+        return accounts.session(source).authenticatedFetch(route, init)
+      }
       const linkedHttp = source && client instanceof Hermes ? gatewayHttp(client, fetch) : undefined
       if (linkedHttp && client instanceof Hermes) client.displayHistory.source = linkedHttp
       const remote = linkedHttp && client instanceof Hermes
@@ -873,16 +971,19 @@ function desktop(id: string) {
         },
         mainSession: async bot => client instanceof Hermes ? client.mainSession(bot.id, true) : bot.session,
         open: input => client.open(input, true),
-        sessions: async (profile, cursor) => {
+        sessions: async (profile, cursor, check) => {
           if (!(client instanceof Hermes)) return client.sessions({ profile, cursor, scope: 'stored' }, true)
           // Keep excluded parents until the linked directory has reconciled
           // aliases across pages. Only stored history has a cursor.
           const stored = await client.sessions({ profile, cursor, scope: 'stored' })
+          check?.()
           if (stored.next_cursor) return stored
           const live = await client.sessions({ profile, scope: 'live' }).catch(() => undefined)
           return live ? { ...stored, sessions: [...stored.sessions, ...live.sessions] } : stored
         },
         answer: input => client.answer(input),
+        stop: (profile, sid, generation) => client.rpc(profile, 'session.interrupt', {session_id: sid, execution_generation: generation}),
+        model: input => client.modelChange(input),
         ...(client instanceof Hermes ? {
           protectedInput: mac && nativeMacAccess() ? input => readProtected(client,source,input,true) : undefined,
           queue: (profile,operation,params) => client.rpc(profile,({
@@ -898,6 +999,7 @@ function desktop(id: string) {
         pick: async remaining => {
           const result = await dialog.showOpenDialog(win!, { properties: ['openFile', 'multiSelections'] })
           if (result.canceled) return []
+          check()
           if (result.filePaths.length > remaining) throw Error('Choose up to ' + remaining + ' more files.')
           const picked = []
           for (const path of result.filePaths) {
@@ -931,16 +1033,19 @@ function desktop(id: string) {
             return bytes
           })
         },
-        send: (input, assigned, upload) => client.send(input, assigned, upload),
+        send: (input, assigned, upload) => client.send(input, assigned, {
+          ...upload, commit: () => { check(); upload.commit() },
+        }),
         close: () => {
           client.close()
           if (source && !windows.has(source) && !directory.has(source) && !background.refreshing(source)) releaseGateway(source)
         },
       }
-    },
+    }),
     (source): boolean => readOnly || deviceReadOnly || !!windows.get(source)?.readOnly() ||
       existsSync(join(source ? join(root, 'gateways', source) : root, 'read-only')),
     (token, view) => emit({ kind: 'linkedChat', token, view }),
+    sidebarReads,
   )
   const folders = new Folders(profile => hermes.profiles.rows.get(profile)?.path ? localOwnerRoot(profile) : undefined)
   const favoriteFolders = new FavoriteFolders(folders, remoteFolders, localOwnerRoot,
@@ -984,6 +1089,68 @@ function desktop(id: string) {
   }:undefined
   const sockets=pluginSocket(hermes,voiceHost)
   const phoneIdentity=identityFor(id)
+  const visibleAgents = new Set<string>()
+  function sessionOwner(): ReadOwner<SidebarBatch> | undefined {
+    if (sleeping(id) || !win || win.isDestroyed() || summary.state !== 'online' || identityFor(id) !== phoneIdentity) return
+    // Presence can narrow the roster, never grant access. Bind each lease to
+    // this live transport, account, profile homes and current read permission.
+    const grants = new Map<string, unknown>()
+    const mains = new Map<string, string | undefined>()
+    const connection = hermes.connectionId('default')
+    for (const { profile } of summary.bots) {
+      if (claw) {
+        if (!visibleAgents.has(profile) || !claw.hasProfile(profile)) continue
+        const wire = claw.tools(profile)
+        if (wire.valid() && wire.supports('sessions.list') && wire.allows('read', 'sessions.list'))
+          grants.set(profile, [wire.epoch, wire.session])
+      } else {
+        const row = hermes.profiles.rows.get(profile)
+        if (!row || !connection) continue
+        const bot = toBot(row)
+        if (bot.hidden || bot.members) continue
+        grants.set(profile, [localOwnerRoot(profile), bot.session])
+        mains.set(profile, bot.session)
+      }
+    }
+    return {
+      id, incarnation: JSON.stringify([sourceGeneration, connection, readOnly, deviceReadOnly, [...grants]]),
+      permits: profile => grants.has(profile),
+      read: async current => {
+        const batch = await (claw ? claw.sidebar(current) : hermesSidebar(service, current, p => mains.get(p)))
+        if (!current()) throw Error('This gateway changed. Refresh and try again.')
+        // Attention can rank a verified chat, never introduce one.
+        for (const { profile, attention } of summary.bots) {
+          if (!attention) continue
+          const chat = batch.rows.get(profile)?.find(row => row.sid === attention)
+          if (chat) chat.attention = true
+        }
+        return batch
+      },
+    }
+  }
+  function sessionsSource(pages:number) {
+    const owner = sessionOwner()
+    if (!owner || !gatewayTabs.sharing(id)) return
+    const bots = summary.bots.filter(bot=>owner.permits(bot.profile))
+    return {
+      ...owner, bots, writable:!readOnly && !deviceReadOnly, claw:!!claw,
+      read: (current:()=>boolean) => readGatewaySessions(bots,pages,current,
+        profile => claw ? claw.tools(profile).session : toBot(hermes.profiles.rows.get(profile)!).session,
+        async (profile,cursor) => {
+          if (claw) return claw.sessions({profile,cursor,scope:'stored'},true)
+          const stored = await hermes.sessions({profile,cursor,scope:'stored'})
+          if (cursor || !current()) return stored
+          const live = await hermes.sessions({profile,scope:'live'}).catch(()=>undefined)
+          return live ? {...stored,sessions:[...stored.sessions,...live.sessions]} : stored
+        }),
+    }
+  }
+  const gatewaySessions: GatewaySessions = new GatewaySessions(
+    (source,pages)=>windows.get(source)?.sessionsSource(pages), sourceBroker.budget)
+  function sessionsChanged() {
+    if (gatewayTabs.sharing(id)) for (const [other,context] of windows)
+      if (gatewayTabs.sharing(other)) context.emit({kind:'gatewayRosterChanged'})
+  }
   const macNative = mac && !claw ? nativeMacAccess() : undefined
   let readingProtected = false
   async function readProtected(client: Hermes, source: string, q: Ops['answer'][0], linked: boolean) {
@@ -1044,7 +1211,10 @@ function desktop(id: string) {
     const scope = syncScope(profile)
     return scope && JSON.stringify([scope,pluginChanges.get(profile)])
   }
-  const pluginsChanged = (profile:string) => pluginChanges.set(profile,(pluginChanges.get(profile)??0)+1)
+  const pluginsChanged = (profile:string) => {
+    pluginChanges.set(profile,(pluginChanges.get(profile)??0)+1)
+    if (profile === 'default') discoverTasks(true)
+  }
   const push = !claw ? macPush?.bind({
     gateway:id,scope:alertScope(id),http:service,writable:canWriteAccount,
     generation:profile=>hermes.profiles.rows.has(profile)?generation(profile):undefined,
@@ -1061,10 +1231,12 @@ function desktop(id: string) {
     emit,
     prepare: (path, message, writable) => shares.forShortcut(path, message, { root: dataRoot, files, writable }),
   }
-  let away = false
-  const viewing = mac && !claw ? new ViewingLease(service, () =>
-    canWriteAccount() && !away && !!win?.isFocused() && win.isVisible() && !win.isMinimized() &&
-    powerMonitor.getSystemIdleState(120) === 'active') : undefined
+  let away = false, suspended = false, switchedUser = false
+  const makeViewing = () => !claw ? new ViewingLease(service, () =>
+    canWriteAccount() && !away && !suspended && !switchedUser &&
+    !!win?.isFocused() && win.isVisible() && !win.isMinimized() &&
+    powerMonitor.getSystemIdleState(120) === 'active', profile => syncScope(profile, false)) : undefined
+  let viewing = makeViewing()
   const macTasks = new MacTasks({
     native:macNative,
     owner:profile=>{
@@ -1080,7 +1252,7 @@ function desktop(id: string) {
     writable: () => !!win && !win.isDestroyed() && !claw && !readOnly && !deviceReadOnly &&
       hermes.profiles.rows.has('default') && (!id || phoneIdentity === JSON.stringify([id,accounts.base(id),accounts.identity(id)])),
     visible: () => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() &&
-      !away && ['active','idle'].includes(powerMonitor.getSystemIdleState(1)),
+      !away && !suspended && !switchedUser && ['active','idle'].includes(powerMonitor.getSystemIdleState(1)),
     approve: () => approveDevice('deviceAccess'),
     updated: (draft) => {
       const event: DesktopEvent = {kind:'macAccessChanged',draft}
@@ -1200,11 +1372,55 @@ function desktop(id: string) {
   const messaging=id?remoteMessaging(service,endpointOwner):{}
   const serviceBytes = id && !claw ? gatewayBytes(hermes, remoteRequest) : undefined
   const serviceUpload = id && !claw ? gatewayUpload(hermes, remoteRequest) : undefined
-  const tasksRemote = id && !claw ? remoteTasks(service, hermes.profiles, localOwnerRoot, serviceBytes) : undefined
-  const { reconnect, ...taskOps } = taskOutbox(tasksRemote?.ops ?? localAgent,
+  const combinedTasks = combinedReads.view(() =>
+    mac && !claw && win && !win.isDestroyed() && phoneIdentity === identityFor(id) ? taskSources() : [])
+  const taskWindowIncarnation = randomUUID()
+  function taskSource(name: string): TaskSource {
+    const lease = syncScope('default', false)
+    const incarnation = JSON.stringify([taskWindowIncarnation, lease])
+    const current = () => !!lease && windows.get(id)?.hermes === hermes && summary.state === 'online' &&
+      syncScope('default', false) === lease
+    return { id, name, incarnation, current,
+      read: async () => {
+        if (!current()) throw Error('unavailable')
+        const list = await (tasksRemote ? tasksRemote.readSnapshot() : localAgent.tasks({ profile: 'default' }))
+        if (!current()) throw Error('unavailable')
+        return list
+      },
+      open: async task => {
+        if (!current()) throw Error('unavailable')
+        show()
+        combinedTaskDestination = { id: task, valid: current }
+        deliverSelection()
+      },
+    }
+  }
+  let taskAccess: boolean | undefined
+  let taskProbe: string | undefined
+  const taskOwner = (profile: string) => {
+    const owner = endpointOwner(profile)
+    return owner && win && !win.isDestroyed()
+      ? JSON.stringify([owner, hermes.connectionId('default'), accessRevision]) : undefined
+  }
+  const tasksRemote = id && !claw ? remoteTasks(service, hermes.profiles, taskOwner, serviceBytes, available => {
+    if (taskAccess === available) return
+    if (!available) void forgetTaskList().catch(() => {})
+    taskAccess = available
+    emit({ kind: 'remoteTasks', available })
+    if (available) deliverSelection()
+    else combinedTaskDestination = undefined
+  }) : undefined
+  function discoverTasks(force = false) {
+    const scope = taskOwner('default')
+    if (!tasksRemote || !scope || (!force && taskProbe === scope)) return
+    taskProbe = scope
+    void tasksRemote.probe()
+  }
+  const { reconnect, forgetTaskList, ...taskOps } = taskOutbox(tasksRemote?.ops ?? localAgent,
     () => endpointOwner('default') || undefined, canWriteAccount,
-    tasksRemote ? { root: dataRoot, cipher: safeStorage } : undefined)
+    tasksRemote ? { root: dataRoot, cipher: safeStorage } : undefined, () => taskAccess !== false)
   if (tasksRemote) resumeTasks = () => {
+    discoverTasks(true)
     void reconnect().then(list => {
       if (list) emit({ kind: 'refresh', profile: 'default', tasks: true })
     }).catch(() => { /* Tasks reports unavailable storage on the next read. */ })
@@ -1328,13 +1544,20 @@ function desktop(id: string) {
       return [...taskChatIndex(list)]
     },
     taskChat:taskChats({
-      owner:profile=>!claw&&canWriteAccount()?localOwnerRoot(profile):undefined,
+      owner:profile=>!claw&&taskAccess!==false&&canWriteAccount()
+        ? (tasksRemote ? taskOwner(profile) : localOwnerRoot(profile)) : undefined,
       list:tasksRemote?.ops.tasks??localAgent.tasks,
       create:(profile,params,verify)=>createOwnedChat(hermes.client(profile),profile,params,verify),
       link:tasksRemote?.chatLink??chatLinkStore(hermes.profiles),
     }),
     taskDocument:taskDocuments({
-      available:(profile,write)=>!claw&&hermes.profiles.known(profile)&&(!write||canWriteAccount()),
+      available:(profile,write)=>!claw&&taskAccess!==false&&hermes.profiles.known(profile)&&(!write||canWriteAccount()),
+      scope: tasksRemote ? () => taskOwner('default') : undefined,
+      remotePreview: tasksRemote && remoteFiles ? async q => {
+        const ref = await tasksRemote.attachment(q)
+        if (files.hasCustomLimit()) files.checkSize((await remoteFiles.stat(ref)).size)
+        return remoteFiles.preview(ref)
+      } : undefined,
       files,
       store:tasksRemote?.documentStore??documentStore(hermes.profiles),
       pick:async()=>{
@@ -1413,6 +1636,7 @@ function desktop(id: string) {
         mkdirSync(dataRoot,{recursive:true,mode:0o700})
         writeFileSync(lockFile,'1',{mode:0o600})
         readOnly=true
+        void viewing?.update()
         accessRevision++
         macTasks.close()
         macAccess.pause()
@@ -1438,6 +1662,11 @@ function desktop(id: string) {
           accessRevision++
           macAccess.start()
         }
+      }
+      if (readOnly === enabled) {
+        sourceGeneration = randomUUID()
+        sourceBroker.changed(id)
+        sessionsChanged()
       }
       for (const window of windows.values()) window.linked.accessChanged(id)
       hermes.invalidateReadCache()
@@ -1479,6 +1708,7 @@ function desktop(id: string) {
       reviewConnection()
       if(mac && win && !win.isDestroyed())win.webContents.setIgnoreMenuShortcuts(!!navigation.recordingShortcut)
       deliverAlert()
+      if (combinedTaskDestination) deliverSelection()
       if(id===last)updateMenus()
       if(navigation.ready&&launchAction){
         const pending=launchAction
@@ -1635,22 +1865,28 @@ function desktop(id: string) {
       pairing.clear()
     },
     gatewayBackground: ({enabled})=>background.option(id,enabled),
-    gatewayViewing: target => { void viewing?.update(target) },
+    gatewayViewing: targets => viewing?.update(targets),
     gatewayPresence: state=>{
       const previous = summary
       summary=safePresence(state, true)
+      if (previous.state !== summary.state)
+        for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
+      if (previous.state !== summary.state) sourceGeneration = randomUUID()
+      sourceBroker.changed(id)
       if (windows.size > 1 && gatewayTabs.sharing(id) &&
           JSON.stringify(safePresence(previous)) !== JSON.stringify(safePresence(summary))) {
         for (const [other, context] of windows)
           if (other !== id && gatewayTabs.sharing(other)) context.emit({kind:'gatewayRosterChanged'})
       }
-      // Wake only windows with stale linked identities. No roster travels in the signal.
-      if (windows.size > 1 && summary.state === 'online') {
+      // A linked reader may have lost or gained a live owner. Send no data.
+      if (windows.size > 1 && (previous.state !== summary.state || summary.state === 'online')) {
         const roster = new Map(summary.bots.map(b => [b.profile, b]))
         for (const other of windows.values())
-          if (other.linked.needsRefresh(id, roster)) other.emit({ kind: 'linkedBotsChanged' })
+          if (previous.state !== summary.state ? other.linked.tracks(id) : other.linked.needsRefresh(id, roster))
+            other.emit({ kind: 'linkedBotsChanged' })
       }
       deliverAlert()
+      if (summary.state === 'online') discoverTasks()
       markers=Array.isArray(state.markers)?state.markers.slice(0,500).filter(m=>
         typeof m?.profile==='string' && m.profile.length<=512 && Number.isFinite(m.through) &&
         Number.isFinite(m.mutedUntil) && typeof m.unread==='boolean'
@@ -1658,6 +1894,31 @@ function desktop(id: string) {
       push?.presence({...safePresence(summary),markers,alerts:state.alerts})
       updateBadge()
       deliverSelection()
+    },
+    combinedTaskClose: () => combinedTasks.clear(),
+    combinedTaskSources: () => combinedTasks.catalog(),
+    combinedTaskRead: ({ token }) => combinedTasks.read(token),
+    combinedTaskOpen: ({ token, id: task, rev }) => combinedTasks.open(token, task, rev),
+    gatewayBrowse: q => {
+      const sender = asking
+      if (!sender || sender !== win?.webContents || !q || typeof q.view !== 'string' || !q.view || q.view.length > 128 ||
+          !['start','refresh','stop','open'].includes(q.action) ||
+          Object.keys(q).some(key => !['action','view','row'].includes(key))) throw Error('Choose an available gateway row.')
+      const window = sender.id
+      if (q.action === 'stop') { sourceBroker.stop(window, q.view); return {} }
+      if (q.action === 'start') {
+        return {sections: sourceBroker.start(window, q.view, sections => {
+          if (!sender.isDestroyed()) sender.send('hq:event', {kind:'gatewayDirectoryChanged', view:q.view, sections})
+        })}
+      }
+      if (q.action === 'refresh') return {sections: sourceBroker.refresh(window, q.view)}
+      if (typeof q.row !== 'string') throw Error('Choose an available gateway row.')
+      const target = sourceBroker.resolve(window, q.view, q.row, 'open')
+      if (target.id === id && target.profile) return {local:{profile:target.profile, sid:target.sid}}
+      // Preserve the existing owner-window navigation. Only an offered row can
+      // choose its target; directory reads themselves never call openDesktop.
+      ops.gatewayUse(target)
+      return {}
     },
     gatewayDirectory: async ({refresh})=>(await gatewayDirectory(refresh===true))
       .map(section => ({...section, ...safePresence(section)})),
@@ -1676,10 +1937,28 @@ function desktop(id: string) {
       windows.get(source)?.action(q.edit ? 'editLinkedBot' : 'infoLinkedBot', profile, valid)
       return result
     },
+    linkedSidebar: q => linked.sidebar(q),
     linkedChat: q => linked.request(q),
+    gatewaySessions: q => {
+      if (!mac || !asking || asking !== win?.webContents || !gatewayTabs.sharing(id))
+        throw Error('Open Sessions with All Gateways Together enabled.')
+      const writable = !readOnly && !deviceReadOnly
+      if (q.action === 'close') { gatewaySessions.clear(); return }
+      if (q.action === 'list')
+        return gatewaySessions.list(gatewayTabs.request(id,{}).gateways.map(g=>g.id),q.pages,writable)
+      const {target,edit} = gatewaySessions.take(q,writable)
+      if (!edit) { ops.gatewayUse(target); return }
+      const owner = windows.get(target.id)
+      if (!owner || owner.readOnly()) throw Error(readOnlyMessage)
+      if (target.id !== id && !releaseTools()) throw Error('Gateway change cancelled.')
+      owner.show()
+      owner.emit({kind:'gatewaySessionEdit',edit})
+    },
     gatewayTabs: request => {
       if (!mac) throw Error('Shared window tabs are available on Mac.')
-      return gatewayTabs.request(id, request)
+      const snapshot = gatewayTabs.request(id, request)
+      if (!snapshot.enabled) for (const context of windows.values()) context.clearSessions()
+      return snapshot
     },
     gatewayUse: ({ id: next, profile, sid, page, historyIndex, activationId }) => {
       if (page !== undefined || historyIndex !== undefined || activationId !== undefined) {
@@ -1714,6 +1993,7 @@ function desktop(id: string) {
         throw Error('The gateway changed. Close its window and try again.')
       assertPhoneIdle(removedPhone)
       accounts.remove(other)
+      for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: other })
       for (const window of windows.values()) window.linked.invalidate(other)
       removedPhone.clear()
       notificationRoutes?.forget(other)
@@ -1787,6 +2067,7 @@ function desktop(id: string) {
         pluginAccountScope: alertScope(id),
         gatewayName,
         canSwitchGateways: accounts.canSwitchGateways,
+        remoteTasks: taskAccess,
         account,
         engine:claw ? 'openclaw' : undefined,
         clawCatalogs: claw?.catalogs,
@@ -1914,7 +2195,11 @@ function desktop(id: string) {
       if (!claw) phone.resume()
       if (id) gatewayStage('roster-ready')
       shortcutProfiles = result.filter(bot => !bot.members).map(bot => bot.id)
-      return profiles ? profiles.apply(result) : result
+      if (!profiles) return result
+      const agents = profiles.apply(result)
+      visibleAgents.clear()
+      for (const agent of agents) if (!agent.hidden && !agent.members) visibleAgents.add(agent.id)
+      return agents
     },
     preview: (q) => claw ? claw.preview(q) : hermes.preview(q.profile),
     open: async (q) => {
@@ -1949,7 +2234,7 @@ function desktop(id: string) {
     },
     branch: (q) => hermes.branch(q),
     withdrawQueued:q=>withdrawQueued(hermes,q),
-    rename: (q) => chat.rename(q),
+    rename: async q => { const result = await chat.rename(q); sessionsChanged(); return result },
     reactionSetting:async({profile,sid,on})=>{
       if(typeof on!=='boolean'||!hermes.hasChat(profile,sid))throw Error('Open a chat before changing reactions.')
       await hermes.client(profile).request('config.set',{key:'display.message_reactions',value:String(on),session_id:sid})
@@ -2054,7 +2339,7 @@ function desktop(id: string) {
       return gatewayReadMark(service,q,()=>hermes.mainSession(q.profile),
         ()=>!!scope&&scope===syncScope(q.profile,!!q.intent))
     },
-    sessionAction: (q) => chat.sessionAction(q),
+    sessionAction: async q => { const result = await chat.sessionAction(q); sessionsChanged(); return result },
     cancelUpload: (q) => uploads.cancel(q),
     sendGroup: (q) => {
       if (approvalRequest(q.text)) throw Error(accessMessage)
@@ -2189,8 +2474,11 @@ function desktop(id: string) {
     edit: async (q) => {
       try{
         if(!profiles)return await hermes.profiles.edit(q)
-        return await profiles.save(q.profile,q.changes,()=>claw!.updateIdentity(
+        const agent = await profiles.save(q.profile,q.changes,()=>claw!.updateIdentity(
           q.profile,q.changes,()=>!readOnly&&!deviceReadOnly,()=>approveDevice('gatewayEdit')))
+        if (agent.hidden || agent.members) visibleAgents.delete(agent.id)
+        else visibleAgents.add(agent.id)
+        return agent
       }
       finally{hermes.invalidateProfiles(q.profile)}
     },
@@ -2387,6 +2675,10 @@ function desktop(id: string) {
     liveVoice:q=>liveVoice.run(q),
     liveWords:q=>words.run(q),
     languageModel:q=>languageModel(app.isPackaged,q),
+    talkTiming: async ({ profile }) => {
+      const config = await service({ profile, path: '/api/config', includeDefaultProfile: true, timeout: 3500 })
+      return talkTiming(record(config.voice))
+    },
     speechStatus:({profile})=>speechAvailability(service,profile),
     transcribe: ({ profile, data,mime='audio/webm',relay }) => {
       if (!hermes.profiles.rows.has(profile)) throw new Error('Unknown profile.')
@@ -2412,6 +2704,7 @@ function desktop(id: string) {
     sessions.set(id, end)
   }
   function call(key: keyof Ops, payload: never, sender: Electron.WebContents) {
+    if (key === 'gatewayViewing' && sender !== win?.webContents) throw Error('Open the conversation window.')
     const viewer = key === 'watchBrowser' ? 'watchBrowser' :
       key === 'screenOpen' || key === 'screenControl' || key === 'screenClose' ? 'screen' : undefined
     if (viewer && !utilities.ownsViewer(viewer,sender,string(record(payload).profile)))
@@ -2426,6 +2719,9 @@ function desktop(id: string) {
       throw new Error(localOnly)
     const edits=record(record(payload).changes)
     const localAppearance=!!profiles && key === 'edit' && edits.name===undefined && edits.photoData===undefined
+    // Viewing is gated by the focused window and account at dispatch. Its
+    // lease must not hold the edit lock while a withdrawal is in flight.
+    if (key === 'gatewayViewing') return ops.gatewayViewing(payload)
     const result=dispatchChecked(localAppearance || allowsRead(key,payload),()=>{
       asking=sender
       try{return ops[key](payload)}finally{asking=undefined}
@@ -2479,7 +2775,7 @@ function desktop(id: string) {
     })
     win = w
     const presented = publishWindowVisibility(w)
-    const awake=()=>{hermes.wakeReads();emit({kind:'awake'})}
+    const awake=()=>{suspended=false;hermes.wakeReads();emit({kind:'awake'})}
     const lockShells=()=>shells.lock()
     const withdraw = () => { void viewing?.update() }
     w.on('blur', withdraw)
@@ -2495,27 +2791,28 @@ function desktop(id: string) {
       words.close()
       void liveVoice.close()
     }
-    const awayFromMac = () => {
-      away = true
-      withdraw()
-      stopVoice()
-    }
-    const backAtMac = () => { away = false }
+    // Lock, suspend and user switching can overlap. Resume alone never
+    // cancels a lock or a different user's active session.
+    const awayFromMac = () => { away = true; withdraw(); stopVoice() }
+    const backAtMac = () => { away = false; emit({kind:'viewingRefresh'}) }
+    const resign = () => { switchedUser = true; withdraw(); stopVoice() }
+    const activate = () => { switchedUser = false; emit({kind:'viewingRefresh'}) }
+    const suspend = () => { suspended = true; withdraw(); stopVoice() }
     powerMonitor.on('lock-screen',awayFromMac)
     powerMonitor.on('unlock-screen',backAtMac)
-    powerMonitor.on('user-did-resign-active',awayFromMac)
-    powerMonitor.on('user-did-become-active',backAtMac)
+    powerMonitor.on('user-did-resign-active',resign)
+    powerMonitor.on('user-did-become-active',activate)
     powerMonitor.on('lock-screen',lockShells)
     powerMonitor.on('suspend',lockShells)
-    powerMonitor.on('suspend',stopVoice)
+    powerMonitor.on('suspend',suspend)
     w.once('closed',()=>{
       powerMonitor.removeListener('lock-screen',awayFromMac)
       powerMonitor.removeListener('unlock-screen',backAtMac)
-      powerMonitor.removeListener('user-did-resign-active',awayFromMac)
-      powerMonitor.removeListener('user-did-become-active',backAtMac)
+      powerMonitor.removeListener('user-did-resign-active',resign)
+      powerMonitor.removeListener('user-did-become-active',activate)
       powerMonitor.removeListener('lock-screen',lockShells)
       powerMonitor.removeListener('suspend',lockShells)
-      powerMonitor.removeListener('suspend',stopVoice)
+      powerMonitor.removeListener('suspend',suspend)
     })
     powerMonitor.on('resume',awake)
     w.once('closed',()=>powerMonitor.removeListener('resume',awake))
@@ -2533,7 +2830,7 @@ function desktop(id: string) {
     }
     focus()
     w.on('focus', focus)
-    w.on('focus',()=>hermes.wakeReads())
+    w.on('focus',()=>{hermes.wakeReads();emit({kind:'viewingRefresh'})})
     media.bind(w.webContents.session)
     bindInlinePage(w.webContents)
     configureDesktopPermissions(w.webContents.session)
@@ -2558,7 +2855,15 @@ function desktop(id: string) {
         /* size is optional */
       }
     })
+    const browseWindow = w.webContents.id
     const closeViews = () => {
+      combinedTasks.clear()
+      combinedTaskDestination = undefined
+      gatewaySessions.clear()
+      sourceBroker.stop(browseWindow)
+      sourceGeneration = randomUUID()
+      summary = {state:'connecting', bots:[]}
+      if (windows.has(id)) sourceBroker.changed(id)
       withdraw()
       files.thumbnails?.clear()
       continuity.endRestore()
@@ -2597,6 +2902,11 @@ function desktop(id: string) {
       phone.close()
       media.dispose()
       windows.delete(id)
+      for (const other of windows.values()) {
+        other.emit({ kind: 'combinedTasksChanged', source: id })
+        if (other.linked.tracks(id)) other.emit({ kind: 'linkedBotsChanged' })
+      }
+      sessionsChanged()
       gatewayTabs.closed(id)
       if(!windows.size)closedMenu={id,state:{...navigation,ready:false,talk:undefined,tasks:false,terminal:false,editing:false}}
       if (last === id) {
@@ -2611,10 +2921,13 @@ function desktop(id: string) {
       macAccess.close()
       closeViews()
       appGroups.close()
-      hermes.close()
-      releaseGateway(id)
+      void Promise.resolve(viewing?.retire()).finally(() => {
+        hermes.close()
+        if (!windows.has(id) && !directory.has(id) && !background.refreshing(id)) releaseGateway(id)
+      })
       if (!id) void quitReminders?.suspend().catch(() => console.warn('Could not schedule task reminders.'))
       background.closed(id,markers)
+      sourceBroker.changed(id)
     })
     void w.loadFile(index)
   }
@@ -2637,7 +2950,11 @@ function desktop(id: string) {
     reviewConnection,
     resumeAlert:(route:RestoredAlert|string)=>{pendingAlert=route;deliverAlert()},
     navigation:()=>navigation,
+    taskSource,
+    openTask: (task: string, valid: () => boolean) => { combinedTaskDestination = { id: task, valid }; deliverSelection() },
     presence:()=>summary,
+    sessionOwner, sessionsSource, clearSessions: () => gatewaySessions.clear(),
+    sourceGeneration:()=>sourceGeneration,
     linked,
     select:(chat:GatewaySelection)=>{destination=chat;deliverSelection()},
     call,
@@ -2650,7 +2967,17 @@ function desktop(id: string) {
     files,
     utilities,
     owns: (web: Electron.WebContents) => web === win?.webContents||utilities.has(web),
-    refresh: () => {
+    refresh: async () => {
+      sourceGeneration = randomUUID()
+      summary = {state:'connecting', bots:[]}
+      sourceBroker.changed(id)
+      combinedTasks.clear()
+      combinedTaskDestination = undefined
+      taskProbe = undefined
+      tasksRemote?.invalidate()
+      const old = viewing
+      await old?.retire()
+      if (old !== viewing || !win || win.isDestroyed()) return
       continuity.endRestore()
       linked.invalidate(id)
       reveal.clear()
@@ -2662,9 +2989,13 @@ function desktop(id: string) {
       clawTools?.clear()
       claw?.close()
       hermes.close()
+      viewing = makeViewing()
       emit({ kind: 'navigate', action: 'reauthenticated' })
     },
+    retireViewing: () => viewing?.retire(),
     shutdown: () => {
+      combinedTasks.clear()
+      combinedTaskDestination = undefined
       continuity.endRestore()
       linked.close()
       reveal.clear()
@@ -2866,7 +3197,15 @@ function setup() {
     { role: 'windowMenu' },
     { role: 'help', submenu: [item('Keyboard shortcuts', 'shortcuts', 'CmdOrCtrl+/')] },
   ]
-  Menu.setApplicationMenu(Menu.buildFromTemplate(menu))
+  const locale = interfaceLanguage(app.getPreferredSystemLanguages())
+  function localizeMenu(items: Electron.MenuItemConstructorOptions[]) {
+    for (const item of items) {
+      if (item.label) item.label = uiText(item.label, locale)
+      if (Array.isArray(item.submenu)) localizeMenu(item.submenu)
+    }
+    return items
+  }
+  Menu.setApplicationMenu(Menu.buildFromTemplate(localizeMenu(menu)))
   if(mac&&app.dock)app.dock.setMenu(Menu.buildFromTemplate(dockCommands(state,action=>{
     if(action.startsWith('desk.talk')){
        if(owner&&owner===windows.get(id??''))owner.action(action)
@@ -2879,7 +3218,7 @@ function setup() {
     if(!target)return
     target.show()
     target.action(action)
-  })))
+  },key => uiText(key, locale))))
   }
   updateMenus()
   if (updates) {
@@ -2945,6 +3284,7 @@ else {
   app.on('window-all-closed', () => {
     if(!mac||!app.isPackaged)app.quit()
   })
+  let retiringViewing=false,viewingRetired=false
   let handingOff=false,handedOff=false
   app.on('before-quit', (event) => {
     if (!quitConfirmed) {
@@ -2954,6 +3294,17 @@ else {
       }
       quitConfirmed = true
       for (const desktop of windows.values()) desktop.prepareToQuit()
+    }
+    if (!viewingRetired && windows.size) {
+      event.preventDefault()
+      if (!retiringViewing) {
+        retiringViewing = true
+        void Promise.all([...windows.values()].map(desktop => desktop.retireViewing())).finally(() => {
+          viewingRetired = true
+          app.quit()
+        })
+      }
+      return
     }
     if(quitReminders&&!handedOff){
       event.preventDefault()

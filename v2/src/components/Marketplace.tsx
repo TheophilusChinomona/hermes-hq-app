@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import '../agent.css'
 import { useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
@@ -18,14 +19,14 @@ export function Marketplace({ profile }: { profile: string }) {
         <Row
           right={
             <Select
-              label="Install to Bot"
+              label={uiText("Install to Bot")}
               options={bots.map((b) => [b.id, '@' + b.id])}
               value={chosen}
               change={pick}
             />
           }
         >
-          Install to
+          {uiText("Install to")}
         </Row>
       )}
       <Store key={chosen} profile={chosen} />
@@ -91,7 +92,7 @@ function Store({ profile }: { profile: string }) {
         }}
       >
         <ArrowLeft size={14} />
-        Back to Marketplace
+        {uiText("Back to Marketplace")}
       </button>
       <Feedback {...review} />
       {skill && (
@@ -104,10 +105,10 @@ function Store({ profile }: { profile: string }) {
           </p>
           {failure && <p role="alert">{failure}</p>}
           {installed ? (
-            <Row action={() => modal('skills', profile)}>View installed skills</Row>
+            <Row action={() => modal('skills', profile)}>{uiText("View installed skills")}</Row>
           ) : (
             <button className="primary" disabled={busy || readonly} onClick={() => void install()}>
-              {busy ? 'Installing…' : 'Install for @' + profile}
+              {busy ? uiText("Installing…") : 'Install for @' + profile}
             </button>
           )}
         </Section>
@@ -121,7 +122,7 @@ function Store({ profile }: { profile: string }) {
     <>
       {reviewing}
       <div hidden={!!reviewing}>
-        <div className="agent-pills" role="group" aria-label="Marketplace views">
+        <div className="agent-pills" role="group" aria-label={uiText("Marketplace views")}>
           <button aria-pressed={category === 'all'} onClick={() => pick('all')}>
             Nous Research catalog
           </button>
@@ -129,7 +130,7 @@ function Store({ profile }: { profile: string }) {
             Gateway skills
           </button>
           <button aria-pressed={category === 'plugins'} onClick={() => pick('plugins')}>
-            Install by name or URL
+            {uiText("Install by name or URL")}
           </button>
         </div>
         {category === 'all' ? (
@@ -145,15 +146,15 @@ function Store({ profile }: { profile: string }) {
                 find(query.trim())
               }}
             >
-              <AgentSearch label="Search skill catalog" value={query} change={type} />
+              <AgentSearch label={uiText("Search skill catalog")} value={query} change={type} />
               <button className="secondary" type="submit">
-                Search catalog
+                {uiText("Search catalog")}
               </button>
             </form>
             <Feedback {...catalog} />
             {!catalog.loading && catalog.value && (
-              <Section title={search || 'Skill catalog'}>
-                {!entries?.length && <Row>No matching skills.</Row>}
+              <Section title={search || uiText("Skill catalog")}>
+                {!entries?.length && <Row>{uiText("No matching skills.")}</Row>}
                 {entries?.map((r, i) => (
                   <Row
                     key={i}
@@ -163,18 +164,18 @@ function Store({ profile }: { profile: string }) {
                     {r.name || r.identifier}
                   </Row>
                 ))}
-                {!search && page > 1 && <Row action={() => go(page - 1)}>Previous page</Row>}
+                {!search && page > 1 && <Row action={() => go(page - 1)}>{uiText("Previous page")}</Row>}
                 {!search && page < (catalog.value.total_pages || 1) && (
-                  <Row action={() => go(page + 1)}>Next page</Row>
+                  <Row action={() => go(page + 1)}>{uiText("Next page")}</Row>
                 )}
               </Section>
             )}
           </>
         )}
-        <Section title="Manage">
-          <Row action={() => modal('skills', profile)}>Installed skills</Row>
-          <Row action={() => openAgent('extensions', 'mcp', profile)}>MCP servers</Row>
-          <Row action={() => modal('apps', profile)}>Connected apps</Row>
+        <Section title={uiText("Manage")}>
+          <Row action={() => modal('skills', profile)}>{uiText("Installed skills")}</Row>
+          <Row action={() => openAgent('extensions', 'mcp', profile)}>{uiText("MCP servers")}</Row>
+          <Row action={() => modal('apps', profile)}>{uiText("Connected apps")}</Row>
         </Section>
       </div>
     </>

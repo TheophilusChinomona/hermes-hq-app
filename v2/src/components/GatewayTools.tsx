@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { SpawnTree } from './SpawnTree'
 import { PageActionField, usePageQuery } from './PageActionField'
 import { Marketplace } from './Marketplace'
@@ -82,7 +83,7 @@ function ImportSessions({ profile }: { profile: string }) {
           }}
         >
           <ArrowLeft size={14} />
-          Back to sessions
+          {uiText("Back to sessions")}
         </button>
         <Section title={session.title || session.label}>
           <Feedback {...preview} />
@@ -98,7 +99,7 @@ function ImportSessions({ profile }: { profile: string }) {
               {error && <p role="alert">{error}</p>}
               {existing ? (
                 <Row action={() => void selectBot(profile, existing)}>
-                  {made ? 'Open imported chat' : 'Open previously imported chat'}
+                  {made ? uiText("Open imported chat") : uiText("Open previously imported chat")}
                 </Row>
               ) : (
                 <button
@@ -106,7 +107,7 @@ function ImportSessions({ profile }: { profile: string }) {
                   disabled={busy || readonly || !data.messages?.length}
                   onClick={() => void transfer()}
                 >
-                  {busy ? 'Importing…' : 'Import into @' + profile}
+                  {busy ? uiText("Importing…") : 'Import into @' + profile}
                 </button>
               )}
               {data.messages?.map((m, i) => (
@@ -126,9 +127,9 @@ function ImportSessions({ profile }: { profile: string }) {
       <Row
         right={
           <Select
-            label="Coding app"
+            label={uiText("Coding app")}
             options={[
-              ['', 'All apps'],
+              ['', uiText("All apps")],
               ['claude', 'Claude Code'],
               ['codex', 'Codex'],
             ]}
@@ -140,14 +141,14 @@ function ImportSessions({ profile }: { profile: string }) {
           />
         }
       >
-        Coding app
+        {uiText("Coding app")}
       </Row>
-      <AgentSearch value={query} change={type} label="Search this page" />
+      <AgentSearch value={query} change={type} label={uiText("Search this page")} />
       <Feedback {...list} />
       {rows && (
-        <Section title={rows.host || 'Gateway computer'}>
+        <Section title={rows.host || uiText("Gateway computer")}>
           {!!rows.unreadable && <p>{rows.unreadable} logs could not be read.</p>}
-          {!rows.sessions?.length && <Row>No coding sessions found.</Row>}
+          {!rows.sessions?.length && <Row>{uiText("No coding sessions found.")}</Row>}
           {rows.sessions
             ?.filter((s) =>
               [s.label, s.title, s.cwd, s.excerpt]
@@ -164,8 +165,8 @@ function ImportSessions({ profile }: { profile: string }) {
                 {s.title || s.label || s.id}
               </Row>
             ))}
-          {offset > 0 && <Row action={() => page(0)}>First page</Row>}
-          {next != null && next > offset && <Row action={() => page(next)}>Next page</Row>}
+          {offset > 0 && <Row action={() => page(0)}>{uiText("First page")}</Row>}
+          {next != null && next > offset && <Row action={() => page(next)}>{uiText("Next page")}</Row>}
         </Section>
       )}
     </>
@@ -177,7 +178,7 @@ function Records({graph, open}: {graph: Graph; open: (id: string) => void}) {
   return stars.map(({ node, cluster }) => (
     <Row key={node.id} action={() => open(node.id)} detail={node.kind + ' · ' + category(node)}
       leading={<span aria-hidden className="star-dot" data-hq-tone={clusters[cluster].tone} />}
-      right={node.pinned ? <small className="star-pin"><Pin size={13}/> Pinned</small> : undefined}>
+      right={node.pinned ? <small className="star-pin"><Pin size={13}/> {uiText("Pinned")}</small> : undefined}>
       {node.label}
     </Row>
   ))
@@ -187,7 +188,7 @@ function StarMap({ profile }: { profile: string }) {
   const prefs=useHQ(s=>s.prefs.appearance)
   const modeKey='pages.more.starmap.view'
   const mode=prefs[modeKey]==='list'?'list':'map'
-  const switcher=<Select label="Star Map view" value={mode} options={[[ 'map','Map'],['list','List']]}
+  const switcher=<Select label={uiText("Star Map view")} value={mode} options={[[ 'map',uiText("Map")],['list',uiText("List")]]}
      change={value=>pref({appearance:{...prefs,[modeKey]:value}})}/>
   const graph = useResource(() => window.hq.call('learningGraph', { profile }), [profile])
   const [id, pick] = useState('')
@@ -217,7 +218,7 @@ function StarMap({ profile }: { profile: string }) {
       <>
         <button className="secondary star-back" autoFocus data-search-back onClick={() => pick('')}>
           <ArrowLeft size={14} />
-          All records
+          {uiText("All records")}
         </button>
         <Section title={node.label} action={switcher}>
           <Row
@@ -231,37 +232,37 @@ function StarMap({ profile }: { profile: string }) {
           {details.value?.id === id && <p className="gateway-text">{details.value.text}</p>}
         </Section>
         {mode === 'map' && <Constellation graph={graph.value} selected={id} open={pick}/>}
-        <Section title="Linked records">
-          {linked.nodes.length ? <Records graph={linked} open={pick}/> : <Row>No linked records.</Row>}
+        <Section title={uiText("Linked records")}>
+          {linked.nodes.length ? <Records graph={linked} open={pick}/> : <Row>{uiText("No linked records.")}</Row>}
         </Section>
       </>
     )
   return (
     <>
-      <Row right={switcher}>View</Row>
-      <AgentSearch label="Search skills and memory" value={query} change={write} />
+      <Row right={switcher}>{uiText("View")}</Row>
+      <AgentSearch label={uiText("Search skills and memory")} value={query} change={write} />
       <Row
         right={
           <Select
-            label="Record type"
+            label={uiText("Record type")}
             options={[
-              ['', 'All'],
-              ['Memory', 'Memory'],
-              ['Skill', 'Skills'],
+              ['', uiText("All")],
+              ['Memory', uiText("Memory")],
+              ['Skill', uiText("Skills")],
             ]}
             value={kind}
             change={filter}
           />
         }
       >
-        Record type
+        {uiText("Record type")}
       </Row>
       <Feedback {...graph} />
       {mode === 'map' && !!overview.nodes.length && <Constellation graph={overview} open={pick}/>}
       {graph.value && (
-        <Section title="Records">
+        <Section title={uiText("Records")}>
           {!overview.nodes.length && !overview.memory.length &&
-            <Row>{term || kind ? 'No matching records.' : 'No skills or memory yet.'}</Row>}
+            <Row>{term || kind ? 'No matching records.' : uiText("No skills or memory yet.")}</Row>}
           <Records graph={overview} open={pick}/>
           {overview.memory.map((m, i) => (
             <details key={i}>
@@ -278,7 +279,7 @@ function ConnectApps({ bot }: { bot: Bot }) {
   const [query, search] = usePageQuery('connect-apps')
   const connected = useHQ((s) => s.composioConnected)
   return (
-    <Dialog header label="Connect Apps" className="connect-apps-dialog">
+    <Dialog header label={uiText("Connect Apps")} className="connect-apps-dialog">
       <div className="dialog-body">
         <Section>
           {appProviders.filter(id => railItem(id).label.toLowerCase().includes(query.trim().toLowerCase())).map((id) => (
@@ -303,7 +304,7 @@ export default function GatewayTools({ tool, bot }: { tool: Exclude<GatewayTool,
   if (tool === 'composio') return (
     <Dialog label="Composio" className="catalog-dialog">
       <div className="apps-header">
-        <Button plain icon={ArrowLeft} label="Back to Connect Apps" onClick={() => modal('connect-apps', bot.id)} />
+        <Button plain icon={ArrowLeft} label={uiText("Back to Connect Apps")} onClick={() => modal('connect-apps', bot.id)} />
         <h2>Composio</h2>
       </div>
       <div className="dialog-body gateway-tools">
@@ -316,7 +317,7 @@ export default function GatewayTools({ tool, bot }: { tool: Exclude<GatewayTool,
       className={tool === 'import-sessions' ? '' : 'catalog-dialog'}>
       <div className="dialog-body gateway-tools">
         {canReturnToSearch() && (tool === 'star-map' || tool === 'spawn-tree') &&
-          <button className="secondary star-back" onClick={returnToSearch}><ArrowLeft size={14}/>Back to search</button>}
+          <button className="secondary star-back" onClick={returnToSearch}><ArrowLeft size={14}/>{uiText("Back to search")}</button>}
         {tool !== 'spawn-tree' && tool!=='plugin-page.hermes-hq-gbrain'&& <small>Connected as @{bot.id}</small>}
         {tool==='plugin-page.hermes-hq-gbrain'?<GBrain profile={bot.id}/>:tool === 'marketplace' ? (
           <Marketplace profile={bot.id} />

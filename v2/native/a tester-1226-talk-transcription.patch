@@ -1,0 +1,1053 @@
+diff --git a/App/Chat/Voice/TalkController.swift b/App/Chat/Voice/TalkController.swift
+index e1d46c2..d592c88 100644
+--- a/App/Chat/Voice/TalkController.swift
++++ b/App/Chat/Voice/TalkController.swift
+@@ -73,6 +73,8 @@ import UIKit
+         // [live words] (docs/spec/3x-live-words.md)
+         /// What heard each ended take that still waits for its words, by the take's file.
+         var heard: [URL: any LiveWordsListening] = [:]
++        /// [endpointing] The quiet (ms) the open take ends after: what its words say so far (`TalkEndpointing`).
++        var takeHoldMs = TalkConfig.silenceDefaultMs
+         /// The words above the dock: the take or barge-in being heard now, or GPT-Live's words for this turn.
+         var words = LiveWordsText()
+         /// Only the newest listener's words show.
+@@ -107,11 +109,15 @@ import UIKit
+         await VoiceGateway.config(client: chat.voiceClient, profile: chat.profile.isEmpty ? nil : chat.profile)
+     }
+     var transcribe: @MainActor (any ChatVoiceTurns, URL) async -> Result<String, VoiceFailure> = { chat, file in
+-        await VoiceGateway.transcribe(client: chat.voiceClient, file: file, mime: "audio/wav", profile: chat.profile.isEmpty ? nil : chat.profile)
++        guard LiveWords.source == .hermes || UserDefaults.standard.bool(forKey: LiveWords.talkFallbackKey) else {
++            return .failure(VoiceFailure(reason: "No words heard on this device. Check Words From or allow Talk fallback in Voice settings.", detail: nil))
++        }
++        return await VoiceGateway.transcribe(client: chat.voiceClient, file: file, mime: "audio/wav", profile: chat.profile.isEmpty ? nil : chat.profile)
+     }
+     var holdsLeases = true
+     /// [live words] What hears a take as it's said (nil: nothing can; the gateway transcribes).
+-    var makeWords: @MainActor (@escaping @MainActor (LiveWordsText) -> Void) -> (any LiveWordsListening)? = { LiveWords.listen(onText: $0) }
++    /// With Words From set to Hermes the chat's own gateway hears the take (`?purpose=conversation`); tests swap this whole.
++    var makeWords: (@MainActor (@escaping @MainActor (LiveWordsText) -> Void) -> (any LiveWordsListening)?)?
+     // [gpt-live] What tests and the debug hooks swap.
+     var playConnectedChime: @MainActor () -> Void = { VoiceConnectedChime.play() }
+     var makeLiveTransport: @MainActor () -> any LiveVoiceTransport = { WebRTCLiveVoice() }
+@@ -633,10 +639,30 @@ import UIKit
+         conversation.wordsToken += 1
+         let token = conversation.wordsToken
+         showWords(LiveWordsText(), in: conversation)
+-        return makeWords { [weak self, weak conversation] text in
++        let onText: @MainActor (LiveWordsText) -> Void = { [weak self, weak conversation] text in
+             guard let self, let conversation, self.live === conversation, conversation.wordsToken == token else { return }
+             self.showWords(text, in: conversation)
++            self.tuneEndpoint(text, in: conversation)
+         }
++        if let makeWords { return makeWords(onText) }
++        // Talk's words from Hermes: the same socket a dictation uses, asked for as a conversation. The settings read when the
++        // conversation began say whether Voice Chat may stream; a gateway that can't answers "no live STT" at once, and the
++        // take is transcribed after it ends, as it always was.
++        var link = GatewayWordsLink.forTake(client: conversation.chat.voiceClient, profile: conversation.chat.profile, purpose: .conversation)
++        if let known = conversation.config.conversationWordsOffered { link?.offered = known }
++        return LiveWords.listen(hermes: link, onText: onText)
++    }
++
++    /// [endpointing] The words so far say how long a pause ends the take: 600 ms when they read as finished, up to 1,400 ms
++    /// when they trail off, in English and Polish. A silence the person set on Hermes wins; no words, the usual 1.25 s.
++    private func tuneEndpoint(_ text: LiveWordsText, in conversation: Conversation) {
++        let config = conversation.config
++        let prefs = EndpointPrefs(fixedMs: config.silenceIsSet ? config.silenceMs : nil, endpointMs: config.endpointMs,
++                                  endpointMaxMs: config.endpointMaxMs, fallbackMs: config.silenceMs)
++        let hold = TalkEndpointing.holdMs(text.whole, prefs: prefs, isStopPhrase: { TalkStopWord.isStop($0, config: config.stopPhrases) })
++        guard hold != conversation.takeHoldMs else { return }
++        conversation.takeHoldMs = hold
++        conversation.capture.setTakeSilence(ms: hold)
+     }
+ 
+     private func showWords(_ text: LiveWordsText, in conversation: Conversation) {
+@@ -690,6 +716,7 @@ import UIKit
+             // [live words] Takes the loop never asked words for (dropped as no speech or lost) let their listeners go.
+             conversation.heard.values.forEach { $0.cancel() }
+             conversation.heard = [:]
++            conversation.takeHoldMs = conversation.config.silenceMs
+             capture.beginTake(silenceMs: conversation.config.silenceMs, words: listen(conversation))
+         case .finishTake:
+             capture.finishTake()
+diff --git a/App/Settings/Voice/VoiceSettingsPages.swift b/App/Settings/Voice/VoiceSettingsPages.swift
+index c5ef8ee..aa57d62 100644
+--- a/App/Settings/Voice/VoiceSettingsPages.swift
++++ b/App/Settings/Voice/VoiceSettingsPages.swift
+@@ -156,6 +156,7 @@ struct VoiceConversationPage: View {
+     @State private var micButtonMode = MicButtonMode.chosen
+     @State private var sendOnRelease = MemoController.shared.sendOnRelease
+     @State private var engine = TalkController.chosenEngine
++    @AppStorage(LiveWords.talkFallbackKey) private var talkFallback = false
+     @State private var liveWords = LiveWords.isOn   // [live words]
+     @State private var liveWordsReadiness = LiveWords.readiness
+     @State private var wordsFrom = LiveWords.source   // [words from Hermes]
+@@ -294,6 +295,11 @@ struct VoiceConversationPage: View {
+                         .accessibilityIdentifier("voice.settings.words-from")
+                     }
+                 }
++                if wordsFrom == .device {
++                    SwitchRow(title: "Allow Talk fallback to Hermes", isOn: $talkFallback)
++                        .accessibilityHint("Send the recording to Hermes if this device cannot transcribe it.")
++                        .accessibilityIdentifier("voice.settings.talk-fallback")
++                }
+                 // The language and the larger model are this device's: no rows while Hermes writes the words.
+                 // [language list] Always there, with every language the device's speech models offer (loaded below): a
+                 // person who speaks a language their phone isn't set to had no row at all (a tester 2026-11-18).
+@@ -332,6 +338,12 @@ struct VoiceConversationPage: View {
+             } header: { HQSectionLabel {
+                 Text("Live Words")
+             } } footer: { HQSectionFooter {
++                if wordsFrom == .device {
++                    Text(talkFallback ? "Talk sends the recording to Hermes when local transcription is unavailable or off."
++                        : "Talk keeps audio on this device. Turn on Live Words to transcribe locally.")
++                } else {
++                    Text("Talk sends microphone audio to Hermes and its speech provider as you speak with Live Words on, or after you stop with Live Words off.")
++                }
+                 // With the larger model listening, Apple's engine (and whether it can run here) no longer matters.
+                 Text(liveWords && wordsFrom == .hermes ? VoiceSettingsCatalog.wordsFromHermesNote(offered: hermesWordsOffered)
+                      : [VoiceSettingsCatalog.liveWordsNote(on: liveWords, readiness: betterWords && betterWordsReadiness == .ready ? .unknown : liveWordsReadiness),
+diff --git a/HermesKit/Settings/VoiceSettingsCatalog.swift b/HermesKit/Settings/VoiceSettingsCatalog.swift
+index 34bf4fc..e921458 100644
+--- a/HermesKit/Settings/VoiceSettingsCatalog.swift
++++ b/HermesKit/Settings/VoiceSettingsCatalog.swift
+@@ -288,13 +288,13 @@ nonisolated enum VoiceSettingsCatalog {
+     static let liveWordsHint = "Your words show while you record a voice memo, dictate or talk with a bot, and they’re what gets sent."
+     /// Under the switch: what happens on this device now.
+     static func liveWordsNote(on: Bool, readiness: LiveWords.Readiness) -> String {
+-        let after = "Hermes turns your speech into text after you stop."
++        let after = "Hermes turns your speech into text after you stop. This applies to memos and dictation."
+         let how: String
+         switch (on, readiness) {
+         case (false, _): how = "Off: \(after)"
+         case (true, .downloading): how = "This \(DeviceWord.name) is getting its speech model ready. Until then, \(after)"
+         case (true, .unavailable): how = "This \(DeviceWord.name) can’t show your words as you speak, so \(after)"
+-        case (true, _): how = "This \(DeviceWord.name) turns your speech into text as you talk, so memos, Dictate and Talk skip the speech to text on Hermes."
++        case (true, _): how = "This \(DeviceWord.name) turns your speech into text as you talk, so memos and Dictate skip the speech to text on Hermes."
+         }
+         return "\(how) \(DeviceWord.onlyHere)"
+     }
+@@ -310,8 +310,8 @@ nonisolated enum VoiceSettingsCatalog {
+     /// live speech to text (nil: not read yet).
+     static func wordsFromHermesNote(offered: Bool?) -> String {
+         let how = offered == false
+-            ? "Live Transcription is off on Hermes, so this \(DeviceWord.name) writes your words. Turn it on in Speech to Text."
+-            : "Hermes writes your words as you record a memo or dictate, in the language set in its Speech to Text settings. If it can’t, or in Talk, your speech is transcribed when you stop."
++            ? "Live Transcription is off on Hermes for memos and dictation. Turn it on in Speech to Text. Talk uses the gateway’s separate conversation setting."
++            : "Hermes writes your words as you record a memo, dictate or talk, in the language set in its Speech to Text settings. If it can’t, your speech is transcribed when you stop."
+         return "\(how) \(DeviceWord.onlyHere)"
+     }
+     /// This device's words: the language it listens for. Automatic is the person's languages, in the phone's order.
+diff --git a/HermesKit/Voice/GatewayWords.swift b/HermesKit/Voice/GatewayWords.swift
+index 41ed9a3..3f51bb9 100644
+--- a/HermesKit/Voice/GatewayWords.swift
++++ b/HermesKit/Voice/GatewayWords.swift
+@@ -32,6 +32,14 @@ nonisolated enum LiveWordsSource: String, CaseIterable, Sendable {
+ 
+ nonisolated enum GatewayWordsWire {
+     static let path = "/api/audio/transcribe-stream"
++
++    /// What the words are for. Hermes gates the two apart: a memo or a dictation streams when `stt.streaming` is on, Voice
++    /// Chat (Talk) when `voice.streaming_stt` allows it, which it does unless turned off (`?purpose=conversation`).
++    enum Purpose: Equatable, Sendable {
++        case dictation, conversation
++
++        var query: [URLQueryItem] { self == .conversation ? [URLQueryItem(name: "purpose", value: "conversation")] : [] }
++    }
+     /// The longest the socket may take to open; past it the take has no live words.
+     static let openLimit: Double = 5
+     /// The longest Stop waits for Hermes to settle the text; past it the recording is transcribed the old way.
+@@ -78,9 +86,21 @@ nonisolated enum GatewayWordsWire {
+ 
+     /// Whether the gateway's settings say live speech to text can run (`GET /api/config`): nil when they don't say.
+     /// `stt.streaming` is off unless turned on; a provider that only runs on the computer has no live wire.
+-    static func offered(config: JSONValue?) -> Bool? {
++    static func offered(config: JSONValue?, purpose: Purpose = .dictation) -> Bool? {
+         guard let stt = config?["stt"], stt.object != nil else { return nil }
+         if case .bool(false)? = stt["enabled"] { return false }
++        if purpose == .conversation {
++            // Talk: `voice.streaming_stt` (auto unless turned off), and a provider that has a wire to the cloud.
++            if let mode = config?["voice"]?["streaming_stt"] {
++                switch mode {
++                case .bool(false): return false
++                case .string(let value) where ["off", "false", "0", "no"].contains(value.trimmingCharacters(in: .whitespaces).lowercased()): return false
++                default: break
++                }
++            }
++            let provider = (stt["provider"]?.string ?? "").trimmingCharacters(in: .whitespaces).lowercased()
++            return !["none", "local", "local_command"].contains(provider)
++        }
+         let on: Bool
+         switch stt["streaming"] {
+         case .bool(let value)?: on = value
+@@ -196,12 +216,14 @@ nonisolated struct GatewayWordsLink: Sendable {
+     var open: @Sendable () async throws -> any GatewayWordsSocket
+ 
+     /// The chat's own gateway and profile. The socket opens with a fresh single-use ticket, as the speech socket does.
+-    init(client: any GatewayClient, profile: String?) {
+-        key = "\(client.account.id)|\(profile ?? "")"
+-        offered = VoiceGateway.knownConfig(client: client, profile: profile)?.liveWordsOffered
++    init(client: any GatewayClient, profile: String?, purpose: GatewayWordsWire.Purpose = .dictation) {
++        // A refusal for a conversation is Voice Chat's own (`voice.streaming_stt`), not the memos' (`stt.streaming`).
++        key = "\(client.account.id)|\(profile ?? "")" + (purpose == .conversation ? "|talk" : "")
++        let known = VoiceGateway.knownConfig(client: client, profile: profile)
++        offered = purpose == .conversation ? known?.conversationWordsOffered : known?.liveWordsOffered
+         open = {
+             guard let sockets = client as? any GatewayVoiceSockets else { throw VoiceFailure(reason: "This gateway can’t stream speech.", detail: nil) }
+-            let task = try await sockets.voiceSocket(path: GatewayWordsWire.path, query: VoiceWire.profileQuery(profile))
++            let task = try await sockets.voiceSocket(path: GatewayWordsWire.path, query: VoiceWire.profileQuery(profile) + purpose.query)
+             task.resume()
+             return GatewayWordsTask(task: task)
+         }
+@@ -209,11 +231,11 @@ nonisolated struct GatewayWordsLink: Sendable {
+ 
+     /// The link for a take in a chat, or nil when Words From is this device (nothing of Hermes is asked then). The
+     /// gateway's settings are read again behind it (kept a minute), so a switch flipped there is known by the next take.
+-    @MainActor static func forTake(client: any GatewayClient, profile: String) -> GatewayWordsLink? {
++    @MainActor static func forTake(client: any GatewayClient, profile: String, purpose: GatewayWordsWire.Purpose = .dictation) -> GatewayWordsLink? {
+         guard LiveWords.isOn, LiveWords.source == .hermes else { return nil }
+         let profile = profile.isEmpty ? nil : profile
+         Task.detached(priority: .utility) { _ = await VoiceGateway.config(client: client, profile: profile) }
+-        return GatewayWordsLink(client: client, profile: profile)
++        return GatewayWordsLink(client: client, profile: profile, purpose: purpose)
+     }
+ 
+     init(key: String, offered: Bool? = true, open: @escaping @Sendable () async throws -> any GatewayWordsSocket) {
+diff --git a/HermesKit/Voice/LiveVoiceSession.swift b/HermesKit/Voice/LiveVoiceSession.swift
+index 2080bda..ff3c548 100644
+--- a/HermesKit/Voice/LiveVoiceSession.swift
++++ b/HermesKit/Voice/LiveVoiceSession.swift
+@@ -485,6 +485,7 @@ nonisolated final class WebRTCLiveCore: NSObject, RTCPeerConnectionDelegate, RTC
+     func prepare() async throws {}
+     func beginTake(silenceMs: Int, words: (any LiveWordsListening)?) { words?.cancel() }
+     func hearUtterance(_ words: any LiveWordsListening) { words.cancel() }
++    func setTakeSilence(ms: Int) {}
+     func finishTake() {}
+     func cancelTake() {}
+     func armBarge(multiplier: Double?, silenceMs: Int) {}
+diff --git a/HermesKit/Voice/LiveWords.swift b/HermesKit/Voice/LiveWords.swift
+index 93b443f..a1621e9 100644
+--- a/HermesKit/Voice/LiveWords.swift
++++ b/HermesKit/Voice/LiveWords.swift
+@@ -44,6 +44,7 @@ nonisolated protocol LiveWordsListening: AnyObject, Sendable {
+ @MainActor enum LiveWords {
+     /// Settings › Voice › Live Words (on unless turned off).
+     static let settingKey = "hq.voice.liveWords"
++    static let talkFallbackKey = "hq.local.talk.gatewayFallback"
+     static var isOn: Bool { UserDefaults.standard.object(forKey: settingKey) as? Bool ?? true }
+ 
+     /// The longest a take's end waits for the engine to settle its words (fast takes settle in ~0.1–0.5 s; 4 s avoids
+diff --git a/HermesKit/Voice/TalkCapture.swift b/HermesKit/Voice/TalkCapture.swift
+index 4301ca8..ad04a30 100644
+--- a/HermesKit/Voice/TalkCapture.swift
++++ b/HermesKit/Voice/TalkCapture.swift
+@@ -49,6 +49,8 @@ nonisolated enum TalkCaptureError: Error, Equatable, Sendable {
+     func prepare() async throws
+     /// [live words] `words` hears the take as it's said (nil: the gateway transcribes it).
+     func beginTake(silenceMs: Int, words: (any LiveWordsListening)?)
++    /// [endpointing] The quiet that ends the open take, from what its words say (`TalkEndpointing`). Nothing open: ignored.
++    func setTakeSilence(ms: Int)
+     /// [live words] The barge-in utterance being recorded is heard by `words` too, from its first sample.
+     func hearUtterance(_ words: any LiveWordsListening)
+     /// Send Now: ends the take (or a barge-in utterance) with whatever was said.
+@@ -224,6 +226,12 @@ nonisolated final class TalkCaptureCore: @unchecked Sendable {
+         dropped.forEach { $0.cancel() }
+     }
+ 
++    /// [endpointing] The open take now ends after `ms` of quiet. The next sound that arrives decides (a window shorter than the
++    /// quiet so far ends the take there, a longer one keeps it open).
++    func setTakeSilence(ms: Int) {
++        lock.withLock { take?.endpoint.silenceMs = Double(ms) }
++    }
++
+     /// [live words] `words` hears the barge-in utterance being recorded: what it has so far (its pre-roll first), then
+     /// each new sample. Nothing being recorded (it ended already): `words` is cancelled.
+     func hearUtterance(_ words: any LiveWordsListening) {
+@@ -441,6 +449,8 @@ nonisolated final class TalkCaptureCore: @unchecked Sendable {
+ 
+     func hearUtterance(_ words: any LiveWordsListening) { core.hearUtterance(words) }
+ 
++    func setTakeSilence(ms: Int) { core.setTakeSilence(ms: ms) }
++
+     func finishTake() { core.finishTake() }
+ 
+     func cancelTake() {
+@@ -786,7 +796,7 @@ nonisolated enum TalkFixtureStep: Equatable, Sendable {
+     }
+ }
+ 
+-@MainActor final class FixtureTalkCapture: TalkCaptureBase {
++@MainActor class FixtureTalkCapture: TalkCaptureBase {
+     /// The steps still to play, shared by every conversation of this launch.
+     static var script: [TalkFixtureStep] = []
+     static var permission = "granted"
+diff --git a/HermesKit/Voice/TalkEndpointing.swift b/HermesKit/Voice/TalkEndpointing.swift
+new file mode 100644
+index 0000000..da6185c
+--- /dev/null
++++ b/HermesKit/Voice/TalkEndpointing.swift
+@@ -0,0 +1,171 @@
++// When a Talk take ends, as the words say (docs/spec/3x-talk.md §4.1). A fixed quiet window is either dead air after a
++// finished question or a cut-off in the middle of a thought; the live words say which. Ported from the desktop's
++// `apps/desktop/src/lib/voice-endpointing.ts`, with Polish next to English: a turn that reads as finished ends after the
++// short hold (600 ms), one that trails off ("and…", "um", "the", "i…", "ale…", "że…") or that has no words yet waits for the
++// long one (up to 1,400 ms). With no live words at all the take ends as it always did, after the fixed 1.25 s.
++//
++// Pure functions over the words so far; `TalkController` asks for the hold each time the live words change and hands it
++// to the capture (`TalkCapturing.setTakeSilence`). Never logs or keeps the words.
++
++import Foundation
++
++/// The language a turn's words are read as. English and Polish have their own words that promise more.
++nonisolated enum EndpointLanguage: String, Sendable, Equatable, CaseIterable {
++    case english, polish
++
++    /// Polish letters English never uses.
++    private static let polishLetters: Set<Unicode.Scalar> = ["ą", "ć", "ę", "ł", "ń", "ó", "ś", "ź", "ż"]
++    /// Words that say a sentence is Polish (none is also an English word).
++    private static let polishWords: Set<String> = [
++        "się", "że", "jest", "nie", "czy", "jak", "ale", "oraz", "który", "która", "które", "żeby", "bo", "mam", "proszę",
++        "dzisiaj", "jutro", "wszystko", "dla", "przez", "jeśli", "jeżeli", "teraz", "cześć", "dzięki", "gdzie", "kiedy",
++        "dlaczego", "ile", "kto", "pokaż", "sprawdź", "ustaw", "włącz", "wyłącz", "otwórz", "znajdź", "powiedz", "mnie", "mój",
++        "moja", "moje", "jego", "jej", "też", "jeszcze", "już", "tylko", "bardzo", "dobrze", "dziękuję", "tak", "więc", "czyli"
++    ]
++    /// Words that say a sentence is English (none is also a Polish word).
++    private static let englishWords: Set<String> = [
++        "the", "and", "is", "are", "you", "what", "how", "can", "could", "would", "should", "please", "this", "that", "with",
++        "for", "it's", "my", "of", "have", "has", "does", "did", "will", "tell", "show", "set", "turn", "when", "where", "which",
++        "who", "why", "me", "your", "about", "from", "then", "but", "or", "not"
++    ]
++
++    /// The language of `transcript`: Polish letters or more Polish words than English ones say Polish, the reverse says
++    /// English, and a tie (or too little to tell) is the device's first language.
++    static func detect(_ transcript: String, preferred: [String] = Locale.preferredLanguages) -> EndpointLanguage {
++        let lower = transcript.lowercased()
++        if lower.unicodeScalars.contains(where: polishLetters.contains) { return .polish }
++        let spoken = TalkEndpointing.words(lower)
++        let polish = spoken.filter(polishWords.contains).count
++        let english = spoken.filter(englishWords.contains).count
++        if polish != english { return polish > english ? .polish : .english }
++        return preferred.first?.lowercased().hasPrefix("pl") == true ? .polish : .english
++    }
++}
++
++nonisolated enum UtteranceShape: Sendable, Equatable {
++    case complete, incomplete
++}
++
++/// The holds a conversation ends a take with (`voice.endpoint_ms`, `voice.endpoint_max_ms`, `voice.silence_duration`).
++nonisolated struct EndpointPrefs: Sendable, Equatable {
++    /// A quiet window the person set (`voice.silence_duration` changed from Hermes' default): it wins over the words.
++    var fixedMs: Int?
++    /// The hold when the words read as finished.
++    var endpointMs = TalkEndpointing.defaultEndpointMs
++    /// The hold when they trail off.
++    var endpointMaxMs = TalkEndpointing.defaultEndpointMaxMs
++    /// The window while no words are known (this device or Hermes heard none yet, or nothing hears this take).
++    var fallbackMs = TalkConfig.silenceDefaultMs
++
++    init(fixedMs: Int? = nil, endpointMs: Int = TalkEndpointing.defaultEndpointMs, endpointMaxMs: Int = TalkEndpointing.defaultEndpointMaxMs,
++         fallbackMs: Int = TalkConfig.silenceDefaultMs) {
++        self.fixedMs = fixedMs
++        self.endpointMs = endpointMs
++        self.endpointMaxMs = endpointMaxMs
++        self.fallbackMs = fallbackMs
++    }
++}
++
++nonisolated enum TalkEndpointing {
++    static let defaultEndpointMs = 600
++    static let defaultEndpointMaxMs = 1_400
++
++    // MARK: Words that promise more
++
++    /// The desktop's list (`TRAILING_INCOMPLETE`): conjunctions, fillers, articles, prepositions and possessives never end a
++    /// thought.
++    static let englishTrailing: Set<String> = [
++        "a", "about", "actually", "after", "ah", "an", "and", "as", "at", "because", "before", "but", "by", "cause", "er", "erm",
++        "for", "from", "hmm", "if", "in", "into", "is", "like", "mm", "my", "of", "on", "or", "our", "so", "than", "that", "the",
++        "their", "then", "to", "uh", "um", "unless", "until", "was", "what", "when", "where", "which", "while", "with", "your"
++    ]
++
++    /// Polish: conjunctions, fillers, prepositions, relative and possessive words that a sentence never stops on.
++    static let polishTrailing: Set<String> = [
++        // conjunctions and linking words
++        "i", "a", "albo", "ale", "czy", "że", "żeby", "aby", "bo", "ponieważ", "gdyż", "oraz", "lub", "czyli", "więc", "jeśli",
++        "jeżeli", "gdy", "kiedy", "jak", "jako", "niż", "choć", "chociaż", "zanim", "dopóki", "podczas", "natomiast", "zatem",
++        // relative and question words that open a clause
++        "który", "która", "które", "którego", "której", "którym", "którą", "których", "gdzie", "kto", "czyj", "dlaczego",
++        // fillers
++        "no", "to", "yy", "yyy", "yyyy", "ee", "eee", "eeee", "hmm", "mm", "mhm", "znaczy", "jakby",
++        // prepositions
++        "w", "we", "z", "ze", "na", "do", "od", "o", "u", "po", "za", "przez", "przy", "dla", "bez", "pod", "nad", "przed",
++        "między", "obok", "wśród", "wobec", "według", "około", "przeciw",
++        // possessives and demonstratives
++        "mój", "moja", "moje", "mojego", "mojej", "twój", "twoja", "twoje", "jego", "jej", "ich", "nasz", "nasza", "nasze", "wasz",
++        "ten", "ta", "te", "tego", "tej", "tych", "tym", "taki", "taka", "takie"
++    ]
++
++    /// Opening words of a question or a command: such an utterance is usually whole once the speaker pauses, even when the
++    /// live words have no punctuation yet (the desktop's `COMPLETE_OPENERS`).
++    static let englishOpeners: Set<String> = [
++        "are", "call", "can", "check", "could", "did", "do", "does", "find", "give", "how", "is", "open", "play", "read", "remind",
++        "search", "send", "set", "should", "show", "start", "tell", "turn", "was", "what", "when", "where", "which", "who", "why",
++        "will", "would"
++    ]
++
++    static let polishOpeners: Set<String> = [
++        "czy", "jak", "co", "gdzie", "kiedy", "dlaczego", "ile", "który", "która", "które", "kto", "jaki", "jaka", "jakie",
++        "pokaż", "sprawdź", "ustaw", "włącz", "wyłącz", "otwórz", "zamknij", "znajdź", "wyszukaj", "przypomnij", "powiedz", "daj",
++        "podaj", "uruchom", "wyślij", "zadzwoń", "odtwórz", "zagraj", "przeczytaj", "zrób", "dodaj", "usuń", "przełącz", "zacznij",
++        "zatrzymaj", "napisz", "stwórz", "utwórz", "wyświetl", "przejdź", "zapisz", "opowiedz", "wytłumacz", "wyjaśnij"
++    ]
++
++    static func trailing(_ language: EndpointLanguage) -> Set<String> {
++        language == .polish ? polishTrailing : englishTrailing
++    }
++
++    static func openers(_ language: EndpointLanguage) -> Set<String> {
++        language == .polish ? polishOpeners : englishOpeners
++    }
++
++    // MARK: Reading the words
++
++    private static func regex(_ pattern: String) -> NSRegularExpression {
++        // The patterns are literals of this file; one that did not compile would be a programming error.
++        (try? NSRegularExpression(pattern: pattern)) ?? NSRegularExpression()
++    }
++    private static let sentenceEnd = regex("[.!?。！？][\"'”’)\\]]*$")
++    private static let continuation = regex("[,;:\\-–—…]$")
++    private static let possessive = regex("[’']s\\b")
++    private static let wordCharacters: CharacterSet = {
++        var set = CharacterSet.letters
++        set.formUnion(.decimalDigits)
++        set.insert(charactersIn: "'")
++        return set
++    }()
++
++    /// The lower-case words of `text`, without punctuation or a possessive's "'s".
++    static func words(_ text: String) -> [String] {
++        let lower = text.lowercased()
++        let stripped = possessive.stringByReplacingMatches(in: lower, range: NSRange(location: 0, length: (lower as NSString).length), withTemplate: "")
++        return stripped.components(separatedBy: wordCharacters.inverted).filter { !$0.isEmpty }
++    }
++
++    private static func matches(_ expression: NSRegularExpression, _ text: String) -> Bool {
++        expression.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
++    }
++
++    /// Whether the words so far read as a finished turn. A bare stop phrase is incomplete on purpose: "Stop. Actually, …"
++    /// must not end at the full stop.
++    static func shape(of transcript: String, language: EndpointLanguage? = nil, isStopPhrase: (String) -> Bool = { _ in false }) -> UtteranceShape {
++        let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
++        let spoken = words(text)
++        guard let first = spoken.first, let last = spoken.last, !isStopPhrase(text), !matches(continuation, text) else { return .incomplete }
++        let language = language ?? EndpointLanguage.detect(text)
++        if trailing(language).contains(last) { return .incomplete }
++        return matches(sentenceEnd, text) || openers(language).contains(first) ? .complete : .incomplete
++    }
++
++    /// The quiet (ms) that ends the take, given the words heard so far.
++    static func holdMs(_ transcript: String, prefs: EndpointPrefs, language: EndpointLanguage? = nil,
++                       isStopPhrase: (String) -> Bool = { _ in false }) -> Int {
++        if let fixed = prefs.fixedMs { return fixed }
++        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return prefs.fallbackMs }
++        switch shape(of: transcript, language: language, isStopPhrase: isStopPhrase) {
++        case .complete: return prefs.endpointMs
++        case .incomplete: return max(prefs.endpointMs, prefs.endpointMaxMs)
++        }
++    }
++}
+diff --git a/HermesKit/Voice/TalkTypes.swift b/HermesKit/Voice/TalkTypes.swift
+index 003822f..7851f54 100644
+--- a/HermesKit/Voice/TalkTypes.swift
++++ b/HermesKit/Voice/TalkTypes.swift
+@@ -72,6 +72,14 @@ nonisolated struct TalkConfig: Equatable, Sendable {
+     /// [words from Hermes] Whether the settings say live speech to text can run (`GatewayWordsWire.offered`); nil when
+     /// they were not read.
+     var liveWordsOffered: Bool?
++    /// [endpointing] The same for Talk's own words (`voice.streaming_stt`, `GatewayWordsWire.Purpose.conversation`).
++    var conversationWordsOffered: Bool?
++    /// [endpointing] `voice.endpoint_ms` / `voice.endpoint_max_ms`: the quiet that ends a take whose words sound finished, and
++    /// the longest one that ends it when they trail off (Hermes' desktop: 600 and 1,400).
++    var endpointMs = TalkEndpointing.defaultEndpointMs
++    var endpointMaxMs = TalkEndpointing.defaultEndpointMaxMs
++    /// [endpointing] The person changed `voice.silence_duration`: that window ends every take, whatever the words say.
++    var silenceIsSet = false
+ 
+     static let silenceDefaultMs = 1_250
+     static let backendSilenceSeconds = 3.0
+@@ -86,12 +94,19 @@ nonisolated struct TalkConfig: Equatable, Sendable {
+         if let seconds = TalkConfig.positive(voice?["silence_duration"]) {
+             let usual = TalkConfig.positive(defaults?["voice"]?["silence_duration"]) ?? TalkConfig.backendSilenceSeconds
+             // Hermes reports its own default (3.0) for an untouched install; only a changed value replaces 1.25 s.
+-            if seconds != usual { silenceMs = Int(min(seconds, 60) * 1000) }
++            if seconds != usual {
++                silenceMs = Int(min(seconds, 60) * 1000)
++                silenceIsSet = true
++            }
+         }
+         if case .bool(false)? = voice?["barge_in"] { bargeIn = false }
+         if case .bool(let on)? = voice?["auto_tts"] { autoTTS = on }
+         chatMode = TalkEngine(mode: voice?["voice_chat_mode"]?.string)   // [gpt-live]
+         liveWordsOffered = GatewayWordsWire.offered(config: config)
++        conversationWordsOffered = GatewayWordsWire.offered(config: config, purpose: .conversation)
++        if let ms = TalkConfig.positive(voice?["endpoint_ms"]) { endpointMs = Int(min(max(ms, 100), 10_000)) }
++        if let ms = TalkConfig.positive(voice?["endpoint_max_ms"]) { endpointMaxMs = Int(min(max(ms, 100), 10_000)) }
++        endpointMaxMs = max(endpointMaxMs, endpointMs)
+         bargeMultiplier = TalkConfig.positive(voice?["barge_in_threshold_multiplier"])
+         stopPhrases = TalkStopWord.config(from: voice?["stop_phrases"], defaults: defaults?["voice"]?["stop_phrases"])
+         if case .number(let limit)? = voice?["max_recording_seconds"], limit.isFinite {
+diff --git a/Tests/Talk/TalkEndpointingTests.swift b/Tests/Talk/TalkEndpointingTests.swift
+new file mode 100644
+index 0000000..705c95d
+--- /dev/null
++++ b/Tests/Talk/TalkEndpointingTests.swift
+@@ -0,0 +1,168 @@
++// How long a pause ends a Talk take, from the words so far (docs/spec/3x-talk.md §4.1.1): 600 ms when they read as finished,
++// up to 1,400 ms when they trail off, in English and in Polish; the fixed 1.25 s when no words are known.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++@Suite("Talk endpointing")
++struct TalkEndpointingTests {
++    private let prefs = EndpointPrefs()
++
++    private func hold(_ words: String, _ language: EndpointLanguage? = nil) -> Int {
++        TalkEndpointing.holdMs(words, prefs: prefs, language: language)
++    }
++
++    // MARK: English
++
++    @Test func englishWordsThatSoundFinishedEndAfterTheShortHold() {
++        for said in ["What is on my calendar tomorrow", "What's the weather today.", "Thanks, that's all.", "Is it ready?",
++                     "Turn off the lights in the kitchen", "Remind me to call the dentist at five"] {
++            #expect(hold(said) == 600, "\(said)")
++        }
++    }
++
++    @Test func englishWordsThatTrailOffWaitTheLongHold() {
++        for said in ["What is on my calendar and", "I was wondering about the", "so um", "tell me about your", "Is it ready, but",
++                     "I think that", "I mean, like", "Turn it off because", "Check the build and then"] {
++            #expect(hold(said) == 1_400, "\(said)")
++        }
++    }
++
++    @Test func aSentenceNeedsItsEndOrAnOpeningThatIsACommand() {
++        #expect(hold("I had a long day") == 1_400, "no full stop and not a question or command: it may go on")
++        #expect(hold("I had a long day.") == 600)
++        #expect(hold("Well,") == 1_400, "a comma promises more")
++        #expect(hold("Let me think…") == 1_400)
++        #expect(hold("Then — ") == 1_400)
++    }
++
++    @Test func aPossessiveEndingIsNotATrailingWord() {
++        #expect(hold("Show me John's") == 600, "the 's is dropped: \"show\" opens a command and \"john\" is not a joining word")
++        #expect(TalkEndpointing.words("Where's the dog's bowl") == ["where", "the", "dog", "bowl"])
++    }
++
++    @Test func aBareStopPhraseDoesNotEndTheTake() {
++        let stop: (String) -> Bool = { TalkStopWord.isStop($0) }
++        #expect(TalkEndpointing.holdMs("Stop.", prefs: prefs, language: .english, isStopPhrase: stop) == 1_400)
++        #expect(TalkEndpointing.holdMs("Stop. Actually, what is the time.", prefs: prefs, language: .english, isStopPhrase: stop) == 600)
++    }
++
++    // MARK: Polish
++
++    @Test func polishWordsThatSoundFinishedEndAfterTheShortHold() {
++        for said in ["Jaka jest dzisiaj pogoda?", "Sprawdź mój kalendarz na jutro", "Ustaw budzik na siódmą", "Dziękuję.",
++                     "Kto dzwonił do mnie wczoraj", "Wyślij wiadomość do Anny", "Pokaż mi pliki z tego tygodnia", "Cześć, to wszystko."] {
++            #expect(hold(said) == 600, "\(said)")
++        }
++    }
++
++    @Test func polishWordsThatTrailOffWaitTheLongHold() {
++        // The conjunctions, fillers and prepositions of the owner's list, each at the end of a thought that goes on.
++        for word in ["i", "ale", "czy", "że", "to", "no", "yy", "ee", "w", "z", "na", "do", "oraz", "bo", "który", "która", "żeby",
++                     "albo", "lub", "więc", "jeśli", "ponieważ", "przez", "dla", "mój", "jego", "ze", "po", "o", "u", "od", "za"] {
++            #expect(hold("Sprawdź kalendarz \(word)", .polish) == 1_400, "…\(word)")
++            #expect(hold("Chciałbym zapytać o \(word).", .polish) == 1_400, "…\(word). (a full stop after a joining word is a hesitation)")
++        }
++        #expect(hold("Jaki jest dzisiaj dzień tygodnia i") == 1_400)
++        #expect(hold("Chciałbym zapytać o to, że") == 1_400)
++        #expect(hold("Yyy…") == 1_400)
++        #expect(hold("Ustaw budzik na") == 1_400)
++    }
++
++    @Test func polishWordsWithTheirOwnLettersAreNotReadAsEnglish() {
++        // "to" ends the thought in Polish; it is not an English joining word, and "the" is not Polish.
++        #expect(hold("Zapytam o to", .polish) == 1_400)
++        #expect(hold("Zapytam o to") == 1_400)
++        #expect(hold("Otwórz Slack i") == 1_400, "Polish with an English term")
++        #expect(hold("Otwórz Slack i Notion") == 600, "…and a finished one")
++        #expect(hold("Sprawdź czy build jest zielony") == 600)
++    }
++
++    @Test func polishQuestionOpenersEndTheTakeWithoutAQuestionMark() {
++        for said in ["Czy dzisiaj będzie padać", "Jak się nazywa ta piosenka", "Gdzie jest najbliższa apteka", "Dlaczego to nie działa",
++                     "Ile kosztuje bilet", "Który jest dzisiaj dzień"] {
++            #expect(hold(said) == 600, "\(said)")
++        }
++    }
++
++    @Test func aPolishSentenceWithoutAnOpenerOrAnEndMayGoOn() {
++        #expect(hold("Wczoraj byłem w sklepie") == 1_400)
++        #expect(hold("Wczoraj byłem w sklepie.") == 600)
++    }
++
++    // MARK: Language
++
++    @Test func theLanguageComesFromTheWordsThenTheDevice() {
++        #expect(EndpointLanguage.detect("Zażółć gęślą jaźń", preferred: ["en-US"]) == .polish, "Polish letters")
++        #expect(EndpointLanguage.detect("Czy jest już gotowe", preferred: ["en-US"]) == .polish, "more Polish words")
++        #expect(EndpointLanguage.detect("What is the weather", preferred: ["pl-PL"]) == .english, "more English words")
++        #expect(EndpointLanguage.detect("Slack", preferred: ["pl-PL"]) == .polish, "too little to tell: the device's first language")
++        #expect(EndpointLanguage.detect("Slack", preferred: ["en-GB", "pl-PL"]) == .english)
++        #expect(EndpointLanguage.detect("", preferred: []) == .english)
++    }
++
++    // MARK: The windows
++
++    @Test func noWordsKeepTheFixedWindow() {
++        #expect(TalkEndpointing.holdMs("", prefs: prefs) == TalkConfig.silenceDefaultMs)
++        #expect(TalkEndpointing.holdMs("   \n", prefs: prefs) == 1_250)
++        #expect(TalkEndpointing.holdMs("", prefs: EndpointPrefs(fallbackMs: 2_000)) == 2_000)
++    }
++
++    @Test func aWindowThePersonSetOnHermesWinsOverTheWords() {
++        let set = EndpointPrefs(fixedMs: 2_500)
++        #expect(TalkEndpointing.holdMs("What is the time.", prefs: set) == 2_500)
++        #expect(TalkEndpointing.holdMs("and", prefs: set) == 2_500)
++        #expect(TalkEndpointing.holdMs("", prefs: set) == 2_500)
++    }
++
++    @Test func theHoldsComeFromHermesSettingsAndTheLongOneIsNeverShorter() {
++        let custom = EndpointPrefs(endpointMs: 800, endpointMaxMs: 2_000)
++        #expect(TalkEndpointing.holdMs("Is it ready?", prefs: custom) == 800)
++        #expect(TalkEndpointing.holdMs("Is it ready and", prefs: custom) == 2_000)
++        let odd = EndpointPrefs(endpointMs: 900, endpointMaxMs: 500)
++        #expect(TalkEndpointing.holdMs("Is it ready and", prefs: odd) == 900)
++    }
++
++    @Test func theConfigReadsTheEndpointHoldsAndWhetherTheSilenceWasSet() {
++        let untouched = TalkConfig(config: ["voice": ["silence_duration": 3.0]], defaults: ["voice": ["silence_duration": 3.0]])
++        #expect(untouched.endpointMs == 600 && untouched.endpointMaxMs == 1_400 && !untouched.silenceIsSet)
++        #expect(untouched.silenceMs == TalkConfig.silenceDefaultMs)
++        let set = TalkConfig(config: ["voice": ["silence_duration": 2.0, "endpoint_ms": 700, "endpoint_max_ms": 1_900]],
++                             defaults: ["voice": ["silence_duration": 3.0]])
++        #expect(set.silenceIsSet && set.silenceMs == 2_000)
++        #expect(set.endpointMs == 700 && set.endpointMaxMs == 1_900)
++        let crossed = TalkConfig(config: ["voice": ["endpoint_ms": 3_000, "endpoint_max_ms": 1_000]])
++        #expect(crossed.endpointMaxMs == 3_000, "the long hold is never shorter than the short one")
++        let wild = TalkConfig(config: ["voice": ["endpoint_ms": 5, "endpoint_max_ms": 900_000]])
++        #expect(wild.endpointMs == 100 && wild.endpointMaxMs == 10_000)
++        #expect(TalkConfig().endpointMs == 600 && TalkConfig().endpointMaxMs == 1_400 && !TalkConfig().silenceIsSet)
++    }
++}
++
++@Suite("Talk words from Hermes")
++struct TalkConversationWordsTests {
++    @Test func talkAsksForAConversationWhichHasItsOwnSwitch() {
++        // `voice.streaming_stt` is auto unless turned off, whatever `stt.streaming` says for dictation.
++        let on: JSONValue = ["stt": ["provider": "xai"], "voice": [:]]
++        #expect(GatewayWordsWire.offered(config: on, purpose: .conversation) == true)
++        #expect(GatewayWordsWire.offered(config: on) == false, "dictation is off until stt.streaming is on")
++        #expect(GatewayWordsWire.offered(config: ["stt": ["provider": "xai"], "voice": ["streaming_stt": "auto"]], purpose: .conversation) == true)
++        #expect(GatewayWordsWire.offered(config: ["stt": ["provider": "xai"], "voice": ["streaming_stt": "on"]], purpose: .conversation) == true)
++        #expect(GatewayWordsWire.offered(config: ["stt": ["provider": "xai"], "voice": ["streaming_stt": "off"]], purpose: .conversation) == false)
++        #expect(GatewayWordsWire.offered(config: ["stt": ["provider": "xai"], "voice": ["streaming_stt": false]], purpose: .conversation) == false)
++        #expect(GatewayWordsWire.offered(config: ["stt": ["provider": "local"], "voice": [:]], purpose: .conversation) == false)
++        #expect(GatewayWordsWire.offered(config: ["stt": ["provider": "none"]], purpose: .conversation) == false)
++        #expect(GatewayWordsWire.offered(config: ["stt": ["enabled": false, "provider": "xai"]], purpose: .conversation) == false)
++        #expect(GatewayWordsWire.offered(config: ["stt": [:]], purpose: .conversation) == true, "no stored provider: Hermes picks one")
++        #expect(GatewayWordsWire.offered(config: nil, purpose: .conversation) == nil, "not read yet: it is tried")
++        #expect(TalkConfig(config: on).conversationWordsOffered == true)
++        #expect(TalkConfig().conversationWordsOffered == nil)
++    }
++
++    @Test func theSocketIsAskedForAConversationOnlyForTalk() {
++        #expect(GatewayWordsWire.Purpose.conversation.query == [URLQueryItem(name: "purpose", value: "conversation")])
++        #expect(GatewayWordsWire.Purpose.dictation.query.isEmpty)
++    }
++}
+diff --git a/Tests/Talk/TalkLiveEndpointTests.swift b/Tests/Talk/TalkLiveEndpointTests.swift
+new file mode 100644
+index 0000000..50cd7b7
+--- /dev/null
++++ b/Tests/Talk/TalkLiveEndpointTests.swift
+@@ -0,0 +1,146 @@
++// The words steer when a Talk take ends (docs/spec/3x-talk.md §4.1.1): the controller hands the capture a new quiet window each
++// time the live words change, and leaves the fixed one alone when there are no words or the person set one on Hermes.
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++/// The stand-in microphone, remembering each quiet window it was told.
++@MainActor final class SilenceSpyCapture: FixtureTalkCapture {
++    private(set) var holds: [Int] = []
++    override func setTakeSilence(ms: Int) {
++        holds.append(ms)
++        super.setTakeSilence(ms: ms)
++    }
++}
++
++@Suite("Talk live endpoint", .serialized)
++@MainActor
++struct TalkLiveEndpointTests {
++    @Test func deviceWordsDoNotUploadAnUnrecognizedTakeByDefault() async {
++        let defaults = UserDefaults.standard
++        let previous = defaults.object(forKey: LiveWords.talkFallbackKey)
++        let source = LiveWordsSource.chosen
++        defer {
++            defaults.set(previous, forKey: LiveWords.talkFallbackKey)
++            LiveWordsSource.chosen = source
++        }
++        defaults.removeObject(forKey: LiveWords.talkFallbackKey)
++        LiveWordsSource.chosen = .device
++        let result = await TalkController().transcribe(FakeTalkChat(), URL(fileURLWithPath: "/missing.wav"))
++        guard case .failure(let error) = result else { Issue.record("Unexpected transcription"); return }
++        #expect(error.reason.contains("Talk fallback"))
++    }
++
++    private func run(words: String?, speech: String = "say:0.9;hold", silence: Int? = nil, wait: Bool = true) async throws -> (holds: [Int], sent: String?) {
++        AudioSessionCoordinator.shared.reset()
++        KeepAwake.reset()
++        FixtureTalkCapture.script = TalkFixtureStep.parse(speech)
++        FixtureTalkCapture.permission = "granted"
++        FixtureTalkCapture.startDelay = 0.02
++        let talk = TalkController()
++        var config = TalkConfig()
++        if let silence {
++            config.silenceMs = silence
++            config.silenceIsSet = true
++        }
++        var spy: SilenceSpyCapture?
++        talk.makeCapture = { clock in
++            let made = SilenceSpyCapture(clock: clock)
++            spy = made
++            return made
++        }
++        talk.speaker = FakeSpeaker()
++        talk.loadConfig = { _ in config }
++        talk.transcribe = { _, _ in .success("from the gateway") }
++        talk.makeWords = { onText in words.map { ScriptedLiveWords(script: $0, onText: onText) } }
++        talk.holdsLeases = false
++        talk.isOnScreen = { true }
++        talk.speaksReplies = { true }
++        let chat = FakeTalkChat()
++        talk.setFront(chat, onScreen: true)
++        talk.start(in: chat, name: "Ivy")
++        if wait { _ = await waitUntil(timeout: .seconds(8)) { chat.sent.count == 1 } }
++        let seen = (holds: spy?.holds ?? [], sent: chat.sent.first?.text)
++        talk.end()
++        _ = await waitUntil { !talk.isLive }
++        await talk.resetForTests()
++        return seen
++    }
++
++    @Test func englishWordsThatSoundFinishedShortenTheWindowAndATrailingWordLengthensIt() async throws {
++        let seen = try await run(words: "Tell me about the weather today")
++        // "Tell" opens a command (600), "…about" and "…the" trail off (1,400), "…weather" and "…today" read as finished (600).
++        #expect(seen.holds == [600, 1_400, 600], "\(seen.holds)")
++        #expect(seen.sent == "Tell me about the weather today")
++    }
++
++    @Test func polishWordsDoTheSame() async throws {
++        let seen = try await run(words: "Sprawdź mój kalendarz na jutro")
++        #expect(seen.holds.contains(1_400), "…na ends the thought for now: \(seen.holds)")
++        #expect(seen.holds.last == 600, "\(seen.holds)")
++        #expect(seen.sent == "Sprawdź mój kalendarz na jutro")
++    }
++
++    @Test func wordsThatTrailOffAtTheEndKeepTheLongWindow() async throws {
++        let seen = try await run(words: "Sprawdź mój kalendarz i")
++        #expect(seen.holds.last == 1_400, "\(seen.holds)")
++        #expect(seen.sent == "Sprawdź mój kalendarz i", "it still ends, after the long window")
++    }
++
++    @Test func noWordsLeaveTheFixedWindowAndTheGatewayTranscribes() async throws {
++        let seen = try await run(words: nil)
++        #expect(seen.holds.isEmpty, "nothing heard the take: the 1.25 s window is never touched")
++        #expect(seen.sent == "from the gateway")
++    }
++
++    @Test func aWindowSetOnHermesIsNeverShortenedByTheWords() async throws {
++        let seen = try await run(words: "What is the time now", silence: 700)
++        #expect(seen.holds.isEmpty, "\(seen.holds)")
++        #expect(seen.sent == "What is the time now")
++    }
++}
++
++@Suite("Talk capture silence")
++struct TalkCaptureSilenceTests {
++    private func take(silenceMs: Int, changeTo: Int?, afterQuietBuffers: Int) -> Int {
++        let ended = Locked(0)
++        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("talk-silence-\(UUID().uuidString)", isDirectory: true)
++        defer { try? FileManager.default.removeItem(at: folder) }
++        let core = TalkCaptureCore(folder: folder, delivery: nil) { event in
++            if case .takeEnded = event { ended.set(1) }
++        }
++        core.beginTake(silenceMs: silenceMs)
++        let speech = [Int16](repeating: 8_000, count: 341), quiet = [Int16](repeating: 0, count: 341)
++        for _ in 0..<47 { speech.withUnsafeBufferPointer { core.feed($0) } }
++        var buffers = 0
++        while ended.value == 0, buffers < 300 {
++            if buffers == afterQuietBuffers, let changeTo { core.setTakeSilence(ms: changeTo) }
++            quiet.withUnsafeBufferPointer { core.feed($0) }
++            buffers += 1
++        }
++        return buffers
++    }
++
++    @Test func aShorterWindowEndsTheTakeSoonerAndALongerOneLater() {
++        let fixed = take(silenceMs: 1_250, changeTo: nil, afterQuietBuffers: 0)       // 21.3 ms a buffer: about 59
++        let shorter = take(silenceMs: 1_250, changeTo: 600, afterQuietBuffers: 5)
++        let longer = take(silenceMs: 600, changeTo: 1_400, afterQuietBuffers: 5)
++        #expect((57...61).contains(fixed), "\(fixed)")
++        #expect((28...30).contains(shorter), "600 ms is about 29 buffers: \(shorter)")
++        #expect((66...67).contains(longer), "1,400 ms is about 66 buffers: \(longer)")
++    }
++
++    @Test func aWindowAlreadyPassedEndsTheTakeAtOnce() {
++        let ended = take(silenceMs: 1_250, changeTo: 300, afterQuietBuffers: 40)
++        #expect(ended == 41, "\(ended)")
++    }
++
++    @Test func noOpenTakeIgnoresIt() {
++        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("talk-silence-\(UUID().uuidString)", isDirectory: true)
++        defer { try? FileManager.default.removeItem(at: folder) }
++        let core = TalkCaptureCore(folder: folder, delivery: nil) { _ in }
++        core.setTakeSilence(ms: 600)
++        #expect(!core.isTakeOpen)
++    }
++}
+diff --git a/Tests/Voice/GatewayWordsTests.swift b/Tests/Voice/GatewayWordsTests.swift
+index d2c7c34..3a09116 100644
+--- a/Tests/Voice/GatewayWordsTests.swift
++++ b/Tests/Voice/GatewayWordsTests.swift
+@@ -139,10 +139,10 @@ nonisolated func feedWords(_ listener: any LiveWordsListening, samples count: In
+         #expect(VoiceSettingsCatalog.wordsFromChoice(.device) == "This \(DeviceWord.name)")
+         #expect(VoiceSettingsCatalog.wordsFromChoice(.hermes) == "Hermes")
+         let on = VoiceSettingsCatalog.wordsFromHermesNote(offered: true)
+-        #expect(on.hasPrefix("Hermes writes your words as you record a memo or dictate") && on.hasSuffix(DeviceWord.onlyHere))
++        #expect(on.hasPrefix("Hermes writes your words as you record a memo, dictate or talk") && on.hasSuffix(DeviceWord.onlyHere))
+         #expect(VoiceSettingsCatalog.wordsFromHermesNote(offered: nil) == on)
+         let off = VoiceSettingsCatalog.wordsFromHermesNote(offered: false)
+-        #expect(on.contains("If it can’t, or in Talk, your speech is transcribed when you stop.") && !on.contains("this \(DeviceWord.name) does"))
++        #expect(on.contains("If it can’t, your speech is transcribed when you stop.") && !on.contains("this \(DeviceWord.name) does"))
+         #expect(off.hasPrefix("Live Transcription is off on Hermes") && off.contains("Turn it on in Speech to Text."))
+         #expect(VoiceSettingsCatalog.labels["stt.streaming"] == "Live Transcription")
+         #expect(VoiceSettingsCatalog.speechToTextKeys.contains("stt.streaming"))
+diff --git a/UITests/talk/TalkEndToEndTests+Words.swift b/UITests/talk/TalkEndToEndTests+Words.swift
+new file mode 100644
+index 0000000..bbe27a9
+--- /dev/null
++++ b/UITests/talk/TalkEndToEndTests+Words.swift
+@@ -0,0 +1,53 @@
++// Talk with Words From set to Hermes (docs/spec/3x-talk.md §4.1.1, docs/spec/3x-live-words.md §2.3): the gateway hears the
++// take as it is said (`transcribe-stream?purpose=conversation`), its words are the turn, and the upload is never made.
++
++import XCTest
++
++extension TalkEndToEndTests {
++    @MainActor func testE41_TalkHearsTheTakeFromHermesWhileItIsSaid() throws {
++        let said = "What is the plan for today"
++        try account.control("/__fixture/voice", ["transcript": "text from the upload", "wordsMode": "ok", "wordsScript": said, "wordsPace": 0.2,
++                                                   // stt.streaming stays off: Talk's own switch is voice.streaming_stt (auto)
++                                                   "voiceConfig": ["stt": ["provider": "xai", "streaming": false]]])
++        try account.control("/__fixture/plan", ["plans": [["replyDelay": 0.5, "replyText": "Here is the plan."]]])
++        let app = launch(["-hq.voice.liveWordsSource", "hermes"], script: "say:2.5")
++        openChat(app, "ivy")
++        talk(app).tap()
++        XCTAssertTrue(dockTitle(app).waitForExistence(timeout: 8))
++        XCTAssertTrue(waitUntil(timeout: 40) { self.prompts().count == 1 }, "the turn went out (\(prompts().count) prompts)")
++        XCTAssertEqual(prompts().first?["text"] as? String, said, "Hermes' live words are the turn")
++        XCTAssertEqual(ledger("transcribes").count, 0, "no upload: the words were ready when the take ended")
++        let streams = ledger("wordStreams")
++        XCTAssertEqual(streams.count, 1, "one live socket for the take")
++        XCTAssertEqual(streams.first?["purpose"] as? String, "conversation", "asked for as a conversation")
++        XCTAssertEqual(streams.first?["eos"] as? Bool, true)
++        shot(app, "E41-words-from-hermes")
++    }
++
++    /// Hermes has no live speech to text for the provider: the take is uploaded and transcribed, as before.
++    @MainActor func testE41b_WhenHermesCannotHearLiveTheTakeIsUploaded() throws {
++        try account.control("/__fixture/voice", ["transcript": "text from the upload", "wordsMode": "none",
++                                                   "voiceConfig": ["stt": ["provider": "xai"]]])
++        try account.control("/__fixture/plan", ["plans": [["replyDelay": 0.5, "replyText": "Here is the plan."]]])
++        let app = launch(["-hq.voice.liveWordsSource", "hermes"], script: "say:2")
++        openChat(app, "ivy")
++        talk(app).tap()
++        XCTAssertTrue(waitUntil(timeout: 40) { self.prompts().count == 1 }, "the turn went out (\(prompts().count) prompts)")
++        XCTAssertEqual(prompts().first?["text"] as? String, "text from the upload", "the upload's transcription is the turn")
++        XCTAssertEqual(ledger("transcribes").count, 1)
++        XCTAssertEqual(ledger("wordStreams").first?["purpose"] as? String, "conversation")
++    }
++
++    /// A provider that runs on the computer has no live wire: the settings say so, nothing is dialled, the take is uploaded.
++    @MainActor func testE41c_AProviderOnTheComputerIsNeverDialled() throws {
++        try account.control("/__fixture/voice", ["transcript": "text from the upload", "voiceConfig": ["stt": ["provider": "local"]]])
++        try account.control("/__fixture/plan", ["plans": [["replyDelay": 0.5, "replyText": "Here is the plan."]]])
++        let app = launch(["-hq.voice.liveWordsSource", "hermes"], script: "say:2")
++        openChat(app, "ivy")
++        talk(app).tap()
++        XCTAssertTrue(waitUntil(timeout: 40) { self.prompts().count == 1 }, "the turn went out (\(prompts().count) prompts)")
++        XCTAssertEqual(prompts().first?["text"] as? String, "text from the upload")
++        XCTAssertEqual(ledger("transcribes").count, 1)
++        XCTAssertEqual(ledger("wordStreams").count, 0, "nothing was dialled")
++    }
++}
+diff --git a/docs/spec/3x-live-words.md b/docs/spec/3x-live-words.md
+index 63ef972..414dd7c 100644
+--- a/docs/spec/3x-live-words.md
++++ b/docs/spec/3x-live-words.md
+@@ -178,8 +178,12 @@ language. It is now a second source of the words, for voice memos and Dictate.
+   | After Stop: no final within 5 s, or an error instead of it | — | none: transcribed after Stop |
+   | Hermes' final text is empty | — | none: transcribed after Stop |
+ 
+-- **Talk** with Words From set to Hermes has no live words: each take is transcribed by Hermes when it ends, as with
+-  the switch off. (Hermes hears a Talk take whole; streaming it would change the conversation engine.)
++- **Talk** with Words From set to Hermes is heard by the same socket as a conversation (`?purpose=conversation`), which
++  Hermes gates with `voice.streaming_stt` (`auto` unless turned off) rather than `stt.streaming`: the words show while
++  the person speaks, are the take's text the moment it ends, and set how long a pause ends the take
++  (`docs/spec/3x-talk.md` §4.1.1). A take that gets no words from Hermes is transcribed by Hermes when it ends, as
++  before. The "no live STT" memory is Talk's own (`…|talk`), so a gateway that streams conversations but not memos (or the
++  reverse) is not written off for both.
+ 
+ ## 3. Where the words go
+ 
+@@ -324,8 +328,8 @@ With a picture in the tray (or words in the field) the mic is Dictate, which fir
+   §2.3). One row with a menu; a pop-up button on the Mac.
+   - This iPhone: **Language** (Automatic, then the person's languages and the keyboards', by name;
+     `hq.voice.liveWordsLanguage`) when there is more than one to pick, and **More Accurate Words**.
+-  - Hermes: neither row (both are this device's). The footer reads "Hermes writes your words as you record a memo or
+-    dictate. If it can’t, or in Talk, your speech is transcribed when you stop." (three lines on an iPhone; the
++  - Hermes: neither row (both are this device's). The footer reads "Hermes writes your words as you record a memo,
++    dictate or talk. If it can’t, your speech is transcribed when you stop." (three lines on an iPhone; the
+     first wording ran to five) When the gateway's settings say it can't: "Live Transcription is off on
+     Hermes, so this iPhone writes your words. Turn it on in Speech to Text."
+ - The language this device listens for (`LiveWordsEngine.wanted`): the one picked, then the first four of the
+diff --git a/docs/spec/3x-talk.md b/docs/spec/3x-talk.md
+index 854fc95..d44ec61 100644
+--- a/docs/spec/3x-talk.md
++++ b/docs/spec/3x-talk.md
+@@ -417,7 +417,8 @@ whole to `POST /api/audio/transcribe` (T4). The GPT-Live routes (`/api/audio/voi
+ | Name | Value | Source |
+ |---|---|---|
+ | Speech level | `0.075` (level = `min(1, rms × 128 / 42)` of the float samples, about −32 dBFS) | `W:src/ui-voice/dock-state.ts` `SPEECH_LEVEL`; `V:…/use-mic-recorder.ts:189-190` |
+-| End of speech | 1.25 s of quiet after speech was heard. If `voice.silence_duration` differs from Hermes' default (3.0), that value × 1000. | `V:store/voice-prefs.ts` `DESKTOP_SILENCE_MS_DEFAULT = 1_250` |
++| End of speech | With no live words (§4.1.1): 1.25 s of quiet after speech was heard. If `voice.silence_duration` differs from Hermes' default (3.0), that value × 1000, with or without words. | `V:store/voice-prefs.ts` `DESKTOP_SILENCE_MS_DEFAULT = 1_250` |
++| End of speech, by the words | 600 ms (`voice.endpoint_ms`) when the live words read as finished, up to 1,400 ms (`voice.endpoint_max_ms`) when they trail off (§4.1.1) | `V:lib/voice-endpointing.ts:7-8`, `hermes_cli/config_defaults_voice.py` |
+ | Idle take | a take with no speech for 12 s ends and a new one starts | `V:…/use-voice-conversation.ts` `idleSilenceMs: 12_000` |
+ | Longest take | 60 s, then it is sent as it is | same file, `setTimeout(handleTurn, 60_000)` |
+ | Still Listening | after 30 s without speech | `STILL_LISTENING_MS = 30_000` |
+@@ -432,6 +433,40 @@ whole to `POST /api/audio/transcribe` (T4). The GPT-Live routes (`/api/audio/voi
+ | Speech feed | new reply text every 150 ms | `V:…/use-voice-conversation.ts` |
+ | Stream stall | after `done` was sent: no audio and no `end` for 15 s ends the reply. Never before `done`: the socket is quiet for as long as a tool runs | `PLAYBACK_STALL_MS = 15_000` (the web guards only a clip's player) |
+ 
++#### 4.1.1 Ending a take by its words (`TalkEndpointing`)
++
++A fixed quiet window is either dead air after a finished question or a cut-off in the middle of a thought. When the take
++has live words (Words From Hermes, or this device's own: `docs/spec/3x-live-words.md` §2.3), the controller asks
++`TalkEndpointing.holdMs` each time they change and hands the answer to the open take (`TalkCapturing.setTakeSilence`). The
++next sound decides: a shorter window ends the take there, a longer one keeps it open. The rule is the desktop's
++(`voice-endpointing.ts`) with Polish beside English:
++
++- **Finished** (600 ms): the words end with a full stop, question or exclamation mark (a closing quote or bracket may
++  follow), or they open with a question or command word (`what`, `show`, `czy`, `jak`, `sprawdź`, `ustaw`…) and do not
++  end on a word that promises more.
++- **Trailing** (1,400 ms): they end on a conjunction, filler, article, preposition or possessive, or on a comma, colon,
++  dash or ellipsis, or they have no sentence end and no opening word. English: `and`, `but`, `the`, `um`, `of`, `with`,
++  `because`… (the desktop's list). Polish: `i`, `a`, `ale`, `albo`, `czy`, `że`, `żeby`, `bo`, `ponieważ`, `oraz`, `lub`,
++  `więc`, `jeśli`, `który`/`która`/`które`, `no`, `to`, `yy`, `ee`, `w`, `z`, `na`, `do`, `od`, `po`, `za`, `przez`, `dla`,
++  `mój`, `jego`… A full stop after one of these is a hesitation, not an end. A possessive `'s` is dropped before the last
++  word is read.
++- **A bare stop phrase** (`voice.stop_phrases`) is trailing, so "Stop. Actually, …" does not end at the full stop.
++- **Language** is read from the words: a Polish letter (`ą ć ę ł ń ó ś ź ż`) or more Polish than English everyday words
++  says Polish; the reverse says English; a tie takes the device's first language.
++- **No words yet, or none at all** (Words as You Speak off, this device or Hermes heard nothing, the socket would not open):
++  the window stays the fixed 1.25 s. **A `voice.silence_duration` the person changed on Hermes** wins over the words.
++- `voice.endpoint_ms` and `voice.endpoint_max_ms` are read from `GET /api/config` (100–10,000 ms; the long one is never
++  shorter than the short one).
++- The barge-in utterance keeps its own window.
++
++**Talk's words from Hermes.** With Words From set to Hermes, a Standard conversation's take is heard by the gateway's live
++speech to text while the person speaks: `WS /api/audio/transcribe-stream?purpose=conversation` (the socket memos and Dictate
++use; Hermes gates this purpose with `voice.streaming_stt`, `auto` unless turned off, not with `stt.streaming`). The text is
++ready when the take ends, so `POST /api/audio/transcribe` is not called for it. When the settings say it can't (`voice.streaming_stt`
++off, a provider that runs on the computer), Hermes answers "no live STT", the socket doesn't open in 5 s, it drops, or its
++final text is empty, the take is uploaded and transcribed as before. A "no live STT" answer is remembered for 10 minutes
++under Talk's own key, apart from the memos'. This device's words (Words From: this iPhone) end takes the same way.
++
+ ### 4.2 The loop (`TalkLoop`)
+ 
+ A pure reducer: `(TalkLoopState, TalkLoopInput) -> (TalkLoopState, [TalkLoopEffect])`. `TalkController` feeds it
+@@ -515,6 +550,7 @@ clears `voiceHold`, and posts "Voice chat ended · m:ss" (§6.7) when the cause
+     var onInterrupted: ((TalkPauseCause, String) -> Void)? { get set }   // cause and a detail for the notice
+     func prepare() async throws                                   // permission, session, engine
+     func beginTake(silenceMs: Int)
++    func setTakeSilence(ms: Int)     // §4.1.1: the words said so far change how long a pause ends the take
+     func finishTake()                                             // Send Now
+     func cancelTake()
+     func armBarge(isPlaying: @escaping () -> Bool, multiplier: Double?)
+diff --git a/scripts/fixtures/voice-gateway.py b/scripts/fixtures/voice-gateway.py
+index 0c101ff..cf0f1cf 100755
+--- a/scripts/fixtures/voice-gateway.py
++++ b/scripts/fixtures/voice-gateway.py
+@@ -29,7 +29,7 @@ Live voice (docs/spec/3x-talk.md §12; ports 9900-9909):
+                                             upgrade answer: a far gateway), streamPace,
+                                             streamDropAfterMs, streamScript, streamRate, streamChannels; the ledger's
+                                             `spoken` is the text cleaned as the real gateway cleans it
+-  WS     /api/audio/transcribe-stream?profile=   live speech to text (docs/spec/3x-live-words.md §2.3), the real
++  WS     /api/audio/transcribe-stream?profile=&purpose=   live speech to text (docs/spec/3x-live-words.md §2.3), the real
+                                             protocol: {"sample_rate": N} (8000-48000), binary s16le mono PCM,
+                                             {"eos": true}; out {"type":"partial","text"} (the whole text so far, one
+                                             more word of wordsScript per wordsPace s of sound), then
+@@ -374,7 +374,7 @@ class SpeakSocket:
+                 if final: return (kind, fragments.decode('utf-8', 'replace') if kind == 'text' else bytes(fragments))
+ 
+ 
+-def transcribe_stream(handler, profile):
++def transcribe_stream(handler, profile, purpose=''):
+     """One /api/audio/transcribe-stream socket, as Hermes speaks it (hermes_cli/web_routers/audio.py)."""
+     key = handler.headers['Sec-WebSocket-Key']
+     accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+@@ -385,7 +385,7 @@ def transcribe_stream(handler, profile):
+     with LOCK:
+         mode, script, final = CONTROLS['wordsMode'], str(CONTROLS['wordsScript'] or ''), CONTROLS['wordsFinal']
+         pace, drop_after, final_delay = float(CONTROLS['wordsPace'] or 0.25), float(CONTROLS['wordsDropAfterMs'] or 0), float(CONTROLS['wordsFinalDelay'] or 0)
+-        entry = {'profile': profile, 'mode': mode, 'sampleRate': None, 'bytes': 0, 'frames': 0, 'eos': False, 'partials': [], 'final': None,
++        entry = {'profile': profile, 'purpose': purpose, 'mode': mode, 'sampleRate': None, 'bytes': 0, 'frames': 0, 'eos': False, 'partials': [], 'final': None,
+                  'closedBy': None, 'at': time.time()}
+         LEDGER['wordStreams'].append(entry)
+     if mode == 'refuse':
+@@ -804,7 +804,7 @@ def handler(gateway):
+             if path == '/api/audio/transcribe-stream':
+                 if (self.headers.get('Upgrade') or '').lower() != 'websocket': return self.reply(400, {'detail': 'WebSocket required'})
+                 if not self.session() and 'ticket=' not in self.path: return self.reply(401, {'detail': 'Unauthorized'})
+-                return transcribe_stream(self, self.query().get('profile') or 'default')
++                return transcribe_stream(self, self.query().get('profile') or 'default', self.query().get('purpose') or '')
+             if path == '/api/audio/elevenlabs/voices':
+                 if not self.gated(): return
+                 with LOCK:
+diff --git a/Tests/Talk/VoiceGatewayLiveTests.swift b/Tests/Talk/VoiceGatewayLiveTests.swift
+--- a/Tests/Talk/VoiceGatewayLiveTests.swift
++++ b/Tests/Talk/VoiceGatewayLiveTests.swift
+@@ -572,3 +572,7 @@
+     @Test func aConversationRunsOverTheRealChatAndTheRealWire() async throws {
++        // This fixture supplies batch transcripts after each synthetic take.
++        let previous = UserDefaults.standard.object(forKey: LiveWords.talkFallbackKey)
++        UserDefaults.standard.set(true, forKey: LiveWords.talkFallbackKey)
++        defer { UserDefaults.standard.set(previous, forKey: LiveWords.talkFallbackKey) }
+         try await control(["reset": true])
+         try await control(["transcripts": ["What is the plan", "Stop"], "streamPace": 0.05])
+@@ -621,3 +625,7 @@
+     @Test func talkingOverTheReplyMarksTheNextPromptInterrupted() async throws {
++        // Exercise interruption with explicit permission to use this test gateway.
++        let previous = UserDefaults.standard.object(forKey: LiveWords.talkFallbackKey)
++        UserDefaults.standard.set(true, forKey: LiveWords.talkFallbackKey)
++        defer { UserDefaults.standard.set(previous, forKey: LiveWords.talkFallbackKey) }
+         try await control(["reset": true])
+         try await control(["transcripts": ["Tell me a long story", "Tell me something else"], "streamPace": 1])

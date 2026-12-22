@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
@@ -39,11 +40,11 @@ export function BrowseFolder({ profile, sid, choose }: ChatRef & { choose: (gran
   return (
     <>
     <button className="secondary" title={saved||undefined} disabled={busy} onClick={() => void open()}>
-      <FolderOpen size={16} /> Browse folder
+      <FolderOpen size={16} /> {uiText("Browse folder")}
     </button>
     {saved&&<div className="files-start">
-      <span className="ellipsis" title={saved}>{remote?'Gateway folder':'Start in'} · {saved}</span>
-      <button className="link" disabled={busy} onClick={()=>pref({appearance:rememberFolder(get().prefs.appearance,field,'')})}>Forget folder</button>
+      <span className="ellipsis" title={saved}>{remote?uiText("Gateway folder"):'Start in'} · {saved}</span>
+      <button className="link" disabled={busy} onClick={()=>pref({appearance:rememberFolder(get().prefs.appearance,field,'')})}>{uiText("Forget folder")}</button>
     </div>}
     </>
   )
@@ -58,12 +59,12 @@ function Diff({ folder, name, back }: { folder: FolderRef; name: string; back: (
   return (
     <>
       <div className="folder-toolbar">
-        <Button label="Back to changes" icon={ArrowLeft} onClick={back} />
+        <Button label={uiText("Back to changes")} icon={ArrowLeft} onClick={back} />
         <strong className="ellipsis">{name}</strong>
-        <Button label="Reload diff" icon={RefreshCw} onClick={resource.reload} />
+        <Button label={uiText("Reload diff")} icon={RefreshCw} onClick={resource.reload} />
       </div>
       <Feedback {...resource} />
-      {diff && !diff.staged && !diff.working && <p className="hint">No changes remain for this file.</p>}
+      {diff && !diff.staged && !diff.working && <p className="hint">{uiText("No changes remain for this file.")}</p>}
       {diff &&
         (
           [
@@ -177,14 +178,14 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
     <>
       <div className="folder-toolbar">
         <button className="secondary" onClick={back}>
-          <ArrowLeft size={16} /> Chat files
+          <ArrowLeft size={16} /> {uiText("Chat files")}
         </button>
         <Select
-          label="Folder view"
+          label={uiText("Folder view")}
           value={mode}
           options={[
-            ['files', 'Folder'],
-            ['changes', 'Changes'],
+            ['files', uiText("Folder")],
+            ['changes', uiText("Changes")],
           ]}
           change={(next) => {
             clear(undefined)
@@ -194,13 +195,13 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
         />
         <button className="link" disabled={!resource.value||!!resource.error}
           onClick={()=>pref({appearance:rememberFolder(get().prefs.appearance,field,saved===location?'':location)})}>
-          {saved===location?'Forget folder':'Use as starting folder'}
+          {saved===location?uiText("Forget folder"):uiText("Use as starting folder")}
         </button>
-        <Button data-page-refresh label="Refresh folder" icon={RefreshCw} onClick={resource.reload} />
+        <Button data-page-refresh label={uiText("Refresh folder")} icon={RefreshCw} onClick={resource.reload} />
       </div>
       <div className="folder-toolbar">
         <Button
-          label="Parent folder"
+          label={uiText("Parent folder")}
           icon={ArrowUp}
           disabled={!path}
           onClick={() => change(path.split('/').slice(0, -1).join('/'))}
@@ -208,23 +209,23 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
         <span className="ellipsis" title={location} dir="rtl">
           <bdi>{location}</bdi>
         </span>
-        <Button label="Copy folder path" icon={Clipboard} onClick={() => void copy(location)} />
+        <Button label={uiText("Copy folder path")} icon={Clipboard} onClick={() => void copy(location)} />
       </div>
       <div className="file-filters">
         <label className="search-field">
           <Search size={16} />
           <input
-            aria-label="Filter paths"
+            aria-label={uiText("Filter paths")}
             type="search"
-            placeholder="Filter paths"
+            placeholder={uiText("Filter paths")}
             value={query}
             onChange={(e) => search(e.target.value)}
           />
-          {query && <Button label="Clear filter" icon={X} onClick={() => search('')} />}
+          {query && <Button label={uiText("Clear filter")} icon={X} onClick={() => search('')} />}
         </label>
         {!changes && (
           <label className="folder-hidden">
-            <input type="checkbox" checked={hidden} onChange={(e) => reveal(e.target.checked)} /> Show hidden
+            <input type="checkbox" checked={hidden} onChange={(e) => reveal(e.target.checked)} /> {uiText("Show hidden")}
           </label>
         )}
       </div>
@@ -237,7 +238,7 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
       <Feedback {...resource} />
       {rows?.length === 0 && (
         <p role="status">
-          {query ? 'No matching paths.' : changes ? 'No changes in this folder.' : 'No items to display.'}
+          {query ? uiText("No matching paths.") : changes ? uiText("No changes in this folder.") : uiText("No items to display.")}
         </p>
       )}
       {!!rows?.length && (
@@ -249,9 +250,9 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
               action={kind === 'link' ? undefined : () => void open(name, kind)}
               detail={
                 kind === 'link'
-                  ? 'Link or special file · unavailable'
+                  ? uiText("Link or special file · unavailable")
                   : code === '??'
-                    ? 'Untracked'
+                    ? uiText("Untracked")
                     : code
                       ? changeLabel(code)
                       : undefined
@@ -266,7 +267,7 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
       )}
       {rows && rows.length > limit && (
         <button className="earlier" onClick={() => show(limit + 100)}>
-          Show more
+          {uiText("Show more")}
         </button>
       )}
     </>

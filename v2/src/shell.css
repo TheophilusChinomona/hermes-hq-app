@@ -633,3 +633,11 @@
     max-width: max(360px, calc(var(--page-width) - var(--rail-width) - 400px));
   }
 }
+
+/* Keep creation and view controls reachable in the narrowest Bot pane. */
+.side-top { gap: var(--gap-compact); padding-right: 8px; }
+.side-top .page-heading { min-width: 0; margin-left: 4px; }
+.side-top .icon-button.plain { flex-shrink: 0; }
+.bot-filters { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-compact); padding: 4px 12px; font-size: var(--type-caption); }
+.bot-filters button { color: var(--blue); }
+.bot-filter-empty, .bot-filter-scope { display: block; padding: 8px 12px; color: var(--muted); font-size: var(--type-caption); }

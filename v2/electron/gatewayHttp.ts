@@ -1,3 +1,4 @@
+import { GatewayConfigurationError } from '../vendor/hermes/node/gateway-client'
 import {reachability,remoteProfileTarget} from './gatewayReachability'
 import {execFile} from 'node:child_process'
 import {record,string} from '../src/shared/identity'
@@ -191,7 +192,7 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
    const headers:Record<string,string>={accept:asset?'*/*':'application/json'}
    if(raw)headers['content-type']=raw.contentType
    else if(body!==undefined)headers['content-type']='application/json'
-   const init:RequestInit={method,headers,body:raw?new Uint8Array(raw.body):body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
+   const init:import('./requestAdmission').GuardedRequestInit={current,method,headers,body:raw?new Uint8Array(raw.body):body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
    const receive=async(response:Response)=>{
      const result=await read(response)
      note?.(response.status)
@@ -229,6 +230,9 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
     sent=true
     return await receive(await fetch(owner.origin+route,init))
    }catch(e){
+     // A rejected sign-in can be raised by token renewal before there is an
+     // HTTP response. Do not let offline readers treat it as a network outage.
+     if(remote && e instanceof GatewayConfigurationError) throw new GatewayHttpError(401)
      if(e instanceof GatewayHttpError){
        if(e.status)note?.(e.status)
        throw e

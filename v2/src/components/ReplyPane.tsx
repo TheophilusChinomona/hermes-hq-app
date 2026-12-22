@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { conversationFrame } from '../threadViews'
 import { threadBody } from '../shared/threads'
 import { visibleQuestions } from '../shared/questions'
@@ -41,27 +42,27 @@ export function ReplyPane({ bot, reply }: { bot: Bot; reply: NonNullable<State['
   }, [showSteps, toolLayout, richCards, fileChanges, t.running, cut, t.rows, t.prompts, t.next, activeRun])
   const original = short(cleanPreviewText(messageWords(origin)), 200) || origin.files?.[0]?.name || 'Attachment'
   return (
-    <aside className="inspector reply-pane" aria-label="Reply thread">
+    <aside className="inspector reply-pane" aria-label={uiText("Reply thread")}>
       <ChatAnnouncements thread={t} />
       <header className="info-header window-drag">
         <MessageSquareReply size={17} />
-        <h2>Thread</h2>
+        <h2>{uiText("Thread")}</h2>
         {t.sid && (
-          <Button label="Open as chat" icon={ArrowUpRight} onClick={() => void selectBot(bot.id, t.sid)} />
+          <Button label={uiText("Open as chat")} icon={ArrowUpRight} onClick={() => void selectBot(bot.id, t.sid)} />
         )}
-        <Button label="Close thread" icon={X} onClick={closeReply} />
+        <Button label={uiText("Close thread")} icon={X} onClick={closeReply} />
       </header>
       <div className="thread-source">
         <Face bot={bot} size={28} />
         <div>
-          <strong>{origin.role === 'user' ? 'You' : bot.name}</strong>
+          <strong>{origin.role === 'user' ? uiText("You") : bot.name}</strong>
           <span>{original}</span>
         </div>
       </div>
       <div
         className="thread-log"
         role="log"
-        aria-label="Thread messages"
+        aria-label={uiText("Thread messages")}
         aria-live="off"
         style={{ overflowAnchor: 'none' }}
         onFocusCapture={(e) => {
@@ -77,12 +78,12 @@ export function ReplyPane({ bot, reply }: { bot: Bot; reply: NonNullable<State['
           {t.error && (
             <div className="feedback">
               {t.error}
-              <button onClick={() => void loadChat(key)}>Try again</button>
+              <button onClick={() => void loadChat(key)}>{uiText("Try again")}</button>
             </div>
           )}
           {hasMore && (
             <button className="earlier" onClick={() => void earlier(key).catch(toast)}>
-              Earlier replies
+              {uiText("Earlier replies")}
             </button>
           )}
           <HistoryWindow groups={groups} scroll={scroll} thread>
@@ -101,7 +102,7 @@ export function ReplyPane({ bot, reply }: { bot: Bot; reply: NonNullable<State['
           )}
           {t.branch && (
             <p className="thread-note">
-              Your first reply starts a separate Hermes chat with the conversation up to this message.
+              {uiText("Your first reply starts a separate Hermes chat with the conversation up to this message.")}
             </p>
           )}
           <TypingRow bot={bot} t={t} calls={live} />

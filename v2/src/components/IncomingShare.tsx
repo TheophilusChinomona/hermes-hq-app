@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import {
@@ -206,7 +207,7 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
     <Dialog
       header
       className="incoming-share"
-      label="Share with a Bot"
+      label={uiText("Share with a Bot")}
       onClose={() => void finish(true)}
       footer={
         <>
@@ -214,32 +215,32 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
             <span className="incoming-count">{files.length === 1 ? '1 file' : files.length + ' files'}</span>
           )}
           <button className="secondary" disabled={busy} onClick={() => void finish(true)}>
-            {claimed ? 'Close' : 'Cancel'}
+            {claimed ? uiText("Close") : uiText("Cancel")}
           </button>
           <button
             className={recent && !moving ? 'secondary' : 'primary'}
             disabled={!ready || (!moving && (!recipient || !!warning || conflict))}
             onClick={() => void finish()}
           >
-            {busy ? 'Working…' : moving ? 'Continue in gateway' : 'Open draft'}
+            {busy ? uiText("Working…") : moving ? 'Continue in gateway' : 'Open draft'}
           </button>
           {recent && !moving && (
             <button className="primary" disabled={!ready || !recipient || !!warning}
-              onClick={() => void finish(false, true)}>Send</button>
+              onClick={() => void finish(false, true)}>{uiText("Send")}</button>
           )}
         </>
       }
     >
       <div className="dialog-body">
-        <Section title={accounts?.gateways.length ? undefined : host?.gatewayName || 'Local Hermes'}>
+        <Section title={accounts?.gateways.length ? undefined : host?.gatewayName || uiText("Local Hermes")}>
           {accounts && accounts.gateways.length > 0 && (
             <Row
               right={
                 <Select
-                  label="Choose gateway"
+                  label={uiText("Choose gateway")}
                   disabled={busy}
                   options={[
-                    ['', 'Local Hermes'],
+                    ['', uiText("Local Hermes")],
                     ...accounts.gateways.map((a) => [a.id, a.name] as [string, string]),
                   ]}
                   value={gateway ?? accounts.active}
@@ -247,7 +248,7 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
                 />
               }
             >
-              Gateway
+              {uiText("Gateway")}
             </Row>
           )}
           {!moving && (
@@ -255,47 +256,47 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
               <Row
                 right={
                   <Select
-                    label="Share with"
+                    label={uiText("Share with")}
                     disabled={busy}
                     value={recipient?.id || ''}
                     change={value => { choose(value); target('chat'); list([]); fail('') }}
                     options={[
-                      ['', 'Choose a Bot'],
+                      ['', uiText("Choose a Bot")],
                       ...bots.map((bot) => [bot.id, bot.name + ' @' + bot.id] as [string, string]),
                     ]}
                   />
                 }
               >
-                Bot
+                {uiText("Bot")}
               </Row>
               <Row
                 right={
                   <Select
-                    label="Destination"
+                    label={uiText("Destination")}
                     disabled={busy}
                     value={missing ? '' : place}
                     change={value => { if (value) target(value); fail('') }}
                     options={[
                       ...(missing ? [['', 'Choose a chat'] as [string, string]] : []),
-                      ['chat', 'Bot Chat'],
-                      ['new', 'New chat'],
+                      ['chat', uiText("Bot Chat")],
+                      ['new', uiText("New chat")],
                       ...chats.map(row => ['recent:' + row.sid, row.title + ' · ' + row.sid] as [string, string]),
                     ]}
                   />
                 }
               >
-                Destination
+                {uiText("Destination")}
               </Row>
             </>
           )}
         </Section>
         {(error || (!moving && warning)) && <p role="alert">{error || warning}</p>}
         <label className="incoming-note">
-          Message
+          {uiText("Message")}
           <textarea
             className="field"
             rows={3}
-            aria-label="Message"
+            aria-label={uiText("Message")}
             value={message}
             maxLength={262144}
             disabled={busy}
@@ -303,7 +304,7 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
           />
         </label>
         {files.length > 0 && (
-          <Section title="Attachments">
+          <Section title={uiText("Attachments")}>
             {files.map((file) => (
               <Row
                 key={file.key}
@@ -326,9 +327,9 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
           </Section>
         )}
         {recent && !moving ? (
-          <p className="hint">Send to {recipient?.name} @{profile} in {recent.title} · {recent.sid} on {host?.gatewayName || 'Local Hermes'}.
+          <p className="hint">Send to {recipient?.name} @{profile} in {recent.title} · {recent.sid} on {host?.gatewayName || uiText("Local Hermes")}.
             {conflict && ' Your existing draft stays in the chat.'}</p>
-        ) : <p className="hint">You can review and send this draft in the chat.</p>}
+        ) : <p className="hint">{uiText("You can review and send this draft in the chat.")}</p>}
       </div>
     </Dialog>
   )

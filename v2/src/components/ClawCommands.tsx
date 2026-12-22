@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useId, useState, type KeyboardEvent, type RefObject } from 'react'
 import type { Thread } from '../shared/types'
 import { builtIns, commandOptions, type ClawCommand } from '../shared/clawCommands'
@@ -34,7 +35,7 @@ function Catalog({
     groups.get(item.category)!.push(item)
   }
   return (
-    <Dialog label="OpenClaw commands" header onClose={close}>
+    <Dialog label={uiText("OpenClaw commands")} header onClose={close}>
       <div className="claw-catalog">
         <label className="search-field">
           <input
@@ -42,16 +43,16 @@ function Catalog({
             data-focus
             value={query}
             onChange={(e) => filter(e.target.value)}
-            aria-label="Find command"
-            placeholder="Find a command or skill"
+            aria-label={uiText("Find command")}
+            placeholder={uiText("Find a command or skill")}
           />
         </label>
-        <p className="muted">Choose a command to put it in the composer. Review it before sending.</p>
+        <p className="muted">{uiText("Choose a command to put it in the composer. Review it before sending.")}</p>
         {loading ? (
           <Spinner />
         ) : (
           unavailable && (
-            <p role="status">Couldn’t load gateway commands. Chat shortcuts are still available.</p>
+            <p role="status">{uiText("Couldn’t load gateway commands. Chat shortcuts are still available.")}</p>
           )
         )}
         {[...groups].map(([name, entries]) => (
@@ -67,7 +68,7 @@ function Catalog({
             ))}
           </Section>
         ))}
-        {!groups.size && !loading && <p role="status">No matching commands.</p>}
+        {!groups.size && !loading && <p role="status">{uiText("No matching commands.")}</p>}
       </div>
     </Dialog>
   )
@@ -291,7 +292,7 @@ export function useClawCommands(
       ? { 'aria-controls': id, 'aria-activedescendant': active, 'aria-autocomplete': 'list' as const }
       : {},
     list: options.length > 0 && (
-      <div id={id} className="mention-list claw-command-list" role="listbox" aria-label="OpenClaw commands">
+      <div id={id} className="mention-list claw-command-list" role="listbox" aria-label={uiText("OpenClaw commands")}>
         {options.map((o, i) => (
           <button
             key={i}

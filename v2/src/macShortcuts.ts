@@ -97,7 +97,7 @@ async function choices(q: ShortcutRequest, signal: AbortSignal) {
   return { choices: choices.slice(0, 200) }
 }
 async function task(q: ShortcutRequest, signal: AbortSignal): Promise<ShortcutResult> {
-  if (!canOpenWork(get().host, 'tasks')) throw Error('Open a gateway with Tasks first.')
+  if (get().host?.gatewayName !== undefined || !canOpenWork(get().host, 'tasks')) throw Error('Open Local Hermes to use this shortcut.')
   const args = q.args,
     profile = 'default'
   const bot = args.bot === undefined ? undefined : recipient(q, signal)

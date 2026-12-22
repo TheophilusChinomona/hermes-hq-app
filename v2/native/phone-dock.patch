@@ -524,7 +524,7 @@ diff --git a/App/Pages/More/MoreLauncher.swift b/App/Pages/More/MoreLauncher.swi
              }.margins(.leading, 0).margins(.trailing, 12).margins(.vertical, 0)
 --- a/Tests/Theme/MacTabBarTests.swift
 +++ b/Tests/Theme/MacTabBarTests.swift
-@@ -87,6 +87,194 @@
+@@ -87,6 +87,206 @@
          tabs.loadViewIfNeeded()
          tabs.view.frame = CGRect(x: 0, y: 0, width: 440, height: 900)
          return tabs
@@ -630,7 +630,19 @@ diff --git a/App/Pages/More/MoreLauncher.swift b/App/Pages/More/MoreLauncher.swi
 +                if HQAccessibility.reduceTransparency || Theme.solidChrome {
 +                    #expect(capsule.effect == nil && capsule.backgroundColor != nil)
 +                } else {
-+                    #expect(capsule.effect is UIGlassEffect)
++                    let effect = try #require(capsule.effect as? UIGlassEffect)
++                    let tint = try #require(effect.tintColor)
++                    ThemeTable.$testSet.withValue(ThemeResolver.resolve(.default)) {
++                        let dark = UITraitCollection(userInterfaceStyle: .dark)
++                        let graphite = RGBA(hex: 0x4A4A4E, alpha: 0.56).uiColor
++                        #expect(tint.resolvedColor(with: dark) == graphite)
++                        let light = UITraitCollection(userInterfaceStyle: .light)
++                        let high = dark.modifyingTraits { $0.accessibilityContrast = .high }
++                        for traits in [light, high] {
++                            let card = ChatPalette.promptCard.resolvedColor(with: traits)
++                            #expect(tint.resolvedColor(with: traits) == card.withAlphaComponent(0.56))
++                        }
++                    }
 +                }
 +            } else {
 +                #expect(glass == nil)

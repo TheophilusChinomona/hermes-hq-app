@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useRef, useState, type DragEvent } from 'react'
 import type { ClawAction, ClawGroup, ClawRow } from '../../shared/clawTools'
 import { Select } from '../ui'
@@ -96,7 +97,7 @@ export function ClawBoard({ groups, begin, move, busy }: Props) {
             aria-label={'Move ' + entry.title}
             onClick={() => begin(shift)}
           >
-            Move
+            {uiText("Move")}
           </button>
         )}
       </div>
@@ -114,46 +115,46 @@ export function ClawBoard({ groups, begin, move, busy }: Props) {
     >
       <div className="claw-actions">
         <Select
-          label="Board layout"
+          label={uiText("Board layout")}
           value={prefs.layout}
           options={[
-            ['columns', 'Columns'],
-            ['list', 'List'],
+            ['columns', uiText("Columns")],
+            ['list', uiText("List")],
           ]}
           change={(layout) => update({ layout })}
         />
         <Select
-          label="Card density"
+          label={uiText("Card density")}
           value={prefs.density}
           options={[
-            ['comfortable', 'Comfortable'],
-            ['compact', 'Compact'],
+            ['comfortable', uiText("Comfortable")],
+            ['compact', uiText("Compact")],
           ]}
           change={(density) => update({ density })}
         />
         <Select
-          label="Empty columns"
+          label={uiText("Empty columns")}
           value={prefs.empty}
           options={[
-            ['collapse', 'Fold empty'],
-            ['show', 'Show empty'],
-            ['hide', 'Hide empty'],
+            ['collapse', uiText("Fold empty")],
+            ['show', uiText("Show empty")],
+            ['hide', uiText("Hide empty")],
           ]}
           change={(empty) => update({ empty })}
         />
         {groups.some((g) => g.lane?.target === 'done') && (
           <Select
-            label="Completed cards"
+            label={uiText("Completed cards")}
             value={prefs.done}
             options={[
-              ['all', 'All completed'],
-              ['week', 'Done this week'],
+              ['all', uiText("All completed")],
+              ['week', uiText("Done this week")],
             ]}
             change={(done) => update({ done })}
           />
         )}
       </div>
-      <div className="claw-lanes" tabIndex={list ? undefined : 0} role="region" aria-label="Board columns">
+      <div className="claw-lanes" tabIndex={list ? undefined : 0} role="region" aria-label={uiText("Board columns")}>
         {lanes.map((group) => {
           const id = group.lane!.target
           if (!group.rows.length && prefs.empty === 'hide') return null
@@ -192,7 +193,7 @@ export function ClawBoard({ groups, begin, move, busy }: Props) {
         })}
       </div>
       {!lanes.some((g) => g.rows.length > 0) && (
-        <p className="agent-note">No matching items on this board.</p>
+        <p className="agent-note">{uiText("No matching items on this board.")}</p>
       )}
     </section>
   )

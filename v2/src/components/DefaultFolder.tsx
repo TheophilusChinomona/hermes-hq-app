@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { get, pref, toast, useHQ } from '../store'
 import { isRemote } from '../shared/availability'
@@ -15,17 +16,17 @@ export function DefaultFolder({ bot }: { bot: Bot }) {
         <Row
           right={
             <Select
-              label="Project folder for"
+              label={uiText("Project folder for")}
               value={profile}
               options={[
-                ['default', 'All Bots'],
+                ['default', uiText("All Bots")],
                 [bot.id, bot.name],
               ]}
               change={select}
             />
           }
         >
-          Project folder for
+          {uiText("Project folder for")}
         </Row>
       )}
       <FolderChoice key={profile} profile={profile} />
@@ -66,7 +67,7 @@ function FolderChoice({ profile }: { profile: string }) {
         right={
           <button
             className="secondary"
-            aria-label={remote ? 'Save folder' : 'Default project folder'}
+            aria-label={remote ? 'Save folder' : uiText("Default project folder")}
             disabled={busy || saved.loading || (remote && !(path ?? suggested).trim())}
             onClick={() => void change('choose')}
           >
@@ -74,27 +75,27 @@ function FolderChoice({ profile }: { profile: string }) {
           </button>
         }
       >
-        Default project folder
+        {uiText("Default project folder")}
       </Row>
-      {review && <Row detail={suggested}>Confirm this folder on this Mac before using it</Row>}
+      {review && <Row detail={suggested}>{uiText("Confirm this folder on this Mac before using it")}</Row>}
       {remote && (
         <Row
           right={
             <input
               className="field"
-              aria-label="Default project folder"
+              aria-label={uiText("Default project folder")}
               placeholder="/path/to/project"
               value={path ?? suggested}
               onChange={(e) => type(e.target.value)}
             />
           }
         >
-          Gateway folder
+          {uiText("Gateway folder")}
         </Row>
       )}
       {saved.error && <Feedback loading={false} error={saved.error} reload={saved.reload} />}
       {(saved.value || saved.error || review) && (
-        <Row action={() => void change('clear')}>Clear default project folder</Row>
+        <Row action={() => void change('clear')}>{uiText("Clear default project folder")}</Row>
       )}
     </>
   )

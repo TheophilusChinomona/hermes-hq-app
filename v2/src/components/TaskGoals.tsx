@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useMemo, useState } from 'react'
 import { ChevronLeft, Plus, X } from 'lucide-react'
 import { guardWorkspace, selectBot, startDraft, useHQ } from '../store'
@@ -82,9 +83,9 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
     update({ ...fields, ...changes })
     touch(true)
   }
-  if (list.enabled === false) return <p className="tasks-empty">Tasks is turned off in HQ.</p>
+  if (list.enabled === false) return <p className="tasks-empty">{uiText("Tasks is turned off in HQ.")}</p>
   if (list.settings?.goals === false)
-    return <p className="tasks-empty">Enable Goals in Task settings to view goals.</p>
+    return <p className="tasks-empty">{uiText("Enable Goals in Task settings to view goals.")}</p>
   if (current === undefined)
     return (
       <>
@@ -92,13 +93,13 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
           <input
             type="search"
             className="field"
-            aria-label="Search goals"
+            aria-label={uiText("Search goals")}
             value={q}
-            placeholder="Search goals"
+            placeholder={uiText("Search goals")}
             onChange={(e) => search(e.target.value)}
           />
           <button className="primary" disabled={busy} onClick={() => choose(null)}>
-            <Plus size={16} /> New goal
+            <Plus size={16} /> {uiText("New goal")}
           </button>
         </div>
         {Object.entries(status).map(([id, label]) => {
@@ -130,7 +131,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
         })}
         {!goals.length && (
           <p className="tasks-empty">
-            {q ? 'No matching goals.' : 'Add a goal, then link tasks to its milestones.'}
+            {q ? uiText("No matching goals.") : 'Add a goal, then link tasks to its milestones.'}
           </p>
         )}
       </>
@@ -162,19 +163,19 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
       >
         <div className="task-inline">
           <Button
-            label="Back to goals"
+            label={uiText("Back to goals")}
             plain
             icon={ChevronLeft}
             onClick={() => guardWorkspace(() => choose())}
           />
-          <h3>{current ? 'Goal details' : 'New goal'}</h3>
+          <h3>{current ? uiText("Goal details") : uiText("New goal")}</h3>
           {current && <button type="button" className="secondary" aria-expanded={page}
             onClick={() => showPage(!page)}>{page ? 'Hide goal page' : 'View goal page'}</button>}
         </div>
         {current && page && <GoalPage goal={current} />}
         <fieldset className="task-fields" disabled={busy}>
           <label className="task-notes">
-            Goal title
+            {uiText("Goal title")}
             <input
               autoFocus
               required
@@ -193,15 +194,15 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                 {proposed.title} · {dates.label(proposed.due)}
               </span>
               <button type="button" className="secondary" onClick={() => patch(proposed)}>
-                Use details
+                {uiText("Use details")}
               </button>
               <button type="button" onClick={() => keepLiteral(true)}>
-                Keep as typed
+                {uiText("Keep as typed")}
               </button>
             </div>
           )}
           <label className="task-notes">
-            Why this matters
+            {uiText("Why this matters")}
             <input
               className="field"
               maxLength={300}
@@ -210,7 +211,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
             />
           </label>
           <label>
-            Goal due date
+            {uiText("Goal due date")}
             <input
               type="date"
               className="field"
@@ -223,7 +224,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
           </label>
           {current && (
             <label>
-              Goal status
+              {uiText("Goal status")}
               <select
                 className="field"
                 value={fields.status}
@@ -245,7 +246,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                 patch({ measure: e.target.checked ? { start: 0, now: 0, target: 100, unit: '' } : null })
               }
             />{' '}
-            Track a number
+            {uiText("Track a number")}
           </label>
           {measure && (
             <>
@@ -263,11 +264,11 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                 </label>
               ))}
               <label>
-                Unit
+                {uiText("Unit")}
                 <input
                   type="text"
                   className="field"
-                  placeholder="e.g. pages"
+                  placeholder={uiText("e.g. pages")}
                   maxLength={20}
                   value={measure.unit}
                   onChange={(e) => patch({ measure: { ...measure, unit: e.target.value } })}
@@ -277,7 +278,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
           )}
         </fieldset>
         <Section
-          title="Milestones"
+          title={uiText("Milestones")}
           action={
             <button
               type="button"
@@ -292,7 +293,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
               }
             >
               <Plus size={15} />
-              Add milestone
+              {uiText("Add milestone")}
             </button>
           }
         >
@@ -314,7 +315,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                   required
                   maxLength={120}
                   aria-label={'Milestone ' + (i + 1)}
-                  placeholder="Milestone"
+                  placeholder={uiText("Milestone")}
                   value={m.title}
                   onChange={(e) => set({ title: e.target.value })}
                 />
@@ -344,7 +345,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
         {list.teams && (
           <fieldset className="task-fields" disabled={busy}>
             <label>
-              Lead Bot
+              {uiText("Lead Bot")}
               <select
                 className="field"
                 value={fields.lead || ''}
@@ -359,10 +360,10 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                   })
                 }
               >
-                <option value="">No lead</option>
+                <option value="">{uiText("No lead")}</option>
                 {fields.lead && !lead && (
                   <option value={fields.lead} disabled>
-                    {fields.lead} (Unavailable)
+                    {fields.lead} {uiText("(Unavailable)")}
                   </option>
                 )}
                 {bots.map((b) => (
@@ -373,18 +374,18 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
               </select>
             </label>
             <label>
-              When a Bot adds tasks
+              {uiText("When a Bot adds tasks")}
               <select
                 className="field"
                 value={fields.adds}
                 onChange={(e) => patch({ adds: e.target.value === 'auto' ? 'auto' : 'ask' })}
               >
-                <option value="ask">Ask me first</option>
-                <option value="auto">Add automatically</option>
+                <option value="ask">{uiText("Ask me first")}</option>
+                <option value="auto">{uiText("Add automatically")}</option>
               </select>
             </label>
             <div className="task-notes">
-              Helpers · up to five
+              {uiText("Helpers · up to five")}
               <div className="task-inline">
                 {[
                   ...bots.filter((b) => b !== lead),
@@ -429,7 +430,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
             {lead && review && (
               <>
                 <label>
-                  Review day
+                  {uiText("Review day")}
                   <select
                     className="field"
                     value={review.day}
@@ -445,7 +446,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                   </select>
                 </label>
                 <label>
-                  Review time on gateway
+                  {uiText("Review time on gateway")}
                   <input
                     required
                     type="time"
@@ -460,9 +461,9 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
         )}
         {stale && (
           <p role="alert">
-            This goal changed in HQ.{' '}
+            {uiText("This goal changed in HQ.")}{' '}
             <button type="button" onClick={() => guardWorkspace(() => choose(latest))}>
-              Reload goal
+              {uiText("Reload goal")}
             </button>
           </p>
         )}
@@ -483,29 +484,29 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                 )
               }
             >
-              Ask for a plan
+              {uiText("Ask for a plan")}
             </button>
           )}
           <button type="button" className="secondary" disabled={busy} onClick={() => choose()}>
-            Cancel
+            {uiText("Cancel")}
           </button>
           <button className="primary" disabled={!dirty || !fields.title.trim() || stale || busy}>
-            Save goal
+            {uiText("Save goal")}
           </button>
         </div>
       </form>
       {current?.stands && (
-        <Section title="Progress update">
+        <Section title={uiText("Progress update")}>
           <Row detail={current.next && 'Next · ' + current.next}>{current.stands}</Row>
         </Section>
       )}
       {chat && bots.some((b) => b.id === chat.profile) && (
         <button className="secondary" onClick={() => void selectBot(chat.profile, chat.session_id)}>
-          Continue goal chat
+          {uiText("Continue goal chat")}
         </button>
       )}
       {current && (
-        <Section title="Contributing tasks">
+        <Section title={uiText("Contributing tasks")}>
           {linked.map((t) => (
             <Row
               key={t.id}
@@ -527,7 +528,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
                     )
                   }}
                 >
-                  {t.status === 'done' ? 'Reopen' : 'Complete'}
+                  {t.status === 'done' ? uiText("Reopen") : uiText("Complete")}
                 </button>
               }
             >
@@ -536,7 +537,7 @@ export function TaskGoals(props: SubpageProps & { open: (t: HQTask) => void }) {
               </button>
             </Row>
           ))}
-          {!linked.length && <Row>Choose this goal in a task’s options to link it.</Row>}
+          {!linked.length && <Row>{uiText("Choose this goal in a task’s options to link it.")}</Row>}
         </Section>
       )}
     </>

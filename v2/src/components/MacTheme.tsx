@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useHQ, pref } from '../store'
 import {
   bubbleFinish,
@@ -73,13 +74,13 @@ export function ThemePicker({ claw }: { claw: boolean }) {
       <Row
         right={
           <Select
-            label="App look"
+            label={uiText("App look")}
             value={active ? 'skin:' + active.id : (p.interfaceStyle?.look ?? 'standard')}
             group={(id) => !id.startsWith('skin:') ? 'HQ Bot' : id.startsWith('skin:oc-') ? 'OpenClaw themes' : 'HQ themes'}
             options={[
-              ['standard', 'Standard'],
-              ['paper', 'Paper'],
-              ['cool', 'Cool gray'],
+              ['standard', uiText("Standard")],
+              ['paper', uiText("Paper")],
+              ['cool', uiText("Cool gray")],
               ...themesFor(claw).map((row): [string, string] => ['skin:' + row.id, row.id === 'nous' ? 'HQ' : row.label]),
             ]}
             change={(choice) => {
@@ -95,36 +96,36 @@ export function ThemePicker({ claw }: { claw: boolean }) {
           />
         }
       >
-        App look
+        {uiText("App look")}
       </Row>
       <Row
-        detail={'Use the ' + engine + ' desktop palette, tighter corners and solid bubbles.'}
+        detail={uiText('Use the %@ desktop palette, tighter corners and solid bubbles.').replace('%@', () => engine)}
         right={
           <Toggle
-            label="Desktop look"
+            label={uiText("Desktop look")}
             on={desktop}
             change={(on) => pref({ appearance: toggleDesktop(p.appearance, on, claw) })}
           />
         }
       >
-        Desktop look
+        {uiText("Desktop look")}
       </Row>
       {desktop && (
         <>
           <RadiusChoice
             field="hqn.theme.desktopRadius"
             max={20}
-            label="Desktop radius"
+            label={uiText("Desktop radius")}
             standard={active?.id === 'portal' ? 6 : 4}
           />
           <Row
             right={
               <Select
-                label="Desktop composer"
+                label={uiText("Desktop composer")}
                 value={p.appearance['hqn.theme.desktopComposer'] === 'glass' ? 'glass' : 'box'}
                 options={[
-                  ['box', 'Box'],
-                  ['glass', 'Glass'],
+                  ['box', uiText("Box")],
+                  ['glass', uiText("Glass")],
                 ]}
                 change={(value) =>
                   pref({ appearance: { ...p.appearance, 'hqn.theme.desktopComposer': value } })
@@ -132,7 +133,7 @@ export function ThemePicker({ claw }: { claw: boolean }) {
               />
             }
           >
-            Desktop composer
+            {uiText("Desktop composer")}
           </Row>
         </>
       )}
@@ -145,7 +146,7 @@ export function MessageColor({ profile, name }: { profile?: string; name?: strin
   const field = colorKey(profile)
   const value = p.appearance[field]
   const face = profile ? 'face' : 'botFace'
-  const label = profile ? 'Bot message color' : 'Message color'
+  const label = uiText(profile ? 'Bot message color' : 'Message color')
   const custom = validColor(value)
   const choice = custom
     ? 'custom'
@@ -161,19 +162,19 @@ export function MessageColor({ profile, name }: { profile?: string; name?: strin
   return (
     <>
       <Row
-        detail={profile ? 'Your messages to ' + (name || profile) + ' only.' : undefined}
+        detail={profile ? uiText('Your messages to %@ only.').replace('%@', () => name || profile) : undefined}
         right={
           <Select
             label={label}
             value={choice}
             options={[
-              ['', profile ? 'Use app setting' : 'Use theme'],
-              [face, 'Bot face'],
+              ['', uiText(profile ? 'Use app setting' : 'Use theme')],
+              [face, uiText("Bot face")],
               ...Object.keys(messagePresets).map((key): [string, string] => [
                 key,
                 key[0].toUpperCase() + key.slice(1),
               ]),
-              ['custom', 'Custom'],
+              ['custom', uiText("Custom")],
             ]}
             change={save}
           />
@@ -183,12 +184,12 @@ export function MessageColor({ profile, name }: { profile?: string; name?: strin
       </Row>
       {custom && (
         <Row
-          detail="The fill adjusts for readable text."
+          detail={uiText("The fill adjusts for readable text.")}
           right={
             <input
               type="color"
               className="custom-message-color"
-              aria-label={profile ? 'Custom Bot message color' : 'Custom message color'}
+              aria-label={profile ? uiText("Custom Bot message color") : uiText("Custom message color")}
               value={value}
               onChange={(e) => save(e.target.value.toUpperCase())}
             />
@@ -219,23 +220,23 @@ export function MessageStyle({
     <>
       <RadiusChoice
         field={desktop ? 'hqn.theme.desktopCorners' : 'hqn.theme.bubbleCorners'}
-        label="Bubble corners"
+        label={uiText("Bubble corners")}
         max={24}
         standard={surface ?? 18}
-        detail={desktop ? 'Follows the desktop radius until you choose a size.' : undefined}
+        detail={desktop ? uiText("Follows the desktop radius until you choose a size.") : undefined}
       />
       {!desktop && (
         <>
           <Row
             right={
               <Select
-                label="Bubble finish"
+                label={uiText("Bubble finish")}
                 value={bubbleFinish(values)}
                 options={[
-                  ['solid', 'Solid'],
-                  ['glass', 'Glass'],
-                  ['tinted', 'Tinted'],
-                  ['card', 'Card'],
+                  ['solid', uiText("Solid")],
+                  ['glass', uiText("Glass")],
+                  ['tinted', uiText("Tinted")],
+                  ['card', uiText("Card")],
                 ]}
                 change={(style) => {
                   const appearance = {
@@ -248,7 +249,7 @@ export function MessageStyle({
               />
             }
           >
-            Bubble finish
+            {uiText("Bubble finish")}
           </Row>
           <MessageColor />
         </>
@@ -256,18 +257,18 @@ export function MessageStyle({
       <MessageColor profile={profile} name={name} />
       <Row
         detail={
-          desktop && !contrast ? 'Desktop look uses plain replies unless Increase contrast is on.' : undefined
+          desktop && !contrast ? uiText("Desktop look uses plain replies unless Increase contrast is on.") : undefined
         }
         right={
           <Toggle
-            label="Plain replies"
+            label={uiText("Plain replies")}
             on={plain}
             disabled={desktop && !contrast}
             change={(on) => pref({ appearance: { ...values, 'hqn.theme.plainReplies': on } })}
           />
         }
       >
-        Plain replies
+        {uiText("Plain replies")}
       </Row>
     </>
   )

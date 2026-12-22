@@ -22,7 +22,7 @@ export function taskChats(services:Services) {
         !id || id.length>128 || !Number.isSafeInteger(rev) || rev<0) throw Error(changed)
     const owner = services.owner(bot)
     const local = services.owner(profile)
-    if (!owner || !local) throw Error('Open Tasks on the local gateway with the assigned Bot available.')
+    if (!owner || !local) throw Error('Open Tasks on its gateway with the assigned Bot available.')
     const verify=()=>{
       if (services.owner(bot)!==owner || services.owner(profile)!==local) throw Error(changed)
     }

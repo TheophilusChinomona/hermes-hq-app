@@ -157,6 +157,11 @@ test('Sessions opens another Bot’s project chat and starts drafts with the cho
   server.projectLists.set('atlas', [{ id: 'book', slug: 'book', name: 'Book release', created_at: 100 }])
   server.projectRows.set('atlas/book', [{ id: 'atlas-side', title: 'Print run' }])
   await jasper(page)
+  // Sessions lists saved side chats. Keep this draft in one so its timestamp
+  // and preview are still checked after changing the workspace Bot.
+  await page.getByRole('button', { name: 'Other chats with Jasper' }).click()
+  await otherChats(page).getByText('Poster review', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Poster review')
   await resize(520, 500)
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
   await page.locator('#composer').fill('Keep this Jasper draft')
@@ -201,7 +206,7 @@ test('Sessions opens another Bot’s project chat and starts drafts with the cho
   await sessions.getByRole('button', { name: 'Projects', exact: true }).click()
   await expect(sessions.getByRole('button', { name: 'Back to projects' })).toBeVisible()
   await sessions.getByRole('button', { name: 'Chats', exact: true }).click()
-  const original = sessions.getByRole('button', { name: /^Jasper.*Keep this Jasper draft/ })
+  const original = sessions.getByRole('button', { name: /^Poster review.*Jasper.*Keep this Jasper draft/ })
   await expect(original.locator('time')).toBeVisible()
   await original.click()
   await expect(page.locator('#composer')).toHaveValue('Keep this Jasper draft')
@@ -410,7 +415,9 @@ test('QA03 All Bots combines persisted filters, groups and detail while mutation
   expect(writes.every((c) => c.profile === 'atlas' && c.params.session_id === target)).toBe(true)
   await expect(poster).toBeVisible()
   await sessions.screenshot({path: 'test-results/jasper-session-retained.png', scale: 'css'})
-  await sessions.getByRole('button', { name: /^Jasper.*Keep this draft/ }).click()
+  // Main Bot chats stay in their original tab, even with an unsent draft.
+  await expect(sessions.getByText(draft, { exact: false })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Jasper', exact: true }).click()
   await expect(field).toHaveValue(draft)
   await open()
   await expect(poster.locator('.face')).toHaveCount(0)

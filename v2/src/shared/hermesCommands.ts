@@ -43,6 +43,7 @@ const aliases = new Map(
   }),
 )
 const dedicated = new Set([
+  'undo', 'retry',
   'new',
   'stop',
   'branch',
@@ -156,7 +157,7 @@ export function resolveCommand(
   const meta = own(catalog.commands, key) ?? own(catalog.commands, raw)
   const detail = typeof pair?.[1] === 'string' ? pair[1] : ''
   const result = (kind: CommandKind, busy = false): CommandMatch => ({ name, kind, detail, busy })
-  if (!pair && !meta && !['new', 'stop', 'help', 'resume', 'save'].includes(name))
+  if (!pair && !meta && !['new', 'stop', 'help', 'resume', 'save', 'undo', 'retry'].includes(name))
     return unavailable('This command isn’t available for this Bot.')
   if (dedicated.has(name))
     return result('local', ['btw', 'bg', 'queue', 'stop', 'help', 'new', 'resume'].includes(name))
@@ -191,13 +192,16 @@ export function commandRefusal(catalog: CommandCatalog, match: CommandMatch, arg
   if (match.refusal) return match.refusal
   const { name } = match
   if (arg.length > 31000 || arg.includes('\0')) return 'Shorten the command before running it.'
+  if (name === 'undo' && arg && (!/^[1-9]\d*$/.test(arg) || !Number.isSafeInteger(Number(arg))))
+    return 'Use /undo followed by a positive number of turns.'
+  if (name === 'retry' && arg) return 'Use /retry without arguments.'
   const words = arg.trim().split(/\s+/)
   const first = words[0].toLowerCase()
   const allowed = own(catalog.commands, '/' + name)?.desktop_subcommands
   if (
     arg &&
     Array.isArray(allowed) &&
-    !['queue', 'title', 'compress', 'save'].includes(name) &&
+    !['undo', 'queue', 'title', 'compress', 'save'].includes(name) &&
     !allowed.includes(first)
   )
     return 'This gateway doesn’t allow that option for /' + name + '.'

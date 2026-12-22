@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { Row } from './ui'
 import { playCompletionSound } from '../completionSound'
@@ -85,12 +86,12 @@ export function AudioCheck({ device }: { device: string }) {
           listen(!active)
         }}
         detail={message || 'Check input for eight seconds. Audio stays on this Mac and is never saved.'}
-        right={active ? <meter aria-label="Microphone level" min={0} max={1} value={level} /> : undefined}
+        right={active ? <meter aria-label={uiText("Microphone level")} min={0} max={1} value={level} /> : undefined}
       >
-        {active ? 'Stop microphone test' : 'Test microphone'}
+        {active ? 'Stop microphone test' : uiText("Test microphone")}
       </Row>
       <Row settingFocus="Play test sound" action={() => void playCompletionSound('soft').catch(toast)}>
-        Play test sound
+        {uiText("Play test sound")}
       </Row>
     </>
   )

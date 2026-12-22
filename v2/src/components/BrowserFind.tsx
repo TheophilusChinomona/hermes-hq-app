@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 import { browserCommand, type BrowserTab } from '../browser'
@@ -96,7 +97,7 @@ export function BrowserFind({ tab }: { tab: BrowserTab }) {
     <div
       className="browser-find"
       role="search"
-      aria-label="Find in page"
+      aria-label={uiText("Find in page")}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) return
         if (event.key === 'Escape') {
@@ -110,8 +111,8 @@ export function BrowserFind({ tab }: { tab: BrowserTab }) {
         <Search size={15} />
         <input
           ref={input}
-          aria-label="Find in page"
-          placeholder="Find in page"
+          aria-label={uiText("Find in page")}
+          placeholder={uiText("Find in page")}
           spellCheck={false}
           autoComplete="off"
           maxLength={1024}
@@ -130,19 +131,19 @@ export function BrowserFind({ tab }: { tab: BrowserTab }) {
       </label>
       <Button
         plain
-        label="Previous match"
+        label={uiText("Previous match")}
         icon={ChevronUp}
         disabled={!query}
         onClick={() => run(query, 'previous')}
       />
       <Button
         plain
-        label="Next match"
+        label={uiText("Next match")}
         icon={ChevronDown}
         disabled={!query}
         onClick={() => run(query, 'next')}
       />
-      <Button plain data-close-find label="Close page search" icon={X} onClick={close} />
+      <Button plain data-close-find label={uiText("Close page search")} icon={X} onClick={close} />
     </div>
   )
 }

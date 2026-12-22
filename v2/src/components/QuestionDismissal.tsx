@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { ChevronDown } from 'lucide-react'
 
 export function DismissQuestion({ disabled, onDismiss }: { disabled?: boolean; onDismiss: () => void }) {
@@ -6,10 +7,10 @@ export function DismissQuestion({ disabled, onDismiss }: { disabled?: boolean; o
       type="button"
       className="dismiss-question"
       disabled={disabled}
-      title="Dismiss without answering"
+      title={uiText("Dismiss without answering")}
       onClick={onDismiss}
     >
-      Dismiss
+      {uiText("Dismiss")}
     </button>
   )
 }
@@ -19,7 +20,7 @@ export function DismissedQuestion({ detail, mid, open }: { detail: string; mid?:
     <details className="chat-update dismissed-question" data-mid={mid} open={open}>
       <summary>
         <ChevronDown size={14} />
-        <span>Dismissed</span>
+        <span>{uiText("Dismissed")}</span>
         <span className="ellipsis">· {detail.split('\n', 1)[0]}</span>
       </summary>
       <div className="markdown">{detail}</div>

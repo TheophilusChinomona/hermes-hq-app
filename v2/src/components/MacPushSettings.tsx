@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { useHQ, toast } from '../store'
 import { Dialog, Feedback, Row, Toggle, useResource } from './ui'
@@ -43,17 +44,17 @@ export function MacPushSettings() {
         }
         right={
           <Toggle
-            label="Notify when closed"
+            label={uiText("Notify when closed")}
             on={value.enabled}
             disabled={disabled}
             change={(on) => (on ? confirm(true) : void set(false))}
           />
         }
       >
-        Notify when closed
+        {uiText("Notify when closed")}
       </Row>
       {(value.enabled || !!value.opened || !!value.unreadable) && (
-        <Row detail="Push alerts clicked on this Mac since HQ started.">
+        <Row detail={uiText("Push alerts clicked on this Mac since HQ started.")}>
           {value.opened} opened · {value.unreadable} unreadable
         </Row>
       )}
@@ -62,7 +63,7 @@ export function MacPushSettings() {
           {value.detail}
         </p>
       )}
-      {value.pending && <Row action={!busy && online ? () => void set(false) : undefined}>Retry removal</Row>}
+      {value.pending && <Row action={!busy && online ? () => void set(false) : undefined}>{uiText("Retry removal")}</Row>}
       {value.enabled && !value.active && (
         <Row action={!busy && online && !locked && notifications ? () => void set(true) : undefined}>
           Reconnect notifications
@@ -70,7 +71,7 @@ export function MacPushSettings() {
       )}
       {review && (
         <Dialog
-          label="Notify when closed"
+          label={uiText("Notify when closed")}
           header
           onClose={() => {
             if (!busy) confirm(false)
@@ -78,7 +79,7 @@ export function MacPushSettings() {
           footer={
             <>
               <button className="secondary" data-focus disabled={busy} onClick={() => confirm(false)}>
-                Cancel
+                {uiText("Cancel")}
               </button>
               <button className="primary" disabled={disabled} onClick={() => void set(true)}>
                 Enable push

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import type RFB from '@novnc/novnc'
 import { Eye, Hand, Keyboard, ZoomIn, ZoomOut } from 'lucide-react'
@@ -103,13 +104,13 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
           className="display-scroll"
           ref={scroll}
           tabIndex={zoom > 1 ? 0 : undefined}
-          aria-label="Pan screen"
+          aria-label={uiText("Pan screen")}
           role="region"
         >
           <div
             className="screen-viewport"
             style={{ width: zoom * 100 + '%', height: zoom * 100 + '%' }}
-            aria-label="Live desktop"
+            aria-label={uiText("Live desktop")}
             role="img"
             ref={viewport}
           />
@@ -118,7 +119,7 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
           <div className="screen-placeholder" role="status">
             {error || (
               <>
-                <Spinner /> Connecting…
+                <Spinner /> {uiText("Connecting…")}
               </>
             )}
           </div>
@@ -133,7 +134,7 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
           <Button
             plain
             icon={Keyboard}
-            label="Desktop keyboard"
+            label={uiText("Desktop keyboard")}
             aria-pressed={keys}
             onClick={() => keyboard(!keys)}
           />
@@ -141,7 +142,7 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
         <Button
           plain
           icon={ZoomOut}
-          label="Zoom out"
+          label={uiText("Zoom out")}
           size={16}
           disabled={!ready || zoom <= 1}
           onClick={() => magnify(zoom - 0.5)}
@@ -149,16 +150,16 @@ export function ClawDesktop(props: SurfaceProps & { view: Extract<LiveView, { ki
         <button
           type="button"
           className="display-zoom"
-          aria-label="Fit screen"
+          aria-label={uiText("Fit screen")}
           disabled={!ready || zoom === 1}
           onClick={() => magnify(1)}
         >
-          {zoom === 1 ? 'Fit' : zoom * 100 + '%'}
+          {zoom === 1 ? uiText("Fit") : zoom * 100 + '%'}
         </button>
         <Button
           plain
           icon={ZoomIn}
-          label="Zoom in"
+          label={uiText("Zoom in")}
           size={16}
           disabled={!ready || zoom >= 4}
           onClick={() => magnify(zoom + 0.5)}

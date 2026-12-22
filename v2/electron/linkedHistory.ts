@@ -2,6 +2,68 @@ import { millis, record, storedId, string } from '../src/shared/identity'
 import type { LinkedSession } from '../src/shared/linkedBots'
 import { mergeHistory, ordinaryChat, primaryChat } from '../src/shared/sessionVisibility'
 import type { Ops } from '../src/shared/types'
+import type { GatewayHttp } from './gatewayHttp'
+import type { SidebarChat } from '../src/shared/chatPlacement'
+
+// A single owner-wide metadata page. Partition before reconciling aliases:
+// two profiles on the same gateway may have the same session ID.
+export type SidebarBatch = { rows: Map<string, SidebarChat[]>; partial: boolean }
+export function sidebarRows(sessions: Page['sessions'], profile: string, main?: string): SidebarChat[] {
+  const { items } = historyPage({ scope: 'stored', sessions }, profile, main)
+  return items.map(({ id, title, updated, running, pinned, unread, attention }) => ({
+    sid: id,
+    name: title,
+    time: updated ?? 0,
+    running: !!running,
+    pinned: !!pinned,
+    unread: !!unread,
+    attention: !!attention,
+  }))
+}
+
+export async function hermesSidebar(
+  http: GatewayHttp,
+  current: () => boolean,
+  main: (profile: string) => string | undefined,
+): Promise<SidebarBatch> {
+  const data = await http({
+    profile: 'default',
+    path: '/api/profiles/sessions/sidebar',
+    includeDefaultProfile: true,
+    query: { recents_profile: 'all', recents_limit: '200', cron_limit: '1', messaging_limit: '1' },
+    timeout: 10000,
+    current,
+  })
+  const recent = record(data.recents)
+  if (!current() || !Array.isArray(recent.sessions)) throw Error('Could not load linked chats.')
+  const groups = new Map<string, Page['sessions']>()
+  for (const raw of recent.sessions.slice(0, 200)) {
+    const row = record(raw)
+    const profile = string(row.profile || row.profile_name)
+    if (!profile || !string(row.id)) continue
+    const group = groups.get(profile) ?? []
+    group.push({
+      ...row,
+      id: string(row._lineage_root_id || row.id),
+      session_id: string(row.id),
+      resolved_id: string(row.id),
+      title: string(row.title),
+      source: visibleLinkedChat(row, profile) ? string(row.source) : 'internal',
+      started_at: Number(row.started_at) || null,
+      message_count: Number(row.message_count) || 0,
+      last_active_at: Number(row.last_active_at ?? row.last_active) || undefined,
+      running: row.is_active === true || row.running === true,
+    })
+    groups.set(profile, group)
+  }
+  const rows = new Map<string, SidebarChat[]>()
+  for (const [profile, group] of groups) rows.set(profile, sidebarRows(group, profile, main(profile)))
+  return {
+    rows,
+    partial:
+      !!recent.has_more || Number(recent.total) > recent.sessions.length || recent.sessions.length >= 200,
+  }
+}
 
 type Page = Ops['sessions'][1]
 type Row = Pick<
@@ -15,8 +77,13 @@ type Row = Pick<
   | 'last_active_at'
   | 'pinned'
   | 'running'
-> & { cursor?: string }
-export type Listed = LinkedSession & { cursor?: string; created?: boolean }
+> & { cursor?: string; unread?: boolean; attention?: boolean }
+export type Listed = LinkedSession & {
+  cursor?: string
+  created?: boolean
+  unread?: boolean
+  attention?: boolean
+}
 export type LinkedHistory = {
   rows: Row[]
   items: Listed[]
@@ -45,7 +112,9 @@ export function visibleLinkedChat(data: Record<string, unknown>, profile: string
     data.visibility !== 'internal' &&
     data.display_kind !== 'hidden' &&
     data.display_kind !== 'internal' &&
-    [data.profile, data.profile_name, data.agentId, data.agent_id].every((owner) => !owner || owner === profile) &&
+    [data.profile, data.profile_name, data.agentId, data.agent_id].every(
+      (owner) => !owner || owner === profile,
+    ) &&
     [data.kind, data.source, data.createdVia, data.classification].every((tag) => {
       const source = string(tag).trim().toLowerCase()
       return !['bot_room', 'hidden', 'background', 'task'].includes(source) && ordinaryChat({ source })
@@ -95,6 +164,8 @@ export function historyPage(
       last_active_at: row.last_active_at,
       pinned: row.pinned === true,
       running: row.running === true,
+      unread: record(row).unread === true,
+      attention: record(row).needs_input === true,
       cursor,
     })
   }
@@ -109,6 +180,8 @@ export function historyPage(
         ...(updated ? { updated } : {}),
         ...(row.pinned ? { pinned: true } : {}),
         ...(row.running ? { running: true } : {}),
+        ...(row.unread ? { unread: true } : {}),
+        ...(row.attention ? { attention: true } : {}),
       }
     })
   return { rows, items, visited, next }

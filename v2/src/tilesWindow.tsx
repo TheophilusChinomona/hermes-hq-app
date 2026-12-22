@@ -1,3 +1,4 @@
+import { language, uiText } from './shared/localization'
 import { useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -34,7 +35,7 @@ function WindowPage({ page }: { page: ReportPage | null }) {
             ) : html ? (
               <iframe sandbox="" title={title} referrerPolicy="no-referrer" srcDoc={html} />
             ) : (
-              <p>{error ? 'Preview unavailable' : 'Loading…'}</p>
+              <p>{error ? uiText("Preview unavailable") : uiText("Loading…")}</p>
             )}
           </article>
         ))}
@@ -42,16 +43,17 @@ function WindowPage({ page }: { page: ReportPage | null }) {
     </main>
   )
 }
+document.documentElement.lang = language
 const root = createRoot(document.getElementById('root')!)
 const feed = (window as unknown as { tileFeed: (show: (p: ReportPage | null) => void) => void }).tileFeed
 feed((page) => {
   if (!page) {
-    document.title = 'Tiles'
+    document.title = uiText('Tiles')
     flushSync(() => root.render(<WindowPage page={null} />))
     return
   }
   document.documentElement.dataset.theme = page.dark ? 'dark' : 'light'
   document.documentElement.dataset.contrast = page.contrast ? 'high' : 'standard'
-  document.title = page.name + ' · Tiles'
+  document.title = page.name + ' · ' + uiText('Tiles')
   root.render(<WindowPage page={page} />)
 })

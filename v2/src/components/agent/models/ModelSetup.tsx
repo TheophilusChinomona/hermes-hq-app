@@ -1,3 +1,4 @@
+import { uiText } from '../../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { errorText } from '../../../shared/identity'
@@ -100,10 +101,10 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
   return (
     <div className="model-setup">
       <div className="setup-line">
-        <span className="hint">{readOnly ? 'Read-only gateway' : 'Shared with other devices using this Bot'}</span>
+        <span className="hint">{readOnly ? uiText("Read-only gateway") : 'Shared with other devices using this Bot'}</span>
         <Button
           icon={RefreshCw}
-          label="Reload model settings"
+          label={uiText("Reload model settings")}
           disabled={record.loading || busy}
           plain
           onClick={() =>
@@ -119,7 +120,7 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
         />
       </div>
       <Feedback {...record} />
-      {catalog.error && <p className="hint">The model menu could not load. Reload or enter model IDs.</p>}
+      {catalog.error && <p className="hint">{uiText("The model menu could not load. Reload or enter model IDs.")}</p>}
       {status && (
         <p
           role="status"

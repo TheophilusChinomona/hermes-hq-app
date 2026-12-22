@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { pref, useHQ } from '../store'
 import { liveWordsKey, wordsMode, type Recognition, type LanguageStatus } from '../shared/liveWords'
@@ -51,14 +52,14 @@ function SpeechModel({ language }: { language: string }) {
       <Row
         right={
           <Select
-            label="Speech language"
+            label={uiText("Speech language")}
             options={languages}
             value={language}
             change={(recognitionLanguage) => pref({ recognitionLanguage })}
           />
         }
       >
-        Speech language
+        {uiText("Speech language")}
       </Row>
       <Row
         detail={
@@ -77,7 +78,7 @@ function SpeechModel({ language }: { language: string }) {
             <Spinner />
           ) : (
             <button className="secondary" onClick={() => void check(missing)}>
-              {missing ? 'Download model' : 'Check again'}
+              {missing ? 'Download model' : uiText("Check again")}
             </button>
           )
         }
@@ -113,7 +114,7 @@ export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean })
         }
         right={
           <Select
-            label="Live words"
+            label={uiText("Live words")}
             value={mode}
             options={options}
             change={(value) =>
@@ -123,12 +124,12 @@ export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean })
           />
         }
       >
-        Live words
+        {uiText("Live words")}
       </Row>
       {mode === 'mac' && p.gatewayTranscription && (
-        <Row detail="If this Mac returns no transcript, send the completed clip to the gateway’s speech service. Charges may apply."
-          right={<Toggle label="Gateway fallback" on={!!p.gatewayFallback} change={gatewayFallback => pref({gatewayFallback})}/>}>
-          Gateway fallback
+        <Row detail={uiText("If this Mac returns no transcript, send the completed clip to the gateway’s speech service. Charges may apply.")}
+          right={<Toggle label={uiText("Gateway fallback")} on={!!p.gatewayFallback} change={gatewayFallback => pref({gatewayFallback})}/>}>
+          {uiText("Gateway fallback")}
         </Row>
       )}
       {mode === 'mac' && (

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { canReturnToSearch, returnToSearch } from '../../searchReturn'
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import {
@@ -373,10 +374,10 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
         const key = body.querySelector(`[data-prerequisite="${label}"]`) ? 'terminal.backend' : label
         const item = route.page === 'settings' ? body.querySelector<HTMLElement>(`[data-key="${key}"]`) : null
         const control = route.page === 'settings' ?
-          item?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(fieldLabel(focus))}"]:enabled, input:checked`) ??
+          item?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(uiText(fieldLabel(focus)))}"]:enabled, input:checked`) ??
           item?.querySelector<HTMLElement>('input:enabled, select:enabled, textarea:enabled, button:enabled') ?? item :
           body.querySelector<HTMLElement>(
-          `[aria-label="${label}"],[data-setting-focus="${label}"]`,
+          `[aria-label="${label}"],[aria-label="${CSS.escape(uiText(focus))}"],[data-setting-focus="${label}"]`,
         )
         if (!control || control.matches(':disabled')) return false
         control.focus()
@@ -438,8 +439,8 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   const destinations = (
     <div className="agent-destinations">
       {groups.map((group) => (
-        <div key={group.name} role="group" aria-label={group.name}>
-          {group.name !== 'Bot' && <small>{group.name}</small>}
+        <div key={group.name} role="group" aria-label={uiText(group.name)}>
+          {group.name !== 'Bot' && <small>{uiText(group.name)}</small>}
           {(local || group.name === 'Bot' || group.name === 'OpenClaw') && (
             <label className="agent-target" title={'Editing @' + bot.id}>
               <Face bot={bot} size={29} />
@@ -449,7 +450,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
               </span>
               <ChevronDown size={14} />
               <select
-                aria-label={isOpenClaw(host) ? 'OpenClaw agent' : 'Hermes profile'}
+                aria-label={isOpenClaw(host) ? uiText("OpenClaw agent") : uiText("Hermes profile")}
                 value={bot.id}
                 disabled={config.saving}
                 onChange={(e) => changeProfile(e.target.value)}
@@ -472,7 +473,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
                 aria-current={!reviewOpen && next === current?.route ? 'page' : undefined}
               >
                 <Icon className={local ? undefined : 'setting-mark'} size={local ? 17 : 20} />
-                {name}
+                {uiText(name)}
                 {next.page === 'settings' && !next.query && dirty && <span className="edit-mark" />}
               </button>
             ))}
@@ -483,7 +484,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   )
   const panel = (
     <Dialog
-      label={local ? 'Hermes Agent' : 'Settings'}
+      label={local ? 'Hermes Agent' : uiText("Settings")}
       className={'agent-dialog' + (local ? '' : ' settings-dialog') + (narrowList ? ' show-navigation' : '')}
       onClose={() => {
         if (discard) setDiscard(undefined)
@@ -493,8 +494,8 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
       }}
     >
       <div className="agent-layout" inert={!!discard}>
-        <nav ref={nav} aria-label={local ? 'Hermes features' : 'Settings'} className="agent-nav" data-platform={host?.platform}>
-          <h2>{local ? 'Hermes Agent' : 'Settings'}</h2>
+        <nav ref={nav} aria-label={local ? uiText("Hermes features") : uiText("Settings")} className="agent-nav" data-platform={host?.platform}>
+          <h2>{local ? 'Hermes Agent' : uiText("Settings")}</h2>
           {local ? (
             destinations
           ) : (
@@ -516,7 +517,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             <Button
               className="agent-nav-toggle"
               icon={PanelsTopLeft}
-              label={local ? 'Hermes navigation' : 'Settings navigation'}
+              label={local ? uiText("Hermes navigation") : uiText("Settings navigation")}
               aria-expanded={narrowList}
               onClick={() => expand(!narrowList)}
               plain
@@ -525,14 +526,14 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
               <Button
                 icon={ArrowLeft}
                 data-search-back={(!narrowList && !discard) || undefined}
-                label={!previous.length && !reviewOpen ? 'Back to search' : 'Go back'}
+                label={!previous.length && !reviewOpen ? uiText("Back to search") : uiText("Go back")}
                 plain
                 size={16}
                 onClick={back}
                 disabled={config.saving}
               />
             )}
-            <h2>{reviewOpen ? 'Review changes' : title}</h2>
+            <h2>{reviewOpen ? uiText("Review changes") : uiText(title)}</h2>
             {!local && (
               <DetachButton
                 profile={bot.id}
@@ -543,7 +544,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             {mac ? (
               <span className="settings-scope">
                 <Monitor size={15} />
-                This Mac
+                {uiText("This Mac")}
               </span>
             ) : (
               <span className="agent-tag" title={'@' + bot.id}>
@@ -554,7 +555,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
           </header>
           <div ref={scroll} className="agent-scroll">
             {local && (
-              <p className="agent-note">Local settings · Reconnect to use chat and live gateway controls.</p>
+              <p className="agent-note">{uiText("Local settings · Reconnect to use chat and live gateway controls.")}</p>
             )}
             {config.error && config.data && (
               <p className="agent-banner danger" role="alert">
@@ -626,11 +627,11 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
         </div>
       </div>
       {discard && (
-        <div className="agent-guard" role="alertdialog" aria-label="Unsaved changes">
+        <div className="agent-guard" role="alertdialog" aria-label={uiText("Unsaved changes")}>
           <div>
             <h2>
               {blocker === 'terminal'
-                ? 'Close the running session?'
+                ? uiText("Close the running session?")
                 : blocker
                   ? 'Discard this ' + blocker + '?'
                   : 'Discard changes to ' + bot.name + '?'}
@@ -638,7 +639,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             {blocker && (
               <p>
                 {blocker === 'terminal'
-                  ? 'This stops the interactive Hermes client. Changes already made in Hermes will remain.'
+                  ? uiText("This stops the interactive Hermes client. Changes already made in Hermes will remain.")
                   : 'Your unsaved ' + blocker + ' will be lost.'}
               </p>
             )}
@@ -651,7 +652,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             )}
             <div>
               <button className="secondary" autoFocus onClick={() => setDiscard(undefined)}>
-                {blocker === 'terminal' ? 'Keep running' : 'Keep editing'}
+                {blocker === 'terminal' ? uiText("Keep running") : uiText("Keep editing")}
               </button>
               <button
                 className="primary"
@@ -663,7 +664,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
                   discard.action()
                 }}
               >
-                {blocker === 'terminal' ? 'Close session' : 'Discard changes'}
+                {blocker === 'terminal' ? uiText("Close session") : uiText("Discard changes")}
                 <ArrowRight size={15} />
               </button>
             </div>

@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, Undo2 } from 'lucide-react'
 import { legacyPreferences, saveImportReceipt, undoImportReceipt } from '../adoptLegacy'
@@ -43,18 +44,18 @@ export function HQImport({ leave }: Pick<FeatureProps, 'leave'>) {
   const host = useHQ((s) => s.host)
   if (!isRemote(host))
     return (
-      <Row detail="Sign in to the original gateway to import its drafts, chats and Favorites.">
-        Import from HQ
+      <Row detail={uiText("Sign in to the original gateway to import its drafts, chats and Favorites.")}>
+        {uiText("Import from HQ")}
       </Row>
     )
   return (
     <>
       <Row
-        label="Import from HQ"
-        detail="Copy chats, drafts, Favorites and lists from the original app"
+        label={uiText("Import from HQ")}
+        detail={uiText("Copy chats, drafts, Favorites and lists from the original app")}
         action={() => leave(() => show(true))}
       >
-        Import from HQ
+        {uiText("Import from HQ")}
       </Row>
       {open && <ImportDialog title={host?.gatewayName || 'this gateway'} close={() => show(false)} />}
     </>
@@ -184,7 +185,7 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
   const footer = preview ? (
     <>
       <button ref={focus} className="secondary" onClick={back} disabled={busy}>
-        Cancel
+        {uiText("Cancel")}
       </button>
       <button
         className="primary"
@@ -197,7 +198,7 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
   ) : confirm && archive ? (
     <>
       <button ref={focus} className="secondary" onClick={back} disabled={busy}>
-        Keep copy
+        {uiText("Keep copy")}
       </button>
       <button
         className="secondary danger"
@@ -218,7 +219,7 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
           disabled={busy || (!!draft && !!readOnly)}
           onClick={() => void recover(reading.item, false)}
         >
-          {draft ? 'Restore draft' : 'Open chat'}
+          {draft ? uiText("Restore draft") : uiText("Open chat")}
         </button>
       )}
       {draft && (
@@ -233,7 +234,7 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
     </>
   ) : undefined
   return (
-    <Dialog label="Import from HQ" header className="hq-import" footer={footer} onClose={back}>
+    <Dialog label={uiText("Import from HQ")} header className="hq-import" footer={footer} onClose={back}>
       <div className="dialog-body" ref={list}>
         <strong>{title}</strong>
         {busy && (
@@ -253,24 +254,24 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
         )}
         {preview ? (
           <>
-            <Section title="Review import">
-              <Row detail={summary(preview)}>Local copy</Row>
-              <Row detail="Sign-ins, device identities, approvals and keychain items stay separate.">Account access</Row>
+            <Section title={uiText("Review import")}>
+              <Row detail={summary(preview)}>{uiText("Local copy")}</Row>
+              <Row detail={uiText("Sign-ins, device identities, approvals and keychain items stay separate.")}>{uiText("Account access")}</Row>
               {preview.inventory&&<>
-                {preview.inventory.cachedFiles>0&&<Row detail="History retains file names and sizes. Open the original chat to retrieve these files.">{preview.inventory.cachedFiles} file references only</Row>}
-                {preview.inventory.historyWithoutCopy>0&&<Row detail="Only the session list entry is available. Check the gateway for the original messages.">{preview.inventory.historyWithoutCopy} listed chats without a readable history</Row>}
-                {preview.inventory.unavailableProfiles>0&&<Row detail="Only Bots on this account can receive matching data.">{preview.inventory.unavailableProfiles} unavailable Bot folders</Row>}
-                {preview.inventory.droppedFields>0&&<Row detail="Only supported settings are copied.">{preview.inventory.droppedFields} additional preferences left in HQ</Row>}
+                {preview.inventory.cachedFiles>0&&<Row detail={uiText("History retains file names and sizes. Open the original chat to retrieve these files.")}>{preview.inventory.cachedFiles} file references only</Row>}
+                {preview.inventory.historyWithoutCopy>0&&<Row detail={uiText("Only the session list entry is available. Check the gateway for the original messages.")}>{preview.inventory.historyWithoutCopy} listed chats without a readable history</Row>}
+                {preview.inventory.unavailableProfiles>0&&<Row detail={uiText("Only Bots on this account can receive matching data.")}>{preview.inventory.unavailableProfiles} unavailable Bot folders</Row>}
+                {preview.inventory.droppedFields>0&&<Row detail={uiText("Only supported settings are copied.")}>{preview.inventory.droppedFields} additional preferences left in HQ</Row>}
               </>}
               {!!preview.unsupportedPreferences&&<Row>{preview.unsupportedPreferences} unsupported settings documents left in HQ</Row>}
-              {preview.items.some(i=>i.partial)&&<Row detail="Only the available messages can be copied.">
+              {preview.items.some(i=>i.partial)&&<Row detail={uiText("Only the available messages can be copied.")}>
                 {preview.items.filter(i=>i.partial).length} incomplete histories
               </Row>}
               {Object.entries(preview.skippedByReason??{}).map(([reason,count])=>
                 <Row key={reason} right={<small>{count}</small>}>{reason}</Row>)}
 
               {!!preview.skipped && (
-                <Row detail="Missing files, unavailable Bots or unsupported records stay in the source folder.">
+                <Row detail={uiText("Missing files, unavailable Bots or unsupported records stay in the source folder.")}>
                   {preview.skipped} skipped
                 </Row>
               )}
@@ -285,10 +286,10 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
               preview.state.unread.length
             ) && (
               <>
-                <Section title="Also restore on this Mac">
+                <Section title={uiText("Also restore on this Mac")}>
                   {(!!Object.keys(preview.state.seen).length || !!preview.state.unread.length) && (
-                    <Row right={<Toggle label="Read markers" on={marks} change={include} disabled={busy} />}>
-                      Read markers
+                    <Row right={<Toggle label={uiText("Read markers")} on={marks} change={include} disabled={busy} />}>
+                      {uiText("Read markers")}
                     </Row>
                   )}
                   {syncNames.map((k) =>
@@ -316,12 +317,12 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
               </>
             )}
             {archive && (
-              <p className="hint">This becomes the current copy. Undo brings back the previous copy.</p>
+              <p className="hint">{uiText("This becomes the current copy. Undo brings back the previous copy.")}</p>
             )}
           </>
         ) : confirm && archive ? (
-          <Section title="Remove this copy?">
-            <Row detail="Undo restores unchanged preferences. Drafts you already opened and your original files stay in place.">
+          <Section title={uiText("Remove this copy?")}>
+            <Row detail={uiText("Undo restores unchanged preferences. Drafts you already opened and your original files stay in place.")}>
               {summary(archive)}
             </Row>
           </Section>
@@ -333,8 +334,8 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
                 {kinds[reading.item.kind]} · {reading.item.profile || title}
               </p>
             </div>
-            {reading.item.partial && <p className="hint">This copy contains part of the history.</p>}
-            {draft && <p className="hint">Only an empty draft can be restored. No messages will be sent.</p>}
+            {reading.item.partial && <p className="hint">{uiText("This copy contains part of the history.")}</p>}
+            {draft && <p className="hint">{uiText("Only an empty draft can be restored. No messages will be sent.")}</p>}
             {content.text && <p>{content.text}</p>}
             {content.links?.map((s) => (
               <p key={s}>{s}</p>
@@ -344,7 +345,7 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
             ))}
             {content.rows.slice(-count).map((m, i) => (
               <article key={i}>
-                <strong>{m.author || (m.role === 'user' ? 'You' : reading.item.profile)}</strong>
+                <strong>{m.author || (m.role === 'user' ? uiText("You") : reading.item.profile)}</strong>
                 <p>{m.text}</p>
                 {m.files?.map((f, j) => (
                   <small key={j}>{f.name}</small>
@@ -368,8 +369,8 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
                 Choose HQ folder
               </Row>
               {archive && view?.allowUndo && (
-                <Row icon={Undo2} detail={summary(archive)} label="Undo last import" action={() => ask(true)}>
-                  Undo last import
+                <Row icon={Undo2} detail={summary(archive)} label={uiText("Undo last import")} action={() => ask(true)}>
+                  {uiText("Undo last import")}
                 </Row>
               )}
             </Section>
@@ -378,15 +379,15 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
                 <input
                   type="search"
                   className="field"
-                  aria-label="Find imported chats"
-                  placeholder="Find a chat, Bot or draft"
+                  aria-label={uiText("Find imported chats")}
+                  placeholder={uiText("Find a chat, Bot or draft")}
                   value={query}
                   onChange={(e) => {
                     find(e.target.value)
                     show(50)
                   }}
                 />
-                <Section title="Imported from HQ">
+                <Section title={uiText("Imported from HQ")}>
                   {rows.slice(0, count).map((item) => (
                     <Row
                       key={item.id}
@@ -406,8 +407,8 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
                       {item.title}
                     </Row>
                   ))}
-                  {!rows.length && <Row>No matching chats</Row>}
-                  {count < rows.length && <Row action={() => show(count + 50)}>Show more</Row>}
+                  {!rows.length && <Row>{uiText("No matching chats")}</Row>}
+                  {count < rows.length && <Row action={() => show(count + 50)}>{uiText("Show more")}</Row>}
                 </Section>
               </>
             )}

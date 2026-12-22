@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import { useHQ } from '../../store'
 import type { Ops } from '../../shared/types'
@@ -19,7 +20,7 @@ export function ToolPolicies({ name, profile }: { name: string; profile: string 
   return (
     <>
       <button className="secondary" onClick={() => show(true)}>
-        Tool permissions
+        {uiText("Tool permissions")}
       </button>
       {open && <Editor name={name} profile={profile} close={() => show(false)} />}
     </>
@@ -67,19 +68,19 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
     if (!action.busy) edits.length ? ask(true) : close()
   }
   return (
-    <Dialog header label="Tool permissions" onClose={leave}>
+    <Dialog header label={uiText("Tool permissions")} onClose={leave}>
       <div className="dialog-body">
         <Section title={name + ' · @' + profile}>
           {action.feedback}
           <fieldset className="agent-form" disabled={action.busy}>
             {discard ? (
               <>
-                <p>Discard your unsaved tool permissions?</p>
+                <p>{uiText("Discard your unsaved tool permissions?")}</p>
                 <button className="secondary" onClick={() => ask(false)}>
-                  Keep editing
+                  {uiText("Keep editing")}
                 </button>
                 <button className="primary" onClick={close}>
-                  Discard
+                  {uiText("Discard")}
                 </button>
               </>
             ) : !data ? (
@@ -108,18 +109,18 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                 )}
                 {review ? (
                   <p>
-                    Apply {edits.length} {edits.length === 1 ? 'change' : 'changes'} to {name} across Hermes
+                    {uiText("Apply")} {edits.length} {edits.length === 1 ? 'change' : 'changes'} to {name} across Hermes
                     clients?
                   </p>
                 ) : (
                   <>
-                    <AgentSearch label="Search tools" value={query} change={type} />
+                    <AgentSearch label={uiText("Search tools")} value={query} change={type} />
                     <Row
                       right={
                         <Select
-                          label="Filter permissions"
+                          label={uiText("Filter permissions")}
                           value={filter}
-                          options={[['', 'All tools'], ...options]}
+                          options={[['', uiText("All tools")], ...options]}
                           change={select}
                         />
                       }
@@ -128,7 +129,7 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                     </Row>
                   </>
                 )}
-                {!shown.length && <p>{tools.length ? 'No matching tools.' : 'No tools were reported.'}</p>}
+                {!shown.length && <p>{tools.length ? uiText("No matching tools.") : 'No tools were reported.'}</p>}
                 {shown.map((tool) => {
                   const value = draft[tool.name] || tool.level
                   return (
@@ -157,7 +158,7 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                               />
                             }
                           >
-                            {value === 'blocked' ? 'Blocked' : 'Enabled'}
+                            {value === 'blocked' ? uiText("Blocked") : uiText("Enabled")}
                           </Row>
                         ))}
                     </div>
@@ -169,7 +170,7 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                       Save permissions
                     </button>
                     <button className="secondary" onClick={() => confirm(false)}>
-                      Back
+                      {uiText("Back")}
                     </button>
                   </>
                 ) : (

@@ -123,6 +123,23 @@ export function checkSessionEdit(
     throw new Error('Finish the current reply, queue or request before changing this chat.')
 }
 
+// Transcript rows can carry a string or an array of plain text parts. Refuse
+// annotated blocks and media before removing anything from the conversation.
+function replayText(row: W.TranscriptMessage) {
+  const content = row.content ?? row.text
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return
+  let text = ''
+  for (const part of content) {
+    if (typeof part === 'string') text += part
+    else if (part && typeof part === 'object' && Object.keys(part).length === 2 &&
+             ['text', 'input_text', 'output_text'].includes(part.type) && typeof part.text === 'string')
+      text += part.text
+    else return
+  }
+  return text
+}
+
 export function actionPayload(
   q: Request,
   snapshot: W.CanonicalSnapshot,
@@ -137,6 +154,22 @@ export function actionPayload(
   if (action === 'rewind') {
     if (snapshot.info.archived || !Number.isSafeInteger(q.row) || q.row < 1)
       throw new Error('Select a saved turn in an active conversation.')
+    if (q.replay) {
+      const { count, text } = q.replay
+      const turns = snapshot.messages?.filter(row =>
+        row.role === 'user' && !row.archived && (!row.display_kind || row.display_kind === 'steer') &&
+        !/\[CONTEXT COMPACTION|\[CONTEXT SUMMARY\]:|\[END OF PRIOR CONTEXT/.test(replayText(row) ?? ''))
+      const target = turns?.at(-count)
+      const history = snapshot as W.CanonicalSnapshot & {
+        has_more?: boolean; messages_truncated?: boolean; pagination?: { has_more?: boolean }
+      }
+      if (history.has_more || history.messages_truncated || history.pagination?.has_more ||
+          snapshot.messages_omitted || snapshot.message_count > snapshot.messages?.length ||
+          !Number.isSafeInteger(count) || count < 1 || !target || target.row_id !== q.row ||
+          target.truncated || (Array.isArray(target.attachments) ? target.attachments.length : target.attachments) ||
+          !text.trim() || replayText(target) !== text)
+        throw Error('The full saved turn could not be confirmed. Refresh and review it again.')
+    }
     return { operation: 'rewind', payload: { target_message_id: q.row } }
   }
   if (

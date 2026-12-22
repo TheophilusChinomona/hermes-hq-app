@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { Copy, Pencil, Plus, Star, Trash2 } from 'lucide-react'
 import {
@@ -57,14 +58,14 @@ export function Snippets() {
   }
   return (
     <Dialog
-      label={edit ? (previous ? 'Edit prompt' : 'New prompt') : 'Prompt library'}
+      label={edit ? (previous ? 'Edit prompt' : 'New prompt') : uiText("Prompt library")}
       header
       onClose={back}
       footer={
         confirm ? (
           <>
             <button className="secondary" onClick={() => ask(undefined)} data-focus>
-              Keep editing
+              {uiText("Keep editing")}
             </button>
             <button
               className="primary"
@@ -74,14 +75,14 @@ export function Snippets() {
                 change(undefined)
               }}
             >
-              {confirm === 'remove' ? 'Delete prompt' : 'Discard changes'}
+              {confirm === 'remove' ? uiText("Delete prompt") : uiText("Discard changes")}
             </button>
           </>
         ) : edit ? (
           <>
-            {previous && <Button label="Delete prompt" icon={Trash2} onClick={() => ask('remove')} />}
+            {previous && <Button label={uiText("Delete prompt")} icon={Trash2} onClick={() => ask('remove')} />}
             <button className="secondary" onClick={back}>
-              Cancel
+              {uiText("Cancel")}
             </button>
             <button className="primary" disabled={!edit.title.trim() || !edit.text.trim()} onClick={save}>
               Save prompt
@@ -116,7 +117,7 @@ export function Snippets() {
         ) : edit ? (
           <>
             <label>
-              Name
+              {uiText("Name")}
               <input
                 autoFocus
                 className="field"
@@ -134,20 +135,20 @@ export function Snippets() {
                 onChange={(e) => change({ ...edit, text: e.target.value })}
               />
             </label>
-            <p className="hint">Saved on this Mac. Keep passwords and private keys out of prompts.</p>
+            <p className="hint">{uiText("Saved on this Mac. Keep passwords and private keys out of prompts.")}</p>
           </>
         ) : (
           <>
             <input
               className="field"
               type="search"
-              placeholder="Search prompts"
-              aria-label="Search prompts"
+              placeholder={uiText("Search prompts")}
+              aria-label={uiText("Search prompts")}
               data-focus
               value={query}
               onChange={(e) => search(e.target.value)}
             />
-            <p className="hint">Choose a prompt to add it to your draft for review.</p>
+            <p className="hint">{uiText("Choose a prompt to add it to your draft for review.")}</p>
             {!visible.length && (
               <p>
                 {query ? 'No matching prompts.' : 'Save a prompt or a slash command to reuse it in any chat.'}
@@ -247,14 +248,14 @@ export function RecoveryView() {
     finally{wait(false)}
   }
   return (
-    <Dialog label="Unconfirmed messages" header>
+    <Dialog label={uiText("Unconfirmed messages")} header>
       <div className="dialog-body writing-view">
         <p className="hint">
           An interrupted message may already have arrived. Check the conversation first. Nothing here is sent
           automatically.
         </p>
         <Feedback {...rows} />
-        {rows.value?.length === 0 && <p>No messages awaiting review.</p>}
+        {rows.value?.length === 0 && <p>{uiText("No messages awaiting review.")}</p>}
         {rows.value?.map((row) => {
           const bot = bots.find((b) => b.id === row.profile)
           return (
@@ -264,7 +265,7 @@ export function RecoveryView() {
                 right={
                   <Button
                     icon={Copy}
-                    label="Copy message"
+                    label={uiText("Copy message")}
                     disabled={!row.text}
                     onClick={() => void copy(row.text)}
                   />
@@ -275,17 +276,17 @@ export function RecoveryView() {
               </Row>
               {remove === row.id ? (
                 <>
-                  <Row>Remove this local recovery copy?</Row>
-                  <Row action={() => confirm(undefined)}>Keep copy</Row>
-                  <Row action={() => !pending && void handle(row, 'remove')}>Remove copy</Row>
+                  <Row>{uiText("Remove this local recovery copy?")}</Row>
+                  <Row action={() => confirm(undefined)}>{uiText("Keep copy")}</Row>
+                  <Row action={() => !pending && void handle(row, 'remove')}>{uiText("Remove copy")}</Row>
                 </>
               ) : (
                 <>
                   {row.sid && (
-                    <Row action={() => !pending && void handle(row, 'check')}>Check delivery</Row>
+                    <Row action={() => !pending && void handle(row, 'check')}>{uiText("Check delivery")}</Row>
                   )}
-                  {bot && <Row action={() => !pending && void open(row)}>Review in chat</Row>}
-                  <Row action={() => confirm(row.id)}>Dismiss</Row>
+                  {bot && <Row action={() => !pending && void open(row)}>{uiText("Review in chat")}</Row>}
+                  <Row action={() => confirm(row.id)}>{uiText("Dismiss")}</Row>
                 </>
               )}
             </Section>

@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { allowance } from '../../shared/allowance'
 import { useUsageDirection } from '../useUsage'
 import { isClawTool } from '../../shared/clawTools'
@@ -81,7 +82,7 @@ export function ClawSections({
     <Row
       right={
         <Select
-          label="OpenClaw section"
+          label={uiText("OpenClaw section")}
           value={activeSection}
           options={Object.entries(clawSections).filter(([key]) => available(key))}
           group={(id) => clawCategories[id as ClawSection]}
@@ -90,13 +91,13 @@ export function ClawSections({
         />
       }
     >
-      View
+      {uiText("View")}
     </Row>
   )
   if (!allowed.length)
     return (
       <Section title={'OpenClaw · @' + profile}>
-        <Row>No OpenClaw sections are available on this connection.</Row>
+        <Row>{uiText("No OpenClaw sections are available on this connection.")}</Row>
       </Section>
     )
   if (isClawTool(activeSection))
@@ -131,7 +132,7 @@ export function ClawSections({
         title={'OpenClaw · @' + profile}
         action={
           <button className="secondary" onClick={response.reload} disabled={response.loading}>
-            Refresh
+            {uiText("Refresh")}
           </button>
         }
       >
@@ -162,18 +163,18 @@ export function ClawSections({
                 <input
                   className="field"
                   type="search"
-                  aria-label={memory ? 'Search memory' : 'Filter results'}
+                  aria-label={memory ? uiText("Search memory") : uiText("Filter results")}
                   value={text}
                   maxLength={500}
                   onChange={(e) => type(e.target.value)}
                 />
               }
             >
-              {memory ? 'Search memory' : 'Filter results'}
+              {memory ? uiText("Search memory") : uiText("Filter results")}
             </Row>
             {memory && (
               <button className="secondary" disabled={!text.trim() || response.loading}>
-                Search memory
+                {uiText("Search memory")}
               </button>
             )}
           </form>
@@ -181,7 +182,7 @@ export function ClawSections({
       </Section>
       <Section title={clawSections[activeSection]}>
         <Feedback {...response} />
-        {rows?.length === 0 && <Row>No matching records</Row>}
+        {rows?.length === 0 && <Row>{uiText("No matching records")}</Row>}
         {rows?.map((r, i) =>
           activeSection === 'dreams' || (activeSection === 'files' && activeQuery) ? (
             <pre key={i} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>

@@ -8,7 +8,7 @@ import { conversationText } from '../src/shared/busyMode'
 import {commandCatalog} from '../src/shared/clawCommands'
 import {wake as sessionWake} from './claw/sessionCatalog'
 import { mergeSession } from '../src/shared/sessionVisibility'
-import { visibleLinkedChat } from './linkedHistory'
+import { sidebarRows, visibleLinkedChat, type SidebarBatch } from './linkedHistory'
 import {sessionOf,sessionSource} from './claw/sessions'
 import { matches as matchesBoard } from './claw/widget'
 import {ClawAnalytics} from './claw/analytics'
@@ -587,6 +587,25 @@ export class OpenClawChat {
     })
     if (!Array.isArray(data.sessions)) throw Error('OpenClaw couldn’t load the chat list.')
     return data
+  }
+  async sidebar(current: () => boolean): Promise<SidebarBatch> {
+    const data = await this.listings({ limit: 300, includeGlobal: true, includeLastMessage: false })
+    if (!current()) throw Error(changed)
+    const sessions = list(data.sessions)
+    const groups = new Map<string, Listed[]>()
+    const primary = [...this.bots.values()].find(bot => bot.primary)?.id
+    for (const row of sessions.slice(0, 300).map(record)) {
+      const sid = key(row)
+      const profile = sid === 'global' ? primary : /^agent:([^:]+):/.exec(sid)?.[1]
+      if (!profile || !this.bots.has(profile) || !this.owned(profile, sid)) continue
+      if (!visibleLinkedChat(row, profile) || hidden(row) || sessionWake(row) > Date.now()) continue
+      const group = groups.get(profile) ?? []
+      group.push(sessionRow(row, sid === this.bots.get(profile)?.session))
+      groups.set(profile, group)
+    }
+    const rows: SidebarBatch['rows'] = new Map()
+    for (const [profile, group] of groups) rows.set(profile, sidebarRows(group, profile, this.bots.get(profile)?.session))
+    return { rows, partial: !!data.hasMore || count(data.total) > sessions.length || sessions.length >= 300 }
   }
   private summariesForRoster() {
     if (!this.summaries || this.summaries.until < Date.now()) {

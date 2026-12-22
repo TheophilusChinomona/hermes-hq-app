@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import { useShallow } from 'zustand/react/shallow'
 import {openSide, get} from '../store'
 import { visibleQuestions } from '../shared/questions'
@@ -303,7 +304,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
     dropOver(false)
     if (!e.dataTransfer.files.length) return
     if (get().host?.readOnly || get().threads[key]?.readonly) return
-    if (bot.members && !t.roomFiles) return toast('This group does not support attachments.')
+    if (bot.members && !t.roomFiles) return toast(uiText("This group does not support attachments."))
     try {
       const files = await Promise.all([...e.dataTransfer.files].map((f) => window.hq.dropped(f)))
       await addFiles(files, key)
@@ -317,7 +318,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
     !t.loading && !t.error && !t.readonly && !readOnly && !find
   const canNameDraft = draft && !claw && !bot.members && !t.sid && !t.requested && !t.submitting
   const side = !!t.requested || draft
-  const title = side ? t.title || 'Chat with ' + bot.name : bot.name
+  const title = side ? t.title || uiText('Chat with %@').replace('%@', () => bot.name) : bot.name
   const owner = side && t.title && t.title !== bot.name ? bot.name : undefined
   const model = useMemo(
     () => headerModel(bot, t),
@@ -347,7 +348,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       className={starting ? 'chat session-start' : 'chat'}
       data-draft={draft || undefined}
       inert={covered}
-      aria-label={'Chat with ' + bot.name}
+      aria-label={uiText('Chat with %@').replace('%@', () => bot.name)}
       onDrop={dropFiles}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes('Files')) {
@@ -393,7 +394,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
                 {owner && <span className="chat-owner ellipsis">{owner}</span>}
                 {owner && (working || model) && <span>·</span>}
                 {working ? (
-                  <span className="ellipsis">Working…</span>
+                  <span className="ellipsis">{uiText("Working…")}</span>
                 ) : (
                   model && (
                     <>
@@ -405,21 +406,21 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               </small>
             )}
           </span>
-          <span className="sr-only">View conversation details</span>
+          <span className="sr-only">{uiText("View conversation details")}</span>
         </button>}
         {model && !bot.members && !starting && (
-          <button className="header-model-action" aria-label={'Model and controls for '+bot.name}
+          <button className="header-model-action" aria-label={uiText('Model and controls for %@').replace('%@', () => bot.name)}
             title={'Model and controls · '+model.id} aria-haspopup="dialog"
             onClick={()=>modal('model')}/>
         )}
-        <div className="head-right" role="group" aria-label="Chat controls">
-          {reading&&<Button plain icon={VolumeX} label="Stop reading reply" onClick={()=>set({readingReply:undefined})}/>}
-          {filesButton&&folders[0]&&<Button plain icon={FolderOpen} label="Chat files"
-            title="Browse working folder" onClick={()=>folders[0].action?.()}/>}
+        <div className="head-right" role="group" aria-label={uiText("Chat controls")}>
+          {reading&&<Button plain icon={VolumeX} label={uiText("Stop reading reply")} onClick={()=>set({readingReply:undefined})}/>}
+          {filesButton&&folders[0]&&<Button plain icon={FolderOpen} label={uiText("Chat files")}
+            title={uiText("Browse working folder")} onClick={()=>folders[0].action?.()}/>}
           {starting ? <SessionOptions bot={bot} thread={t} /> : <Button
             plain
             icon={MoreHorizontal}
-            label="Chat actions"
+            label={uiText("Chat actions")}
             aria-haspopup="menu"
             aria-expanded={!!at}
             onClick={(e) => menu(at ? undefined : anchor(e, false, true))}
@@ -427,17 +428,17 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           {!starting && <Button
             plain
             icon={Globe}
-            label="Browser"
+            label={uiText("Browser")}
             id="browser-toggle"
-            title={browserOpen ? 'Hide browser' : 'Show browser'}
+            title={browserOpen ? uiText("Hide browser") : uiText("Show browser")}
             aria-expanded={browserOpen}
             onClick={toggleBrowser}
           />}
           {!starting && <Button
             plain
             icon={PanelRight}
-            label="Inspector"
-            title={showInfo ? 'Hide inspector' : 'Show inspector'}
+            label={uiText("Inspector")}
+            title={showInfo ? uiText("Hide inspector") : uiText("Show inspector")}
             aria-expanded={showInfo}
             onClick={toggleInfo}
           />}
@@ -449,22 +450,22 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         <Menu
           at={at}
           quickActions={[
-            { label: 'Share', icon: navigationIcons.share, action: () => modal('share') },
-            { label: 'Find in chat', icon: navigationIcons.search, hint: '⌘ F', action: () => findInChat() },
+            { label: uiText("Share"), icon: navigationIcons.share, action: () => modal('share') },
+            { label: uiText("Find in chat"), icon: navigationIcons.search, hint: '⌘ F', action: () => findInChat() },
             botActions[0],
           ]}
           items={menuGroups([
             ...botActions.slice(1),
-            ...(claw && t.sid ? [{ label: 'Side Chat', hint: '/btw', disabled: !online, action: () => openSide(key) }] : []),
-            ...(!bot.members ? [{ label: 'New chat', icon: SquarePen, hint: '⌥ ⌘ N', action: newChat }] : []),
+            ...(claw && t.sid ? [{ label: uiText("Side Chat"), hint: '/btw', disabled: !online, action: () => openSide(key) }] : []),
+            ...(!bot.members ? [{ label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', action: newChat }] : []),
             ...(!claw && !bot.members && t.sid && !t.readonly && !t.archived
-              ? [{ label: 'Branch chat', icon: GitBranch, action: () => void branchChat(key) }]
+              ? [{ label: uiText("Branch chat"), icon: GitBranch, action: () => void branchChat(key) }]
               : []),
             ...(((t.requested && t.sid) || canNameDraft) && !readOnly && !t.readonly
-              ? [{ label: canNameDraft && !t.draftTitle ? 'Name chat' : 'Rename chat', icon: Pencil, action: () => modal('renameChat') }]
+              ? [{ label: canNameDraft && !t.draftTitle ? 'Name chat' : uiText("Rename chat"), icon: Pencil, action: () => modal('renameChat') }]
               : []),
             ...(!claw ? threadActions(t, get().prefs) : []),
-            ...(folders.length ? [{ label: 'Files', icon: FolderOpen, sub: folders }] : []),
+            ...(folders.length ? [{ label: uiText("Files"), icon: FolderOpen, sub: folders }] : []),
           ], viewingActions(bot), botStatusActions(bot, true))}
           close={() => menu(undefined)}
         />
@@ -482,7 +483,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         tabIndex={0}
         ref={scroller}
         role="log"
-        aria-label="Messages"
+        aria-label={uiText("Messages")}
         aria-live="off"
         onFocusCapture={(e) => {
           // Opening a review expands the selected card. Don't let the next
@@ -492,13 +493,13 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       >
         <div className="transcript-inner" ref={content}>
           {t.next && (
-            <button className="earlier" ref={earlierControl} aria-label="Load earlier messages"
+            <button className="earlier" ref={earlierControl} aria-label={uiText("Load earlier messages")}
               aria-busy={paging} aria-disabled={paging} onClick={() => void more()}>
-              {paging ? <Spinner /> : 'Load earlier messages'}
+              {paging ? <Spinner /> : uiText("Load earlier messages")}
             </button>
           )}
           {!!t.cachedAt && <div className="cached-chat" role="status">
-            Last saved {new Date(t.cachedAt).toLocaleString()} · {t.loading?'Updating…':'Reconnect to send'}
+            {uiText("Last saved")} {new Date(t.cachedAt).toLocaleString()} · {t.loading?uiText("Updating…"):uiText("Reconnect to send")}
           </div>}
           {!t.rows.length && t.loading && t.openingRows?.map((row, i) => (
             <div key={i} className={'message ' + row.role} aria-busy="true">
@@ -515,20 +516,20 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           {t.error && (
             <div className="empty-state">
               <Face bot={bot} size={72} />
-              <h2>Couldn’t open this chat</h2>
+              <h2>{uiText("Couldn’t open this chat")}</h2>
               <p>{t.error}</p>
               <div className="intro-actions">
                 <button
                   className="secondary"
                   onClick={() => void loadChat(key, false, bot.members ? undefined : 'retry')}
                 >
-                  Try again
+                  {uiText("Try again")}
                 </button>
                 {!remote &&
                   !bot.members &&
                   /gateway|connection|Hermes Agent|socket|offline/i.test(t.error) && (
                     <button className="primary" onClick={() => void loadChat(key, false, 'start')}>
-                      Start Hermes
+                      {uiText("Start Hermes")}
                     </button>
                   )}
               </div>
@@ -538,7 +539,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
             <div className="empty-state intro">
               <GroupFace bot={bot} size={84} />
               <h1>{bot.name}</h1>
-              <p>{bot.description || 'What can I help you with?'}</p>
+              <p>{bot.description || uiText("What can I help you with?")}</p>
               {canConnect && !bot.members && !t.readonly && !t.cachedAt &&
                 (!t.sid && !t.requested && !t.modelOverride && key === keyFor(bot.id)
                   ? <FirstChat key={key} bot={bot} thread={t} />
@@ -547,11 +548,11 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
                 <div className="intro-actions">
                   <button className="pill small" disabled={readOnly || !!t.readonly} onClick={() => void chooseFiles()}>
                     <Paperclip size={14} />
-                    Add files
+                    {uiText("Add files")}
                   </button>
                   <button className="pill small" onClick={() => modal('sessions')}>
                     <History size={14} />
-                    Chat history
+                    {uiText("Chat history")}
                   </button>
                 </div>
               )}
@@ -577,7 +578,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           <Button
             className="jump"
             icon={ArrowDown}
-            label="Scroll to bottom"
+            label={uiText("Scroll to bottom")}
             size={16}
             onClick={() => scroller.current && scroll.bottom(scroller.current)}
           />
@@ -601,7 +602,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       {over && (
         <div className="drop-overlay">
           <FilePlus2 size={38} />
-          <h2>Add files to {bot.name}</h2>
+          <h2>{uiText("Add files to")} {bot.name}</h2>
         </div>
       )}
     </main>

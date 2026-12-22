@@ -1,3 +1,4 @@
+import { uiText } from '../shared/localization'
 import {useRef,useState} from 'react'
 import {ArrowDown,ArrowUp,Eye,EyeOff,GripVertical,X} from 'lucide-react'
 import {modal,pref,useHQ} from '../store'
@@ -19,7 +20,7 @@ export function PinEditor(){
  const [status,announce]=useState('')
  const moving=useRef<string>('')
  const list=useRef<HTMLOListElement>(null)
- const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine==='openclaw'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
+ const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine==='openclaw'||id==='tasks'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
  const {order,hidden}=draft
  function change(next:RailLayout,focus?:string,restoreDefaults=false){
     remember(history=>[...history.slice(-19),{layout:draft,reset:reset.current}])
@@ -47,9 +48,9 @@ export function PinEditor(){
     change({order:[...order,id],hidden},id)
  }
  function move(id:string,to:number){change(moveRail(draft,order.indexOf(id),to),id)}
- return <Dialog header label="Edit pins" className="pin-editor"
+ return <Dialog header label={uiText("Edit pins")} className="pin-editor"
     footer={<>
-      <button className="link" onClick={()=>change(railLayout(defaultRail(host)),undefined,true)}>Reset pins</button>
+      <button className="link" onClick={()=>change(railLayout(defaultRail(host)),undefined,true)}>{uiText("Reset pins")}</button>
       <button className="secondary" disabled={!undo.length} onClick={()=>{
         const before=undo.at(-1)
         if(!before)return
@@ -57,21 +58,21 @@ export function PinEditor(){
         reset.current=before.reset
         remember(undo.slice(0,-1))
         announce('Pin change undone')
-      }}>Undo</button>
-      <button className="secondary" onClick={()=>modal()}>Cancel</button>
-      <button className="primary" onClick={()=>{pref({...commitLayout(prefs,draft,reset.current),pinCounts});modal()}}>Done</button>
+      }}>{uiText("Undo")}</button>
+      <button className="secondary" onClick={()=>modal()}>{uiText("Cancel")}</button>
+      <button className="primary" onClick={()=>{pref({...commitLayout(prefs,draft,reset.current),pinCounts});modal()}}>{uiText("Done")}</button>
     </>}>
     <div className="dialog-body">
-      <p className="hint">Arrange the sidebar for {host?.gatewayName||'Local Hermes'}. Drag or use the arrows. Keep Chat or Sessions visible.</p>
-      <Row detail="Show how many unmuted Bots have unread chats." right={<Toggle label="Always Show Counts" on={pinCounts} change={counts}/>}>Always Show Counts</Row>
+      <p className="hint">Arrange the sidebar for {host?.gatewayName||uiText("Local Hermes")}. Drag or use the arrows. Keep Chat or Sessions visible.</p>
+      <Row detail={uiText("Show how many unmuted Bots have unread chats.")} right={<Toggle label={uiText("Always Show Counts")} on={pinCounts} change={counts}/>}>{uiText("Always Show Counts")}</Row>
       <div className="pin-add">
-       <select aria-label="Add destination" value="" disabled={order.length>=100} onChange={e=>add(e.target.value)}>
-        <option value="" disabled>Add destination</option>
+       <select aria-label={uiText("Add destination")} value="" disabled={order.length>=100} onChange={e=>add(e.target.value)}>
+        <option value="" disabled>{uiText("Add destination")}</option>
         {choices.map(id=><option value={id} key={id}>{railItem(id).label}{!railAvailable(id,host)?' · Unavailable':''}</option>)}
        </select>
-       <button className="secondary" disabled={order.length>=100} onClick={()=>add('separator')}>Add separator</button>
+       <button className="secondary" disabled={order.length>=100} onClick={()=>add('separator')}>{uiText("Add separator")}</button>
       </div>
-      <ol ref={list} aria-label="Pinned destinations">
+      <ol ref={list} aria-label={uiText("Pinned destinations")}>
        {order.map((id,i)=>{
         const {label,icon}=railItem(id)
         const Icon=pinIcon(id,icon)

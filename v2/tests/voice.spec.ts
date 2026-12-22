@@ -198,6 +198,11 @@ test('memo history keeps spoken text, captions and separately attached audio dis
     await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high')
     await expect(first).toHaveText(spoken)
     await expect(chat.getByRole('img', { name: 'Voice memo' })).toHaveCount(2)
+    const frames = await chat.locator('.message.user .bubble').evaluateAll((bubbles) =>
+      bubbles.map((bubble) => bubble.getBoundingClientRect().toJSON()),
+    )
+    expect(frames).toHaveLength(2)
+    expect(frames[1].top - frames[0].bottom).toBeGreaterThanOrEqual(4)
     const icon = first.getByRole('img', { name: 'Voice memo' })
     const { relativeWidth, gap } = await icon.evaluate((el) => {
       const mark = el.getBoundingClientRect()

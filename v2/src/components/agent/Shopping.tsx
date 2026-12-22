@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Copy } from 'lucide-react'
 import { useHQ } from '../../store'
@@ -87,7 +88,7 @@ function StripeLink() {
       )}
       {action.feedback}
       {wallet && !wallet.supported && (
-        <p className="settings-note">Link requires the shopping add-on on this gateway.</p>
+        <p className="settings-note">{uiText("Link requires the shopping add-on on this gateway.")}</p>
       )}
       {wallet?.supported && (
         <>
@@ -98,10 +99,10 @@ function StripeLink() {
                 : 'Connect on the gateway computer.'
             }
           >
-            {wallet.authenticated ? 'Connected' : 'Not connected'}
+            {wallet.authenticated ? uiText("Connected") : 'Not connected'}
           </Row>
           {wallet.cards.map((card, i) => (
-            <Row key={i} right={card.primary ? <small>Default</small> : undefined}>
+            <Row key={i} right={card.primary ? <small>{uiText("Default")}</small> : undefined}>
               {card.brand} ····{card.digits}
             </Row>
           ))}
@@ -112,7 +113,7 @@ function StripeLink() {
                 <>
                   {job.state === 'authorize' ? (
                     <>
-                      <p>Confirm this phrase in Link before approving.</p>
+                      <p>{uiText("Confirm this phrase in Link before approving.")}</p>
                       {phrase && (
                         <Row
                           right={
@@ -125,7 +126,7 @@ function StripeLink() {
                         </Row>
                       )}
                       {job.opened ? (
-                        <p role="status">Finish setup in Link, then check its status here.</p>
+                        <p role="status">{uiText("Finish setup in Link, then check its status here.")}</p>
                       ) : <button
                         className="primary"
                         onClick={() =>
@@ -137,7 +138,7 @@ function StripeLink() {
                           })
                         }
                       >
-                        Open {job.host}
+                        {uiText("Open")} {job.host}
                       </button>}
                     </>
                   ) : (
@@ -153,7 +154,7 @@ function StripeLink() {
                   >
                     Check Link status
                   </button>
-                  <p>Closing stops updates here. Setup may continue on the gateway.</p>
+                  <p>{uiText("Closing stops updates here. Setup may continue on the gateway.")}</p>
                   <button
                     autoFocus
                     className="secondary"
@@ -176,7 +177,7 @@ function StripeLink() {
                     {review === 'connect' ? 'Start Link setup' : 'Confirm disconnect'}
                   </button>
                   <button autoFocus className="secondary" onClick={back}>
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                 </>
               ) : wallet.authenticated ? (
@@ -201,7 +202,7 @@ function StripeLink() {
                   Connect Link
                 </button>
               ) : (
-                <p>Install Node.js on the gateway computer to set up Link.</p>
+                <p>{uiText("Install Node.js on the gateway computer to set up Link.")}</p>
               )}
             </fieldset>
           )}
@@ -304,14 +305,14 @@ export function ServerAccount({
           {server ? (
             <Row detail={server.host || 'Managed through the command or plugin'}>
               {!server.enabled
-                ? 'Disabled'
+                ? uiText("Disabled")
                 : server.unavailable && server.authenticated
                   ? 'Check the connector in MCP servers'
                   : server.authenticated
                   ? 'Signed in'
                   : server.oauth
                     ? 'Ready for sign-in'
-                    : 'Configured'}
+                    : uiText("Configured")}
             </Row>
           ) : (
             <p className="settings-note">
@@ -336,14 +337,14 @@ export function ServerAccount({
                     <p>Shop may share your order history, saved addresses and Shop Pay checkout with this connector. Sign-in does not approve a purchase.</p>
                   )}
                   {login.opened ? (
-                    <p role="status">Finish in your browser, then check sign-in here.</p>
+                    <p role="status">{uiText("Finish in your browser, then check sign-in here.")}</p>
                   ) : <button
                     className="primary"
                     onClick={() =>
                       void run({ profile, action: 'open', ticket: login.ticket, host: login.host })
                     }
                   >
-                    Open {login.host}
+                    {uiText("Open")} {login.host}
                   </button>}
                   <button
                     className="secondary"
@@ -356,7 +357,7 @@ export function ServerAccount({
                     className="secondary"
                     onClick={() => void run({ profile, action: 'cancel', ticket: login.ticket })}
                   >
-                    Cancel sign-in
+                    {uiText("Cancel sign-in")}
                   </button>
                 </>
               ) : review ? (
@@ -386,7 +387,7 @@ export function ServerAccount({
                         : 'Confirm change'}
                   </button>
                   <button autoFocus className="secondary" onClick={back}>
-                    Cancel
+                    {uiText("Cancel")}
                   </button>
                 </>
               ) : server ? (
@@ -398,7 +399,7 @@ export function ServerAccount({
                         void run({ profile, action: 'start', name: server.name, revision: index.revision })
                       }
                     >
-                      {server.authenticated ? 'Sign in again' : 'Sign in with browser'}
+                      {server.authenticated ? uiText("Sign in again") : 'Sign in with browser'}
                     </button>
                   )}
                   {server.configurable && (
@@ -460,7 +461,7 @@ export function Shopping({ bot, preferences }: FeatureProps) {
     <>
       <button className="secondary" onClick={() => preferences('Vault & keys')}>
         <ArrowLeft size={14} />
-        Vault
+        {uiText("Vault")}
       </button>
       <p className="agent-note">
         Shopping wallets use this gateway’s default profile. Connecting a wallet does not place an order.

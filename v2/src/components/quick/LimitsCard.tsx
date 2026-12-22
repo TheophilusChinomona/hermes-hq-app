@@ -1,3 +1,4 @@
+import { uiText } from '../../shared/localization'
 import { allowance } from '../../shared/allowance'
 import type { QuickAction } from '../../shared/quickActions'
 import type { Bot } from '../../shared/types'
@@ -22,7 +23,7 @@ export function LimitsCard({ bot, action, open }: { bot: Bot; action: QuickActio
     fallback: bot.provider,
   })
   useWarmUsage(entry, catalog, rows)
-  if (!online) return <small>Offline</small>
+  if (!online) return <small>{uiText("Offline")}</small>
   const provider = rows.find(row => matchesProvider(row, activeSlug)) ?? rows.find(row => row.is_current)
   const own = groups.filter(g => g.slug === provider?.slug || matchesProvider(g, activeSlug))
   const windows = (list: typeof groups) => list.flatMap(group =>
@@ -38,7 +39,7 @@ export function LimitsCard({ bot, action, open }: { bot: Bot; action: QuickActio
     <h3>{bot.name}</h3>
     {groups.map((group, i) => <ProviderDetails key={i} group={group} mode="single" now={now} />)}
     {!groups.length && <p role="status">{state}</p>}
-    <button className="secondary" disabled={limits.loading} onClick={limits.reload}>Refresh limits</button>
+    <button className="secondary" disabled={limits.loading} onClick={limits.reload}>{uiText("Refresh limits")}</button>
   </>
   const size = favoriteSize(action)
   return (
@@ -52,7 +53,7 @@ export function LimitsCard({ bot, action, open }: { bot: Bot; action: QuickActio
             <small>{[group.name, group.account, w.label].filter(Boolean).join(' · ')}</small>
             <strong>{reading.text}</strong>
             <progress value={reading.fill} max={100} aria-hidden="true" />
-            {w.resetsAt != null && <small>Resets {reset.format(w.resetsAt)}</small>}
+            {w.resetsAt != null && <small>{uiText("Resets")} {reset.format(w.resetsAt)}</small>}
           </span>
         )
       })}
