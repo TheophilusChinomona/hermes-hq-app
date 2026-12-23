@@ -191,7 +191,7 @@ import { SSHSignIn } from './sshIdentity'
 import { sshPreviewTarget } from '../src/shared/ssh'
 import { SSHGateway } from './sshGateway'
 import { remoteAttach } from './remoteTransport'
-import { clientFor, hydrateMacLoginEnv, localInstallation } from './connection'
+import { clientFor, hydrateMacLoginEnv, hydrateWindowsInstall, localInstallation } from './connection'
 import {
   createProxyTlsSocket,
   installSystemCACertificates,
@@ -3083,7 +3083,10 @@ function setup() {
     }
   })
   ipcMain.handle('hq:window',(event,q)=>trusted(event).utilities.command(event.sender,q))
-  ipcMain.handle('hq:call', (event, key: keyof Ops, payload) => {
+  // Asking the Windows CLI where it lives takes seconds, so the window doesn't wait.
+  const installFound = hydrateWindowsInstall()
+  ipcMain.handle('hq:call', async (event, key: keyof Ops, payload) => {
+    await installFound
     return trusted(event).call(key, payload as never,event.sender)
   })
   ipcMain.handle('hq:rpc', (event, profile: string, method: RpcName, params) => {
