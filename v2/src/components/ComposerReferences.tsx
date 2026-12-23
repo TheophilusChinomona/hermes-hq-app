@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import {
   useEffect,
@@ -56,6 +57,7 @@ export function useMentions(
   const id = useId()
   const bots = useHQ((s) => s.bots)
   const remote = useHQ((s) => isRemote(s.host))
+  const local = useHQ((s) => thisComputer(s.host?.platform))
   const { scope, mention } = draft
   const query = useMemo(
     () => (mention >= 0 && cursor > mention ? mentionTrigger(t.draft, cursor) : undefined),
@@ -499,7 +501,7 @@ export function useMentions(
           {panel.preview ? (
             <>
               <p className="hint">
-                {bot.name} · {panel.preview.remote ? uiText("Gateway") : uiText("This Mac")} · {panel.preview.root}
+                {bot.name} · {panel.preview.remote ? uiText("Gateway") : uiText(local)} · {panel.preview.root}
               </p>
               <pre tabIndex={0}>{panel.preview.text}</pre>
             </>

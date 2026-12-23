@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import type { Ref, ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { openGateways } from '../native'
@@ -17,7 +18,7 @@ export function PageHeading({
   scope?: string
   source?: ReactNode
 }) {
-  const gateway = useHQ((s) => s.host?.gatewayName || 'This Mac')
+  const gateway = useHQ((s) => s.host?.gatewayName || thisComputer(s.host?.platform))
   const canSwitch = useHQ((s) => s.host?.canSwitchGateways)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
   const name = (

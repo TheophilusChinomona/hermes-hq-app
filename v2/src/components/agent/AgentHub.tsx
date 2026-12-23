@@ -1,3 +1,4 @@
+import { thisComputer } from '../../shared/computer'
 import { uiText } from '../../shared/localization'
 import { canReturnToSearch, returnToSearch } from '../../searchReturn'
 import { useState, useEffect, useLayoutEffect, useRef } from 'react'
@@ -546,7 +547,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             {mac ? (
               <span className="settings-scope">
                 <Monitor size={15} />
-                {uiText("This Mac")}
+                {uiText(thisComputer(host?.platform))}
               </span>
             ) : (
               <span className="agent-tag" title={'@' + bot.id}>

@@ -4070,6 +4070,8 @@
   "This Chat": ["此聊天", "此聊天"],
   "This Hermes uses Nous sign-in. Use the Nous account it was set up with.": ["此 Hermes 使用 Nous 登录。请使用设置时的 Nous 账号。", "此 Hermes 使用 Nous 登入。請使用設定時的 Nous 帳號。"],
   "This Mac": ["这台 Mac", "這台 Mac"],
+  "This computer": ["这台电脑", "這台電腦"],
+  "On this computer": ["在这台电脑上", "在這台電腦上"],
   "This also disconnects clients on other gateways using the same Nous account.": ["这也会断开使用同一 Nous 账号的其他网关客户端的连接。", "這也會中斷其他閘道上使用相同 Nous 帳號的用戶端連線。"],
   "This also removes the shared tile for this Bot. The original file stays in place.": ["这也会移除此机器人的共享磁贴。原始文件将保留在原处。", "這也會移除此機器人的共用動態磚。原始檔案將保留在原處。"],
   "This becomes the current copy. Undo brings back the previous copy.": ["这将成为当前副本。撤销后将恢复之前的副本。", "這將成為目前的副本。執行「復原」即可還原先前的副本。"],

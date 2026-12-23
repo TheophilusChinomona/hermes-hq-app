@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { allowance, planLeft, spentLine, usageBarsKey, usageDirection } from '../shared/allowance'
 import { Background } from './Background'
@@ -814,7 +815,7 @@ export function SettingsContent(props: PageProps) {
       return <Voice key={props.bot.id} {...props} />
     case 'Backup & recovery':
       return (
-        <><Section title={uiText("This Mac")}>
+        <><Section title={uiText(thisComputer(macAppearance ? 'darwin' : undefined))}>
           <Backup />
           {!claw && <HQImport leave={props.leave}/>}
           <Switch title={uiText("Keep recent chats offline")} field="offlineChats"
@@ -1102,7 +1103,7 @@ function About({ bot, leave }: FeatureProps) {
       {page && page!=='notes' && <Dialog header label={page==='privacy'?uiText("Privacy in HQ Bot"):uiText("Open source licenses")} onClose={()=>show(undefined)}>
         <div className="dialog-body">
           {page==='privacy'?<>
-            <Section title={uiText("On this Mac")}>
+            <Section title={uiText(host?.platform === 'darwin' ? "On this Mac" : "On this computer")}>
               <Row detail={uiText("Unsent drafts and approval decisions stay on this device. Check notification previews before sharing your screen.")}>{uiText("Drafts and notifications")}</Row>
               <Row detail={uiText("Review the support report before copying it. Remove any personal information you don’t want to share.")}>{uiText("Diagnostics")}</Row>
             </Section>

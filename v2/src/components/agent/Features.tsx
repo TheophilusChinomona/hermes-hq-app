@@ -1,3 +1,4 @@
+import { thisComputer } from '../../shared/computer'
 import { uiText } from '../../shared/localization'
 import {DashboardPages} from '../DashboardPages'
 import {ConnectorHealth} from '../ConnectorHealth'
@@ -607,13 +608,14 @@ function Extensions({ bot, leave, go, preferences }: FeatureProps) {
 }
 
 function Channels({ bot, go, leave }: FeatureProps) {
+  const local = useHQ((s) => thisComputer(s.host?.platform))
   const data = useResource(() => window.hq.call('gatewayInfo', { profile: bot.id }), [bot.id])
   return (
     <>
       <Section title={uiText("Messaging gateway")} action={<Refresh label={uiText("gateway")} refresh={data.reload} />}>
         <Row
           icon={Radio}
-          detail={data.value?.version || uiText("This Mac")}
+          detail={data.value?.version || uiText(local)}
           right={<small>{data.value?.status ? pretty(data.value.status) : 'No status'}</small>}
         >
           {bot.name}
@@ -709,7 +711,7 @@ function System({ bot, go }: FeatureProps) {
   return (
     <>
       <Section
-        title={remote ? host?.gatewayName : uiText("This Mac")}
+        title={remote ? host?.gatewayName : uiText(thisComputer(host?.platform))}
         action={
           <Refresh
             label={uiText("status")}

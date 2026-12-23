@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { railAvailable } from '../shared/rail'
 import { isTaskRow } from '../shared/taskChatIndex'
@@ -195,7 +196,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         hits.push({
           section: 'Actions',
           name: 'My profile',
-          detail: 'This Mac',
+          detail: thisComputer(host?.platform),
           icon: <CircleUser size={21} />,
           action: () => modal('profile'),
         })
@@ -339,7 +340,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         if (name === 'Keyboard shortcuts' || name === 'My profile' || (open && hits.some(hit => hit.name === name))) continue
         const Icon = preferenceIcons[tab]
         hits.push({
-          section: bot ? botSettings : 'Settings · This Mac',
+          section: bot ? botSettings : 'Settings · ' + thisComputer(host?.platform),
           name: name === 'Usage' && hits.some(h => h.name === name) ? 'Bot usage & billing' : name,
           detail: name !== tab ? tab : undefined,
           icon: <Icon className="setting-mark" size={22} />,
