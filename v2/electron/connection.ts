@@ -270,7 +270,8 @@ export async function hydrateWindowsInstall() {
 function findWindowsSource(base: string) {
   for (const root of [join(base, 'hermes-agent'), installedRoot]) {
     if (!root || !existsSync(join(root, 'hermes_constants.py'))) continue
-    const bundled = [join(root, '..', 'tools'), join(base, 'tools')].flatMap((tools) => {
+    // The data folder's copy comes first: Windows blocks running one inside a Store package.
+    const bundled = [join(base, 'tools'), join(root, '..', 'tools')].flatMap((tools) => {
       try {
         return readdirSync(tools)
           .filter((name) => /^python-3\.\d+\.\d+/.test(name))

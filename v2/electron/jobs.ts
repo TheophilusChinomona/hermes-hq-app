@@ -30,7 +30,7 @@ export function jobOperations(profiles: Profiles,remote?:GatewayHttp) {
     return new Promise((done, fail) => {
       const child = execFile(
         python,
-        ['-I', '-c', source, root, home],
+        ['-I', ...(process.platform === 'win32' ? ['-X', 'utf8'] : []), '-c', source, root, home],
         {
           cwd,
           env: { ...env, HERMES_DISABLE_LAZY_INSTALLS: '1' },
