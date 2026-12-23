@@ -274,6 +274,7 @@ const md: Components = {
 }
 const plugins = [remarkGfm]
 const FormulaView=lazy(()=>import('./FormulaView'))
+const SignInLinks=lazy(()=>import('./SignInLinks').then(m=>({default:m.SignInLinks})))
 const sessionPlugins = [...plugins, remarkSessionReferences]
 type MarkdownProps = { text: string; inert?: boolean; sessionLinks?: boolean }
 export const MarkdownBody = memo(function MarkdownBody({ text, inert, sessionLinks }: MarkdownProps) {
@@ -1075,6 +1076,8 @@ export const Bubble = memo(function Bubble({
         )}
       </div>
       {threadable && link && <Markers placements={placements}/>}
+      {!user && !m.pending && !m.author && m.text.includes('https://connect.composio.dev/link/') &&
+        <Suspense><SignInLinks m={m} chatKey={key} /></Suspense>}
       {!!badges.length&&<div role="group" aria-label={uiText("Reactions")} className="message-reactions">{badges.map(({emoji,authors,mine})=>{
         const label=reactionName(emoji)+' from '+authors.join(', ')
         const badge=emoji+(authors.length>1?' '+authors.length:'')

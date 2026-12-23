@@ -6,7 +6,7 @@ import { pluginName } from '../src/shared/checkins'
 import { fakeInput } from './support/fake-input'
 import { services } from './support/services'
 import { escapeViewer, openViewer } from './support/viewer'
-import { test, expect, jasper } from './support/fixture'
+import { allowSyncedTiles, test, expect, jasper } from './support/fixture'
 import {
   button,
   card,
@@ -556,13 +556,15 @@ test('QA16 live job cards refresh missing or renamed jobs, and a group opens onl
 })
 
 test('QA16 dashboard tile and page respect preview approval, page identity and deleted targets', async ({
-  hq: { page, server, dir },
+  hq: { app, page, server, dir },
 }) => {
   const file = join(dir, 'Proofs.html')
   await writeFile(
     file,
-    '<strong>Fictional cover</strong><script>document.body.innerText="Unexpected script"</script>',
+    '<strong>Fictional cover</strong><button onclick="this.textContent=\'Ready\'">Check</button>' +
+      '<script>document.querySelector("strong").textContent="Interactive cover"</script>',
   )
+  await allowSyncedTiles(app, [file])
   const pin = {
     profile: 'jasper',
     title: 'Print progress',
@@ -609,7 +611,16 @@ test('QA16 dashboard tile and page respect preview approval, page identity and d
   await expect(tile.frameLocator('iframe').locator('script')).toHaveCount(0)
   await tile.locator('button.qa-tile').click()
   await expect(tiles).toBeVisible()
+  const opened = page.locator('.tile-preview').frameLocator('iframe')
+  await expect(opened.locator('strong')).toHaveText('Interactive cover')
+  await button(page, 'Expand').click()
+  await opened.getByRole('button', { name: 'Check' }).focus()
   await page.keyboard.press('Escape')
+  await expect(button(page, 'Expand')).toBeVisible()
+  await opened.getByRole('button', { name: 'Check' }).click()
+  await expect(opened.getByRole('button', { name: 'Ready' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog(page, 'Print progress')).toHaveCount(0)
   await pinned(page)
   const setHidden = async (hidden: string[]) => {
     await page.evaluate((hiddenArtifacts) => {

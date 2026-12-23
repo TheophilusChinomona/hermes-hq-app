@@ -159,3 +159,142 @@
     padding: 8px 11px 12px;
   }
 }
+.grocery,
+.grocery details[open] > ul {
+  display: grid;
+  min-width: 0;
+}
+.grocery {
+  gap: var(--gap-compact);
+}
+.result-card .grocery ul {
+  gap: 0;
+  color: inherit;
+}
+.grocery > * + *,
+.grocery details > ul {
+  border-top: 1px solid var(--stroke);
+}
+.grocery > small,
+.grocery > .grocery-facts {
+  border-top: 0;
+}
+.grocery li,
+.grocery summary,
+.grocery-total,
+.grocery dl > div {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-standard);
+  min-width: 0;
+}
+.grocery li,
+.grocery summary {
+  min-height: 44px;
+  padding-block: 4px;
+}
+.grocery li + li {
+  border-top: 1px solid var(--stroke);
+}
+.grocery details > ul {
+  padding-left: 12px;
+}
+.grocery summary {
+  padding-top: 8px;
+  list-style: none;
+  cursor: default;
+}
+.grocery summary::-webkit-details-marker {
+  display: none;
+}
+.grocery summary svg {
+  color: var(--muted);
+}
+.grocery details[open] > summary svg {
+  transform: rotate(180deg);
+}
+.grocery-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.grocery-name small,
+.grocery > small,
+.grocery dt,
+.grocery-charges dd,
+.grocery-count {
+  color: var(--muted);
+}
+.grocery .grocery-backup {
+  color: var(--more-orange);
+}
+.grocery-name small,
+.grocery dl {
+  font-size: var(--type-control);
+}
+.grocery li[data-removed] .grocery-name > span {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.grocery-price,
+.grocery-charges dd,
+.grocery-quantity output {
+  font-variant-numeric: tabular-nums;
+}
+.grocery-price {
+  flex: none;
+  text-align: right;
+}
+.grocery li .grocery-price {
+  min-width: 54px;
+}
+.grocery-quantity {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--soft);
+}
+.grocery-quantity button {
+  display: grid;
+  place-items: center;
+  width: var(--action-height);
+  color: var(--blue);
+  border-radius: var(--radius-pill);
+}
+.grocery-quantity button:hover:not(:disabled) {
+  background: var(--hover);
+}
+.grocery-quantity button:disabled {
+  color: var(--hint);
+}
+.grocery-quantity output {
+  min-width: 18px;
+  text-align: center;
+}
+.grocery dl {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+}
+.grocery-charges {
+  padding-top: var(--gap-compact);
+}
+.grocery-charges > div,
+.grocery-total {
+  justify-content: space-between;
+}
+.grocery-total {
+  padding-top: var(--gap-compact);
+  font-size: var(--type-subheading);
+}
+.grocery-facts > div {
+  align-items: baseline;
+}
+.grocery-facts dt {
+  flex: 0 0 72px;
+}
+.grocery dd {
+  margin: 0;
+  min-width: 0;
+}

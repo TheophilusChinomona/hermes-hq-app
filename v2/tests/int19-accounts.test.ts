@@ -280,9 +280,15 @@ test('a browser callback requires explicit consent and cannot be reused after a 
   state.failOpen = false
   const results = await Promise.allSettled([open(), open()])
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-  await assert.rejects(open())
   assert.equal(opened.length, 1)
+  // Someone who closed the page can open the same one again; a failed try leaves the first page usable.
+  state.failOpen = true
+  await assert.rejects(open())
+  state.failOpen = false
+  await open()
+  assert.equal(new Set(opened).size, 1)
   assert.equal((await callback('error=access_denied')).status, 200)
+  await assert.rejects(open())
   state.status = 'approved'
   state.signedIn = true
   assert.match((await poll()).message!, /not approved/)

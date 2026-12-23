@@ -31,6 +31,9 @@ export function staticPage(source: string) {
       !script.src && script.textContent?.trim(),
   )
   const hasContent = root.querySelector('img,svg > *,video,button,input,select,textarea,[data-hermes-send]')
+  const controls = root.querySelector('button,input,select,textarea,[role=button],canvas,svg')
+  const handlers = root.querySelector('[onclick],[oninput],[onchange],[onpointerdown],[onkeydown]')
+  const botControls = root.querySelector('[data-hermes-send],[onclick*="hermes." i]')
   const remove =
     'script,iframe,frame,object,embed,link,meta,base,template,form,input,textarea,video,audio,source,foreignObject,animate,animateMotion,animateTransform,set'
   root.querySelectorAll(remove).forEach((el) => el.remove())
@@ -76,6 +79,7 @@ export function staticPage(source: string) {
     text,
     actions,
     needsRun,
+    interactive: !botControls && !actions.length && (needsRun || !!handlers || (scripted && !!controls)),
     seconds: Number.isFinite(seconds) && seconds > 0 ? Math.max(30, Math.min(86400, seconds)) : 0,
   }
 }
@@ -122,11 +126,14 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   )
   const face = useMemo(() => !full && page?.needsRun && preview?.data && fitsPage(preview.data)
     ? legacyTileFace(preview.data, tileName(pin)) : undefined, [full, page, preview, pin])
-  const [approval, approve] = useState<{ identity: string; source: string }>()
-  const identity = JSON.stringify([pin.profile,pin.id,pin.value,pin.pinnedAt])
+  // Opening the tile starts only its first document. Stop, a failed read or a
+  // replacement file leaves it stopped until the user runs it or reopens it.
+  const [runningSource, run] = useState<string | null>()
   const source = full && page && !result.error && preview?.data && fitsPage(preview.data) ? preview.data : undefined
-  const interactive = !!source && approval?.identity === identity && approval.source === source
-  if (approval && !interactive) approve(undefined)
+  if (full && runningSource === undefined && (preview || result.error))
+    run(page?.interactive && source ? source : null)
+  const interactive = !!source && runningSource === source
+  if (runningSource && !interactive) run(null)
   const seconds=data?.seconds??(page?.seconds|| (pin.jobId||result.error ? 30:0))
   useEffect(()=>{
     reportState?.({checked:result.checked,error:result.error,live:!!data?.live,summary:data&&describeCard(data),asOf:data?.asOf,seconds})
@@ -266,9 +273,9 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       }
     />
   )
-  else if (interactive) view = <InlinePage source={source} name={tileName(pin)} />
+  else if (interactive) view = <InlinePage source={source} name={tileName(pin)} dismissParentOnEscape />
   else if (page?.needsRun && preview.data && fitsPage(preview.data))
-    view = full ? <small>{uiText("Run this interactive tile to see its contents.")}</small> : (
+    view = full ? <small>{uiText("Interactive tile stopped.")}</small> : (
       <InlinePage key={preview.data} source={preview.data} name={tileName(pin)}
         previewFallback={face ? <NativeTile data={{ cards: [face], seconds: 0 }} full={false} /> :
           <small>{tileName(pin)} · Open to run</small>} />
@@ -325,7 +332,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         <div className="tile-actions">
           <small>{uiText("Runs this file’s scripts offline without access to HQ or your chats.")}</small>
           <button className="secondary" aria-pressed={interactive} disabled={result.loading && !interactive}
-            onClick={() => { enable(false); approve(interactive ? undefined : {identity,source}) }}>
+            onClick={() => { enable(false); run(interactive ? null : source) }}>
             {interactive ? 'Stop interactive tile' : 'Run interactive tile'}
           </button>
         </div>

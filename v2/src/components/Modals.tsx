@@ -29,7 +29,8 @@ const GroupEditor = lazy(() => load.botEditor().then((m) => ({ default: m.GroupE
 const SectionEditor = lazy(() => load.botEditor().then((m) => ({ default: m.SectionEditor })))
 const CompareBots = lazy(() => load.compareBots().then((m) => ({ default: m.CompareBots })))
 const FileViewer = lazy(() => load.fileViewer().then((m) => ({ default: m.FileViewer })))
-const Apps = lazy(() => load.apps().then((m) => ({ default: m.Apps })))
+const Skills = lazy(() => load.skills().then((m) => ({ default: m.Skills })))
+const ConnectApps = lazy(() => load.connectApps().then((m) => ({ default: m.ConnectApps })))
 const Screen = lazy(() => load.screen().then((m) => ({ default: m.Screen })))
 const WatchBrowser = lazy(() => load.watchBrowser().then((m) => ({ default: m.WatchBrowser })))
 const Voice = lazy(() => load.voice().then((m) => ({ default: m.Voice })))
@@ -88,7 +89,7 @@ function ActiveModal({
   switch (view) {
     case 'hq2Guide':
       return <HQ2Guide />
-    case 'connect-apps':case 'composio':case 'plugin-page.hermes-hq-gbrain':case 'marketplace':case 'spawn-tree':case 'star-map':case 'import-sessions':
+    case 'composio':case 'plugin-page.hermes-hq-gbrain':case 'marketplace':case 'spawn-tree':case 'star-map':case 'import-sessions':
       return <GatewayTools key={view+profile.id} tool={view} bot={profile}/>
     case 'newChatWith':case 'newBotChatWith':return <ChatChoice main={view==='newBotChatWith'}/>
     case 'archiveCurrent':case 'deleteCurrent':return <RemoveChat t={t} deleting={view==='deleteCurrent'}/>
@@ -155,10 +156,13 @@ function ActiveModal({
           <AgentHub key={profile.id} bot={profile} t={t} />
         </Suspense>
       )
+    // A saved Built-in Connectors pin opens the same list. HQ picks the method for each app.
     case 'connectors':
+    case 'connect-apps':
     case 'apps':
+      return <ConnectApps key={profile.id} bot={profile} />
     case 'skills':
-      return <Apps key={view + profile.id} bot={profile} skills={view === 'skills'} connectorsOnly={view === 'connectors'} />
+      return <Skills key={profile.id} bot={profile} />
     case 'quickThinking':
     case 'model':
       return <Model bot={profile} t={t} />

@@ -148,6 +148,9 @@
   align-items: center;
   gap: 4px;
   vertical-align: bottom;
+}
+.other-sessions .session-working,
+.other-sessions .project-unread {
   color: var(--accent-ink);
   font-weight: 500;
 }

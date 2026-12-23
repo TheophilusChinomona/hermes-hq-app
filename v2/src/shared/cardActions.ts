@@ -1,5 +1,6 @@
 import { alertDestination, ambiguousHeader, draftHeaders, money, priceNumber, values, cardsFor, word, words, productOptions, jsonRecord, offerOutcome, type Card, type CardChoice } from './chatCards'
 import { decisionMark } from './conversationText'
+import { isEstimate, quantityChanges } from './groceryOrder'
 import { record, string, millis } from './identity'
 import type { Message } from './types'
 
@@ -13,7 +14,7 @@ function shopPay(card: Card) {
 // to the submission code.
 export function orderLabels(card: Card) {
   return {
-    pay: card.approval ? 'Approve in ' + card.approval.service : (shopPay(card) ? 'Shop Pay ' : 'Approve ') + card.amount,
+    pay: card.approval ? 'Approve in ' + card.approval.service : (shopPay(card) ? 'Shop Pay ' : 'Approve ') + (isEstimate(card) ? 'about ' : '') + card.amount,
     cancel: 'Cancel order',
   }
 }
@@ -43,6 +44,17 @@ export function selectedOptions(card: Card, entry: string) {
   })
 }
 
+// A tool-provided restriction can remove Send, never grant access or attach a path.
+export function slackDraft(card: Card) {
+  if (card.kind !== 'draft' || !/^slack(?:$|[\s(:,])/i.test(word(card.data, 'app'))) return
+  const file = word(card.data, 'file_name').slice(0, 160)
+  const delivery = word(card.data, 'delivery')
+  const note = delivery === 'read_only' ? 'Slack is read-only. Share this draft from your device.' :
+    delivery === 'needs_access' ? 'Slack posting needs access. You can still share the draft yourself.' :
+    file ? 'Choose the file on your device before sharing.' : ''
+  return { file, note, shareOnly: !!note || !word(card.data, 'to') }
+}
+
 export function cardChoices(card: Card, previous?: Card): CardChoice[] {
   const data = card.data
   if (card.readOnly) return []
@@ -58,7 +70,8 @@ export function cardChoices(card: Card, previous?: Card): CardChoice[] {
       return [option('answer','Answer question','','Send answer','Your answer')]
     case 'draft':
       return [
-        ...(draftHeaders(data).invalid ? [] : [option('send', 'Edit draft', card.body || '', 'Send', 'Message')]),
+        ...(draftHeaders(data).invalid || slackDraft(card)?.shareOnly ? [] :
+          [option('send', 'Edit draft', card.body || '', 'Send', 'Message')]),
         option('skip', 'Don’t send', 'Tell the Bot to skip this draft.', 'Skip draft'),
       ]
     case 'ask': {
@@ -119,12 +132,14 @@ export function cardChoices(card: Card, previous?: Card): CardChoice[] {
                 ' at ' +
                 card.approval.target +
                 '. Finish at the service. This does not confirm payment.'
-            : 'Authorize exactly ' +
+            : (isEstimate(card) ? 'Authorize the estimated ' : 'Authorize exactly ') +
                 card.amount +
                 ' at ' +
                 card.title +
                 (shopPay(card) ? ' with Shop Pay' : '') +
-                '. The Bot must ask again if the items, options, payment method or total change.',
+                (isEstimate(card)
+                  ? '. The Bot must ask again if the checkout total, items or payment method change. Items sold by weight and your listed backups can change the final charge.'
+                  : '. The Bot must ask again if the items, options, payment method or total change.'),
           card.approval ? 'Request approval' : pay,
         ),
         cancel,
@@ -269,7 +284,11 @@ export function cardMessage(card: Card, id: string, choice: CardChoice, entry: s
       if (/[\r\n\u0000]/.test(card.title)) throw Error('Ask for a new order with an unambiguous store name.')
       return (
         header +
-        (action === 'cancel'
+        (action === 'cancel' && entry
+          ? "Don't place this order yet. Nothing should be charged. Cancel any pending payment request for it. " +
+            'Make these changes in the same cart, then show me a new order_card with the new total and wait for my approval:\n' +
+            quantityChanges(card, entry).join('\n')
+          : action === 'cancel'
           ? "Don't place this order. Nothing should be charged."
           : card.approval
             ? 'Approve this order in ' +
@@ -281,9 +300,11 @@ export function cardMessage(card: Card, id: string, choice: CardChoice, entry: s
               '. I will review it there. Do not pay separately. Wait for confirmed approval of exactly this order and total. If the offer changes or approval is refused or uncertain, stop. Never submit twice.'
             : 'Place this order now: ' +
               card.title +
-              ', total ' +
+              (isEstimate(card) ? ', estimated total ' : ', total ') +
               card.amount +
-              '. Pay exactly this total. If the total on the page is different now, stop and show me a new order card.' +
+              (isEstimate(card)
+                ? '. Place it only if the checkout still shows exactly this estimated total. If it is different now, stop and show me a new order card. After that, only items sold by weight and the backups on the card may change the final charge.'
+                : '. Pay exactly this total. If the total on the page is different now, stop and show me a new order card.') +
               (shopPay(card) ? ' Use Shop Pay only.' : '') +
               ' Stop if the items, options, delivery or payment method change. Submit once and check the receipt before any retry.')
       )

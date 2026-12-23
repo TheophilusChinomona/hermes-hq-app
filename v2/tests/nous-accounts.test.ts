@@ -131,3 +131,25 @@ test('named connector handoffs stay in main and are scoped to the alias, Bot and
   assert.match((await svc.run({ ...owner, action: 'check', ticket: flow!.ticket })).message!, /connected/)
   await assert.rejects(svc.run({ ...owner, action: 'open', ...flow! }))
 })
+
+test('account labels name one usable account per app and never expose references', async () => {
+  const accounts = [
+    { connector: 'gmail', connection_id: 'hidden-1', alias: 'first' },
+    { connector: 'gmail', connection_id: 'hidden-2', alias: 'work', active: true },
+    { connector: 'gmail', connection_id: 'hidden-3', alias: 'later' },
+    { connector: 'slack', connection_id: 'hidden-4', label: 'Example Team', alias: 'team' },
+    { connector: 'notion', connection_id: 'hidden-5', alias: 'off', disabled: true },
+    { connector: 'Bad Name', connection_id: 'hidden-6', alias: 'x' },
+    { connector: 'linear', connection_id: 'hidden-7' },
+  ]
+  let fail = false
+  const svc = new NousAccounts(async (_p, method) => {
+    assert.equal(method, 'connectors.accounts')
+    if (fail) throw Error('unavailable')
+    return { accounts }
+  }, (p) => p, () => ['ivy'], async () => {})
+  const result = await svc.run({ profile: 'ivy', slug: 'gmail', action: 'labels' })
+  assert.deepEqual(result, { labels: { gmail: 'work', slack: 'Example Team' } })
+  fail = true
+  assert.deepEqual(await svc.run({ profile: 'ivy', slug: 'gmail', action: 'labels' }), { labels: {} })
+})

@@ -232,7 +232,7 @@ test('Bot Info summarizes server access, refreshes on return and stays readable 
   await page.keyboard.press('Escape')
   await expect(access).toContainText('3 of 6 enabled')
   await info.getByRole('button', { name: 'Connect apps' }).click()
-  await expect(page.locator('.app-grid .app-name')).toHaveCount(14)
+  await expect(page.locator('[data-app="gmail"]')).toBeVisible()
   entries.splice(0)
   await page.keyboard.press('Escape')
   await expect(info.getByText('No servers configured')).toBeVisible()

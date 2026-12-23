@@ -2370,6 +2370,7 @@ function desktop(id: string) {
       if(!canWriteAccount())throw Error('Reopen the original order.')
       await shell.openExternal(url)
     },
+    cardAccess: q => cards.report(q.profile, q.repair === true),
     answerCard: cardAnswers(hermes, recovery, warnRecovery, suggestions, canWriteAccount, cards),
     dismissQuestionCard: q => {
       if (!chat.hasChat(q.profile, q.sid)) throw Error('Reopen the original conversation first.')
@@ -2380,6 +2381,7 @@ function desktop(id: string) {
     recoveryDraft:({profile,id})=>recovery.draft(profile,id),
     recoveryReview:q=>claw ? claw.review(recovery,q) : delivery.review(q.profile,q.sid),
     recoveryCheck:q=>claw ? claw.check(recovery,q) : delivery.check(q.profile,q.id),
+    connectionCard: (q) => hermes.connectionCard(q),
     answer: async(q) => {
       if (q.dismiss && q.type !== 'clarify') throw Error('Only a question can be dismissed.')
       if (q.managerTicket) {
@@ -2616,12 +2618,17 @@ function desktop(id: string) {
       if(data.length>12*1024*1024)throw Error('This table is too large to share. Save the CSV file instead.')
       return exportFile('Table.csv',async()=>data,true)
     },
-    shareText: ({text})=>{
+    shareText: async ({text,chooseFile})=>{
       const owner=askingWindow()
       if(process.platform!=='darwin'||!owner||owner.isDestroyed()||!owner.isVisible())throw Error('Open the app to share this text.')
       if(typeof text!=='string'||!text.trim())throw Error('There is no text to share.')
       if(Buffer.byteLength(text)>4*1024*1024)throw Error('This is too long for the system share menu. Export a file instead.')
-      new ShareMenu({texts:[text]}).popup({window:owner})
+      // The picker is the only source of a path. Never resolve a tool's file hint.
+      if(chooseFile === true){
+        const picked=await dialog.showOpenDialog(owner,{title:'Choose a file to share with this draft',properties:['openFile']})
+        if(picked.canceled || !picked.filePaths.length || owner.isDestroyed() || !owner.isVisible())return
+        new ShareMenu({texts:[text],filePaths:picked.filePaths}).popup({window:owner})
+      } else new ShareMenu({texts:[text]}).popup({window:owner})
     },
     export: async ({ name, content }) => {
       const result = await dialog.showSaveDialog(askingWindow()!, {

@@ -64,7 +64,7 @@ export class Composio {
       const match = req.method === 'GET' && req.headers.host === host && req.url?.split('?')[0] === path
       res.writeHead(match ? 200 : 400, { 'content-type': 'text/plain', 'cache-control': 'no-store',
         'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'", connection: 'close' })
-      res.end(match ? 'Return to HQ Bot and choose Check connection.' : 'Invalid sign-in return.')
+      res.end(match ? 'You can close this page and return to HQ Bot.' : 'Invalid sign-in return.')
       if (match) stop()
     })
     const stop = () => { clearTimeout(timer); server.close() }
@@ -182,9 +182,19 @@ export class Composio {
         }
         if (!g.shared) await this.gateway.write(g, verified)
         guard()
+        const previous = matches(stored, g) && stored.key !== key ? stored.key : ''
         this.file.write(project)
         this.stopCallback?.()
         this.link = undefined
+        // A replaced key also has to reach the Bots that were using the old one.
+        const failed: string[] = []
+        for (const grant of previous ? current.grants : []) {
+          if (grant.state !== 'on' && grant.state !== 'disabled') continue
+          guard()
+          await this.gateway.replaceKey(project, grant, previous).catch(() => failed.push('@' + grant.profile))
+        }
+        if (failed.length)
+          throw Error('The new key is saved, but could not be updated for ' + failed.join(', ') + '. Review it in Vault & keys.')
         return { message: 'Project verified. Review which Bots can use the connected apps.' }
       }
       if (q.action === 'forget') {

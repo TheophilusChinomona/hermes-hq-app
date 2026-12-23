@@ -917,6 +917,9 @@ export function eventIn(
         const id=string(p.prompt_id ?? p.request_id ?? p.id)
         const old=next.prompts.find(q=>q.id===id || (type==='approval.settled' && q.approvalId===id))
         next.prompts=next.prompts.filter(q=>q!==old)
+        const linked=Array.isArray(p.connected)?p.connected.filter(name=>typeof name==='string'):[]
+        if(old?.type==='connection'&&linked.length)replace({id:promptReceiptId(old),role:'note',time:now,protectedTurn:true,
+          text:linked.join(', ')+' connected'})
         if(old && (old.type==='approval'||old.type==='clarify')) {
           const expired=!!(old.expiresAt && old.expiresAt<=now) || p.status==='expired' || p.status==='timed_out'
           const closed=type==='request.cancel'||p.status==='cancelled'

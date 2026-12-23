@@ -30,7 +30,7 @@ import { isOpenClaw } from '../shared/availability'
 import { openWork, openWorkRoute } from '../rail'
 import { botStatus } from '../hq/bot-status'
 import { isMuted } from '../shared/notifications'
-import { modal, openAgent, requestCloseBotInfo, selectBot, set, settings, useHQ, muteBot } from '../store'
+import { get, modal, openAgent, pref, requestCloseBotInfo, selectBot, set, setDraft, settings, toast, useHQ, muteBot } from '../store'
 import { Editable } from './Inspector'
 import { Face } from './Face'
 import { Button, Dialog, Feedback, Row, Section, useResource } from './ui'
@@ -244,6 +244,57 @@ function OpenClawInstructions({
   )
 }
 
+function CardAccess({ profile }: { profile: string }) {
+  const enabled = useHQ(s => s.prefs.richCards)
+  const [attempt, retry] = useState(0)
+  const [checking, busy] = useState(false)
+  const [report, show] = useState<{ title: string; state: string }[]>([])
+  const [error, fail] = useState('')
+  useEffect(() => {
+    if (!enabled) return
+    let current = true
+    busy(true)
+    fail('')
+    void window.hq.call('cardAccess', { profile, repair: attempt > 0 }).then(rows => {
+      if (current) show(rows)
+    }).catch(() => {
+      if (current) fail('Reconnect to the bot and check that the HQ add-on is installed.')
+    }).finally(() => { if (current) busy(false) })
+    return () => { current = false }
+  }, [profile, enabled, attempt])
+  const needsRepair = report.some(row => row.state === 'Needs repair')
+  const canDraft = enabled && !error && !checking && ['Working', 'Restored'].includes(report[0]?.state)
+  const detail = !enabled ? 'Result cards are off on this device.' : checking ? 'Checking card support…' :
+    error || (needsRepair ? 'Some card types need repair.' : 'Type /cards in chat to check again.')
+  function requestDraft() {
+    const state = get()
+    const current = state.threads[state.key]
+    if (!current || current.profile !== profile || state.noChat || current.draft || current.files.length ||
+        current.links?.length || current.quoted || current.readonly || current.archived)
+      return toast('Open an empty message in this bot’s chat first.')
+    setDraft('Show the previous message as a draft card with the same destination and file. Don’t send anything.', state.key)
+    requestCloseBotInfo()
+  }
+  return (
+    <Section title="What this bot can do">
+      <Row icon={MessageCircle} detail={<span role="status">{detail}</span>}
+        right={(!enabled || error || needsRepair) && <button className="secondary" disabled={checking} onClick={() => {
+          if (!enabled) pref({ richCards: true })
+          retry(n => n + 1)
+        }}>{!enabled ? 'Show cards' : error ? 'Check again' : 'Fix cards'}</button>}>
+        Rich cards
+      </Row>
+      {enabled && !error && report.length > 0 && <details open={needsRepair || attempt > 0}>
+        <summary className="row">Card types</summary>
+        {report.map(row => <Row key={row.title} right={<small>{row.state}</small>}>{row.title}</Row>)}
+      </details>}
+      {canDraft && <Row action={requestDraft} detail="Review the request in chat. Nothing is sent automatically.">
+        Prepare a draft request
+      </Row>}
+    </Section>
+  )
+}
+
 function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBotInstructions> }) {
   const host = useHQ((s) => s.host)
   const chat = useHQ((s) => (s.noChat ? undefined : s.threads[s.key]))
@@ -282,6 +333,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
         <>
           {view === 'Brain' && (
             <>
+              {!isOpenClaw(host) && !host?.readOnly && !bot.members && <CardAccess key={bot.id} profile={bot.id} />}
               <Section title={uiText("Model & reasoning")}>
                 <button
                   className="row profile-model"

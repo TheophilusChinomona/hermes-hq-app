@@ -1,4 +1,4 @@
-import { expect, accountAction, jasper, test } from './support/fixture'
+import { expect, jasper, test } from './support/fixture'
 
 test('one skill switch follows the Bot’s saved state and preserves the current draft', async ({
   hq: { page, server, resize },
@@ -18,9 +18,9 @@ test('one skill switch follows the Bot’s saved state and preserves the current
     }
     return result
   }
-  await accountAction(page, 'Connect apps')
-  const apps = page.getByRole('dialog', { name: 'Connect apps' })
-  await apps.getByRole('button', { name: 'Skills', exact: true }).click()
+  await page.locator('.place-bar').getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Skills', exact: true }).click()
+  const apps = page.getByRole('dialog', { name: 'Skills', exact: true })
   const calendar = apps.locator('.app-name').filter({ hasText: 'calendar' })
   await expect(calendar).toContainText('Disabled for Jasper (@jasper)')
   await calendar.press('Enter')

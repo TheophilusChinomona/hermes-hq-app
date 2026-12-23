@@ -1,0 +1,23 @@
+{
+  "build": "1754",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-23",
+  "summary": "Connect your apps from one page, or right from a chat when your bot needs one.",
+  "new": [
+    {"title": "One Connect Apps page", "detail": "Find every app in one searchable list. Tap Connect, sign in, and HQ notices when you’re done."},
+    {"title": "Connect from a chat", "detail": "When your bot needs an app, a card lets you sign in. Your bot then carries on by itself."},
+    {"title": "Interface fonts", "detail": "Choose from 20 more fonts in Appearance."}
+  ],
+  "improved": [
+    {"title": "Expired sign-ins", "detail": "Apps that need you to sign in again move to the top with a Reconnect button."},
+    {"title": "Composio setup", "detail": "You’re asked for a key once, and only when you pick an app that needs it."}
+  ],
+  "fixed": [
+    {"title": "Cards in chat", "detail": "Cards from your bot show again instead of plain text."}
+  ],
+  "test": [
+    "Open More, then Connect Apps. Connect one real app, such as Gmail, and try one of the suggestions.",
+    "Ask your bot for something that needs an app you haven’t connected. Sign in from the card and check that the bot carries on."
+  ]
+}

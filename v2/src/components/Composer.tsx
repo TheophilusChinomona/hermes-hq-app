@@ -39,6 +39,7 @@ import {
   loadChat,
   modal,
   openAgent,
+  openBotInfo,
   send,
   sendTyped,
   sendMode,
@@ -420,6 +421,10 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     if (slash && (t.files.length || t.links?.length || t.quoted))
       return toast('Send attachments and quoted replies separately from chat commands.')
     if (slash && blocked) return
+    if (slash && !bot.members && t.draft.trim().toLowerCase() === '/cards') {
+      setDraft('', key)
+      return openBotInfo(bot.id)
+    }
     if (slash && chatKey) {
       // Reuse the existing Open as chat route and its session-scoped review.
       // A command must never fall through to the parent chat's dispatcher.

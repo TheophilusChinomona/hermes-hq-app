@@ -49,8 +49,8 @@ extension PhoneDock {
         let installed = gateway == .installed
         typealias Destination = (id: String, title: String, detail: String, page: String, query: String, intent: String)
         let hermes: [Destination] = [
-            ("connect-apps", "Connect Apps", "Built-in Connectors and Composio",
-             "connect-apps.providers", "connect apps", "integrations"),
+            ("connect-apps", "Connect Apps", "Gmail, Slack, Notion and more",
+             "connect-apps.list", "connect apps", "integrations"),
             ("marketplace", "Skills & Plugins", "Nous Research · Built into Hermes",
              "marketplace.page", "nous research", "plugins")
         ]
@@ -139,30 +139,24 @@ extension PhoneDock {
             XCTAssertTrue(gmail.waitForExistence(timeout: 6))
             XCTAssertFalse(key.exists)
         }
-        func checkProviders() {
-            let builtIn = all["connect-apps.provider.connectors"].firstMatch
-            let composio = all["connect-apps.provider.composio"].firstMatch
-            XCTAssertTrue(builtIn.isHittable)
-            XCTAssertTrue(composio.isHittable)
-            XCTAssertLessThanOrEqual(builtIn.frame.maxY, composio.frame.minY)
-            // At the standard fixture text size both descriptions should fit in one line.
-            XCTAssertEqual(builtIn.frame.height, composio.frame.height, accuracy: 1)
-            for provider in providers {
-                let button = all["connect-apps.provider." + provider.id].firstMatch
-                XCTAssertEqual(button.label, provider.title)
-                XCTAssertEqual(button.value as? String, provider.detail)
-                XCTAssertGreaterThanOrEqual(button.frame.height, 44)
-                tap(button)
-                XCTAssertTrue(all[provider.page].firstMatch.waitForExistence(timeout: 10), provider.id)
-                XCTAssertFalse(app.buttons["settings.close"].exists)
-                if provider.id == "connectors" {
-                    checkBuiltInConnectors()
-                } else {
-                    checkComposio()
-                }
-                back()
-                XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6))
-            }
+        func checkConnectApps() {
+            // One list. No service to choose first, and nothing connects without a tap.
+            XCTAssertTrue(all["connect-apps.list"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.secureTextFields["connect-apps.key"].firstMatch.exists)
+            let connect = app.buttons["app-connect-notion"].firstMatch
+            XCTAssertTrue(connect.waitForExistence(timeout: 6))
+            XCTAssertGreaterThanOrEqual(connect.frame.height, 28)
+            tap(app.buttons["connect-apps.options"].firstMatch)
+            let servers = app.buttons["Servers and Connectors"].firstMatch
+            XCTAssertTrue(servers.waitForExistence(timeout: 6))
+            // Composio has nothing to manage until a key is saved.
+            XCTAssertFalse(app.buttons["Composio Settings"].exists)
+            tap(servers)
+            XCTAssertTrue(all["capabilities.list"].firstMatch.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["settings.close"].exists)
+            checkBuiltInConnectors()
+            back()
+            XCTAssertTrue(all["connect-apps.list"].firstMatch.waitForExistence(timeout: 6))
         }
         func open(_ item: XCUIElement, _ choice: Destination, pinned: Bool = false, capture: Bool = false) {
             tap(item)
@@ -175,7 +169,8 @@ extension PhoneDock {
                 }
             }
             if capture { shot("Marketplace " + choice.title) }
-            if capture && choice.id == "connect-apps" { checkProviders() }
+            if capture && choice.id == "connect-apps" { checkConnectApps() }
+            if capture && choice.id == "composio" { checkComposio() }
             if pinned {
                 tap(more)
             } else {
@@ -218,7 +213,7 @@ extension PhoneDock {
             search(choice.query)
             let result = all["more.result.goTo." + choice.id].firstMatch
             XCTAssertTrue(result.waitForExistence(timeout: 6), choice.query)
-            open(result, choice)
+            open(result, choice, capture: choice.id == "composio")
             XCTAssertEqual(field.value as? String, choice.query)
             tap(cancel)
         }

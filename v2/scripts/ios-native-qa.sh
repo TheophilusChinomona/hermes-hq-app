@@ -172,6 +172,9 @@ fi
 if [[ "${HQ_SIM_QUESTIONS:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/questions.txt
 fi
+if [[ "${HQ_SIM_CONNECT_CARD:-0}" == 1 ]]; then
+  echo "${HQ_SIM_APPEARANCE:-light}" > UITests/connect-card.txt
+fi
 if [[ "${HQ_SIM_BACKGROUND:-0}" == 1 ]]; then
   echo "${HQ_SIM_APPEARANCE:-light}" > UITests/background.txt
 fi
@@ -222,7 +225,7 @@ PYTHON
   fi
   python3 -B scripts/fixtures/openclaw-gateway.py --port "$port" --pages --log requests.log > fixture.log 2>&1 &
 else
-  python3 "$root/tests/ios/gateway.py" --hermes-cookies --port "$port" \
+  HQ_FIXTURE_SIGN_IN="http://127.0.0.1:$port/login" python3 "$root/tests/ios/gateway.py" --hermes-cookies --port "$port" \
     --credentials "$work/UITests/fixture.json" > fixture.log 2>&1 &
 fi
 gateway=$!

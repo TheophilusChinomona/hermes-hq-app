@@ -43,7 +43,7 @@ import {
 import { useSessionChanges } from '../sessionChanges'
 import { Button, Feedback, Row, Section, Select, useResource } from './ui'
 import {useAttention,shortcutAction} from './BotChats'
-import {AllChats,ChatProjects,SessionWorking,sessionDetail,useDayKey} from './ChatDirectory'
+import {AllChats,ChatProjects,useProjectSelection,SessionWorking,sessionDetail,useDayKey} from './ChatDirectory'
 import {fetchSessionsPage,useGatewayScope} from './sessionDirectory'
 import {gatewayScope,pairKey} from '../sessionReads'
 import './sessions.css'
@@ -80,11 +80,15 @@ export function OtherSessions({bot,t}:{bot:Bot;t:Thread}){
   const owner = useGatewayScope()
   const [choice,pick]=useState('bot')
   const scope=choice==='projects'&&(claw||hidden)?'bot':choice
+  const selection = useProjectSelection(scope === 'projects')
   const heading=<div className="session-scope segment-strip" role="group" aria-label={uiText("Session list")}>
     {([['bot',bot.name],['all','All Bots'],['projects','Projects']] as const).filter(([id])=>(!claw&&!hidden)||id!=='projects').map(([id,label])=><button
-      key={id} className="ellipsis" aria-pressed={scope===id} onClick={()=>pick(id)}>{label}</button>)}
+      key={id} className="ellipsis" aria-pressed={scope===id} onClick={()=>{
+        if (id === 'projects' && scope === id) selection.setProject('')
+        pick(id)
+      }}>{label}</button>)}
   </div>
-  return <>{heading}{scope==='bot'?<SingleBot key={owner+':'+bot.id} bot={bot} t={t}/>:scope==='projects'?<ChatProjects bot={bot}/>:<AllChats/>}</>
+  return <>{heading}{scope==='bot'?<SingleBot key={owner+':'+bot.id} bot={bot} t={t}/>:scope==='projects'?<ChatProjects bot={bot} {...selection}/>:<AllChats/>}</>
 }
 function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const host = useHQ((s) => s.host)

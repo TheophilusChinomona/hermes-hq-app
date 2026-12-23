@@ -1,12 +1,12 @@
 import { test, expect } from './support/fixture'
 import { settingsGateway, settingsButton } from './support/settings-gateway'
 import { base } from './support/studio'
-test('Composio connects and names a toolkit separately from Bot access and signs out in stages', async ({
-  hq,
-}, info) => {
-  let active = false
-  const key = 'DEMO_KEY_ONLY_28'
-  await settingsGateway(
+import type { Page } from '@playwright/test'
+const key = 'DEMO_KEY_ONLY_28'
+/** A gateway and a Composio project that only exist inside this test. */
+function composioStudio(hq: Parameters<typeof settingsGateway>[0], check: (page: Page, access: { active: boolean }) => Promise<void>) {
+  const access = { active: false }
+  return settingsGateway(
     hq,
     async (app, studio) => {
       const original = studio.answer.bind(studio)
@@ -14,7 +14,7 @@ test('Composio connects and names a toolkit separately from Bot access and signs
         if (m === 'mcp.servers.list')
           return {
             servers:
-              p === 'jasper' && active
+              p === 'jasper' && access.active
                 ? [
                     {
                       name: 'composio',
@@ -26,11 +26,11 @@ test('Composio connects and names a toolkit separately from Bot access and signs
                 : [],
           }
         if (m === 'mcp.servers.add' && p === 'jasper') {
-          active = true
+          access.active = true
           return { ok: true }
         }
         if (m === 'mcp.servers.remove' && p === 'jasper') {
-          active = false
+          access.active = false
           return { ok: true, removed: true }
         }
         if (m === 'reload.mcp') return { ok: true }
@@ -41,6 +41,7 @@ test('Composio connects and names a toolkit separately from Bot access and signs
           let saved = '',
             alias = '',
             connected = false,
+            slug = '',
             retry = false
           const open = shell.openExternal,
             next = globalThis.fetch
@@ -81,6 +82,10 @@ test('Composio connects and names a toolkit separately from Bot access and signs
               })
             if (path.endsWith('/toolkits') && url.searchParams.get('search') === 'Gmail')
               return Response.json({ items: [{ slug: 'gmail', name: 'Gmail' }] })
+            if (path.endsWith('/toolkits') && url.searchParams.get('toolkits') === 'zotero')
+              return Response.json({ items: [{ slug: 'zotero', name: 'Zotero' }] })
+            if (path.endsWith('/toolkits') && url.searchParams.get('is_connected') && !url.searchParams.get('search') && slug === 'zotero')
+              return Response.json({ items: connected ? [{ slug, name: 'Zotero', connected_account: { status: 'ACTIVE' } }] : [] })
             if (path.endsWith('/toolkits') && url.searchParams.get('search') === 'Archive') {
               const cursor = url.searchParams.get('cursor')
               const linked = { slug: 'archive-a', name: 'Archive A', connected_account: { status: 'ACTIVE' } }
@@ -112,6 +117,7 @@ test('Composio connects and names a toolkit separately from Bot access and signs
             if (path.endsWith('/tools')) return Response.json({ items: [{ name: 'Read a notebook' }] })
             if (path.endsWith('/link')) {
               alias = body.alias
+              slug = body.toolkit
               return Response.json({
                 redirect_url: 'https://connect.composio.dev/mock?code=private-demo-code',
                 connected_account_id: 'ca_1',
@@ -130,16 +136,63 @@ test('Composio connects and names a toolkit separately from Bot access and signs
         { base, key },
       )
     },
-    async (page) => {
+    (page) => check(page, access),
+  )
+}
+
+test('an app that needs Composio asks for the key once, then signs in and offers its Bots', async ({ hq }, info) => {
+  await composioStudio(hq, async (page, access) => {
+    await settingsButton(page, 'More').first().click()
+    const apps = page.getByRole('button', { name: 'Connect Apps', exact: true })
+    await expect(apps).toHaveAccessibleDescription('Email, calendars, files and more')
+    await apps.click()
+    const d = page.getByRole('dialog', { name: 'Connect Apps', exact: true })
+    const button = (name: string | RegExp) => d.getByRole('button', { name, exact: true })
+    await d.getByRole('searchbox', { name: 'Search all apps' }).fill('Zotero')
+    await expect(d.locator('.app-name')).toContainText('Needs a one-time setup')
+    expect(await hq.app.evaluate(() => process.env.HQ_PROJECT_API_USED)).toBeUndefined()
+    await button('Connect Zotero').click()
+    await expect(d.getByRole('heading', { name: 'Connect Zotero' })).toBeVisible()
+    await expect(button('Continue to Zotero')).toBeDisabled()
+    await expect(d.getByRole('switch', { name: 'Composio apps for Jasper' })).toBeChecked()
+    await expect(d.getByRole('switch', { name: 'All Bots' })).not.toBeChecked()
+    await d.screenshot({ path: info.outputPath('one-time-setup.png'), scale: 'css' })
+    await d.getByLabel('Composio key').fill('NOT_THE_DEMO_KEY_00')
+    await button('Continue to Zotero').click()
+    await expect(d.getByRole('alert')).toContainText('Check your Composio project key')
+    expect(access.active).toBe(false)
+    await d.getByLabel('Composio key').fill(key)
+    await button('Continue to Zotero').click()
+    // The key is saved, this Bot gets access, and the sign-in opens without another click.
+    await expect(d.locator('.connected-text')).toContainText('Connected', { timeout: 20000 })
+    expect(access.active).toBe(true)
+    await expect(d).toContainText('Which Bots can use your Composio apps?')
+    await expect(d.getByRole('switch', { name: 'Composio apps for Jasper' })).toBeChecked()
+    await expect(d.getByRole('button', { name: /^Ask Jasper/ })).toHaveCount(1)
+    await d.screenshot({ path: info.outputPath('composio-connected.png'), scale: 'css' })
+    await button('Back to apps').click()
+    await expect(d.getByLabel('Composio key')).toHaveCount(0)
+    await button('Manage Zotero').click()
+    await button('Disconnect Zotero').click()
+    await d.locator('.connect-confirm').getByRole('button', { name: 'Disconnect', exact: true }).click()
+    await expect(d.locator('.connected-text')).toHaveCount(0)
+    expect(await page.evaluate(() => document.body.innerText + JSON.stringify(localStorage))).not.toMatch(
+      /DEMO_KEY_ONLY_28|private-demo-code/,
+    )
+  })
+})
+
+test('Composio settings keep the full catalog, account names and staged sign-out', async ({ hq }, info) => {
+  await composioStudio(hq, async (page, access) => {
       const click = (name: string) => settingsButton(page, name).first().click()
-      await click('More')
-      const apps = page.getByRole('button', { name: 'Connect Apps', exact: true })
-      await expect(apps).toHaveAccessibleDescription('Built-in Connectors and Composio')
-      await apps.click()
-      const picker = page.getByRole('dialog', { name: 'Connect Apps', exact: true })
-      const provider = picker.getByRole('button', { name: /^Composio/ })
-      await expect(provider).toContainText('More apps · Uses a project key')
-      await provider.click()
+      const openSettings = async () => {
+        await click('Search')
+        const input = page.getByRole('dialog', { name: 'Search', exact: true }).getByRole('combobox')
+        await input.fill('Composio')
+        await expect(page.getByRole('option').first()).toContainText('Composio')
+        await input.press('Enter')
+      }
+      await openSettings()
       const d = page.getByRole('dialog', { name: 'Composio', exact: true })
       const follow = (label: RegExp) => d.getByRole('button', { name: label }).click()
       const search = d.getByLabel('Search all apps')
@@ -189,21 +242,17 @@ test('Composio connects and names a toolkit separately from Bot access and signs
       await click('Verify and save project')
       await expect(d.getByLabel('Search Composio')).toHaveValue('Gmail')
       await expect(d.locator('.app-name')).toHaveText(['Gmail'])
-      expect(active).toBe(false)
+      expect(access.active).toBe(false)
       await click('Manage project and Bot access')
       await follow(/Bot access/)
       await d.getByRole('switch', { name: 'Composio for @jasper' }).click()
       await click('Review Bot access')
-      expect(active).toBe(false)
+      expect(access.active).toBe(false)
       await click('Apply Bot access')
       await expect(d.getByText(/Bot access verified/)).toBeVisible()
-      expect(active).toBe(true)
+      expect(access.active).toBe(true)
       await page.keyboard.press('Escape')
-      await click('More')
-      await expect(apps).toHaveText('Connect Apps')
-      await apps.click()
-      await expect(provider).toContainText('Project connected')
-      await provider.click()
+      await openSettings()
       await expect(d.getByLabel('Search Composio')).toBeVisible()
       await expect(d.locator('.app-name .brand')).toHaveCount(1)
       await d.screenshot({ path: info.outputPath('composio-catalog.png'), scale: 'css' })
@@ -263,7 +312,7 @@ test('Composio connects and names a toolkit separately from Bot access and signs
       await click('Disconnect')
       await click('Disconnect account')
       await expect(d.getByText('Account disconnected.')).toBeVisible()
-      expect(active).toBe(true)
+      expect(access.active).toBe(true)
       await click('Back to apps')
       await expect(d.locator('[data-app="notes"]')).toBeFocused()
       await click('Manage project and Bot access')
@@ -271,14 +320,9 @@ test('Composio connects and names a toolkit separately from Bot access and signs
       await d.getByRole('switch', { name: 'Composio for @jasper' }).click()
       await click('Review Bot access')
       await click('Apply Bot access')
-      await expect.poll(() => active).toBe(false)
+      await expect.poll(() => access.active).toBe(false)
       await click('Unlink gateway project')
       await click('Unlink project')
       await expect(settingsButton(page, 'Connect project')).toBeVisible()
-      await page.keyboard.press('Escape')
-      await click('More')
-      await apps.click()
-      await expect(provider).toContainText('More apps · Uses a project key')
-    },
-  )
+  })
 })

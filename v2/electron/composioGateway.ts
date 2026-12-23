@@ -149,6 +149,17 @@ export class ComposioGateway {
     if (this.owner(profile) !== identity) throw Error(changed)
     return string(stored.value)
   }
+  // Only replaces the key this app saved earlier. A key from another project stays untouched.
+  async replaceKey(project: Project, grant: Grant, previous: string) {
+    const { profile } = grant
+    if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
+    if (!(await this.keyPresent(profile)) || (await this.reveal(profile)) !== previous) throw Error(changed)
+    const saved = await this.http({ profile, path: '/api/env', includeDefaultProfile: true, method: 'PUT',
+      body: { key, value: project.key } })
+    if (saved.ok === false || (await this.reveal(profile)) !== project.key)
+      throw Error('The gateway did not save the project key.')
+    await this.call(profile, 'reload.mcp', { confirm: true }).catch(() => {})
+  }
   async apply(project: Project, grant: Grant, on: boolean) {
     const { profile } = grant,
       identity = this.owner(profile)

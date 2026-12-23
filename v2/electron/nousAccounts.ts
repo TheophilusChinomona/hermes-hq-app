@@ -18,7 +18,7 @@ type Policy = { enabled: boolean; locked: boolean; tools: Tool[]; stale: boolean
 type View = { accounts: Account[]; named: boolean; policy?: Policy; revision: string }
 type Impact = { bots: string[]; unavailable: string[]; revision: string }
 type Flow = { ticket: string; host: string }
-type Result = { view?: View; impact?: Impact; flow?: Flow; message?: string }
+type Result = { labels?: Record<string, string>; view?: View; impact?: Impact; flow?: Flow; message?: string }
 type Base = { profile: string; slug: string }
 type Edit = { revision: string } & (
   | { action: 'rename'; id: string; alias: string }
@@ -31,6 +31,7 @@ type Edit = { revision: string } & (
 type Request = Base &
   (
     | { action: 'list'; refresh?: boolean }
+    | { action: 'labels' }
     | Edit
     | { action: 'begin'; reconnect: boolean }
     | { action: 'open'; ticket: string; host: string; privateSession?: boolean }
@@ -182,6 +183,18 @@ export class NousAccounts {
       throw Error('Choose an app and a connected Bot.')
     const valid = () => {
       if (this.owner(profile) !== identity) throw Error(stale)
+    }
+    // One read for the whole page. The account references stay in this process.
+    if (q.action === 'labels') {
+      const data = record(await this.rpc(profile, 'connectors.accounts', { profile }).catch(() => ({})))
+      valid()
+      const labels: Record<string, string> = {}
+      for (const row of Array.isArray(data.accounts) ? data.accounts.map(record) : []) {
+        const app = string(row.connector), label = text(row.label) || text(row.alias)
+        if (!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(app) || !label || row.disabled === true) continue
+        if (row.active === true || !Object.hasOwn(labels, app)) labels[app] = label
+      }
+      return { labels }
     }
     const begin = async (params: Record<string, unknown>, alias?: string, targetId?: string) => {
       valid()

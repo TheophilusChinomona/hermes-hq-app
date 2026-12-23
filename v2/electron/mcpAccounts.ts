@@ -232,16 +232,18 @@ export class McpAccounts {
       }
       try {
         if (q.action === 'open') {
-          if (f.login.opened || q.host !== f.page.host) throw Error(stale)
+          if (f.callback || f.declined || q.host !== f.page.host) throw Error(stale)
           const server = await connector()
           current()
           if (server.authenticated !== f.wasSignedIn) throw Error(stale)
+          // The same page can be opened again until it answers; only one answer is accepted.
+          const opened = f.login.opened
           // A fast browser can return before openExternal resolves.
           f.login = { ...f.login, opened: true }
           try {
             await openAuthorizationPage(f.page, q.host, this.open)
           } catch (error) {
-            if (!f.callback && !f.declined) f.login = { ...f.login, opened: false }
+            if (!f.callback && !f.declined) f.login = { ...f.login, opened }
             throw error
           }
           current()

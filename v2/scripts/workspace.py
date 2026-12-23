@@ -406,8 +406,18 @@ def assemble(src, mobile, *, profile=False):
             BASE / 'native/phone-project-header.patch', BASE / 'native/phone-project-tests.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-polish.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-build-notes.patch', cwd=BASE)
+        # One app list and the chat's connection card.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-connect-apps.patch', cwd=BASE)
+        for name, folder in (('AppDirectory.swift', 'HermesKit/Connectors'), ('ConnectionCards.swift', 'HermesKit/Chat'),
+                             ('ConnectAppsList.swift', 'App/ConnectApps'), ('ConnectionCardView.swift', 'App/ConnectApps')):
+            shutil.copy2(BASE / 'native' / name, src / folder / name)
         shutil.copy2(BASE / 'native/BuildNotes.swift', src / 'App/WhatsNew/BuildNotes.swift')
         write_build_notes(src)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-card-recovery.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/CardAccess.swift', src / 'App/Questions/CardAccess.swift')
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-grocery-order.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/GroceryOrder.swift', src / 'HermesKit/Shopping/GroceryOrder.swift')
+        shutil.copy2(BASE / 'native/CartQuantitiesSheet.swift', src / 'App/Shopping/CartQuantitiesSheet.swift')
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

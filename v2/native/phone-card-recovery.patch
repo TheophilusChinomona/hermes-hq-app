@@ -1,0 +1,393 @@
+--- a/HermesKit/Drafts/DraftCards.swift
++++ b/HermesKit/Drafts/DraftCards.swift
+@@ -48,6 +48,17 @@
+         var from: String = ""
+         /// `app` without what the bot added to it: "Email" of "Email — from me@x.com".
+         var appName: String = ""
++        // Advisory only. A tool argument can restrict a draft, never authorize a send.
++        var delivery = ""
++        var fileName = ""
++        var isSlack: Bool { DraftCards.name(self).lowercased() == "slack" }
++        var shareOnly: Bool { delivery == "read_only" || delivery == "needs_access" || !fileName.isEmpty }
++        var accessNote: String {
++            if delivery == "read_only" { return "Slack is read-only. Share this draft from your device." }
++            if delivery == "needs_access" { return "Slack posting needs access. You can still share the draft yourself." }
++            if !fileName.isEmpty { return "Choose the file on your device before sharing." }
++            return "Review where this goes before asking your bot to send."
++        }
+         /// What else the bot put in `app` that isn't a sender: "Acme workspace" of "Slack (Acme workspace)".
+         var via: String = ""
+         /// The conversation it answers, oldest first, the message being answered last. Empty when the bot gave none.
+@@ -108,6 +119,8 @@
+         let from = oneLine(trimmed(args["from"]))
+         draft.from = from.isEmpty ? oneLine(parts.from) : from
+         draft.thread = thread(args["thread"])
++        draft.delivery = oneLine(trimmed(args["delivery"]))
++        draft.fileName = String(oneLine(trimmed(args["file_name"])).prefix(160))
+         return draft
+     }
+ 
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -1283,8 +1283,9 @@
+ }
+ 
+ nonisolated extension PromptLayout {
+-    static func draftButtonTitle(_ button: DraftButton) -> String {
+-        switch button {
++    static func draftButtonTitle(_ button: DraftButton, draft: DraftCards.Draft? = nil) -> String {
++        if button == .send, let draft, draft.isSlack { return draft.shareOnly ? "Share…" : "Review…" }
++        return switch button {
+         case .skip: "Don’t Send"
+         case .edit: "Edit"
+         case .send: "Send"
+@@ -1676,6 +1677,23 @@
+         }
+         let paper = CGRect(x: x, y: paperTop, width: innerW, height: max(1, y - paperTop))
+ 
++        if d.draft.isSlack {
++            func addNote(_ value: String, glyph: String) {
++                let font = PromptFonts.font(.subheadline, category)
++                let mark = ceil(font.lineHeight)
++                let note = TextKitLayout(text(value, font, ChatPalette.label2, wrapAnywhere: true), width: innerW - mark - dp(8))
++                y += dp(12)
++                symbols.append(PromptSymbol(frame: CGRect(x: x, y: y, width: mark, height: mark),
++                                            name: glyph, style: .blank))
++                texts.append(PromptPlacedText(text: note, frame: CGRect(x: x + mark + dp(8), y: y,
++                                                                       width: note.size.width, height: note.size.height)))
++                y += max(mark, note.size.height)
++                spoken.append(value)
++            }
++            if !d.draft.fileName.isEmpty { addNote("File to choose · " + d.draft.fileName, glyph: "paperclip") }
++            addNote(d.draft.accessNote, glyph: d.draft.shareOnly ? "lock" : "info.circle")
++        }
++
+         // Subtle divider above the action row.
+         y += 13
+         let footerDivider = CGRect(x: x, y: y, width: innerW, height: 0)
+@@ -1685,7 +1703,7 @@
+         let font = PromptFonts.button(category)
+         let order: [DraftButton] = [.skip, .edit, .send]
+         let h = max(44, ceil(font.lineHeight) + MacIdiom.pt(16))
+-        let widths = order.map { ceil((draftButtonTitle($0) as NSString).size(withAttributes: [.font: font]).width) + dp(32) }
++        let widths = order.map { ceil((draftButtonTitle($0, draft: d.draft) as NSString).size(withAttributes: [.font: font]).width) + dp(32) }
+         let rowW = widths.reduce(0, +) + CGFloat(order.count - 1) * 8
+         let stacked = category.isAccessibilityCategory || rowW > innerW
+         var placed: [(DraftButton, CGRect)] = []
+--- a/App/Questions/ChatViewController+Drafts.swift
++++ b/App/Questions/ChatViewController+Drafts.swift
+@@ -124,6 +124,10 @@
+     }
+ 
+     func draftCardTapped(_ card: DraftCardRow, _ button: DraftButton) {
++        handleDraft(card, button, reviewed: false)
++    }
++
++    private func handleDraft(_ card: DraftCardRow, _ button: DraftButton, reviewed: Bool) {
+         guard card.sendable else { return }
+         // [drafts] By this card: an answer to an earlier card with the same words doesn't settle it. A Send after a
+         // Don't Send wins (the newest answer counts); a second Don't Send just folds the card again.
+@@ -135,6 +139,31 @@
+                 return
+             }
+             Haptics.play(.selection)
++            if card.draft.isSlack {
++                if !reviewed {
++                    let origin = scope
++                    presentSlackDraft(card) { [weak self] in
++                        guard let self, self.scope == origin else { return }
++                        self.handleDraft(card, .send, reviewed: true)
++                    }
++                    return
++                }
++                let input = DraftEdits.shared.rowsInput(session.messages, queued: draftQueuedTexts, scope: scope)
++                guard !card.draft.shareOnly, !card.draft.to.isEmpty,
++                      input.superseded?.contains(card.rowId) != true,
++                      (input.edits[card.draft.id] ?? card.draft.body) == card.body,
++                      session.messages.contains(where: { message in
++                          message.id == card.messageId && message.parts.contains { part in
++                              guard case .tool(let call) = part else { return false }
++                              return DraftCards.rowId(messageId: message.id, callId: call.id) == card.rowId &&
++                                  DraftCards.draft(call) == card.draft
++                          }
++                      }) else {
++                    MenusHUD.show("Draft changed. Review it again.", in: view.window)
++                    rebuildMessage(card.messageId)
++                    return
++                }
++            }
+             // [drafts] Only Send settles your edit, and only once it is in the chat (`forgetSent`): a Don't Send keeps
+             // it, so the fold reopens with your words, and so does a Send that is refused or taken back.
+             answerDraft(card, DraftCards.sendMessage(card.draft, body: card.body))
+--- a/App/Questions/ChatPromptCell.swift
++++ b/App/Questions/ChatPromptCell.swift
+@@ -737,7 +737,7 @@
+             draftButtons[kind] = button
+             button.isHidden = false
+             button.frame = frame
+-            button.configuration = draftConfig(kind, font: dl.buttonFont)
++            button.configuration = draftConfig(kind, font: dl.buttonFont, draft: d.draft)
+             button.isEnabled = !d.editing
+             shown.insert(kind)
+             ordered.append(button)
+@@ -772,7 +772,7 @@
+         return button
+     }
+ 
+-    private func draftConfig(_ kind: DraftButton, font: UIFont) -> UIButton.Configuration {
++    private func draftConfig(_ kind: DraftButton, font: UIFont, draft: DraftCards.Draft) -> UIButton.Configuration {
+         var c: UIButton.Configuration
+         switch kind {
+         case .send:
+@@ -789,7 +789,7 @@
+         }
+         c.cornerStyle = .capsule
+         c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: dp(14), bottom: 0, trailing: dp(14))
+-        c.title = PromptLayout.draftButtonTitle(kind)
++        c.title = PromptLayout.draftButtonTitle(kind, draft: draft)
+         c.titleLineBreakMode = .byTruncatingTail
+         c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attrs in
+             var a = attrs
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -340,6 +340,7 @@
+ 
+     func setOwner(_ owner: String?) {
+         guard owner != self.owner else { return }
++        nextCardProbe = .distantPast
+         self.owner = owner
+         epoch = UUID(); absentUntil = .distantPast; legacyStatus = false; lastPluginState = .unknown; lastPluginVersion = nil
+         if let owner { ledger.switchTo(owner); save() }
+@@ -396,6 +397,63 @@
+         return true
+     }
+ 
++    private var nextCardProbe = Date.distantPast
++
++    private func canAnnounceCards(_ account: String, admitted: UUID) -> Bool {
++        epoch == admitted && owner == account && call != nil && !retiring && !socketOnly &&
++            !retiringOwners.contains(account) && registrationAllowed() && !sleeping() && !Task.isCancelled
++    }
++
++    private func discoverCards() async {
++        let admitted = epoch
++        guard let owner, let call, Date() >= nextCardProbe, canAnnounceCards(owner, admitted: admitted) else { return }
++        nextCardProbe = Date().addingTimeInterval(60)
++        let result = await call(PushPolicy.route + "/status", "GET", nil)
++        await announceCards(result, call: call, account: owner, admitted: admitted)
++    }
++
++    func checkCards(owner expected: String, repair: Bool) async -> CardAccessReport {
++        if !registrations.isEmpty {
++            guard owner == expected, !retiringOwners.contains(expected),
++                  let worker = registrations[expected] else { return .locked }
++            return await worker.checkCards(owner: expected, repair: repair)
++        }
++        let admitted = epoch
++        guard expected == owner, let call, canAnnounceCards(expected, admitted: admitted) else { return .locked }
++        let result = await call(PushPolicy.route + "/status", "GET", nil)
++        guard canAnnounceCards(expected, admitted: admitted) else { return .locked }
++        guard result.status == 200, let body = result.body, body["ok"] as? Bool == true else {
++            return result.status == 404 ? .missing : .offline
++        }
++        if !repair { return CardAccessReport.status(body) }
++        return await announceCards(result, call: call, account: expected, admitted: admitted)
++    }
++
++    @discardableResult
++    private func announceCards(_ result: (status: Int, body: [String: Any]?), call: Call,
++                               account: String, admitted: UUID) async -> CardAccessReport {
++        guard result.status == 200, let body = result.body, body["ok"] as? Bool == true,
++              canAnnounceCards(account, admitted: admitted) else { return .locked }
++        let families = [
++            (DraftCards.cardsPath, DraftCards.cardsUntold(body)),
++            (AskCards.cardsPath, AskCards.cardsUntold(body)),
++            (MessageAlertCards.cardsPath, MessageAlertCards.cardsUntold(body)),
++            (ShoppingCards.cardsPath, ShoppingCards.cardsUntold(body)),
++            (TravelCards.cardsPath, TravelCards.cardsUntold(body))
++        ]
++        var restored = Set<String>()
++        var retryCards = false
++        for (path, needed) in families where needed {
++            guard canAnnounceCards(account, admitted: admitted) else { return .locked }
++            let reply = await call(PushPolicy.route + path, "PUT", nil)
++            if reply.status != 200 || reply.body?["ok"] as? Bool != true { retryCards = true }
++            else { restored.insert(path) }
++        }
++        guard canAnnounceCards(account, admitted: admitted) else { return .locked }
++        nextCardProbe = Date().addingTimeInterval(retryCards ? 60 : 300)
++        return CardAccessReport.status(body, restored: restored)
++    }
++
+     private func probe(_ call: Call, account: String) async -> (status: Int, body: [String: Any]?) {
+         let admitted = epoch
+         var result = await call(PushPolicy.route + "/status", "GET", nil)
+@@ -407,33 +465,7 @@
+         guard epoch == admitted, !retiring, !socketOnly, owner == account else { return result }
+         if result.status == 200 { remember(legacy ? PushPolicy.legacyRoute : PushPolicy.route, for: account) }
+         legacyStatus = legacy
+-        guard Self.acceptsRegistration(result.body), registrationAllowed(),
+-              NotificationPrefs.load(defaults).enabled else { return result }
+-        // [drafts] An add-on with draft_message gives it to bots only once an app that draws the card says so.
+-        if epoch == admitted, result.status == 200, !legacy, DraftCards.cardsUntold(result.body) {
+-            let told = await call(PushPolicy.route + DraftCards.cardsPath, "PUT", nil)
+-            AppLog.note("drafts", "told the add-on this app draws draft cards (\(told.status))")
+-        }
+-        // [shopping] The same for show_products and order_card: offered to bots once an app that draws the cards says so.
+-        if epoch == admitted, result.status == 200, !legacy, ShoppingCards.cardsUntold(result.body) {
+-            let told = await call(PushPolicy.route + ShoppingCards.cardsPath, "PUT", nil)
+-            AppLog.note("shopping", "told the add-on this app draws shopping cards (\(told.status))")
+-        }
+-        // [travel] The same for show_flights and show_hotels: offered to bots once an app that draws the cards says so.
+-        if epoch == admitted, result.status == 200, !legacy, TravelCards.cardsUntold(result.body) {
+-            let told = await call(PushPolicy.route + TravelCards.cardsPath, "PUT", nil)
+-            AppLog.note("travel", "told the add-on this app draws travel cards (\(told.status))")
+-        }
+-        // [asks] The same for ask_to_act: offered to bots once an app that draws the card says so.
+-        if epoch == admitted, result.status == 200, !legacy, AskCards.cardsUntold(result.body) {
+-            let told = await call(PushPolicy.route + AskCards.cardsPath, "PUT", nil)
+-            AppLog.note("asks", "told the add-on this app draws ask cards (\(told.status))")
+-        }
+-        // [alerts] The same for notify_message: offered to bots once an app that draws rich notification cards says so.
+-        if epoch == admitted, result.status == 200, !legacy, MessageAlertCards.cardsUntold(result.body) {
+-            let told = await call(PushPolicy.route + MessageAlertCards.cardsPath, "PUT", nil)
+-            AppLog.note("alerts", "told the add-on this app draws alert cards (\(told.status))")
+-        }
++        if !legacy { await announceCards(result, call: call, account: account, admitted: admitted) }
+         return result
+     }
+ 
+@@ -560,14 +592,17 @@
+             return
+         }
+         guard !removing else { registerAfterRemoval = true; return }
+-        guard !socketOnly, !retiring, canPush, let call, let owner, !retiringOwners.contains(owner) else { return }
++        guard !socketOnly, !retiring, let call, let owner, !retiringOwners.contains(owner) else { return }
++        guard canPush else { return await discoverCards() }
+         let admitted = epoch
+         let authorized = await isAuthorized()
+         guard epoch == admitted else { return }
+         guard authorized, NotificationPrefs.load(defaults).enabled, registrationAllowed() else {
+             authenticatedDelivery = false
+             PushSealKeys.remove(owner)
+-            return await unregister()
++            await unregister()
++            guard self.owner == owner else { return }
++            return await discoverCards()
+         }
+         guard !sleeping() else { return }
+         guard Date() >= absentUntil else { retry = ledger.needsRemoval(owner); return }
+--- a/App/Chat/Menus/ChatMenus.swift
++++ b/App/Chat/Menus/ChatMenus.swift
+@@ -166,7 +166,16 @@
+                 }
+                 #endif
+                 if let row = modelRow() { out.append(row) }
+-            case .tools: out += toolRows()
++            case .tools:
++                out += toolRows()
++                if let live, !live.account.isOpenClaw, !(session is ChatRoomSurface) {
++                    let check = UIAction(title: "Check Rich Cards", image: UIImage(systemName: "rectangle.stack")) { [weak self] _ in
++                        guard let self, let live = self.live else { return }
++                        self.screen?.showCardAccess(account: live.account)
++                    }
++                    check.accessibilityIdentifier = "chat.more.check-cards"
++                    out.append(check)
++                }
+             case .openClaw: out += openClawRows()
+             case .pin: if actions != nil, let row = rows.first(where: { $0.id == .pin }) { out.append(menuAction(row)) }
+             case .unread: if actions != nil, let row = rows.first(where: { $0.id == .unread }) { out.append(menuAction(row)) }
+--- a/App/Chat/Debug/FakeChatSession.swift
++++ b/App/Chat/Debug/FakeChatSession.swift
+@@ -53,6 +53,18 @@
+         all.removeLast(first)
+         older = all
+         if ChatDemo.flag("-HQDemoThreadContext") { messages += FakeChatSession.threadContextMessages }
++        if ChatDemo.flag("-HQDemoCardRecovery") {
++            let args: JSONValue = ["app": "Slack (Studio)", "to": "#design", "delivery": "read_only",
++                                   "file_name": "Launch checklist.pdf",
++                                   "body": "Please review the screens by 3 PM and flag any blockers for Friday’s launch."]
++            let call = ToolCall(id: "checklist", name: DraftCards.tool, title: "Draft message",
++                                argsText: ChatJSON.stringify(args), summary: nil, state: .done, durationSeconds: 0.1)
++            messages = [
++                ChatMessage(id: "launch-u", role: .user, parts: [.text("Send a launch reminder to #design on Slack with the checklist.")],
++                            timestamp: Date().addingTimeInterval(-45), rowId: 9001),
++                ChatMessage(id: "launch-a", role: .assistant, parts: [.tool(call)], timestamp: Date(), rowId: 9002)
++            ]
++        }
+         if ChatDemo.flag("-HQDemoDrafts") { messages += FakeChatSession.draftMessages }
+         if ChatDemo.flag("-HQDemoSkippedQuestion") { messages += FakeChatSession.skippedQuestionMessages }
+         if ChatDemo.flag("-HQDemoShopping") { messages += FakeChatSession.shoppingMessages }   // [shopping]
+--- a/App/Chat/Debug/ChatDemo.swift
++++ b/App/Chat/Debug/ChatDemo.swift
+@@ -163,7 +163,7 @@
+ 
+ final class ChatDemoListViewController: UITableViewController {
+     private let count: Int
+-    private var entries: [(String, Int)] { [(ChatDemo.flag("-HQDemoBotTalk") ? "Inbox" : "Hermes", count), ("Short chat", 12), ("Empty chat", 0), ("Other bot", 12)] }
++    private var entries: [(String, Int)] { [(ChatDemo.flag("-HQDemoCardRecovery") ? "Ivy" : ChatDemo.flag("-HQDemoBotTalk") ? "Inbox" : "Hermes", count), ("Short chat", 12), ("Empty chat", 0), ("Other bot", 12)] }
+ 
+     init(count: Int) {
+         self.count = count
+@@ -285,6 +285,32 @@
+             // your newest message passes under the message box.
+             let after = ChatDemo.argument("-HQDemoScrollAfter").flatMap(Double.init) ?? 0
+             DispatchQueue.main.asyncAfter(deadline: .now() + after) { chat.debugScroll(by: CGFloat(up)) }
++        }
++        if ChatDemo.flag("-HQDemoCardRecovery") {
++            if ChatDemo.flag("-HQDemoReviewDraft") {
++                for row in chat.rows {
++                    if case .prompt(let prompt) = row.kind, case .draft(let draft) = prompt.kind {
++                        chat.draftCardTapped(draft, .send)
++                        break
++                    }
++                }
++            } else if ChatDemo.flag("-HQDemoCheckCards") {
++                let account = GatewayAccount(id: "demo", baseURL: URL(string: "https://example.com")!,
++                                             kind: .nous, username: nil, label: "Studio")
++                let registrar = PushRegistrar(defaults: UserDefaults(suiteName: "hq.demo.card-access")!)
++                registrar.setOwner(PushPolicy.owner(account, storedUsername: nil))
++                var ready = false
++                registrar.call = { path, method, _ in
++                    if method == "PUT", path == PushPolicy.route + DraftCards.cardsPath {
++                        ready = true
++                        return (200, ["ok": true])
++                    }
++                    return (200, ["ok": true, "draftCards": true, "draftCardsShown": ready,
++                                  "alertCards": true, "alertCardsShown": true, "actCards": true, "actCardsShown": true,
++                                  "travelCards": true, "travelCardsShown": true, "shoppingCards": true, "shoppingCardsShown": true])
++                }
++                chat.showCardAccess(account: account, registrar: registrar)
++            }
+         }
+         if ChatDemo.flag("-HQDemoExpandTools") {
+             chat.debugExpandNewestTools()
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -6511,6 +6511,11 @@
+         if let roomChrome, roomChrome.refuses(text) { return }
+         // MENUS: Edit's resend (the message is sent again as typed, truncating the chat before it).
+         if let sendOverride, sendOverride(text) { return }
++        if !sendHasAttachments(), let live = session as? LiveChatSession, !live.account.isOpenClaw,
++           text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/cards" {
++            showCardAccess(account: live.account)
++            return
++        }
+         // [talk] A bare stop phrase typed while a conversation is live ends it and is not sent (docs/spec/3x-talk.md §6.7).
+         if voice.talkTypedSend(text, hasAttachments: sendHasAttachments()) { return }
+         // MENUS (spec 1x §8.1): a typed slash command runs through the dispatcher instead of going out as a message.
+--- a/App/BotInfo/BotInfoSheet.swift
++++ b/App/BotInfo/BotInfoSheet.swift
+@@ -755,7 +755,11 @@
+             .listSectionSpacing(.compact)
+ 
+             switch model.tab {
+-            case .about: BotInfoAboutTab(model: model)
++            case .about:
++                if let account = model.services.account, !model.isOpenClaw {
++                    CardAccessSection(account: account, app: model.services as? AppModel).id(account.id)
++                }
++                BotInfoAboutTab(model: model)
+             case .brain:
+                 if phone { PhoneBotBrain(model: model) }
+                 else { BotInfoModelSection(model: model) }

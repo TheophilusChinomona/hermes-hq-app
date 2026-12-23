@@ -13,7 +13,9 @@ export const load = {
   botEditor: () => import('./components/BotEditor'),
   compareBots: () => import('./components/CompareBots'),
   fileViewer: () => import('./components/FileViewer'),
-  apps: () => import('./components/Apps'),
+  skills: () => import('./components/Skills'),
+  connectApps: () => import('./components/ConnectApps'),
+  connectionCard: () => import('./components/ConnectionCard'),
   screen: () => import('./components/Screen'),
   watchBrowser: () => import('./components/WatchBrowser'),
   voice: () => import('./components/Voice'),
@@ -39,7 +41,8 @@ export function warmWork(page?: string) {
   else if (page === 'tiles') warm('tiles')
   else if (page === 'tasks') warm('tasks')
   else if (page === 'files') warm('workspaceFiles')
-  else if (page === 'skills' || page === 'apps' || page === 'connectors') warm('apps')
+  else if (page === 'skills') warm('skills')
+  else if (page === 'apps' || page === 'connectors' || page === 'connect-apps') warm('connectApps')
 }
 
 export function warmIdle() {

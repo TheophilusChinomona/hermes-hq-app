@@ -27,6 +27,35 @@ async function workspace(page:Page) {
   return page.getByRole('main',{name:'Sessions'})
 }
 
+test('Projects counts unread chats by folder and clears the count after a refresh', async ({
+  hq: { page, server, resize },
+}) => {
+  project(server)
+  server.projectLists.get('jasper')!.push({id:'studio', slug:'studio', name:'Studio', primary_path:'/Studio', created_at:90})
+  const proof = 'jasper-proof'
+  server.threads.set(proof, [{row_id:10, role:'assistant', text:'Ready for review.'}])
+  server.unreadSessions.add(sid)
+  server.unreadSessions.add(proof)
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => method === 'projects.tree' && profile === 'jasper'
+    ? {projects:[{id:'book', sessionIds:[proof]}]}
+    : answer(profile, method, params)
+  await jasper(page)
+  await resize(520, 500)
+  const sessions = await workspace(page)
+  await sessions.getByRole('button', {name:'Projects', exact:true}).click()
+  const book = sessions.getByRole('button', {name:/^Bookmark designs/})
+  await expect(book).toHaveAccessibleName(/2 Unread.*@jasper/)
+  await expect(sessions.getByRole('button', {name:/^Studio/})).not.toContainText('Unread')
+  server.unreadSessions.delete(proof)
+  server.send('jasper', proof, 'sessions.changed', {})
+  await expect(book).toContainText('1 Unread')
+  server.unreadSessions.delete(sid)
+  server.send('jasper', sid, 'sessions.changed', {})
+  await expect(book).not.toContainText('Unread')
+  expect(server.calls.some(c => c.method === 'projects.project_sessions')).toBe(false)
+})
+
 test('Projects shows active work on the folder before opening it and clears it when the chat finishes', async ({
   hq: { page, server, resize },
 }) => {

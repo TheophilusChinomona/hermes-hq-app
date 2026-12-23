@@ -537,7 +537,7 @@ export function Tiles({ bot, protect }: Props) {
       {preview && (
         <Dialog label={tileName(preview)} className="tile-preview" header onClose={() => guardWorkspace(()=>inspect(undefined))}>
           <div className="dialog-body">
-            <TilePreview pin={preview} full protect={protect} />
+            <TilePreview key={tileSource(preview)} pin={preview} full protect={protect} />
           </div>
         </Dialog>
       )}

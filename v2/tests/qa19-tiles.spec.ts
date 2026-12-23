@@ -1,13 +1,13 @@
-import { _electron as electron, type Locator, type Page } from '@playwright/test'
+import { _electron as electron, type ElectronApplication, type Locator, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Tile, TilePage } from '../src/shared/tiles'
 import { tileWorkKey } from '../electron/tileWork'
 import { localSource } from '../electron/connection'
 import type { TileWorkItem } from '../src/shared/tileRequests'
 import { createAction } from '../src/shared/quickActions'
-import { expect, jasper, test, type Fixture } from './support/fixture'
+import { allowSyncedTiles, expect, jasper, test, type Fixture } from './support/fixture'
 
 const pinsKey = 'hermes-hq-sync.pins'
 const main = { id: 'main', name: 'Main' }
@@ -58,7 +58,7 @@ function submitted(server: Fixture, request: TileWorkItem, file: string) {
 
 // A second renderer in the first app could share storage and preview grants.
 // Use another Electron process with its own user data and the same fictional gateway.
-async function secondClient(dir: string, use: (page: Page) => Promise<void>) {
+async function secondClient(dir: string, use: (page: Page, app: ElectronApplication) => Promise<void>) {
   const home = join(dir, 'second-client')
   await mkdir(home)
   const env: NodeJS.ProcessEnv = {
@@ -82,7 +82,7 @@ async function secondClient(dir: string, use: (page: Page) => Promise<void>) {
     const page = await app.firstWindow()
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
     await jasper(page)
-    await use(page)
+    await use(page, app)
   } finally {
     await app.close()
   }
@@ -148,11 +148,12 @@ test('page names, icons and order round-trip without changing another client’s
 })
 
 test('a failed board refresh keeps the last approved preview, local text and a working retry', async ({
-  hq: { page, dir, server },
+  hq: { app, page, dir, server },
 }) => {
   const one = pin(dir, 'Agenda')
   await writeFile(one.value, '<strong>Morning review</strong>')
   dashboard(server, [one])
+  await allowSyncedTiles(app, [one.value])
   await jasper(page)
   const tiles = await open(page)
   await button(tiles, 'Show preview for Agenda').press('Enter')
@@ -176,10 +177,13 @@ test('a failed board refresh keeps the last approved preview, local text and a w
   await button(tiles, 'Try again').press('Enter')
   await expect(report).toHaveText('Afternoon review')
   await expect(description).toHaveValue('Pending notes')
-  await rm(one.value)
+  // Temporarily unavailable, then restored with the same approved file identity.
+  const moved = join(dir, 'away.html')
+  await rename(one.value, moved)
   await button(tiles, 'Refresh tiles').click()
   await expect(button(tiles, 'Retry Agenda')).toBeVisible()
   await expect(report).toHaveText('Afternoon review')
+  await rename(moved, one.value)
   await writeFile(one.value, '<strong>Evening review</strong>')
   await button(tiles, 'Retry Agenda').click()
   await expect(report).toHaveText('Evening review')
@@ -188,7 +192,7 @@ test('a failed board refresh keeps the last approved preview, local text and a w
 })
 
 test('unavailable owners keep their pins, without offering previews or running scheduled reads', async ({
-  hq: { page, server, dir },
+  hq: { app, page, server, dir },
 }) => {
   const missing = { ...pin(dir, 'Archive', 'retired'), jobId: 'studio-0' }
   const hidden = { ...pin(dir, 'Plans', 'atlas'), jobId: 'studio-0' }
@@ -197,6 +201,7 @@ test('unavailable owners keep their pins, without offering previews or running s
   const data = dashboard(server, [missing, hidden, active])
   server.profiles.find((p) => p.name === 'atlas')!.ui_meta['hermes-bots'].hidden = true
   await page.reload()
+  await allowSyncedTiles(app, [active.value])
   await jasper(page)
   // The board may have a fresher view of owners than the chat sidebar.
   server.profiles = server.profiles.filter((p) => p.name !== 'tulip')
@@ -274,7 +279,8 @@ test('version review rejects a concurrent change, confirms rollback and refreshe
   const monitor = await detached
   const monitorTitle = monitor.frameLocator('iframe').locator('h2')
   await expect(monitorTitle).toHaveText('Second plan')
-  await secondClient(dir, async (other) => {
+  await secondClient(dir, async (other, client) => {
+    await allowSyncedTiles(client, [report.value])
     const second = await open(other)
     await expect(button(second, 'Show preview for Workshop')).toBeVisible()
     await expect(second.locator('iframe')).toHaveCount(0)
@@ -342,7 +348,7 @@ test('version review rejects a concurrent change, confirms rollback and refreshe
 })
 
 test('duplicate review preserves local drafts, and only the requested copy is pinned by another client', async ({
-  hq: { page, server, dir },
+  hq: { app, page, server, dir },
 }) => {
   const source = pin(dir, 'Workshop')
   const copy = pin(dir, 'Variation')
@@ -350,6 +356,7 @@ test('duplicate review preserves local drafts, and only the requested copy is pi
   await writeFile(source.value, content)
   await writeFile(copy.value, '<h1>Studio variation</h1>')
   const data = dashboard(server, [source], [main, { id: 'design', name: 'Design' }])
+  await allowSyncedTiles(app, [source.value])
   await jasper(page)
   const one = await open(page)
   await button(one, 'Show preview for Workshop').click()
@@ -545,11 +552,12 @@ test('a failed page update cannot pause a replacement pin with the same path and
 })
 
 test('Favorites refreshes approved dashboard cards at several sizes and respects gateway and pin identity', async ({
-  hq: { page, server, dir, resize },
+  hq: { app, page, server, dir, resize },
 }) => {
   const report = pin(dir, 'Print')
   const data = dashboard(server, [report])
   await writeFile(report.value, '<strong>Proof one</strong><script>throw Error("offline")</script>')
+  await allowSyncedTiles(app, [report.value])
   await jasper(page)
   await resize(1440, 900)
   const sizes = ['small', 'wide', 'large'] as const
@@ -683,11 +691,12 @@ test.describe('Tiles with the disposable local scheduler', () => {
 })
 
 test('reviewed in-place changes follow the matching Bot chat and retain the original pin', async ({
-  hq: { page, dir, server },
+  hq: { app, page, dir, server },
 }) => {
   const source = { ...pin(dir, 'Editorial', 'atlas'), size: 'banner' as const, version: 4 }
   await writeFile(source.value, '<p>First draft</p>')
   const board = dashboard(server, [source])
+  await allowSyncedTiles(app, [source.value])
   await jasper(page)
   await page.locator('#composer').fill('Keep my Jasper notes')
   const tiles = await open(page)

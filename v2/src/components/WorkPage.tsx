@@ -15,7 +15,7 @@ import { Routines } from './Details'
 import { faceSize } from './Face'
 import { GroupFace } from './Sidebar'
 import {QuickActions} from './quick/QuickActions'
-import { WorkspaceChats, ChatProjects } from './ChatDirectory'
+import { WorkspaceChats, ChatProjects, useProjectSelection } from './ChatDirectory'
 import { Button, Spinner } from './ui'
 import { load } from '../lazy'
 import '../agent.css'
@@ -185,6 +185,7 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
   const [choice, select] = useState<'Chats' | 'Projects'>('Chats')
   const view = projects ? choice : 'Chats'
   const [visited, visit] = useState(false)
+  const selection = useProjectSelection(projects)
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (panel || document.querySelector('#workspace-more:popover-open')) return
@@ -212,6 +213,7 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
         <div className="sessions-tabs segment-strip" role="group" aria-label={uiText("Session list")}>
           {(['Chats', 'Projects'] as const).map(name => (
             <button key={name} data-session-list={name === 'Chats' ? '' : undefined} aria-pressed={view === name} onClick={() => {
+              if (name === 'Projects' && view === name) selection.setProject('')
               select(name)
               if (name === 'Projects') visit(true)
             }}>{uiText(name)}</button>
@@ -219,7 +221,7 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
         </div>
       )}
       <div hidden={view !== 'Chats'}><WorkspaceChats visible={view === 'Chats'} /></div>
-      {projects && visited && <div hidden={view !== 'Projects'}><ChatProjects bot={bot} workspace visible={view === 'Projects'} /></div>}
+      {projects && visited && <div hidden={view !== 'Projects'}><ChatProjects bot={bot} {...selection} workspace visible={view === 'Projects'} /></div>}
     </div>
   )
 }

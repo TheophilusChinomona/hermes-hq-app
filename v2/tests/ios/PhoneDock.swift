@@ -23,6 +23,7 @@ final class PhoneDock: XCTestCase {
         let faces = Bundle(for: PhoneDock.self).url(forResource: "faces", withExtension: "txt")
         let helpers = Bundle(for: PhoneDock.self).url(forResource: "helpers", withExtension: "txt")
         let questions = Bundle(for: PhoneDock.self).url(forResource: "questions", withExtension: "txt")
+        let connectCard = Bundle(for: PhoneDock.self).url(forResource: "connect-card", withExtension: "txt")
         let nameChat = Bundle(for: PhoneDock.self).url(forResource: "name-chat", withExtension: "txt")
         let background = Bundle(for: PhoneDock.self).url(forResource: "background", withExtension: "txt")
         let inputs = Bundle(for: PhoneDock.self).url(forResource: "page-inputs", withExtension: "txt")
@@ -39,7 +40,7 @@ final class PhoneDock: XCTestCase {
         let cards = Bundle(for: PhoneDock.self).url(forResource: "cards", withExtension: "txt")
         let appearanceControls = Bundle(for: PhoneDock.self).url(forResource: "controls", withExtension: "txt")
         let openClaw = Bundle(for: PhoneDock.self).url(forResource: "openclaw", withExtension: "txt") != nil
-        let modes = [linkedBots, parity, menus, memo, thinking, faces, clawGateway, setup, cards, questions, nameChat, gbrain,
+        let modes = [linkedBots, parity, menus, memo, thinking, faces, clawGateway, setup, cards, questions, connectCard, nameChat, gbrain,
                      themes, sessionsOnly, connections, tiles, icons, moreOnly, inputs, helpers, background]
         let appearance = try modes.compactMap { $0 }.first.map {
             try String(contentsOf: $0, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,7 +128,7 @@ final class PhoneDock: XCTestCase {
         XCTAssertTrue(password.waitForExistence(timeout: 10))
         if setup != nil { checkSetupRecovery(app, local: local) }
         // On the phone the keyboard can move the field during XCTest's automatic scroll.
-        if (parity != nil || nameChat != nil || gbrain != nil || menus != nil || memo != nil || moreOnly != nil || faces != nil || questions != nil) && app.frame.width < 600 {
+        if (parity != nil || nameChat != nil || gbrain != nil || menus != nil || memo != nil || moreOnly != nil || faces != nil || questions != nil || connectCard != nil) && app.frame.width < 600 {
             username.typeText("\n") // Next
         } else {
             password.tap()
@@ -243,6 +244,10 @@ final class PhoneDock: XCTestCase {
         }
         if appearanceControls != nil {
             checkAppearanceControls(app, shot: shot)
+            return
+        }
+        if connectCard != nil {
+            checkConnectionCard(app, composer: composer, shot: shot)
             return
         }
         if questions != nil {

@@ -185,6 +185,10 @@ export type Question = {
   multi?: boolean
   questions?: (W.ClarifyQuestion & { closed?: boolean; optional?: boolean })[]
   targets?: W.ConnectionOperationTarget[]
+  /** A connection card the gateway drives by operation id. `seq` orders its updates. */
+  operation?: { seq: number }
+  /** Apps the Bot suggested when it opened the whole directory. */
+  suggested?: string[]
 }
 export interface Page {
   rows: Message[]
@@ -734,6 +738,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   send: [Outgoing, Receipt]
   dismissQuestionCard: [{ profile: string; sid: string; source: string; review: string }, void]
   orderCheckout: [Pick<Ops['answerCard'][0], 'profile'|'sid'|'generation'|'source'|'token'|'review'>, void]
+  cardAccess: [{ profile: string; repair: boolean }, { title: string; state: string }[]]
   answerCard: [
     {
       profile: string
@@ -747,6 +752,17 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
       previous?: string
     },
     Receipt & { label: string; mark: string },
+  ]
+  connectionCard: [
+    {
+      profile: string
+      sid: string
+      id: string
+      action: 'approve' | 'skip' | 'retry' | 'continue' | 'wake'
+      name?: string
+      env?: Record<string, string>
+    },
+    void,
   ]
   answer: [
     {
@@ -860,7 +876,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   external: [{ url: string }, void]
   clipboardText: [undefined, string]
   export: [{ name: string; content: string }, boolean]
-  shareText:[{text:string},void]
+  shareText:[{text:string; chooseFile?:boolean},void]
   shareTable:[{rows:string[][]},boolean]
   linkPreview:[{url:string},import('./browser').LinkPreview]
   reminderSchedule:[{rows:import('../../electron/quitReminders').Deadline[]},string[]]

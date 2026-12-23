@@ -250,6 +250,7 @@ const virtualModules = new Map<string, string>([
     export const modal = (name) => globalThis.__mockStore.calls.modal.push([name])
     export const interrupt = (key) => globalThis.__mockStore.calls.interrupt.push([key])
     export const openAgent = (page, query, profile) => globalThis.__mockStore.calls.openAgent.push([page, query, profile])
+    export const openBotInfo = () => set({ manage: true, sidebarOpen: false, floatInfo: false })
     export const loadChat = async () => {}
     export const pref = (patch) => Object.assign(globalThis.__mockStore.state.prefs, patch)
     export const selectBot = async () => {}

@@ -1,6 +1,5 @@
 import { uiText } from '../shared/localization'
 import { SpawnTree } from './SpawnTree'
-import { PageActionField, usePageQuery } from './PageActionField'
 import { Marketplace } from './Marketplace'
 import { useMemo, useState } from 'react'
 import { ArrowLeft, Pin } from 'lucide-react'
@@ -14,11 +13,10 @@ import type { ForeignSessionRow, ForeignSource } from '../../vendor/hermes/gatew
 import { errorText } from '../shared/identity'
 import { modal, pref, selectBot, useHQ } from '../store'
 import { useSessionChanges } from '../sessionChanges'
-import { appProviders, providerDetail, railItem } from '../rail'
+import { railItem } from '../rail'
 import { AgentSearch } from './agent/Config'
 import { Button, Dialog, Feedback, Row, Section, Select, useResource } from './ui'
 import {Composio} from './Composio'
-import { navigationIcons } from './NavigationIcon'
 import {GBrain} from './GBrain'
 import './gatewayTools.css'
 
@@ -275,32 +273,7 @@ function StarMap({ profile }: { profile: string }) {
     </>
   )
 }
-function ConnectApps({ bot }: { bot: Bot }) {
-  const [query, search] = usePageQuery('connect-apps')
-  const connected = useHQ((s) => s.composioConnected)
-  return (
-    <Dialog header label={uiText("Connect Apps")} className="connect-apps-dialog">
-      <div className="dialog-body">
-        <Section>
-          {appProviders.filter(id => railItem(id).label.toLowerCase().includes(query.trim().toLowerCase())).map((id) => (
-            <Row
-              key={id}
-              icon={navigationIcons[id]}
-              detail={providerDetail(id, connected)}
-              action={() => modal(id, bot.id)}
-            >
-              {railItem(id).label}
-            </Row>
-          ))}
-        </Section>
-        <PageActionField page="connect-apps" query={query} search={search} />
-      </div>
-    </Dialog>
-  )
-}
-
-export default function GatewayTools({ tool, bot }: { tool: Exclude<GatewayTool, 'connectors'>; bot: Bot }) {
-  if (tool === 'connect-apps') return <ConnectApps bot={bot} />
+export default function GatewayTools({ tool, bot }: { tool: Exclude<GatewayTool, 'connectors' | 'connect-apps'>; bot: Bot }) {
   if (tool === 'composio') return (
     <Dialog label="Composio" className="catalog-dialog">
       <div className="apps-header">

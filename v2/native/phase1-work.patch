@@ -259,16 +259,19 @@ diff --git a/App/Chat/Viewer/HTMLPageSheet.swift b/App/Chat/Viewer/HTMLPageSheet
 index c7b6989..8ffbcfd 100644
 --- a/App/Chat/Viewer/HTMLPageSheet.swift
 +++ b/App/Chat/Viewer/HTMLPageSheet.swift
-@@ -66,6 +66,8 @@
+@@ -66,6 +66,11 @@
      private let source: Source?
      private let tile: Tile?
      private var webView: WKWebView?
-+    private var interactiveNotice: UIContentUnavailableView?
++    private var runningTile: InlinePageWebView?
++    private var tileItems: [UIBarButtonItem]?
++    private var tileLoad = 0
++    private var openedTile = false
 +    var tilePreview: (size: CGSize, save: (UIImage, String) -> Bool)?
      private let webBox = UIView()
      /// [page-comment] Holds the web view inside `webBox`: moved up while a comment's box is open (`lift`), clipped by the box.
      private let webLift = UIView()
-@@ -323,8 +325,9 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -323,8 +328,9 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
  
      /// A page's web view: the theme prelude and `window.hermes` first, nothing kept. `handler` takes the page's sends;
      /// without one `send` answers that it can't send from here.
@@ -279,7 +282,7 @@ index c7b6989..8ffbcfd 100644
          config.websiteDataStore = .nonPersistent()
          let content = config.userContentController
          content.addUserScript(WebSandboxPolicy.cspMetaUserScript())
-@@ -408,8 +411,8 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -408,8 +414,8 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
      override func viewDidLoad() {
          super.viewDidLoad()
          view.backgroundColor = tile?.backdrop ?? ChatPalette.page
@@ -290,82 +293,87 @@ index c7b6989..8ffbcfd 100644
          web.navigationDelegate = self
          web.accessibilityIdentifier = "html.page"
          // The page's window is the part of the sheet that shows, from under the title bar to above the home bar: a
-@@ -708,6 +711,12 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -708,6 +714,12 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
                  guard !Task.isCancelled, self.webView === webView, self.file == file else { return }
                  if let at = position as? [Double], at.contains(where: { $0 > 0 }) { self.keptScroll = at }
              }
 +            if self.tile != nil {
-+                self.interactiveNotice?.removeFromSuperview()
-+                self.interactiveNotice = nil
++                self.tileLoad += 1
++                self.stopTile()
 +                await WebSandboxPolicy.installEgressRuleList(on: webView.configuration.userContentController)
 +                guard !Task.isCancelled, self.webView === webView, self.file == file else { return }
 +            }
              webView.loadPageFile(file, utf8: bytes)
          }
      }
-@@ -880,8 +889,69 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
+@@ -880,8 +892,74 @@ final class HTMLPageSheet: UIViewController, WKNavigationDelegate, WKScriptMessa
      // MARK: The bar's actions
  
-     /// Under ⋯, read each time it opens (the file may have landed since, the view may have changed).
-+    private func runTile(_ file: URL) {
-+        // Freeze this exact copy for this presentation. The runner has no
-+        // file access, app bridge, shared data store or navigation rights.
-+        Task { [weak self] in
-+            let html = await Task.detached(priority: .userInitiated) {
-+                guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 2_097_152,
-+                      let data = try? Data(contentsOf: file), data.count < 2_097_152 else { return String?.none }
-+                return String(data: data, encoding: .utf8)
-+            }.value
-+            guard let self, self.file == file, viewIfLoaded?.window != nil, presentedViewController == nil else { return }
-+            guard let html else { show("Choose a UTF-8 HTML tile smaller than 2 MB.", for: 5); return }
-+            let screen = UIViewController()
-+            screen.title = tile?.name
-+            let web = InlinePageWebView(html: html) { [weak screen] in
-+                var failure = UIContentUnavailableConfiguration.empty()
-+                failure.text = "Couldn’t run this tile offline."
-+                screen?.contentUnavailableConfiguration = failure
-+            }
-+            screen.view.backgroundColor = ChatPalette.page
-+            screen.view.addSubview(web)
-+            web.translatesAutoresizingMaskIntoConstraints = false
-+            let safe = screen.view.safeAreaLayoutGuide
-+            let edges = [web.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
-+                         web.bottomAnchor.constraint(equalTo: safe.bottomAnchor)]
-+            NSLayoutConstraint.activate(edges + [web.topAnchor.constraint(equalTo: safe.topAnchor),
-+                                                  web.leadingAnchor.constraint(equalTo: safe.leadingAnchor)])
-+            screen.navigationItem.rightBarButtonItem = UIBarButtonItem(primaryAction:
-+                UIAction(title: "Stop") { [weak screen, weak web] _ in
-+                    web?.invalidate()
-+                    screen?.dismiss(animated: !HQMotion.reduced)
-+                })
-+            if interactiveNotice != nil, let tilePreview {
-+                screen.navigationItem.leftBarButtonItem = UIBarButtonItem(primaryAction:
-+                    UIAction(title: "Use as Preview") { [weak screen, weak web] _ in
-+                        guard let screen, let web, !web.isLoading,
-+                              let item = screen.navigationItem.leftBarButtonItem, item.isEnabled else { return }
-+                        item.isEnabled = false
-+                        Task { @MainActor in
-+                            let image = await InteractiveTile.capture(web, size: tilePreview.size, edges: edges)
-+                            item.isEnabled = true
-+                            guard screen.viewIfLoaded?.window != nil, !screen.isBeingDismissed else { return }
-+                            guard let image, tilePreview.save(image, PageSnapshots.contentHash(Data(html.utf8))) else {
-+                                PagesHUD.show("Reopen the tile to update its preview.", symbol: "exclamationmark.circle", from: screen)
-+                                return
-+                            }
-+                            web.invalidate()
-+                            screen.dismiss(animated: !HQMotion.reduced)
-+                        }
-+                    })
-+            }
-+            present(UINavigationController(rootViewController: screen), animated: !HQMotion.reduced)
-+        }
++    private func stopTile() {
++        guard let runningTile else { return }
++        runningTile.invalidate()
++        runningTile.removeFromSuperview()
++        self.runningTile = nil
++        webLift.isHidden = false
++        navigationItem.rightBarButtonItems = tileItems
++        tileItems = nil
 +    }
 +
++    // Keep the sheet and its Close button. Only the isolated viewer gets scripts.
++    private func runTile(_ html: String) {
++        guard runningTile == nil, !showsSource, !commenting, viewIfLoaded?.window != nil else { return }
++        guard html.utf8.count < 2_097_152 else { show("Choose a UTF-8 HTML tile smaller than 2 MB.", for: 5); return }
++        let web = InlinePageWebView(html: html) { [weak self] in
++            self?.stopTile()
++            self?.show("Couldn’t run this tile offline.", for: 5)
++        }
++        runningTile = web
++        webLift.isHidden = true
++        webBox.addSubview(web)
++        web.translatesAutoresizingMaskIntoConstraints = false
++        let edges = [web.trailingAnchor.constraint(equalTo: webBox.trailingAnchor),
++                     web.bottomAnchor.constraint(equalTo: webBox.bottomAnchor)]
++        NSLayoutConstraint.activate(edges + [web.topAnchor.constraint(equalTo: webBox.topAnchor),
++                                              web.leadingAnchor.constraint(equalTo: webBox.leadingAnchor)])
++        tileItems = navigationItem.rightBarButtonItems
++        var items = [UIBarButtonItem(primaryAction: UIAction(title: "Stop") { [weak self] _ in
++            self?.stopTile()
++        })]
++        if let tilePreview {
++            let save = UIBarButtonItem(primaryAction: UIAction(title: "Use as Preview") { [weak self, weak web] _ in
++                guard let self, let web, !web.isLoading, runningTile === web,
++                      let item = navigationItem.rightBarButtonItems?.last, item.isEnabled else { return }
++                item.isEnabled = false
++                Task { @MainActor in
++                    let image = await InteractiveTile.capture(web, size: tilePreview.size, edges: edges)
++                    item.isEnabled = true
++                    guard self.runningTile === web, web.window != nil, !self.isBeingDismissed else { return }
++                    guard let image, tilePreview.save(image, PageSnapshots.contentHash(Data(html.utf8))) else {
++                        PagesHUD.show("Reopen the tile to update its preview.", symbol: "exclamationmark.circle", from: self)
++                        return
++                    }
++                    web.invalidate()
++                    self.dismiss(animated: !HQMotion.reduced)
++                }
++            })
++            items.append(save)
++        }
++        navigationItem.rightBarButtonItems = items
++    }
++
+     /// Under ⋯, read each time it opens (the file may have landed since, the view may have changed).
      private func moreActions() -> [UIMenuElement] {
          var out: [UIMenuElement] = []
 +        if let tile, tile.version == nil, let file {
 +            let run = UIAction(title: "Run Interactive Tile", image: UIImage(systemName: "play")) { [weak self] _ in
-+                self?.runTile(file)
++                guard let self else { return }
++                let load = self.tileLoad
++                Task { [weak self] in
++                    let html = await InteractiveTile.source(file)
++                    guard let self, self.file == file, self.tileLoad == load else { return }
++                    guard let html else { self.show("Choose a UTF-8 HTML tile smaller than 2 MB.", for: 5); return }
++                    self.runTile(html)
++                }
 +            }
 +            run.subtitle = "Runs scripts offline without access to HQ or chats"
 +            out.append(run)
@@ -373,29 +381,20 @@ index c7b6989..8ffbcfd 100644
          if let ask = askBar?.moreAction { out.append(ask) }
          if canComment && commentsUnderMore {   // [tile-chats] checked while commenting; again turns it off
              out.append(UIMenu(options: .displayInline, children: [
-@@ -1322,4 +1392,24 @@
+@@ -1322,4 +1400,15 @@
      /// The bands above and below the page's window take the page's own background (a grey tile page in a white sheet).
      func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
          refreshBackdropColor(for: webView, finishLoad: true)
 +        guard let tile, tile.version == nil, let file else { return }
++        let load = tileLoad
 +        Task { [weak self, weak webView] in
-+            guard let webView, await InteractiveTile.prepare(webView, file: file) != nil,
-+                  let self, self.webView === webView, self.file == file, !webView.isLoading,
-+                  self.interactiveNotice == nil else { return }
-+            var notice = UIContentUnavailableConfiguration.empty()
-+            notice.image = UIImage(systemName: "play.rectangle")
-+            notice.text = "Interactive tile"
-+            notice.secondaryText = "Run this tile offline to see its contents. It can’t access HQ or your chats."
-+            var button = UIButton.Configuration.bordered()
-+            button.title = "Run Interactive Tile"
-+            notice.button = button
-+            notice.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.runTile(file) }
-+            let prompt = UIContentUnavailableView(configuration: notice)
-+            prompt.backgroundColor = ChatPalette.page
-+            prompt.frame = self.webBox.bounds
-+            prompt.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-+            self.webBox.addSubview(prompt)
-+            self.interactiveNotice = prompt
++            guard let webView else { return }
++            // Bind static fields on every load, but only start the first document opened by the user.
++            let html = await InteractiveTile.prepare(webView, file: file, full: true)
++            guard let self, self.webView === webView, self.file == file, self.tileLoad == load,
++                  !webView.isLoading, !self.openedTile else { return }
++            self.openedTile = true
++            if let html { self.runTile(html) }
 +        }
      }
 diff --git a/App/Chat/Viewer/PageSnapshots.swift b/App/Chat/Viewer/PageSnapshots.swift

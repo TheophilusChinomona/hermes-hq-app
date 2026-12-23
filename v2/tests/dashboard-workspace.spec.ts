@@ -2,7 +2,7 @@ import { AxeBuilder } from '@axe-core/playwright'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from '@playwright/test'
-import { accountAction, expect, jasper, test } from './support/fixture'
+import { accountAction, allowSyncedTiles, expect, jasper, test } from './support/fixture'
 import { localSource } from '../electron/connection'
 import { tileWorkKey } from '../electron/tileWork'
 const key = 'hermes-hq-sync.pins'
@@ -93,7 +93,7 @@ test('Add Tile starts with a prompt and keeps the draft while exploring other so
   }
 })
 test('native dashboards stay private until approved, keep good data on failure and collect comments', async ({
-  hq: { server, page, dir, resize },
+  hq: { app, server, page, dir, resize },
 }) => {
   const data = [
     trend,
@@ -158,6 +158,7 @@ test('native dashboards stay private until approved, keep good data on failure a
     }),
   )
   server.profiles[0].ui_meta[key] = { v: 1, at: 10, data: { pins, pages: [{ id: 'main', name: 'Main' }] } }
+  await allowSyncedTiles(app, pins.map((pin) => pin.value))
   const tiles = await open(page)
   await expect(tiles.locator('.native-tile')).toHaveCount(0)
   await expect(tiles.getByRole('button', { name: 'Show preview for Monthly revenue' })).toBeVisible()
@@ -233,7 +234,7 @@ test('native dashboards stay private until approved, keep good data on failure a
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
 })
 test('live jobs and legacy JSON change without model turns and layout edits support drag and undo', async ({
-  hq: { page, server, dir, resize },
+  hq: { app, page, server, dir, resize },
 }) => {
   await resize(1440, 900)
   const file = join(dir, 'issues.html')
@@ -261,6 +262,7 @@ test('live jobs and legacy JSON change without model turns and layout edits supp
       ],
     },
   }
+  await allowSyncedTiles(app, [file])
   const tiles = await open(page)
   await tiles.getByRole('button', { name: 'Add Tile' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Live data' }).click()
@@ -349,6 +351,7 @@ test('a detached dashboard follows preview approvals and stays open while chatti
       pages: [{ id: 'main', name: 'Main' }],
     },
   }
+  await allowSyncedTiles(app, [file])
   const tiles = await open(page)
   await tiles.getByRole('button', { name: 'Page options' }).click()
   const detached = app.waitForEvent('window')
@@ -434,6 +437,7 @@ test('a protected report opens offline with the right password only', async ({
   await app.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath })
   }, dest)
+  await allowSyncedTiles(app, [value])
   const tiles = await open(page)
   await tiles.getByRole('button', { name: 'Open Goals' }).click()
   await expect(page.getByRole('checkbox', { name: /Print proofs/ })).toBeVisible()
@@ -448,7 +452,8 @@ test('a protected report opens offline with the right password only', async ({
   await app.evaluate(async ({ BrowserWindow }, path) => {
     const win = new BrowserWindow({
       show: false,
-      webPreferences: { sandbox: true, nodeIntegration: false, contextIsolation: true },
+      // The exported copy opens outside HQ, whose own session only loads bundled files.
+      webPreferences: { partition: 'offline-report', sandbox: true, nodeIntegration: false, contextIsolation: true },
     })
     await win.loadFile(path)
   }, dest)
@@ -469,7 +474,7 @@ test.describe('Local Bot usage', () => {
   const installed = !!localSource()
   test.use({ withAgent: installed ? true : 'sample-usage' })
   test('live usage stays scoped to a local Bot and cannot be requested by a shared file', async ({
-    hq: { page, dir, server },
+    hq: { app, page, dir, server },
   }) => {
     const value = join(dir, 'outside.html')
     await writeFile(value, html({ live: 'usage' }))
@@ -492,6 +497,7 @@ test.describe('Local Bot usage', () => {
         pages: [{ id: 'main', name: 'Main' }],
       },
     }
+    await allowSyncedTiles(app, [value])
     const tiles = await open(page)
     await tiles.getByRole('button', { name: 'Open Outside' }).click()
     await expect(page.getByRole('dialog', { name: 'Outside' })).toContainText('connect a local Bot')
@@ -564,6 +570,7 @@ test('a picked JSON report renders natively and HTML bindings retain their custo
       pages: [{ id: 'main', name: 'Main' }],
     },
   }
+  await allowSyncedTiles(app, [value])
   const tiles = await open(page)
   await tiles.getByRole('button', { name: 'Show previews' }).click()
   await expect(tiles.frameLocator('iframe').locator('section')).toHaveText('17 leads')
@@ -595,7 +602,7 @@ test('email triage idea requests a selectable list without sending', async ({ hq
 for (const action of ['File', 'Trash'] as const) {
   test(
     'email triage reviews only selected messages for ' + action,
-    async ({ hq: { page, server, dir, resize } }) => {
+    async ({ hq: { app, page, server, dir, resize } }) => {
       const card = {
         kind: 'list',
         selection: 'email',
@@ -628,6 +635,7 @@ for (const action of ['File', 'Trash'] as const) {
         at: 10,
         data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] },
       }
+      await allowSyncedTiles(app, [value])
       const tiles = await open(page)
       await resize(1440, 900)
       await page.emulateMedia({ colorScheme: action === 'File' ? 'light' : 'dark', reducedMotion: 'reduce' })

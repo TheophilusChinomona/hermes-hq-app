@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {checkListed,checkSnapshot,reviewStamp} from '../src/shared/sessionReview'
+import {hermesSidebar} from '../electron/linkedHistory'
 import {scopedHistory} from '../electron/scopedHistory'
 import {actionPayload} from '../electron/sessionHistory'
 import type {CanonicalSnapshot,CanonicalSessionListRow} from '../vendor/hermes/gateway-contract.generated'
@@ -66,4 +67,13 @@ test('slash commands recheck complete saved text and fences before cutting histo
     { pagination: { has_more: true } }, { message_count: 3 }, { revision: 3 },
     { messages: [{ role: 'user', row_id: 3, content: 'Choose green' }] }])
     assert.throws(() => actionPayload(request, { ...chat, ...patch }))
+})
+
+test('filtered pins and linked sidebar open the same local root and retain segment search',async()=>{
+ const sessions=[{profile:'studio',id:'segment',_lineage_root_id:'local-project',pinned:true,title:'Notes',source:'gui'}]
+ const pins=await scopedHistory(async()=>({sessions}),{profile:'studio',scope:'pinned',query:'segment'})
+ assert.equal(pins.sessions[0].session_id,'local-project')
+ assert.equal(pins.sessions[0].resolved_id,'local-project')
+ const sidebar=await hermesSidebar(async()=>({recents:{sessions}}),()=>true,()=>undefined)
+ assert.equal(sidebar.rows.get('studio')?.[0].sid,'local-project')
 })

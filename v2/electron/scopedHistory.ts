@@ -1,6 +1,6 @@
 import type {Ops} from '../src/shared/types'
 import type {CanonicalListResult,CanonicalSessionListRow} from '../vendor/hermes/gateway-contract.generated'
-import {record,string} from '../src/shared/identity'
+import {hermesSessionId,record,string} from '../src/shared/identity'
 import {cleanPreviewText} from '../src/hq/bot-preview'
 import type {GatewayHttp} from './gatewayHttp'
 import {ReadCache} from './readCache'
@@ -31,13 +31,14 @@ export async function scopedHistory(service:GatewayHttp,{profile,query,scope,cur
    const total=Number.isSafeInteger(res.total)?Number(res.total):Infinity
    for(const raw of rows){
      ++offset
-     const r=record(raw),id=string(r.id)||string(r.session_id),root=string(r._lineage_root_id)||id
-     if(!id||id.length>200||r.hidden||r.profile&&r.profile!==profile||r.profile_name&&r.profile_name!==profile||
+     const r=record(raw),tip=string(r.id)||string(r.session_id),root=string(r._lineage_root_id)||tip
+     const id=hermesSessionId(tip,root)
+     if(!tip||tip.length>200||r.hidden||r.profile&&r.profile!==profile||r.profile_name&&r.profile_name!==profile||
        !!r.archived!==(scope==='archived')||seen.has(id))continue
      if(scope==='unread'&&r.unread===undefined)throw Error('This gateway does not include unread state.')
      if(scope!=='archived'&&!r[scope])continue
      const title=string(r.title),preview=cleanPreviewText(string(r.preview)).slice(0,180)
-     if(text&&![title,id,root,preview].some(v=>v.toLowerCase().includes(text)))continue
+     if(text&&![title,tip,root,preview].some(v=>v.toLowerCase().includes(text)))continue
      const active=Number(r.last_active??r.last_active_at)
      seen.add(id)
      sessions.push({session_id:id,id:root,resolved_id:id,title,preview,source:string(r.source)||null,

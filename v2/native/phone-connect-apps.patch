@@ -1,0 +1,326 @@
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index eccf126..3ef5eb2 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -247,7 +247,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     /// [tasks] The page holds the task's top (the Talk tip waits: its coming moved the newest end, which brought the
+     /// jump button, which sent the tip away, round and round under your finger, 2026-11-05). Nor while the task's chat
+     /// is empty: the tip lay over where the chat starts.
+-    var holdsLeadTop: Bool { suppressesTalkTip || isWaitingForSessionDraft || ArrivalFirstWords.leads(self) || (lead != nil && (!leadPinEnded || rows.isEmpty)) }   // [first-run] no tip over the first words
++    var holdsLeadTop: Bool { suppressesTalkTip || connectionCard != nil || isWaitingForSessionDraft || ArrivalFirstWords.leads(self) || (lead != nil && (!leadPinEnded || rows.isEmpty)) }   // [first-run] no tip over the first words
+     /// [tasks] Opens at the newest end, not the task's top: a reply's alert brought you for the reply.
+     func opensAtNewest() { leadPinEnded = true }
+     /// [tasks] A page's own panel pinned under the bar, outside the transcript (`setTopAccessory`, Pinned Task step 3).
+@@ -569,6 +569,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     private var attached = false
+     /// [questions] The approval card, question dock and password sheets (App/Questions/ChatPromptsController.swift).
+     var promptsUI: ChatPromptsController?
++    private var connectionUI: ChatConnectionCard?
+     /// [questions] The account's kept password sheets (AppModel.makeChatScreen); nil = this screen keeps its own.
+     var promptSheets: PromptSheetStore?
+     /// [groups] A room's chrome: reply chip, paused capsule, Stop in the composer, mentions, the hold menu (App/Groups/GroupRoomChrome.swift).
+@@ -1797,6 +1798,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+             promptsUI = ui
+             ui.install()
+         }
++        if let live = session as? LiveChatSession { connectionUI = ChatConnectionCard(chat: self, session: live) }
+         // [groups] After the prompts: its dock gives way to the question dock.
+         if let room = session as? ChatRoomSurface {
+             let chrome = GroupRoomChrome(chat: self, room: room)
+@@ -2429,7 +2431,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         // rows off across the whole chat either: each has the page's colour under its glass in its own shape now
+         // (`ChatNoticeCard.backing`, `MemoNoticeCard.backing`), and the OpenClaw approval card has its own paper. The
+         // first run's guest card (pings, starters) has no surface of its own, so it alone keeps the clearance.
+-        if guestCard != nil || minimizedQuestion != nil { lift(composerNotices) }
++        if guestCard != nil || minimizedQuestion != nil || connectionCard != nil { lift(composerNotices) }
+         // [Mac AAA 2026-11-17] And the "/" and @ list: the words showed in its 8 pt gap above the box, and through its veil
+         // the owner's green message tinted the list green.
+         if let panel = drawer?.panel { lift(panel) }
+@@ -6854,6 +6856,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     /// [first-run] One more card above the composer, under the chat's own three: the first run's pings card, then its
+     /// starters (ArrivalFirstWords puts them here and takes them away). nil everywhere else.
+     private(set) var guestCard: UIView?
++    private(set) var connectionCard: UIView?
+ 
+     func setGuestCard(_ card: UIView?) {
+         guard card !== guestCard else { return }
+@@ -6863,6 +6866,20 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         layoutComposerNotices()
+     }
+ 
++    /// The app a Bot asks for, on the message box.
++    func setConnectionCard(_ card: UIView?) {
++        guard card !== connectionCard else { return }
++        connectionCard?.removeFromSuperview()
++        connectionCard = card
++        if let card { composerNotices.addArrangedSubview(card) }
++        layoutComposerNotices()
++        voice.talkTipCheck()   // one card at a time: the tip comes back later
++    }
++    func connectionCardResized() {
++        guard connectionCard != nil else { return }
++        layoutComposerNotices()
++    }
++
+     private func updateComposerNotices() {
+         let source = session as? ChatComposerNotices
+         let problem = source?.sessionProblem.map(ChatNoticeCard.Content.init)
+@@ -7358,6 +7375,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     /// for a verification code from email, SMS, or an authenticator app. Never displaces explicit edit/reply/thread banners.
+     func updateVerificationCodeBanner() {
+         guard isViewLoaded, viewOnScreen else { return }
++        connectionUI?.sync()
+         let latest = session.messages.last { $0.role == .user || $0.role == .assistant }
+         let key = latest.flatMap { message in
+             message.role == .assistant ? VerificationKey(id: message.id, revision: message.revision,
+diff --git a/App/Chat/Voice/ChatVoiceHost.swift b/App/Chat/Voice/ChatVoiceHost.swift
+index 2f5dddd..7141c20 100644
+--- a/App/Chat/Voice/ChatVoiceHost.swift
++++ b/App/Chat/Voice/ChatVoiceHost.swift
+@@ -821,7 +821,7 @@ import UIKit
+     private var talkTipYields: Bool {
+         guard let screen, let composer, let shown = talkTip else { return true }
+         let away = shown.tip == .talk ? composer.primary != .talk : composer.mic.isHidden
+-        return away || screen.isJumpButtonShown
++        return away || screen.isJumpButtonShown || screen.connectionCard != nil
+     }
+ 
+     private func talkTipFrame(base: CGFloat) -> CGRect? {
+diff --git a/App/ConnectApps/ConnectAppsViews.swift b/App/ConnectApps/ConnectAppsViews.swift
+index b8b0cf7..18ef75d 100644
+--- a/App/ConnectApps/ConnectAppsViews.swift
++++ b/App/ConnectApps/ConnectAppsViews.swift
+@@ -8,12 +8,8 @@ import UIKit
+     static let directoryID = "connect-apps"
+     static let directoryTitle = "Connect Apps"
+ 
+-    static func makeDirectory(services: any AppServices, accountID: String) -> UIViewController {
+-        let router = SettingsRouter(services: services, navigation: nil)
+-        let page = MorePageController(title: directoryTitle, identifier: "connect-apps.providers",
+-                                      ConnectAppsProviders(router: router, accountID: accountID))
+-        page.onAppear = { [weak page] in router.navigation = page?.navigationController }
+-        return page
++    static func makeDirectory(services: any AppServices, profile: String? = nil) -> UIViewController {
++        ConnectAppsListController(services: services, profile: profile)
+     }
+ 
+     /// The Composio work page browses first. Its Settings shortcut still goes directly to setup.
+@@ -22,50 +18,6 @@ import UIKit
+     }
+ }
+ 
+-private struct ConnectAppsProviders: View {
+-    let router: SettingsRouter
+-    let accountID: String
+-    @State private var linked = false
+-
+-    var body: some View {
+-        List {
+-            Section {
+-                provider("connectors", title: "Built-in Connectors", detail: "Nous Research · Built into Hermes",
+-                         symbol: CapabilitiesTab.connectors.symbol)
+-                if ConnectAppsFeature.isOn {
+-                    provider(ComposioRow.id, title: ComposioRow.title,
+-                             detail: linked ? "Project connected" : "More apps · Uses a project key",
+-                             symbol: ComposioRow.outline)
+-                }
+-            }
+-        }
+-        .hqGroupedPage()
+-        .listStyle(.insetGrouped)
+-        .onAppear { linked = ComposioModel.confirmedAccount == accountID }
+-        .onReceive(NotificationCenter.default.publisher(for: ComposioModel.projectDidChange)) { _ in
+-            linked = ComposioModel.confirmedAccount == accountID
+-        }
+-    }
+-
+-    private func provider(_ id: String, title: String, detail: String, symbol: String) -> some View {
+-        Button {
+-            // Re-resolve on this gateway. Push a child so Back returns here, even if it also has a pin.
+-            guard router.services.account?.id == accountID,
+-                  let tabs = AppRoot.tabs(router.navigation?.viewIfLoaded?.window), tabs.services === router.services,
+-                  let pages = tabs.pages,
+-                  let row = pages.moreSections().flatMap({ $0.rows() }).first(where: { $0.id == id && !$0.dimmed }),
+-                  let destination = row.make() else { return }
+-            router.push(destination)
+-        } label: {
+-            ConnectorWayRow(title: title, detail: detail, symbol: symbol)
+-        }
+-        .buttonStyle(.plain)
+-        .accessibilityLabel(title)
+-        .accessibilityValue(detail)
+-        .accessibilityIdentifier("connect-apps.provider." + id)
+-    }
+-}
+-
+ /// Keep the directory's native SwiftUI search on the navigation item of the pushed page.
+ private final class ConnectListContent<Content: View>: UIHostingController<Content> {
+     override var navigationItem: UINavigationItem { parent?.navigationItem ?? super.navigationItem }
+@@ -451,6 +403,9 @@ struct ConnectNotice: View {
+ struct ConnectAppsSetupView: View {
+     @Bindable var model: ComposioModel
+     var selectedApp: String? = nil
++    /// Set up on the way to an app: this bot gets the apps too, unless the switch is turned off.
++    var botName: String? = nil
++    var allow: Binding<Bool> = .constant(true)
+     @State private var key = ""
+     @State private var pasteNotice: ComposioModel.Notice?
+     @State private var useManualKey = false
+@@ -472,7 +427,8 @@ struct ConnectAppsSetupView: View {
+                     }
+                     .padding(.bottom, dp(4))
+                     Text(selectedApp.map { "Connect \($0)" } ?? "Set up Composio").font(Font.hq(.title2, weight: .hqBold))
+-                    Text(gatewaySelected ? "Use the key already on your gateway to connect apps and manage bot access on this device." : Self.blurb)
++                    Text(gatewaySelected ? "Use the key already on your gateway to connect apps and manage bot access on this device."
++                         : selectedApp.map { "\($0) connects through a service called Composio. You set it up once, and then every app that uses it connects with one tap." } ?? Self.blurb)
+                         .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: dp(380))
+                 }
+@@ -505,6 +461,16 @@ struct ConnectAppsSetupView: View {
+                 if let notice = model.setupNotice ?? pasteNotice {
+                     ConnectNotice(notice: notice).accessibilityIdentifier("connect-apps.notice")
+                 }
++                if let botName {
++                    Toggle(isOn: allow) {
++                        VStack(alignment: .leading, spacing: dp(2)) {
++                            Text("Let \(botName) use these apps").foregroundStyle(Color.hqLabel)
++                            Text("You can choose other bots later.").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                        }
++                    }
++                    .disabled(model.settingUp)
++                    .accessibilityIdentifier("connect-apps.allow-bot")
++                }
+                 VStack(alignment: .leading, spacing: dp(12)) {
+                     Label("HQ checks the key with Composio and saves it in this \(DeviceWord.name)’s Keychain. Enabling a bot also saves the key on its gateway.", systemImage: "lock.fill")
+                         .font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2)
+diff --git a/App/Integration/M2Wiring.swift b/App/Integration/M2Wiring.swift
+index d4d45da..d40844e 100644
+--- a/App/Integration/M2Wiring.swift
++++ b/App/Integration/M2Wiring.swift
+@@ -198,10 +198,10 @@ import UIKit
+             capabilities.status = { CapabilitiesIssues.moreStatus() }
+             guard model.account != nil else { return [capabilities] }
+             let apps = MoreRow(id: ConnectAppsScreens.directoryID, title: ConnectAppsScreens.directoryTitle,
+-                               marketplaceDetail: ConnectAppsFeature.isOn ? "Built-in Connectors and Composio" : "Built-in Connectors",
++                               marketplaceDetail: "Gmail, Slack, Notion and more",
+                                symbol: "square.grid.2x2.fill", image: nil, tile: .systemBlue) { [weak model] in
+-                guard let model, let account = model.account, !account.isOpenClaw else { return nil }
+-                return ConnectAppsScreens.makeDirectory(services: model, accountID: account.id)
++                guard let model, model.account?.isOpenClaw == false else { return nil }
++                return ConnectAppsScreens.makeDirectory(services: model, profile: marketplaceProfile(model))
+             }
+             let market = MoreRow(id: "marketplace", title: MarketplaceController.catalogTitle,
+                                  marketplaceDetail: "Nous Research · Built into Hermes", symbol: "bag.fill", image: nil,
+diff --git a/HermesKit/Chat/LiveChatSession+Prompts.swift b/HermesKit/Chat/LiveChatSession+Prompts.swift
+index bd8839e..35b8596 100644
+--- a/HermesKit/Chat/LiveChatSession+Prompts.swift
++++ b/HermesKit/Chat/LiveChatSession+Prompts.swift
+@@ -22,6 +22,7 @@ extension LiveChatSession: ChatPrompting {
+         // A login saved after the bot stopped waiting for it: the bot reads its vault only while a turn runs, so the
+         // chat says so (a running reply takes it as a steer, an idle chat starts a turn).
+         link.onLoginSavedLate = { [weak self] site in self?.send(LateLogin.message(site: site)) }
++        link.onConnected = { [weak self] names in self?.appendConnectedNotice(names) }
+         let client = self.client
+         link.onDetachActivity = { token in
+             (client as? ClientActivityReporting)?.setVisibleActivitySession(nil, token: token)
+diff --git a/HermesKit/Chat/ServerRequests.swift b/HermesKit/Chat/ServerRequests.swift
+index 9462b8f..0255b09 100644
+--- a/HermesKit/Chat/ServerRequests.swift
++++ b/HermesKit/Chat/ServerRequests.swift
+@@ -278,6 +278,8 @@ import Synchronization
+     /// [waiting-cards] A card in a chat's newest reply waits on you (a draft, an ask, an order): its words, by session.
+     /// The card tools end the turn, so no request is open; this keeps the Bots row and Needs You honest.
+     private var waitingCards: [String: String] = [:]
++    /// The apps a Bot waits for (`connection.request`).
++    let connections = ConnectionCards()
+     private var sent: [String: SentClarify] = [:]
+     private var undelivered: Set<String> = []
+     private var liveTurns: Set<String> = []
+@@ -330,6 +332,7 @@ import Synchronization
+             LocalEvent.serverRequest, LocalEvent.openRequests, "gateway.ready",
+             "request.cancel", "clarify.request", "clarify.settled", "approval.request", "approval.cancelled", "approval.settled",
+             "message.start", "tool.start", "tool.complete", "message.complete", "error", "session.info",
++            "connection.request", "connection.update",
+         ]
+         let seenLiveDelta = Mutex<Set<String>>(Set())
+         return { event in
+@@ -376,12 +379,13 @@ import Synchronization
+         staleTask?.cancel(); staleTask = nil
+         (Array(probeTasks.values) + Array(clarifyWatch.values) + Array(approvalWatch.values) + Array(leavingTasks.values)).forEach { $0.cancel() }
+         probeTasks = [:]; clarifyWatch = [:]; approvalWatch = [:]; leavingTasks = [:]
+-        let sessions = Set(entries.map(\.sessionId)).union(sent.keys).union(undelivered).union(waitingCards.keys)
++        let sessions = Set(entries.map(\.sessionId)).union(sent.keys).union(undelivered).union(waitingCards.keys).union(connections.sessions)
+         entries = []
+         drafts = [:]
+         sent = [:]
+         timedOut = [:]
+         waitingCards = [:]
++        connections.removeAll()
+         undelivered = []
+         recentlyAnswered = []
+         approvalReceivedSent = []
+@@ -461,6 +465,7 @@ import Synchronization
+                 changed(previous)
+             }
+             timedOut[previous] = nil
++            connections.forget(previous)
+         }
+         changed(runtime)
+     }
+@@ -717,6 +722,11 @@ import Synchronization
+         case "request.cancel": withdrawn(event)
+         case "clarify.request": if enabled { promptAsked(event) }
+         case "clarify.settled": promptSettled(event)
++        case "connection.request", "connection.update":
++            guard enabled else { return }
++            let names = connections.receive(event.type, session: session, payload: event.payload)
++            changed(session)
++            if let names, !names.isEmpty { links(for: session).forEach { $0.onConnected?(names) } }
+         case "approval.request":
+             guard enabled, let socket = client.approvalSocket else { return }
+             guard let route = owner(session, event: event) else {
+@@ -1066,6 +1076,10 @@ import Synchronization
+         let p = event.payload
+         let session = p["session_id"]?.string ?? event.sessionId
+         guard !session.isEmpty else { return }
++        if let pending = p["pending_connection"] {
++            connections.restore(session: session, pending: pending)
++            changed(session)
++        }
+         let ids = Set((p["ids"]?.array ?? []).compactMap(\.string))
+         let route = owner(session, event: event)
+         let approvalIds = p["approval_ids"]?.array.map { Set($0.compactMap(\.string)) }
+@@ -2183,7 +2197,7 @@ import Synchronization
+         for link in links(for: session) { link.promptsChanged() }
+         for (route, runtime) in approvalOwners where route.session == session {
+             let state = prompts(for: [session], profiles: [session: route.profile ?? ""])
+-            let waiting = waitingCards[session]
++            let waiting = waitingCards[session] ?? connections.ask(for: [session]).map { _ in String(localized: "Needs an app connected") }
+             let needs = state.needsInput ?? (waiting != nil ? .reply : nil)
+             let told = toldNeeds[route]
+             let detail = needs == nil ? nil : (state.needsInput != nil ? CodingSessionSubtitle.prompt(state) : nil) ?? waiting
+@@ -2225,6 +2239,8 @@ import Synchronization
+     var waitingCardKey: String?
+     /// A login the bot had stopped waiting for went to its Passwords & Logins: the chat tells the bot (the site's name).
+     var onLoginSavedLate: ((String) -> Void)?
++    /// A Bot's app request is over: the names it connected.
++    var onConnected: (([String]) -> Void)?
+     /// The chat screen's own listener (`ChatPrompting.onPromptsChange`).
+     var screenOnChange: (() -> Void)?
+     /// Per-chat token registered with `GatewayConnection`'s `client.activity` aggregator.
+diff --git a/HermesKit/Net/RPCFrame+responses.swift b/HermesKit/Net/RPCFrame+responses.swift
+index ee7e81c..1be39f0 100644
+--- a/HermesKit/Net/RPCFrame+responses.swift
++++ b/HermesKit/Net/RPCFrame+responses.swift
+@@ -76,6 +76,11 @@ nonisolated enum OpenRequestsIntercept {
+             if includeApprovals { o["approval_ids"] = .array(approvals) }
+             payload = .object(o)
+         }
++        // A resume or activate names the one open app request, or none (`session.events.since` says nothing about it).
++        if method == "session.resume" || method == "session.activate", case .object(var o) = payload {
++            o["pending_connection"] = result["pending_connection"] ?? .null
++            payload = .object(o)
++        }
+         out.append(GatewayEvent(type: LocalEvent.openRequests, sessionId: session, seq: nil, payload: payload))
+         for i in out.indices {
+             out[i].socketEpoch = epoch

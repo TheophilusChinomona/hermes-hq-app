@@ -7,6 +7,7 @@ import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import { Files } from '../electron/files'
 import { extensionOperations } from '../electron/extensions'
 import { Hermes } from '../electron/gateway'
+import { storedId } from '../src/shared/identity'
 import { displayUrl, leaseOwner } from '../electron/screen'
 import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
 import { chatTitle, sanitizeChatTitle } from '../src/shared/sessionReview'
@@ -44,7 +45,7 @@ class Stub extends EventEmitter {
     return this.handler(method, params)
   }
 }
-function fixture(handler: (method: string, p: Params) => unknown) {
+function fixture(handler: (method: string, p: Params) => unknown, remote?: () => Promise<Response>) {
   const clients: Stub[] = [],
     events: DesktopEvent[] = []
   const service = new Hermes(
@@ -55,6 +56,8 @@ function fixture(handler: (method: string, p: Params) => unknown) {
       clients.push(stub)
       return stub as unknown as GatewayClient
     },
+    undefined,
+    remote,
   )
   for (const name of ['default', 'other'])
     service.profiles.rows.set(name, { name, path: '/profiles/' + name })
@@ -1916,4 +1919,39 @@ test('changed, unidentified and invalidated sidebar previews never paint on open
     await service.open({ profile: 'default', opening: 'cold', sid: reason === 'explicit' ? 'stored' : undefined })
     assert.equal(events.some(e => e.kind === 'openingHistory'), false, reason)
   }
+})
+
+test('a compacted pin beyond the first 50 rows opens by root with its tip title', async (t) => {
+  const root = 'local-project'
+  const sessions = [
+    ...Array.from({ length: 50 }, (_, i) => ({ profile: 'default', id: 'cron_' + i, source: 'cron' })),
+    { profile: 'default', id: 'tip', _lineage_root_id: root, title: 'Study notes', pinned: true, source: 'gui' },
+  ]
+  const { service, clients } = fixture((method, params) => {
+    if (method === 'session.list') return { sessions: [{ session_id: root, title: '', pinned: false }] }
+    assert.equal(params.session_id, root)
+    if (method === 'session.resume') return { ...newSession, session_id: root, stored_session_id: 'tip' }
+    if (method === 'session.transcript') return { rows: [{ role: 'user', row_id: 1, text: 'Notes' }] }
+    throw Error(method)
+  }, async () => Response.json({ sessions, total: sessions.length }))
+  t.after(() => service.close())
+  const page = await service.sessions({ profile: 'default', scope: 'stored' })
+  const pin = page.sessions.find(row => row.pinned)
+  assert.equal(pin?.title, 'Study notes')
+  assert.equal(storedId(pin), root)
+  const chat = await service.open({ profile: 'default', sid: storedId(pin) })
+  assert.equal(chat.sid, root)
+  assert.equal(chat.rows[0].text, 'Notes')
+  assert.deepEqual(new Set(clients[0].calls.map(c => c.method)), new Set(['session.resume', 'session.transcript']))
+})
+
+test('incomplete remote history still uses the gateway picker and keeps its cursor', async (t) => {
+  const { service } = fixture((method) => {
+    assert.equal(method, 'session.list')
+    return { sessions: [{ session_id: 'local-project' }], next_cursor: 'older' }
+  }, async () => Response.json({ sessions: [{ profile: 'default', id: 'tip' }], total: 201 }))
+  t.after(() => service.close())
+  const page = await service.sessions({ profile: 'default', scope: 'stored' })
+  assert.equal(page.next_cursor, 'older')
+  assert.equal(storedId(page.sessions[0]), 'local-project')
 })

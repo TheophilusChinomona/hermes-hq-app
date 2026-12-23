@@ -1,0 +1,600 @@
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -6087,6 +6087,8 @@
+         if portalDockTop?.constant != target { portalDockTop?.constant = target }
+         #endif
+     }
++
++    private var jumpCoversOrderButtons: Bool { ordersButtonsLie(under: jumpButton.frame, in: tableView) }
+ 
+     private func updateJumpButton() {
+         defer {
+@@ -6121,6 +6123,7 @@
+             return
+         }
+         jumpButton.setMode(.latest)
++        if jumpCoversOrderButtons { jumpButton.setShown(false); return }   // [grocery] never over Pay or Cancel
+         let away = tableView.contentOffset.y - minOffset > 120
+         jumpButton.setShown(away || (!following && glideLink == nil && tableView.contentOffset.y - minOffset > 2))
+     }
+--- a/App/Chat/Debug/ChatDemo.swift
++++ b/App/Chat/Debug/ChatDemo.swift
+@@ -34,6 +34,7 @@
+ ///   `-HQDemoAnswerNow` taps Answer Now, `-HQDemoAnswerSend <text>` sends that answer
+ /// - `-HQDemoShopping` [shopping] replies with 1, 2, 5 and 12 product cards, then an order card;
+ ///   `-HQDemoShoppingOpen <n>` opens the n-th product's page (`-HQDemoShoppingPageScroll <points>` scrolls it),
++///   `-HQDemoGrocery` makes that order a 32-item grocery cart, `-HQDemoGroceryChange` opens its Change Items,
+ ///   `-HQDemoOrderState waiting|approved|cancelled|replaced`, `-HQDemoShoppingShow <row id prefix>` scrolls that
+ ///   row near the top (shop-a1|shop the one product, shop-a2|shop the pair, shop-a5|order the order card),
+ ///   `-HQDemoShoppingShowTop <points>` puts its top there instead of 110 pt down (negative: above the screen),
+@@ -327,6 +328,13 @@
+         if let n = ChatDemo.argument("-HQDemoShoppingOpen").flatMap(Int.init) {   // [shopping]
+             let after: Double = ChatDemo.argument("-HQDemoShoppingBuy") == nil ? 1 : 3   // after a demo Buy has landed
+             DispatchQueue.main.asyncAfter(deadline: .now() + after) { chat.debugOpenProduct(n) }
++        }
++        if ChatDemo.flag("-HQDemoGroceryChange") {   // [grocery]
++            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
++                for case .prompt(let p) in chat.rows.map(\.kind) {
++                    if case .order(let card) = p.kind { return chat.orderCardChangeItems(card) }
++                }
++            }
+         }
+         if let n = ChatDemo.argument("-HQDemoShoppingBuy").flatMap(Int.init) {   // [shopping] the n-th product's Buy, as tapped
+             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { chat.debugOpenProduct(n, buy: true) }
+--- a/App/Chat/Debug/FakeChatSession+Shopping.swift
++++ b/App/Chat/Debug/FakeChatSession+Shopping.swift
+@@ -76,6 +76,7 @@
+             order["pay_with"] = .string("Link · Visa ending 4242")
+             order["approve_url"] = .string("https://app.link.com/activity/approve/demo-spend-request")
+         }
++        if ChatDemo.flag("-HQDemoGrocery") { order = groceryOrder }
+         let t = Date().addingTimeInterval(-900)
+         var out: [ChatMessage] = [
+             ChatMessage(id: "shop-u1", role: .user, parts: [.text("Find me a trail running shoe with a wide toe box under $150.")], timestamp: t, rowId: 9201),
+@@ -119,5 +120,27 @@
+         }
+         return out
+     }
++
++    /// `-HQDemoGrocery`: the order is a 32-item grocery cart, in groups, with a backup and an estimated total.
++    static var groceryOrder: [String: JSONValue] {
++        func item(_ title: String, _ price: Double, _ group: String, _ more: [String: JSONValue] = [:]) -> JSONValue {
++            .object(["title": .string(title), "price": .number(price), "group": .string(group)].merging(more) { $1 })
++        }
++        let casserole = ["Celery", "Potatoes", "Barley", "Parsley", "Garlic", "Broth"].map { item($0, 3, "Veggie soup") }
++        let usual = (1...22).map { item("Pantry item \($0)", 6, "My usual") }
++        return [
++            "store": .string("Example Market"), "currency": .string("USD"), "estimated": .bool(true),
++            "pickup": .string("Main Street, today 10–11 AM"), "pay_with": .string("Visa ending 4242"),
++            "items": .array([
++                item("Black beans", 4.25, "Taco night", ["detail": .string("15 oz can"), "backup": .string("store brand")]),
++                item("Salsa", 12.75, "Taco night", ["detail": .string("12 oz jar"), "qty": .number(3)]),
++                item("Tortillas", 4.50, "Taco night", ["detail": .string("Pack of 10")]),
++                item("Carrots", 8.25, "Veggie soup", ["detail": .string("About 2 lb, sold by weight")]),
++            ] + casserole + usual),
++            "charges": .array([.object(["label": .string("Pickup"), "amount": .number(0)]),
++                               .object(["label": .string("Estimated tax"), "amount": .number(9.6)])]),
++            "total": .number(189.35), "note": .string("Weighed items and swaps can change the final charge."),
++        ]
++    }
+ }
+ #endif
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -439,6 +439,8 @@
+             (AskCards.cardsPath, AskCards.cardsUntold(body)),
+             (MessageAlertCards.cardsPath, MessageAlertCards.cardsUntold(body)),
+             (ShoppingCards.cardsPath, ShoppingCards.cardsUntold(body)),
++            // An order over twenty items is offered only once an app that shows every item says so.
++            (ShoppingCards.longOrdersPath, ShoppingCards.longOrdersUntold(body)),
+             (TravelCards.cardsPath, TravelCards.cardsUntold(body))
+         ]
+         var restored = Set<String>()
+--- a/App/Questions/ChatPromptCell.swift
++++ b/App/Questions/ChatPromptCell.swift
+@@ -25,6 +25,8 @@
+     func shoppingFollowUp(_ card: ProductsCardRow, text: String)
+     func orderCard(_ card: OrderCardRow, tapped answer: ShoppingCards.OrderAnswer)
+     func orderCard(_ card: OrderCardRow, openedItem index: Int)
++    /// [grocery] Change Items on a grocery cart: the quantities, in a sheet.
++    func orderCardChangeItems(_ card: OrderCardRow)
+     /// [travel] Flight and hotel cards: detail sheets, booking/watch asks, follow-ups (App/Travel/ChatViewController+Travel.swift).
+     func travelOpenFlight(_ card: FlightsCardRow, index: Int)
+     func travelAskFlight(_ card: FlightsCardRow, index: Int, ask: TravelCards.Ask)
+@@ -54,6 +56,7 @@
+ 
+ extension ChatPromptCellHandling {
+     func orderCard(_ card: OrderCardRow, openedItem index: Int) {}
++    func orderCardChangeItems(_ card: OrderCardRow) {}
+     func travelOpenFlight(_ card: FlightsCardRow, index: Int) {}
+     func travelAskFlight(_ card: FlightsCardRow, index: Int, ask: TravelCards.Ask) {}
+     func travelOpenHotel(_ card: HotelsCardRow, index: Int) {}
+--- a/App/Shopping/ChatPromptCell+Shopping.swift
++++ b/App/Shopping/ChatPromptCell+Shopping.swift
+@@ -89,6 +89,14 @@
+             guard let self, let row = self.shoppingViews.orderRow else { return }
+             self.handler?.orderCard(row, openedItem: index)
+         }
++        buttons.onGroup = { [weak self] group in
++            guard let self, let row = self.shoppingViews.orderRow else { return }
++            self.handler?.askCardToggle(rowId: row.rowId, key: OrderCardRow.groupKey(row.rowId, group))
++        }
++        buttons.onChangeItems = { [weak self] in
++            guard let self, let row = self.shoppingViews.orderRow, row.state == .waiting else { return }
++            self.handler?.orderCardChangeItems(row)
++        }
+         contentView.addSubview(buttons)
+         shoppingViews.orderButtons = buttons
+         return buttons
+--- a/App/Shopping/ChatViewController+Shopping.swift
++++ b/App/Shopping/ChatViewController+Shopping.swift
+@@ -59,8 +59,9 @@
+         sendFromCard(text, display: text, holding: card.rowId)
+     }
+ 
+-    func orderCard(_ card: OrderCardRow, tapped answer: ShoppingCards.OrderAnswer) {
+-        guard card.state == .waiting, !card.running else { return }
++    /// The chat's own reading of the card, not the row's: whether it can still be answered.
++    private func orderStillWaits(_ card: OrderCardRow) -> Bool {
++        guard card.state == .waiting, !card.running else { return false }
+         let liveAnswers = ShoppingCards.answers(session.messages, queued: shoppingQueuedTexts)
+         let prefix = "\(card.messageId)|order"
+         if card.rowId.hasPrefix(prefix) {
+@@ -69,13 +70,36 @@
+                 // [rich-cards] Rows don't redraw as time passes: a card that lapsed while on screen says so now, and
+                 // sends nothing.
+                 if liveState == .expired { rebuildMessage(card.messageId) }
+-                guard liveState == .waiting else { return }
+-            } else {
+-                guard liveAnswers.orders[card.order.id] == nil else { return }
++                return liveState == .waiting
+             }
+-        } else {
+-            guard liveAnswers.orders[card.order.id] == nil else { return }
+         }
++        return liveAnswers.orders[card.order.id] == nil
++    }
++
++    /// [grocery] A waiting order's Pay or Cancel is scrolled to where the jump arrow sits.
++    func ordersButtonsLie(under frame: CGRect, in table: UITableView) -> Bool {
++        table.visibleCells.contains { cell in
++            guard let cell = cell as? ChatPromptCell, cell.shoppingViews.orderRow?.state == .waiting,
++                  let buttons = cell.shoppingViews.orderButtons else { return false }
++            return buttons.answerFrames.contains { buttons.convert($0, to: view).intersects(frame) }
++        }
++    }
++
++    /// [grocery] Changed quantities release this order without paying; the bot shows a new card with the store's total.
++    func orderCardChangeItems(_ card: OrderCardRow) {
++        guard orderStillWaits(card), presentedViewController == nil else { return }
++        CartQuantitiesSheet.present(card.order, from: self) { [weak self] quantities in
++            guard let self, self.orderStillWaits(card),
++                  let text = ShoppingCards.changeMessage(card.order, quantities: quantities) else { return }
++            AppLog.trace("shopping", "order \(AppLog.tag(card.order.id)) cart changes \(quantities.count) \(self.logTag)")
++            Haptics.play(.selection)
++            self.sendFromCard(text, display: text, holding: card.rowId)
++            self.rebuildMessage(card.messageId)
++        }
++    }
++
++    func orderCard(_ card: OrderCardRow, tapped answer: ShoppingCards.OrderAnswer) {
++        guard orderStillWaits(card) else { return }
+         AppLog.trace("shopping", "order \(AppLog.tag(card.order.id)) \(answer.rawValue) \(logTag)")
+         Haptics.play(answer == .pay ? .success : .selection)
+         let text = answer == .pay ? ShoppingCards.payMessage(card.order) : ShoppingCards.cancelMessage(card.order)
+--- a/App/Shopping/OrderCardView.swift
++++ b/App/Shopping/OrderCardView.swift
+@@ -19,6 +19,15 @@
+     var buttons: [(ShoppingCards.OrderAnswer, CGRect)]
+     /// Tappable line items (multi-product or URL-backed order items) in row coordinates.
+     var items: [ItemHit] = []
++    /// [grocery] A group's header, which opens and closes it, and Change Items under the groups.
++    struct GroupHit: Sendable, Hashable {
++        var index: Int
++        var frame: CGRect
++        var label: String
++        var open: Bool
++    }
++    var groups: [GroupHit] = []
++    var changeItems: CGRect? = nil
+     var payTitle: String
+     /// [shopping] What VoiceOver reads for Pay when its title leaves the total out ("Approve $300.00 in Link").
+     var payLabel: String? = nil
+@@ -39,7 +48,8 @@
+         // [shopping] With an approval page the button is where you approve: "Approve in Link" (the total is above it).
+         if o.approveURL != nil, let service = o.approveService { return "Approve in \(service)" }
+         let total = ShoppingCards.totalText(o)
+-        return o.isShopPay ? "Shop Pay \(total)" : "Pay \(total)"
++        let about = o.estimated ? "about " : ""
++        return o.isShopPay ? "Shop Pay \(about)\(total)" : "Pay \(about)\(total)"
+     }
+ 
+     /// VoiceOver's words for Pay when they differ from its title: "Approve $300.00 in Link".
+@@ -62,7 +72,8 @@
+     static func details(_ o: ShoppingCards.Order) -> [(label: String, value: String)] {
+         var out: [(String, String)] = []
+         let ship = [o.shipName, o.shipAddress].filter { !$0.isEmpty }.joined(separator: ", ")
+-        if !ship.isEmpty { out.append(("Ship to", ship)) }
++        if !o.pickup.isEmpty { out.append(("Pickup", o.pickup)) }
++        if !ship.isEmpty { out.append((o.isGrocery ? "Deliver to" : "Ship to", ship)) }
+         if !o.payWith.isEmpty { out.append(("Pay with", o.payWith)) }
+         if !o.arrives.isEmpty { out.append(("Arrives", o.arrives)) }
+         if let target = o.approveURL.flatMap(PaymentApproval.displayTarget) {
+@@ -76,7 +87,7 @@
+         let cardW = PromptLayout.cardWidth(for: width), innerW = cardW - 2 * padH
+         let top = gap + dp(6), x = side + padH
+         let settled = card.state != .waiting
+-        let head = PromptLayout.noteHeader(title(o), glyph: "bag.circle.fill", dim: [.cancelled, .replaced, .expired].contains(card.state),
++        let head = PromptLayout.noteHeader(title(o), glyph: o.isGrocery ? "cart.circle.fill" : "bag.circle.fill", dim: [.cancelled, .changed, .replaced, .expired].contains(card.state),
+                                            x: x, y: top + padV, width: innerW, category: category)
+         var texts = [head.text], symbols = [head.symbol], rules: [CGRect] = []
+         var spoken = [title(o)]
+@@ -88,7 +99,7 @@
+ 
+         /// A line with words at the leading edge and an amount at the trailing edge; stacks the amount below the words
+         /// when accessibility text sizes make them too wide to share a line without colliding.
+-        func line(_ words: String, _ font: UIFont, _ color: UIColor, amount: String?, amountFont: UIFont, amountColor: UIColor, trailingReserve: CGFloat = 0) {
++        func line(_ words: String, _ font: UIFont, _ color: UIColor, amount: String?, amountFont: UIFont, amountColor: UIColor, trailingReserve: CGFloat = 0, lines: Int = 1) {
+             let usableW = max(40, innerW - trailingReserve)
+             let ax = category.isAccessibilityCategory
+             if let amount {
+@@ -98,7 +109,7 @@
+                 let canShareLine = availForWords >= dp(72) && (!ax || availForWords >= min(naturalWordsW, usableW * 0.65))
+                 if canShareLine {
+                     let axX = x + usableW - a.size.width
+-                    let (w, _) = PromptLayout.clamped(PromptLayout.text(words, font, color), width: availForWords, maxLines: 1)
++                    let (w, _) = PromptLayout.clamped(PromptLayout.text(words, font, color), width: availForWords, maxLines: lines)
+                     texts.append(PromptPlacedText(text: a, frame: CGRect(x: axX, y: y, width: a.size.width, height: a.size.height)))
+                     texts.append(PromptPlacedText(text: w, frame: CGRect(x: x, y: y, width: availForWords, height: w.size.height)))
+                     y += max(w.size.height, a.size.height, ceil(font.lineHeight))
+@@ -114,23 +125,25 @@
+                 y += max(clampedA.size.height, ceil(amountFont.lineHeight))
+                 return
+             }
+-            let (w, _) = PromptLayout.clamped(PromptLayout.text(words, font, color), width: usableW, maxLines: ax ? 2 : 1)
++            let (w, _) = PromptLayout.clamped(PromptLayout.text(words, font, color), width: usableW, maxLines: max(lines, ax ? 2 : 1))
+             texts.append(PromptPlacedText(text: w, frame: CGRect(x: x, y: y, width: usableW, height: w.size.height)))
+             y += max(w.size.height, ceil(font.lineHeight))
+         }
+ 
+         var itemHits: [OrderCardGeometry.ItemHit] = []
+         let chevronSide: CGFloat = dp(12)
+-        for (index, item) in o.items.enumerated() {
++        let amounts = o.isGrocery ? ShoppingCards.lineAmounts(o) : o.items.map(\.price)
++        func draw(_ index: Int) {
++            let item = o.items[index]
+             let itemTop = y
+             // [rich-cards] A settled card's lines open nothing: its order is done, so a page with a fresh Buy would mislead.
+             let openable = !settled && card.openableItems.contains(index)
+             let reserve: CGFloat = openable ? (chevronSide + dp(6)) : 0
+-            let price = item.price.map { ShoppingCards.price($0, currency: o.currency) }
+-            line("\(item.qty) × \(item.title)", body, openable ? ChatPalette.tintText : ink,
+-                 amount: price, amountFont: amountFont, amountColor: ink, trailingReserve: reserve)
+-            if !item.detail.isEmpty {
+-                let (d, _) = PromptLayout.clamped(PromptLayout.text(item.detail, small, ChatPalette.label2), width: max(40, innerW - reserve), maxLines: category.isAccessibilityCategory ? 2 : 1)
++            let price = amounts[index].map { ShoppingCards.price($0, currency: o.currency) }
++            line(o.isGrocery && item.qty == 1 ? item.title : "\(item.qty) × \(item.title)", body, openable ? ChatPalette.tintText : ink,
++                 amount: price, amountFont: amountFont, amountColor: ink, trailingReserve: reserve, lines: o.isGrocery ? 2 : 1)
++            for words in [item.detail, item.backup.isEmpty ? "" : "Backup: \(item.backup)"] where !words.isEmpty {
++                let (d, _) = PromptLayout.clamped(PromptLayout.text(words, small, ChatPalette.label2), width: max(40, innerW - reserve), maxLines: o.isGrocery || category.isAccessibilityCategory ? 2 : 1)
+                 texts.append(PromptPlacedText(text: d, frame: CGRect(x: x, y: y, width: max(40, innerW - reserve), height: d.size.height)))
+                 y += d.size.height
+             }
+@@ -144,8 +157,53 @@
+                 y = itemTop + rowHeight
+             }
+             y += dp(4)
+-            spoken.append(["\(item.qty) \(item.title)", item.detail, price ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
++            spoken.append(["\(item.qty) \(item.title)", item.detail, item.backup.isEmpty ? "" : "backup \(item.backup)", price ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
+         }
++        var groupHits: [OrderCardGeometry.GroupHit] = [], changeItems: CGRect?
++        if o.isGrocery {
++            let count = o.items.count == 1 ? "1 item" : "\(o.items.count) items"
++            line(count, small, ChatPalette.label2, amount: nil, amountFont: amountFont, amountColor: ink)
++            y += dp(6)
++            for (at, group) in ShoppingCards.groceryGroups(o).enumerated() {
++                rules.append(CGRect(x: x, y: y, width: innerW, height: 0))
++                guard !group.name.isEmpty else {
++                    y += dp(8)
++                    group.items.forEach(draw)
++                    continue
++                }
++                let top = y, open = card.openGroups.contains(at)
++                let amount = group.subtotal.map { ShoppingCards.price($0, currency: o.currency) }
++                let items = group.items.count == 1 ? "1 item" : "\(group.items.count) items"
++                y += dp(7)
++                let middle = y + ceil(PromptFonts.font(.subheadline, category, weight: .semibold).lineHeight) / 2
++                line(group.name, PromptFonts.font(.subheadline, category, weight: .semibold), ink, amount: amount, amountFont: amountFont,
++                     amountColor: ink, trailingReserve: chevronSide + dp(6), lines: 2)
++                line(items, small, ChatPalette.label2, amount: nil, amountFont: amountFont, amountColor: ink)
++                y = max(y + dp(7), top + dp(44))
++                symbols.append(PromptSymbol(frame: CGRect(x: x + innerW - chevronSide, y: middle - chevronSide / 2, width: chevronSide, height: chevronSide),
++                                            name: open ? "chevron.up" : "chevron.down", style: .quiet))
++                groupHits.append(.init(index: at, frame: CGRect(x: x - dp(6), y: top, width: innerW + dp(12), height: y - top),
++                                       label: [group.name, items, amount ?? ""].filter { !$0.isEmpty }.joined(separator: ", "), open: open))
++                if open {
++                    group.items.forEach(draw)
++                    y += dp(4)
++                } else {
++                    spoken.append([group.name, items, amount ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
++                }
++            }
++            rules.append(CGRect(x: x, y: y, width: innerW, height: 0))
++            if !settled {
++                let words = TextKitLayout(PromptLayout.text("Change Items", body, ChatPalette.tintText), width: innerW)
++                let h = max(dp(44), words.size.height)
++                texts.append(PromptPlacedText(text: words, frame: CGRect(x: x, y: y + (h - words.size.height) / 2, width: words.size.width, height: words.size.height)))
++                changeItems = CGRect(x: x - dp(6), y: y, width: min(innerW, words.size.width) + dp(12), height: h)
++                y += h
++            } else {
++                y += dp(8)
++            }
++        } else {
++            o.items.indices.forEach(draw)
++        }
+         if !o.charges.isEmpty {
+             y += 2
+             for charge in o.charges {
+@@ -161,8 +219,9 @@
+         y += 8
+         let total = ShoppingCards.totalText(o)
+         let strong = PromptFonts.font(.body, category, weight: .semibold)
+-        line("Total", strong, ink, amount: total, amountFont: HQFont.monoDigitFace(ofSize: strong.pointSize, weight: .semibold), amountColor: ink)
+-        spoken.append("Total \(total)")
++        let totalWord = o.estimated ? "Estimated total" : "Total"
++        line(totalWord, strong, ink, amount: total, amountFont: HQFont.monoDigitFace(ofSize: strong.pointSize, weight: .semibold), amountColor: ink)
++        spoken.append("\(totalWord) \(total)")
+         // Ship to, Pay with, Arrives: a label column, as a letter's header on the draft card.
+         let details = details(o)
+         if !details.isEmpty {
+@@ -204,7 +263,7 @@
+             let glyph = switch card.state {
+             case .approved where o.approveURL != nil: "arrow.up.forward.circle"
+             case .approved: "checkmark.circle.fill"
+-            case .replaced: "arrow.triangle.2.circlepath.circle"
++            case .replaced, .changed: "arrow.triangle.2.circlepath.circle"
+             case .expired: "clock"
+             default: "minus.circle"
+             }
+@@ -240,7 +299,7 @@
+         }
+         let cardFrame = CGRect(x: side, y: top, width: cardW, height: ceil(y + padV - top))
+         let layout = PromptRowLayout(cardFrame: cardFrame, texts: texts, approval: nil, symbols: symbols, rules: rules,
+-                                     shopping: .order(OrderCardGeometry(buttons: placed, items: itemHits, payTitle: pay, payLabel: payLabel(o), font: font,
++                                     shopping: .order(OrderCardGeometry(buttons: placed, items: itemHits, groups: groupHits, changeItems: changeItems, payTitle: pay, payLabel: payLabel(o), font: font,
+                                                                         stacked: stacked, isShopPay: wearsShopPay(o), enabled: !card.running)),
+                                      accessibility: spoken.joined(separator: ". "))
+         return RowLayout(height: ceil(cardFrame.maxY + dp(6)), content: .prompt(layout))
+@@ -255,9 +314,16 @@
+ final class OrderCardButtons: UIView {
+     var onTap: ((ShoppingCards.OrderAnswer) -> Void)?
+     var onOpenItem: ((Int) -> Void)?
++    var onGroup: ((Int) -> Void)?
++    var onChangeItems: (() -> Void)?
++    private var groupControls: [UIControl] = []
++    private var madeChange = false
++    private lazy var changeControl = makeControl(#selector(changeTapped))
+     private var buttons: [ShoppingCards.OrderAnswer: UIButton] = [:]
+     private var itemControls: [UIControl] = []
+     private(set) var ordered: [UIView] = []
++    /// Pay and Cancel while they are shown, in this view.
++    var answerFrames: [CGRect] { buttons.values.filter { !$0.isHidden }.map(\.frame) }
+ 
+     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+         let hit = super.hitTest(point, with: event)
+@@ -297,16 +363,42 @@
+             activeItems.append(control)
+         }
+         for slot in g.items.count..<itemControls.count { itemControls[slot].isHidden = true }
+-        ordered = activeItems + actionButtons
++        while groupControls.count < g.groups.count { groupControls.append(makeControl(#selector(groupTapped(_:)))) }
++        for (control, hit) in zip(groupControls, g.groups) {
++            control.isHidden = false
++            control.frame = hit.frame
++            control.tag = hit.index
++            control.accessibilityLabel = hit.label
++            control.accessibilityValue = hit.open ? "Expanded" : "Collapsed"
++            control.accessibilityIdentifier = "order.group.\(hit.index)"
++        }
++        for control in groupControls.dropFirst(g.groups.count) { control.isHidden = true }
++        var change: [UIView] = []
++        if let frame = g.changeItems {
++            madeChange = true
++            changeControl.isHidden = false
++            changeControl.isEnabled = g.enabled
++            changeControl.frame = frame
++            changeControl.accessibilityLabel = "Change Items"
++            changeControl.accessibilityIdentifier = "order.changeItems"
++            change = [changeControl]
++        } else if madeChange {
++            changeControl.isHidden = true
++        }
++        // Groups and the lines under them, top to bottom, as they are read.
++        let rows = (activeItems + groupControls.prefix(g.groups.count)).sorted { $0.frame.minY < $1.frame.minY }
++        ordered = rows + change + actionButtons
+     }
+ 
+-    private func makeItemControl() -> UIControl {
++    private func makeItemControl() -> UIControl { makeControl(#selector(itemTapped(_:))) }
++
++    private func makeControl(_ action: Selector) -> UIControl {
+         let control = UIControl()
+         control.layer.cornerRadius = dp(8)
+         control.layer.cornerCurve = .continuous
+         control.isAccessibilityElement = true
+         control.accessibilityTraits = .button
+-        control.addTarget(self, action: #selector(itemTapped(_:)), for: .touchUpInside)
++        control.addTarget(self, action: action, for: .touchUpInside)
+         addSubview(control)
+         #if targetEnvironment(macCatalyst)
+         PointerEffects.surface(control)
+@@ -314,6 +406,9 @@
+         return control
+     }
+ 
++    @objc private func groupTapped(_ sender: UIControl) { onGroup?(sender.tag) }
++    @objc private func changeTapped() { onChangeItems?() }
++
+     @objc private func itemTapped(_ sender: UIControl) {
+         onOpenItem?(sender.tag)
+     }
+@@ -347,7 +442,7 @@
+                 c.baseBackgroundColor = ChatPalette.tintFill
+                 c.baseForegroundColor = ChatPalette.onTintFill
+             }
+-        case .cancel:
++        case .cancel, .change:
+             c = .plain()
+             c.baseForegroundColor = ChatPalette.label2
+         }
+--- a/App/Shopping/ShoppingRows.swift
++++ b/App/Shopping/ShoppingRows.swift
+@@ -31,6 +31,10 @@
+     var openableItems: Set<Int> = []
+     /// [rich-cards] The call is still running (the add-on hasn't taken it yet): Cancel and Pay are drawn disabled.
+     var running = false
++    /// [grocery] The groups drawn open, by their place in the card.
++    var openGroups: Set<Int> = []
++
++    static func groupKey(_ rowId: String, _ group: Int) -> String { "\(rowId)#g\(group)" }
+ }
+ 
+ /// The drawing a shopping row hands its cell (`PromptRowLayout.shopping`).
+@@ -58,10 +62,14 @@
+             let history = input.shopping.catalogProducts.isEmpty
+                 ? ShoppingCards.catalogProducts(in: input.messages)
+                 : input.shopping.catalogProducts
++            // The first group starts open; a tap turns any of them the other way.
++            let open = order.isGrocery ? ShoppingCards.groceryGroups(order).indices.filter {
++                ($0 == 0) != input.expanded.contains(OrderCardRow.groupKey(id, $0))
++            } : []
+             let card = OrderCardRow(order: order, rowId: id, messageId: message.id,
+                                     state: input.shopping.orderStates[call.id] ?? .waiting,
+                                     openableItems: ShoppingCards.openableItemIndices(in: order, matching: history),
+-                                    running: call.state == .running)
++                                    running: call.state == .running, openGroups: Set(open))
+             return row(id: id, messageId: message.id, kind: .order(card), scope: input.scope)
+         default:
+             return nil
+--- a/HermesKit/Shopping/ShoppingCards.swift
++++ b/HermesKit/Shopping/ShoppingCards.swift
+@@ -29,7 +29,7 @@
+ 
+     // The counts and lengths of spec §2.1 / §2.2: more is cut to this, never refused here.
+     static let maxProducts = 12, maxImages = 8, maxWhy = 3, maxCaution = 2, maxOptions = 4, maxSpecs = 8, maxOffers = 5
+-    static let maxFollowUps = 3, maxItems = 20, maxCharges = 6
++    static let maxFollowUps = 3, maxItems = 60, maxCharges = 6
+ 
+     // MARK: Models
+ 
+@@ -97,6 +97,8 @@
+         var image: URL?
+         var url: URL? = nil
+         var options: [Option] = []
++        /// [grocery] The recipe or list it is for, and what to buy when it is out.
++        var group = "", backup = ""
+     }
+ 
+     struct Charge: Hashable, Sendable {
+@@ -120,6 +122,8 @@
+         /// [shopping] A payment service's page where you approve this payment (a Stripe Link spend request), from
+         /// `approve_url` (add-on 0.9.98): the card's Pay becomes Approve in Link, which opens it. Not part of the id.
+         var approveURL: URL? = nil
++        /// [grocery] The store calls the total estimated (items sold by weight), and when it is ready for pickup.
++        var estimated = false, pickup = ""
+ 
+         /// "Link" or "PayPal" (an `approveURL` is only ever kept for a service it names).
+         var approveService: String? { approveURL.flatMap(PaymentApproval.service) }
+@@ -213,7 +217,8 @@
+             guard !title.isEmpty else { return nil }
+             let opts = pairs(i["options"], keys: ("name", "value"), max: maxOptions).map { Option(name: $0.0, value: $0.1) }
+             return Item(title: title, detail: text(i["detail"], 120), qty: quantity(i["qty"]), price: nonNegativeAmount(i["price"]),
+-                        image: https(trimmed(i["image"])), url: https(trimmed(i["url"])), options: opts)
++                        image: https(trimmed(i["image"])), url: https(trimmed(i["url"])), options: opts,
++                        group: text(i["group"], 60), backup: text(i["backup"], 120))
+         }
+         guard !items.isEmpty else { return nil }
+         let kept = Array(items.prefix(maxItems))
+@@ -228,7 +233,8 @@
+                      site: https(trimmed(o["site"])), items: kept, charges: Array(charges.prefix(maxCharges)), total: total,
+                      currency: code, shipName: text(ship["name"], 80), shipAddress: text(ship["address"], 200),
+                      payWith: text(o["pay_with"] ?? o["payWith"], 60), arrives: text(o["arrives"], 60), note: text(o["note"], 160),
+-                     approveURL: approvalPage(trimmed(o["approve_url"] ?? o["approveUrl"])))
++                     approveURL: approvalPage(trimmed(o["approve_url"] ?? o["approveUrl"])),
++                     estimated: o["estimated"]?.bool == true, pickup: text(o["pickup"], 80))
+     }
+ 
+     /// An `approve_url` the card may open: a public https page (the guard every card link passes) matching an exact
+@@ -502,10 +508,11 @@
+         case watchPrice = "watch price"
+     }
+ 
+-    enum OrderAnswer: String, Hashable, Sendable { case pay, cancel }
++    /// `change`: a cancel that asks for the same cart with other quantities (GroceryOrder.swift).
++    enum OrderAnswer: String, Hashable, Sendable { case pay, cancel, change }
+ 
+     /// `expired`: left waiting past `lapse`; the add-on has lapsed it, so a Pay now would place nothing.
+-    enum OrderState: Hashable, Sendable { case waiting, approved, cancelled, replaced, expired }
++    enum OrderState: Hashable, Sendable { case waiting, approved, cancelled, changed, replaced, expired }
+ 
+     /// [rich-cards] How long an order card waits for Pay: the add-on's LAPSE (shopping.py), after which it answers a
+     /// late Pay with "this Pay places nothing".
+@@ -558,6 +565,11 @@
+     static func payMessage(_ o: Order) -> String {
+         let total = totalText(o, locale: messageLocale)
+         guard o.approveURL != nil else {
++            if o.estimated {
++                return "[Hermes HQ order \(o.id): pay]\nPlace this order now: \(o.store), estimated total \(total). "
++                    + "Place it only if the checkout still shows exactly this estimated total. If it is different now, stop and show me "
++                    + "a new order card. After that, only items sold by weight and the backups on the card may change the final charge."
++            }
+             return "[Hermes HQ order \(o.id): pay]\nPlace this order now: \(o.store), total \(total). "
+                 + "Pay exactly this total. If the total on the page is different now, stop and show me a new order card."
+         }
+@@ -589,7 +601,7 @@
+     static func orderAnswer(in text: String) -> (id: String, answer: OrderAnswer)? {
+         guard text.drop(while: \.isWhitespace).hasPrefix(orderLead), let g = orderMark.groups(text), let id = g[1],
+               let answer = g[2].flatMap(OrderAnswer.init(rawValue:)) else { return nil }
+-        return (id, answer)
++        return (id, answer == .cancel && secondLine(text).hasPrefix(changeLead) ? .change : answer)
+     }
+ 
+     /// [shopping] Whether `messages[index]` answers (Pay / Cancel) an order card in the reply right above it: the
+@@ -607,6 +619,7 @@
+     /// Your bubble's words for an answer (the card above shows the rest): "Buy: Trail Runner 2", "Pay $140.39".
+     static func bubbleWords(_ text: String) -> String? {
+         if let found = orderAnswer(in: text) {
++            if found.answer == .change { return "Cart changes" }
+             guard found.answer == .pay else { return "Cancel order" }
+             let line = secondLine(text)
+             if line.hasPrefix(approveLead) {
+@@ -624,6 +637,10 @@
+                 }
+                 return words
+             }
++            if let at = line.range(of: ", estimated total ", options: .backwards), let end = line.range(of: ". Place it only"),
++               at.upperBound < end.lowerBound {
++                return "Pay about \(line[at.upperBound..<end.lowerBound])"
++            }
+             if let at = line.range(of: ", total ", options: .backwards) {
+                 let rest = line[at.upperBound...]
+                 let total = rest.range(of: ". Pay exactly").map { String(rest[..<$0.lowerBound]) } ?? String(rest)
+@@ -721,6 +738,7 @@
+             switch card.answer {
+             case .pay: out.orderStates[card.callId] = .approved
+             case .cancel: out.orderStates[card.callId] = .cancelled
++            case .change: out.orderStates[card.callId] = .changed
+             case nil:
+                 if index < orderCalls.count - 1 {
+                     out.orderStates[card.callId] = .replaced
+@@ -747,8 +765,9 @@
+         if state == .approved, let service = o.approveService { return "Sent to \(service) for approval" }
+         return switch state {
+         case .waiting: nil
+-        case .approved: "You approved \(totalText(o, locale: locale, display: display))"
++        case .approved: "You approved \(o.estimated ? "about " : "")\(totalText(o, locale: locale, display: display))"
+         case .cancelled: "Cancelled. Nothing was charged."
++        case .changed: "Cart changes sent. Nothing was charged."
+         case .replaced: "A newer order replaced this one"
+         case .expired: "Expired. Ask for a fresh total."
+         }

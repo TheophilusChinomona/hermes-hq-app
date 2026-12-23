@@ -2,7 +2,7 @@ import { AxeBuilder } from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { expect, jasper, test } from './support/fixture'
+import { allowSyncedTiles, expect, jasper, test } from './support/fixture'
 
 const syncKey = 'hermes-hq-sync.pins'
 async function openTiles(page: Page) {
@@ -15,7 +15,7 @@ async function openTiles(page: Page) {
 }
 
 test('shared HQ tiles render static dashboards on request and keep their Bot, source and layout', async ({
-  hq: { page, server, dir, resize },
+  hq: { app, page, server, dir, resize },
 }) => {
   const definitions = [
     [
@@ -88,6 +88,7 @@ test('shared HQ tiles render static dashboards on request and keep their Bot, so
   page.on('request', (req) => {
     if (req.url().includes('example.invalid')) requests.push(req.url())
   })
+  await allowSyncedTiles(app, pins.map((pin) => pin.value))
   await jasper(page)
   await page.locator('#composer').fill('Keep this draft.')
   await resize(1440, 900)
@@ -242,7 +243,7 @@ test('Tiles can pin a chat file and prepare a separate Bot request for review', 
 })
 
 test('pinned Tiles and direct search restore this Mac’s page and only approved Bot files', async ({
-  hq: { page, server, dir, resize },
+  hq: { app, page, server, dir, resize },
 }) => {
   await resize(1440, 900)
   const value = join(dir, 'approved.html')
@@ -270,6 +271,7 @@ test('pinned Tiles and direct search restore this Mac’s page and only approved
       ],
     },
   }
+  await allowSyncedTiles(app, [value])
   await jasper(page)
   const rail = page.getByRole('navigation', { name: 'Workspace' })
   await rail.getByRole('button', { name: 'More' }).click()
@@ -303,7 +305,7 @@ test('pinned Tiles and direct search restore this Mac’s page and only approved
 })
 
 test('tile actions stay inert until reviewed and linked schedules can pause a page', async ({
-  hq: { page, server, dir },
+  hq: { app, page, server, dir },
 }) => {
   const value = join(dir, 'review.html')
   await writeFile(
@@ -326,6 +328,7 @@ test('tile actions stay inert until reviewed and linked schedules can pause a pa
     at: 22,
     data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] },
   }
+  await allowSyncedTiles(app, [value])
   await jasper(page)
   const tiles = await openTiles(page)
   await tiles.getByRole('button', { name: 'Options for Team calendar' }).click()

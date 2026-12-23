@@ -16,7 +16,7 @@ import {
   type ProfileResults,
 } from '../sessionReads'
 import type { SessionRow } from '../sessionActions'
-import { sessionPage } from '../sessionPage'
+import { addProjectUnreads, sessionPage } from '../sessionPage'
 import { sessionListMarks } from '../sessionMetadata'
 import { useSessionChanges } from '../sessionChanges'
 import { keyFor, storedId } from '../shared/identity'
@@ -442,6 +442,8 @@ async function projectSessions(gwScope: string, profile: string, signal: AbortSi
       if (sid) rows.set(sid, mergeSession(rows.get(sid), row))
     }
   }
+  if (!stored || stored.next_cursor || [...rows.values()].some(row => row.unread == null))
+    await addProjectUnreads(profile, rows, signal)
   return [...rows].filter(([, row]) => ordinaryChat(row))
 }
 
@@ -494,14 +496,13 @@ export function useSessionActivity(profiles: string[], signature: string, enable
   return useProfileActivity(profiles, signature, enabled).revision
 }
 
-const EMPTY_SET: ReadonlySet<string> = new Set()
-
-export function useWorkingProjects(
+export function useProjectStatus(
   bots: Bot[], signature: string, projects: Map<string, {profile: string; item: {id: string}}[]>,
   threads: Record<string, Thread>, needs: Set<string>, enabled: boolean,
 ) {
   const gwScope = useGatewayScope()
-  const { version, pending } = useSessionChanges()
+  const { version, pending, localRevision } = useSessionChanges()
+  const sideUnread = useHQ(s => s.sideUnread)
   const membership = useHQ(s => s.prefs.projectMembership)
   const profiles = useMemo(() => bots.map(bot => bot.id), [bots])
   const profileSet = useMemo(() => new Set(profiles), [profiles])
@@ -521,14 +522,6 @@ export function useWorkingProjects(
   // Mac builds with the Cards shelf also count work attached to an idle
   // chat. Read its existing index so a card change needs no picker refresh.
   const cards = useHQ((s: State & { chatCards?: { running: ReadonlySet<string> } }) => s.chatCards?.running)
-  const running = useMemo(() => {
-    const result = new Map<string, [string, SessionRow][]>()
-    for (const [profile, rows] of page.value?.results ?? []) {
-      const busy = rows.filter(([sid, row]) => row.running || cardRunning(cards, sid, row))
-      if (busy.length) result.set(profile, busy)
-    }
-    return result
-  }, [page.value, cards])
   const projectIndex = useMemo(() => {
     const roots = [...projects.keys()]
     const byId = new Map<string, string>()
@@ -543,13 +536,13 @@ export function useWorkingProjects(
   }, [projects])
   const pendingSet = useMemo(() => new Set(pending.map((p) => pairKey(p.profile, p.sid))), [pending])
   const { candidates, unresolved } = useMemo(() => {
-    const candidates: { profile: string; sid: string; key: string; row?: SessionRow }[] = []
+    const candidates: { profile: string; sid: string; key: string; row?: SessionRow; working: boolean; unread: boolean }[] = []
     const unresolved = new Map<string, string[]>()
     const listed = new Set<string>()
     const marksCache = new Map<string, ReturnType<typeof sessionListMarks>>()
     function add(profile: string, sid: string, key: string, row?: SessionRow) {
       const thread = threads[key]
-      if (thread?.prompts.length || needs.has(key) || thread?.archived || thread?.branch ||
+      if (thread?.archived || thread?.branch ||
           (thread && !ordinaryChat(chatOrigin(thread)))) return
       let marks = marksCache.get(profile)
       if (!marks) {
@@ -558,9 +551,14 @@ export function useWorkingProjects(
       }
       const saved = marks[sid]
       if (saved?.archived || !ordinaryChat(saved ?? {}) || pendingSet.has(pairKey(profile, sid))) return
-      candidates.push({ profile, sid, key, row })
+      const working = !thread?.prompts.length && !needs.has(key) &&
+        !!(row?.running || thread?.running || cardRunning(cards, sid, row, thread))
+      const unread = key !== keyFor(profile) &&
+        !!(sideUnread.get(profile)?.has(sid) || thread?.unread || (row?.unread ?? saved?.unread))
+      if (!working && !unread) return
+      candidates.push({ profile, sid, key, row, working, unread })
       // A Bot without a project can still match a shared folder by path.
-      if (thread?.projectId || !projectIndex.registered.has(profile) || !running.has(profile)) return
+      if (thread?.projectId || !projectIndex.registered.has(profile)) return
       const ids = unresolved.get(profile) ?? []
       ids.push(sid)
       if (row && row.id !== sid) ids.push(row.id)
@@ -569,7 +567,7 @@ export function useWorkingProjects(
     if (enabled) {
       for (const bot of bots) {
         const profile = bot.id
-        for (const [sid, row] of running.get(profile) ?? []) {
+        for (const [sid, row] of page.value?.results.get(profile) ?? []) {
           const main = primaryChat(row, bot.session, threads[keyFor(profile)]?.sid)
           const key = keyFor(profile, main ? undefined : sid)
           listed.add(key)
@@ -577,14 +575,13 @@ export function useWorkingProjects(
         }
       }
       for (const [key, thread] of Object.entries(threads)) {
-        if (thread.sid && (thread.running || cardRunning(cards, thread.sid, undefined, thread)) &&
-            profileSet.has(thread.profile) && !listed.has(key))
+        if (thread.sid && profileSet.has(thread.profile) && !listed.has(key))
           add(thread.profile, thread.sid, key)
       }
       for (const ids of unresolved.values()) ids.sort()
     }
     return { candidates, unresolved }
-  }, [enabled, projectIndex, threads, needs, pendingSet, bots, running, cards, profileSet])
+  }, [enabled, projectIndex, threads, needs, pendingSet, bots, page.value, cards, profileSet, sideUnread, localRevision])
   const owners = useProfileResults(
     [...unresolved.keys()],
     (profile, _signal, force) => {
@@ -602,24 +599,22 @@ export function useWorkingProjects(
     [[...unresolved], version],
     enabled && !!unresolved.size,
   )
-  const prevRef = useRef<ReadonlySet<string>>(EMPTY_SET)
-  const working = useMemo(() => {
-    if (!enabled) return EMPTY_SET
+  const status = useMemo(() => {
+    const unread = new Map<string, number>()
     const working = new Set<string>()
     const { roots, byId } = projectIndex
-    for (const { profile, sid, key, row } of candidates) {
+    for (const { profile, sid, key, row, working: busy, unread: fresh } of candidates) {
       const thread = threads[key]
       const ids = owners.value?.results.get(profile)
       const projectId = thread?.projectId || ids?.get(sid) || (row && ids?.get(row.id))
       const cwd = thread?.cwd || row?.cwd || row?.workspace
       const root = (projectId && byId.get(pairKey(profile, projectId))) ||
         owningFolder(cwd || undefined, roots) || (!cwd && membership?.[JSON.stringify([profile, sid])])
-      if (root) working.add(root)
+      if (!root) continue
+      if (busy) working.add(root)
+      if (fresh) unread.set(root, (unread.get(root) ?? 0) + 1)
     }
-    const prev = prevRef.current
-    if (prev.size === working.size && [...working].every((id) => prev.has(id))) return prev
-    prevRef.current = working
-    return working
-  }, [enabled, projectIndex, threads, candidates, owners.value, membership])
-  return { working, reload: owners.reload }
+    return { working, unread }
+  }, [projectIndex, threads, candidates, owners.value, membership])
+  return { ...status, reload: owners.reload }
 }

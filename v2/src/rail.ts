@@ -16,7 +16,7 @@ export function marketplaceGroup(host?: HostInfo) {
     return {
       heading: 'Marketplace',
       items: [
-        { id: 'connect-apps', detail: 'Built-in Connectors and Composio' },
+        { id: 'connect-apps', detail: 'Email, calendars, files and more' },
         { id: 'marketplace', detail: 'Nous Research · Built into Hermes' },
       ],
     }
@@ -36,10 +36,12 @@ export function marketplaceGroup(host?: HostInfo) {
   return { heading: catalogs?.skillSearch || catalogs?.pluginBrowse ? 'Marketplace' : 'Installed', items }
 }
 
-export const appProviders = ['connectors', 'composio'] as const
-export function providerDetail(id: (typeof appProviders)[number], connected?: boolean) {
-  if (id === 'connectors') return 'Nous Research · Built into Hermes'
-  return connected ? 'Project connected' : 'More apps · Uses a project key'
+// Connect Apps picks the method for each app. Composio keeps its own page for the project key
+// and Bot access. A saved Built-in Connectors pin still opens Connect Apps.
+export const appProviders = ['composio'] as const
+export const retiredTools = ['connectors'] as const
+export function providerDetail(connected?: boolean) {
+  return connected ? 'Key and Bot access · Connected' : 'Key and Bot access'
 }
 
 export function railItem(id:string){

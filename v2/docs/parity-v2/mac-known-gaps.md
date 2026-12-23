@@ -30,6 +30,15 @@ These are source patches for separate components. Installing the Mac app leaves 
 | Hermes `3158e0779a` | [Compact history](../../native/hermes-compact-history.patch) | Supply the missing public fields even when no stored snapshot is available. |
 | Hermes HQ push add-on at `26db15d` | [Recurrence](../../native/hermes-hq-recurrence.patch) and [task API](../../native/hermes-hq-task-api.patch) | Apply both together. Accept custom intervals and a verified calendar on create and edit, then persist the next occurrence in that calendar. |
 | Same add-on | [Mac push](../../native/hermes-hq-mac-push.patch) | Deliver sealed Mac alerts to a configured topic. The existing v1 topic stays separate. |
+| Same add-on | [Draft and action cards](../../native/hermes-hq-rich-cards.patch) | Remind bots in HQ chats how to find enabled draft and action tools. A draft lets the user review the message. Delivery and file uploads still require a connected service with the appropriate access. |
+
+After applying the card patch, run `python -m pytest -q test_show_cards.py test_drafts.py` in the add-on directory. On iPhone and iPad, run `npm run test:ios-regressions -- CardDiscoveryTests DraftCardsTests PushRegistrarTests`. With notifications off, a writable gateway should receive card acknowledgements without a device token. On Mac, `tests/result-cards.spec.ts` checks the same acknowledgements when the user opens a chat with result cards enabled.
+
+In a Hermes chat, type `/cards` or open **Bot Info** to inspect the five card groups. On iPhone and iPad, **Chat Actions → Check Rich Cards** opens the same check. **Fix cards** retries missing acknowledgements and leaves disabled tools off. **Prepare a draft request** fills an empty composer for review. It never replays an earlier turn automatically.
+
+The add-on patch adds optional Slack draft fields. Use `delivery: "read_only"` for a connection that cannot post or `"needs_access"` when a posting tool needs authorization. Both limit the draft to manual sharing. A `file_name` is a display hint only. The person chooses the file on the device and checks the destination in the receiving app. Existing gateways can still return a draft without those fields. A successful card check does not verify posting or upload permissions.
+
+For an offline Debug simulator fixture, launch with `-HQDemoChat 2 -HQDemoAutoOpen YES -HQDemoCardRecovery YES`. Add `-HQDemoReviewDraft YES` for the share review or `-HQDemoCheckCards YES` for the missing acknowledgement. The fixture uses no external accounts.
 
 For push, set `HQ_MAC_PUSH_PROFILE` at signing time to a current Mac Developer ID profile for `com.hqbot.preview2.mac` granting [Apple’s production push entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.aps-environment). The Workspace helper’s profile cannot grant it to the outer app. The gateway must support sealed alerts and direct APNs delivery or a private relay configured for that topic. Enable `HERMES_HQ_MAC_PUSH_TOPICS=com.hqbot.preview2.mac` there. The default public relay is excluded. Keep the signing profile and delivery credentials outside source control.
 

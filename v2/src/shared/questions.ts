@@ -83,6 +83,8 @@ export function promptReview(q: Question) {
 }
 
 export function restoreQuestion(prior: Question | undefined, next: Question): Question {
+  // An update to the same connection card keeps the size the person chose.
+  if (prior?.operation && next.operation && prior.id === next.id) return { ...next, minimized: prior.minimized }
   if (!prior || prior.toolExplanation !== next.toolExplanation || promptReview(prior) !== promptReview(next)) return next
   return {
     ...next,

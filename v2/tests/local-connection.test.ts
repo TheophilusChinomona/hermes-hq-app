@@ -881,3 +881,22 @@ test('gateway.start_timeout does not overwrite active reconnecting state with of
   await new Promise((r) => setImmediate(r))
   assert.deepEqual(connStates(), ['reconnecting', 'reconnecting', 'offline'])
 })
+
+test('remote Hermes lists open compacted local chats by root while keeping tip metadata', async (t) => {
+  const tip = { profile: 'jasper', id: 'segment', _lineage_root_id: 'local-project', title: 'Project notes',
+    pinned: true, running: true, source: 'gui', message_count: 5 }
+  const sessions = [tip, { ...tip, id: 'second', _lineage_root_id: 'ordinary' }]
+  const hermes = new Hermes(new Files(tmpdir()), () => {}, () => {
+    throw Error('Unexpected WebSocket fallback')
+  }, undefined, async () => Response.json({ sessions }))
+  t.after(() => hermes.close())
+  for (const scope of ['stored', 'live'] as const) {
+    const page = await hermes.sessions({ profile: 'jasper', scope })
+    assert.deepEqual(page.sessions.map(r => [r.id, r.session_id, r.resolved_id]), [
+      ['local-project', 'local-project', 'local-project'],
+      ['ordinary', 'second', 'second'],
+    ])
+    assert.equal(page.sessions[0].title, tip.title)
+    assert.equal(page.sessions[0].pinned, true)
+  }
+})

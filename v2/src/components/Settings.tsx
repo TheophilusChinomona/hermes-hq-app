@@ -63,7 +63,7 @@ import {sendMode} from '../store'
 import { VoiceSelector } from './Inspector'
 import { addWordFix } from '../shared/talk'
 import type { FeatureProps } from './agent/AgentHub'
-import { changeCapability } from './Apps'
+import { changeCapability } from './Skills'
 
 function Switch({
   title,

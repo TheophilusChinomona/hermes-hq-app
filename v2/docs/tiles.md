@@ -16,7 +16,7 @@ Choose **Show preview** on a synced card to allow just that source on this devic
 
 Approved HTML tiles that need a script to draw can now display a preview automatically. HQ draws the tile offline at the size of its space on the board. It redraws the preview when the file updates. The drawing has no access to HQ, chats, other files or the network. **Hide previews** turns off the approval on this device.
 
-To interact with a chart or its controls, open the tile and choose **Run Interactive Tile**. Choose **Stop** to close it. On iPhone and iPad, **Use as Preview** keeps the current view as a still image on this board until the file changes, you hide previews or the board closes. If an offline script cannot draw, HQ can show saved readings from the tile’s data instead.
+Open an interactive tile to use it right away. It runs offline until you stop it, close it or the file changes. Reopen the tile to start again. Requests to a Bot still need your review. On iPhone and iPad, **Use as Preview** keeps the current view as a still image on this board until the file changes, you hide previews or the board closes. If an offline script cannot draw, HQ can show saved readings from the tile’s data instead.
 
 Choose **Edit** to move, resize or remove tiles, then **Done**. Removing a tile leaves the source file intact. Pages, order, sizes and source paths sync. On desktop, the tile menu also provides keyboard controls. Escape cancels a drag and **Undo tile change** reverses the last move or edit.
 

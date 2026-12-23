@@ -120,6 +120,15 @@ if connections:
     mock = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mock)
     mock.ARGS = SimpleNamespace(no_logo=set(), latency=0, slow_activate=0)
+    # The app accepts only Composio's own addresses for a project.
+    local_view = mock.Handler.session_view
+
+    def session_view(self, sid):
+        view = local_view(self, sid)
+        view['mcp']['url'] = f'https://backend.composio.dev/tool_router/v3/{sid}/mcp'
+        return view
+
+    mock.Handler.session_view = session_view
     mock.reset()
     mock.ST['extra'] = 61  # More matches than the server's largest page.
     mock.ST['seed'] = [dict(toolkit='gmail'), dict(toolkit='github', status='EXPIRED')]
@@ -246,7 +255,70 @@ base_stream = settings.stream_intro
 helpers = {}
 
 
+# A Bot asks for apps, and Hermes reports each step by operation id.
+connect_card = os.path.isfile('UITests/connect-card.txt')
+operation = {}
+
+
+def connection(kind, **extra):
+    stored = operation['stored']
+    operation['seq'] += 1
+    settings.emit(stored, kind, dict(op_id=operation['id'], seq=operation['seq'], deadline_at=time.time() + 600, timeout_seconds=600,
+                                     targets=[dict(row) for row in operation['targets']], **extra))
+
+
+def ask_for_apps(stored, targets):
+    operation.update(stored=stored, id='op-' + str(len(targets)), seq=0, targets=[
+        dict(dict(kind='connector', action='connect', state='pending'), **target) for target in targets])
+    settings.emit(stored, 'message.start')
+    settings.emit(stored, 'message.interim', dict(text='Let me check.'))
+    connection('connection.request')
+
+
+def settle(text):
+    connection('connection.update', settled=True, settled_by='targets')
+    settings.emit(operation['stored'], 'message.complete', dict(text=text, status='complete'))
+
+
+def answer_connection(result):
+    rows = {row['name']: row for row in operation['targets']}
+    for answer in result.get('targets', []):
+        row = rows[answer['name']]
+        if answer['status'] == 'skipped':
+            row['state'] = 'skipped'
+        else:
+            assert not row.get('required_env') or answer.get('env')
+            row.update(state='initiated', connect_url=os.environ['HQ_FIXTURE_SIGN_IN'])
+    if result.get('settled_by') == 'continue' or all(row['state'] == 'skipped' for row in rows.values()):
+        return settle('Okay, I’ll leave that for now.')
+    connection('connection.update', settled=False)
+
+
+def finish_sign_in():
+    # The person closed the sign-in page, so the account is ready.
+    for row in operation['targets']:
+        if row['state'] == 'initiated':
+            row.update(state='connected', connect_url=None)
+    if all(row['state'] in ('connected', 'skipped') for row in operation['targets']):
+        return settle('You’re free from 1:30 to 4:00 on Friday.')
+    connection('connection.update', settled=False)
+
+
 def stream(name, chat, text, hold=None, n=0):
+    if connect_card and text in ('Am I free on Friday?', 'Share the plan'):
+        time.sleep(0.4)
+        return ask_for_apps(chat['id'], [
+            dict(name='googlecalendar', display='Google Calendar', description='See when you’re free'),
+        ] if text == 'Am I free on Friday?' else [
+            dict(name='slack', display='Slack', action='reconnect'),
+            dict(name='notion', display='Notion', description='Read the plan'),
+        ])
+    if connect_card and text == 'Use my notes':
+        time.sleep(0.4)
+        settings.emit(chat['id'], 'message.start')
+        settings.emit(chat['id'], 'message.complete', dict(
+            text='Notion isn’t connected yet. [Connect Notion](https://connect.composio.dev/link/lk_fixture)', status='complete'))
+        return
     if questions and text == 'Check delivery':
         stored = chat['id']
         time.sleep(0.4)
@@ -352,8 +424,13 @@ def rpc(method, params):
                      authenticated=True)])
         if method in ('session.context_breakdown', 'session.usage'):
             return dict(context_used=24000, context_max=128000)
+    if connect_card and method in ('connection.respond', 'connectors.operation.wake'):
+        settings.record_write(method, params)
+        assert params['op_id'] == operation['id'] and params['owner']['type'] == 'session'
+        step = finish_sign_in if method.endswith('wake') else lambda: answer_connection(params['result'])
+        threading.Timer(0.3, step).start()
+        return dict(status='ok', settled=False)
     if questions and method == 'clarify.respond':
-        import threading
         settings.record_write(method, params)
         _, chat = settings.find_chat(params['session_id'])
         def finish():

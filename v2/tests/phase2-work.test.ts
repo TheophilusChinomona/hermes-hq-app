@@ -179,10 +179,11 @@ test('Favorites uses approved board pictures even when more tiles are visible th
 test('script-disabled WebKit restores fields from file data and distinguishes interactive tiles from static ones', () => {
   const swift = readFileSync('native/DashboardViews.swift', 'utf8')
   const binding = swift.split('static let binding = #"""')[1].split('"""#')[0]
-  const read = (raw: string, innerText = '', graphic = false) => {
+  const read = (raw: string, innerText = '', graphic = false, full = false, botControl = false) => {
     const slot = { matches: () => true, getAttribute: () => 'count', textContent: '' }
-    const body = { innerText, querySelector: () => graphic, querySelectorAll: () => [slot] }
-    const run = runInNewContext('(function(){' + binding + '})()', { raw, document: { body } })
+    const body = { innerText, querySelector: (selector: string) =>
+      selector.startsWith('[data-hermes-send]') ? botControl : graphic, querySelectorAll: () => [slot] }
+    const run = runInNewContext('(function(){' + binding + '})()', { raw, full, document: { body } })
     return { run, value: slot.textContent }
   }
   const block = '<script type="application/json">{"count":"<b>42</b>"}</script>'
@@ -194,6 +195,9 @@ test('script-disabled WebKit restores fields from file data and distinguishes in
   assert.equal(read(script, 'Loading…').run, true)
   assert.equal(read(script, 'Orders 42').run, false)
   assert.equal(read(script, '', true).run, false)
+  assert.equal(read(script, 'Count', true, true).run, true)
+  assert.equal(read(script, 'Send', true, true, true).run, false)
+  assert.equal(read(block, 'Totals', false, true).run, false)
 })
 
 test('old tile readings make a board face without running file scripts or exposing configuration', async () => {

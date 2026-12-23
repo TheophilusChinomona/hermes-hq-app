@@ -459,12 +459,12 @@ function orderIdentity(store: string, total: number, code: string, items: Data[]
 }
 
 // The native add-on returns {order:"waiting",id} without a success bit.
-// A waiting mark must describe the entire review, not just the first
-// twenty items of a longer order or a result from another invocation.
+// A waiting mark must describe the entire review, including every item of
+// a long order, and never a result from another invocation.
 function waitingOrder(quote: Data, data: Data) {
   const total = exactAmount(quote, quote.total)
   const items = values(quote.items)
-  if (!total || !items.length || items.length > 20 || !word(quote,'store')) return false
+  if (!total || !items.length || items.length > 60 || !word(quote,'store')) return false
   const identity = orderIdentity(word(quote,'store'),total,currency(quote),items)
   return data.id === 'o-' + digest(identity)
 }
@@ -876,7 +876,10 @@ function makeCards(m: Message): Card[] {
         ambiguousPayment ||
         ambiguousShipping ||
         !amounts ||
-        [store, payWith, word(ship, 'name'), word(ship, 'address'), ...titles].some(ambiguousHeader) ||
+        [store, payWith, word(ship, 'name'), word(ship, 'address'), ...titles,
+          ...[a.pickup, ...items.flatMap(i => [i.group, i.backup])].map(string)].some(ambiguousHeader) ||
+        [a.pickup, ...items.flatMap(i => [i.group, i.backup])].some(v => v != null && typeof v !== 'string') ||
+        (a.estimated != null && typeof a.estimated !== 'boolean') ||
         items.some((i) => !productOptions(i.options))
       const unavailable = !!m.outcomeUnavailable || !successfulOrderResult(a, r)
       return one('order', 'Order review', store, {
@@ -892,7 +895,8 @@ function makeCards(m: Message): Card[] {
         ...(items.length > 20 ? {priorId: 'o-' + digest(identity.slice(0,23))} : {}),
         details: [
           ...titles.map((s, i) =>
-            line(s, word(items[i], 'detail'), orderOptions(items[i].options), money(a, items[i].price)),
+            line(s, word(items[i], 'detail'), orderOptions(items[i].options), money(a, items[i].price),
+              word(items[i], 'backup') && 'Backup: ' + word(items[i], 'backup')),
           ),
           ...values(a.charges).map((c) => {
             const raw = word(c, 'amount')
@@ -902,6 +906,7 @@ function makeCards(m: Message): Card[] {
           line(word(ship, 'name'), word(ship, 'address')) &&
             'Ship to · ' + line(word(ship, 'name'), word(ship, 'address')),
           payWith && !unsafePayment ? 'Pay with · ' + payWith : '',
+          word(a, 'pickup') && 'Pickup · ' + word(a, 'pickup'),
           word(a, 'arrives') && 'Arrives · ' + word(a, 'arrives'),
           amounts === 'mismatch'
             ? 'The prices and charges don’t match the total. Ask for a corrected order.'

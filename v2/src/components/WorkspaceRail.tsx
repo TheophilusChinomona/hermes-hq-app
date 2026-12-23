@@ -13,7 +13,7 @@ import { memo, useRef, useState, type KeyboardEvent } from 'react'
 import {isMuted} from '../shared/notifications'
 import { get, hasUnread, modal, pref, returnToBots, set, settings, toast, useHQ } from '../store'
 import {inWindow,kanbanKey,kanbanMode,railLayout,sidebarLayout,railAvailable,moveRail,saveRail,pinChange,defaultRail,visibleRail,isDivider,isWork} from '../shared/rail'
-import { appProviders, marketplaceGroup, railItem, openRail } from '../rail'
+import { appProviders, retiredTools, marketplaceGroup, railItem, openRail } from '../rail'
 import { desktopGroups as nativeGroups } from '../shared/clawSections'
 import { destinations, workPages } from '../workspace'
 import { isOpenClaw } from '../shared/availability'
@@ -379,7 +379,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                 onClick={() => toggle('gateway')}
               />
             </div>}
-            {!claw && gatewayTools.filter(id => !appProviders.some(provider => provider === id) && !markets.some(item => item.id === id)).map(id => toolRow(id))}
+            {!claw && gatewayTools.filter(id => ![...appProviders, ...retiredTools].some(tool => tool === id) && !markets.some(item => item.id === id)).map(id => toolRow(id))}
             {matches('HQ 2 guide') && <div className="place-option">
               <button onClick={() => { close(); modal('hq2Guide') }}><navigationIcons.knowledge size={17} />{uiText("HQ 2 guide")}</button>
             </div>}

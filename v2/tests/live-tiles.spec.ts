@@ -1,4 +1,4 @@
-import {test,expect,jasper} from './support/fixture'
+import {test,expect,jasper,allowSyncedTiles} from './support/fixture'
 import type {Page} from '@playwright/test'
 import {readFile,writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
@@ -58,6 +58,7 @@ test('controls require review, reject stale files and send one reviewed action o
   server.profiles[0].ui_meta[syncKey]={v:1,at:8,data:{pins:[pin],pages:[{id:'main',name:'Main'}]}}
   const saved=join(dir,'Snapshot.png')
   await app.evaluate(({dialog},filePath)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath})},saved)
+  await allowSyncedTiles(app, [path])
   await jasper(page)
   await page.locator('#composer').fill('Do not overwrite')
   const tiles=await openTiles(page)
@@ -131,7 +132,7 @@ test('a submitted tile request survives reopening on a second client and can pin
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(1)
 })
 
-test('approved script-drawn tiles render offline on the board and refresh without exposing HQ', async ({ hq: { page, dir, server } }) => {
+test('approved script-drawn tiles render offline on the board and refresh without exposing HQ', async ({ hq: { app, page, dir, server } }) => {
   const path = join(dir, 'Chart.html')
   const requests: string[] = []
   page.on('request', request => {
@@ -143,6 +144,7 @@ test('approved script-drawn tiles render offline on the board and refresh withou
   const pin = { id: 'chart', title: 'Chart', profile: 'atlas', kind: 'file', value: path, label: 'Chart.html',
     sessionId: 'atlas-main', sessionTitle: 'Agenda', pinnedAt: 1 }
   server.profiles[0].ui_meta[syncKey] = { v: 1, at: 8, data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] } }
+  await allowSyncedTiles(app, [path])
   await jasper(page)
   const tiles = await openTiles(page)
   await tiles.getByRole('button', { name: 'Show preview for Chart' }).click()
@@ -156,10 +158,12 @@ test('approved script-drawn tiles render offline on the board and refresh withou
   expect(requests).toEqual([])
   await tiles.getByRole('button', { name: 'Open Chart' }).click()
   const preview = page.getByRole('dialog', { name: 'Chart' })
-  await expect(preview.getByText('Run this interactive tile to see its contents.')).toBeVisible()
+  const frame = preview.frameLocator('iframe')
+  await expect(frame.getByText('Updated chart undefined undefined offline')).toBeVisible()
+  await expect(preview.getByRole('button', { name: 'Run interactive tile' })).toHaveCount(0)
+  await preview.getByRole('button', { name: 'Stop interactive tile' }).click()
   await expect(preview.locator('iframe')).toHaveCount(0)
   await preview.getByRole('button', { name: 'Run interactive tile' }).click()
-  const frame = preview.frameLocator('iframe')
   await expect(frame.getByText('Updated chart undefined undefined offline')).toBeVisible()
   await writeFile(path, '<p>Sales 42</p>' + script)
   await preview.getByRole('button', { name: 'Refresh preview' }).click()
@@ -173,19 +177,18 @@ test('approved script-drawn tiles render offline on the board and refresh withou
   }
 })
 
-test('interactive HTML is opt-in for one file version and runs without a chat bridge',async({hq:{page,dir,server}})=>{
+test('opening interactive HTML runs just that version without a chat bridge',async({hq:{app,page,dir,server}})=>{
   const path=join(dir,'Offline.html')
   const html='<button onclick="this.textContent=typeof window.hq+typeof window.hermes">Count</button><script>document.body.dataset.ran="yes"</script>'
   await writeFile(path,html)
   const pin={id:'offline',title:'Offline',profile:'atlas',kind:'file',value:path,label:'Offline.html',sessionId:'atlas-main',sessionTitle:'Agenda',pinnedAt:1}
   server.profiles[0].ui_meta[syncKey]={v:1,at:8,data:{pins:[pin],pages:[{id:'main',name:'Main'}]}}
+  await allowSyncedTiles(app, [path])
   await jasper(page)
   const tiles=await openTiles(page)
   await tiles.getByRole('button',{name:'Open Offline'}).click()
   const preview=page.getByRole('dialog',{name:'Offline'})
   const frame=preview.frameLocator('iframe')
-  await expect(frame.locator('script,[onclick]')).toHaveCount(0)
-  await preview.getByRole('button',{name:'Run interactive tile'}).click()
   await expect(preview.locator('iframe')).toHaveAttribute('sandbox','allow-scripts')
   await frame.getByText('Count').click()
   await expect(frame.getByText('undefinedundefined')).toBeVisible()
@@ -194,10 +197,14 @@ test('interactive HTML is opt-in for one file version and runs without a chat br
   await expect(frame.getByText('Updated')).toBeVisible()
   await expect(frame.locator('script,[onclick]')).toHaveCount(0)
   await expect(preview.getByRole('button',{name:'Run interactive tile'})).toBeVisible()
+  await page.keyboard.press('Escape')
+  await tiles.getByRole('button',{name:'Open Offline'}).press('Enter')
+  await expect(frame.getByText('Updated')).toBeVisible()
+  await expect(frame.locator('body')).toHaveAttribute('data-ran','yes')
   expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
 })
 
-test('legacy data draws a preview but keeps the full interactive page available', async ({ hq: { page, dir, server } }) => {
+test('legacy data draws a preview but keeps the full interactive page available', async ({ hq: { app, page, dir, server } }) => {
   const path = join(dir, 'Proofs.html')
   await writeFile(path, '<html><head><title>Proofs</title></head><body><div></div>' +
     '<script type="application/json" id="data">{"total":37,"updated":"2026-05-01"}</script>' +
@@ -205,6 +212,7 @@ test('legacy data draws a preview but keeps the full interactive page available'
   const pin = { id: 'proofs', title: 'Proofs', profile: 'atlas', kind: 'file', value: path, label: 'Proofs.html',
     sessionId: 'atlas-main', sessionTitle: 'Agenda', pinnedAt: 1 }
   server.profiles[0].ui_meta[syncKey] = { v: 1, at: 8, data: { pins: [pin], pages: [{ id: 'main', name: 'Main' }] } }
+  await allowSyncedTiles(app, [path])
   await jasper(page)
   const tiles = await openTiles(page)
   await tiles.getByRole('button', { name: 'Show preview for Proofs' }).click()
@@ -212,7 +220,5 @@ test('legacy data draws a preview but keeps the full interactive page available'
   await expect(tiles.getByText('Open to run')).toHaveCount(0)
   await tiles.getByRole('button', { name: 'Open Proofs' }).click()
   const preview = page.getByRole('dialog', { name: 'Proofs' })
-  await expect(preview.locator('iframe')).toHaveCount(0)
-  await preview.getByRole('button', { name: 'Run interactive tile' }).click()
   await expect(preview.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts')
 })

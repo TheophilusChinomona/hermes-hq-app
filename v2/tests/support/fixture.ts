@@ -976,6 +976,17 @@ const catalog = [
   ['box', 'Box', 'Organize shared files and folders.', 'Files and docs'],
 ].map(([slug, name, description, category]) => ({ slug, name, description, category }))
 
+// Simulate the device's file permission only for the synced tiles named by this test.
+export async function allowSyncedTiles(app: ElectronApplication, paths: string[]) {
+  await app.evaluate(({ dialog }, files) => {
+    dialog.showMessageBox = (async (_win: unknown, options: Electron.MessageBoxOptions) => {
+      if (options?.buttons?.[1] !== 'Allow tile' || !files.includes(options.detail?.split('\n')[0] ?? ''))
+        throw Error('Unexpected file permission request')
+      return { response: 1, checkboxChecked: false }
+    }) as typeof dialog.showMessageBox
+  }, paths)
+}
+
 export type Session = {
   app: ElectronApplication
   page: Page

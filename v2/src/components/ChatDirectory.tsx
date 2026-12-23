@@ -43,7 +43,7 @@ import {
   useDirectory,
   useProfileActivity,
   useProfileResults,
-  useWorkingProjects,
+  useProjectStatus,
 } from './sessionDirectory'
 function Query({q,change,refresh,hint,submit}:{q:string;change:(s:string)=>void;refresh:()=>void;hint:string;submit?:()=>void}){
  return <div className="library-search"><label className="search-field">
@@ -601,8 +601,8 @@ function SessionSubtitle({ chatKey, title, detail, fallback, word }: {
 }
 
 type Holder={profile:string;item:ProjectInfo}
-const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, muted, onOpen, onStar}:{
-  id: string; holders: Holder[]; favorite: boolean; working: boolean; muted: boolean;
+const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, unread, muted, onOpen, onStar}:{
+  id: string; holders: Holder[]; favorite: boolean; working: boolean; unread: number; muted: boolean;
   onOpen: (id: string) => void; onStar: (id: string) => void;
 }){
   const name = holders[0].item.name
@@ -610,7 +610,9 @@ const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, mut
     <Row
       leading={<ProjectLook id={id}/>}
       action={() => onOpen(id)}
-      detail={<>{working&&<><SessionWorking/> · </>}{holders.map(h => '@' + h.profile).join(', ')}</>}
+      detail={<>
+        {unread > 0 && <><span className="project-unread">{unread} {uiText("Unread")}</span> · </>}
+        {working&&<><SessionWorking/> · </>}{holders.map(h => '@' + h.profile).join(', ')}</>}
       right={muted ? <BellOff size={15} role="img" aria-label={uiText("Project muted")}/> : undefined}
     >{name}</Row>
     <Button plain icon={Star} size={15} className="command-star" aria-pressed={favorite}
@@ -619,7 +621,15 @@ const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, mut
   </div>
 })
 
-export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; workspace?:boolean; visible?:boolean}){
+export function useProjectSelection(enabled: boolean) {
+ const [project, setProject] = useState('')
+ useEffect(() => { if (!enabled) setProject('') }, [enabled])
+ return { project, setProject }
+}
+
+export function ChatProjects({bot, project: key, setProject: pick, workspace = false, visible = true}:{
+ bot: Bot; workspace?: boolean; visible?: boolean
+} & ReturnType<typeof useProjectSelection>){
  const active=useHQ(s=>workspace&&!s.noChat?threadMeta(s)[s.key]:undefined)
  const faces = useHQ(s => workspace && s.prefs.sessionFaces !== false)
  const threads = useHQ(threadMeta)
@@ -632,7 +642,6 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const botMap=useMemo(()=>new Map(bots.map(b=>[b.id,b])),[bots])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
  const [q,write]=useState('')
- const [key,pick]=useState('')
  const directory=useRef<HTMLDivElement>(null)
  const previous=useRef<{id:string;top:number}|null>(null)
  useLayoutEffect(()=>{
@@ -696,7 +705,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
    ()=>group?group.map(h=>pairKey(h.profile,h.item.id)).join('|'):'',
    [group],
  )
- const {working:workingProjects,reload:reloadOwners}=useWorkingProjects(bots,signature,projects,threads,needs,visible&&!selected&&!!projects.size)
+ const {working:workingProjects,unread:unreadProjects,reload:reloadOwners}=useProjectStatus(bots,signature,projects,threads,needs,visible&&!selected&&!!projects.size)
  const defaultBot=string(record(p.projectBots)[key])
  const term = q.trim().toLowerCase()
  const {starred,others,filtered}=useMemo(()=>{
@@ -926,7 +935,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
  const openProject = useCallback((id: string) => {
    previous.current={id,top:directory.current?.scrollTop??0}
    pick(id); more(32); fail(''); ask(false)
- }, [])
+ }, [pick])
  const mutedProjects = record(p.projectNotify)
  const projectRow = ([id, holders]: [string, Holder[]]) => (
    <ProjectRow
@@ -935,6 +944,7 @@ export function ChatProjects({bot, workspace = false, visible = true}:{bot:Bot; 
      holders={holders}
      favorite={favoriteSet.has(id)}
      working={workingProjects.has(id)}
+     unread={unreadProjects.get(id) ?? 0}
      muted={mutedProjects[id] === 'mute'}
      onOpen={openProject}
      onStar={star}

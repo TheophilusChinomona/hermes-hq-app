@@ -189,3 +189,34 @@ test('native waiting order receipts require an exact ID in history, a deferred c
   }
   assert.deepEqual(cards('order_card',{...quote,total:'12,50'},receipt),[])
 })
+
+test('Slack handoffs keep the draft identity and cannot become send decisions', async () => {
+  const args = { ...draft, app: 'Slack (Studio)', to: '#design' }
+  const [original] = cards('draft_message', args)
+  const send = cardChoices(original).find(c => c.action === 'send')!
+  assert.ok(send)
+  for (const restriction of [{delivery:'read_only'}, {delivery:'needs_access'}, {file_name:'Launch.pdf'}]) {
+    const [card] = cards('draft_message', {...args, ...restriction})
+    const id = await cardId(card)
+    assert.equal(id, await cardId(original))
+    assert.deepEqual(cardChoices(card).map(c => c.action), ['skip'])
+    assert.throws(() => cardMessage(card, id, send, draft.body), /unavailable/)
+  }
+})
+
+test('card check is read-only and repair retries only unacknowledged supported tools', async () => {
+  const puts: string[] = []
+  const caps = new CardCapabilities(async ({method, path}) => {
+    if (method === 'PUT') {
+      puts.push(path.split('/').at(-2)!)
+      return {ok: path.endsWith('/drafts/cards')}
+    }
+    return {ok:true, draftCards:true, actCards:false, shoppingCards:true, shoppingCardsShown:true, travelCards:true}
+  }, () => 'owner')
+  const before = await caps.report('ivy', false)
+  assert.equal(before[0].state, 'Needs repair')
+  assert.deepEqual(puts, [])
+  const after = await caps.report('ivy', true)
+  assert.deepEqual(after.map(r => r.state), ['Restored','Off','Unavailable','Working','Needs repair'])
+  assert.deepEqual(puts, ['drafts','travel'])
+})

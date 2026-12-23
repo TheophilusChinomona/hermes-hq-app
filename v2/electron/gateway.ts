@@ -48,7 +48,7 @@ import {
   type Receipt,
   type RpcName,
 } from '../src/shared/types'
-import { errorText, hash, keyFor, millis, record, string, storedId } from '../src/shared/identity'
+import { errorText, hash, hermesSessionId, keyFor, millis, record, string, storedId } from '../src/shared/identity'
 import { extractFiles, interruptedReply, questionOf, short, toMessages, plain } from '../src/shared/messages'
 import { cleanPreviewText } from '../src/hq/bot-preview'
 import { lastShownMessage, unreadTime, replyForPerson } from '../src/shared/chatPreview'
@@ -59,6 +59,7 @@ import { visibleRow } from '../src/shared/timeline'
 import { checkpoint, DisplayHistory } from './displayHistory'
 import { publicRows } from '../src/shared/continuity'
 import { compressionReceipt } from './compression'
+import { ConnectionCards } from './connectionCards'
 
 const TITLE = 'Bot Chat'
 const HISTORY_PAGE_SIZE = 90
@@ -337,6 +338,7 @@ export class Hermes {
     for (const key of this.historyChecks.keys()) if (key.startsWith(profile + '::')) this.historyChecks.delete(key)
   }
   private requests = new Map<string, { frame: ServerRequest; question: Question }>()
+  private cards = new ConnectionCards()
   // A transport frame can be replaced or replayed. Reserve the underlying
   // request before writing and keep it reserved if the receipt is lost.
   private sentApprovals = new Set<string>()
@@ -426,6 +428,7 @@ export class Hermes {
     this.editCache.clear(profile)
     for(const key of this.subscriptions.keys())if(key.startsWith(profile+'::'))this.subscriptions.delete(key)
     for(const key of this.requests.keys())if(JSON.parse(key)[0]===profile)this.requests.delete(key)
+    this.cards.forget(profile)
     for(const key of this.promptDeadlines.keys())if(JSON.parse(key)[0]===profile)this.promptDeadlines.delete(key)
     this.previewCache.delete(profile)
     this.profiles.rows.delete(profile)
@@ -459,6 +462,7 @@ export class Hermes {
     this.compressionPlans.clear()
     this.editCache.clear()
     this.requests.clear()
+    this.cards.forget()
     this.sentApprovals.clear()
     this.approvalFrames.clear()
     this.promptDeadlines.clear()
@@ -547,6 +551,7 @@ export class Hermes {
     this.conversation.detach(profile)
     for (const k of this.subscriptions.keys()) if (k.startsWith(profile + '::')) this.subscriptions.delete(k)
     for (const k of this.requests.keys()) if (JSON.parse(k)[0] === profile) this.requests.delete(k)
+    this.cards.forget(profile)
     this.browser?.revoke(profile)
     // A transport exit follows gateway.reconnecting synchronously. Preserve
     // that event so the renderer doesn't start a second recovery timer.
@@ -636,7 +641,17 @@ export class Hermes {
     const catalogEvent: string = type
     if (catalogEvent === 'platforms.changed' || catalogEvent === 'connection.update') {
       this.readCache.invalidateDomain('misc', profile)
-      return this.emit({ kind: 'serviceChanged', profile, service: catalogEvent })
+      this.emit({ kind: 'serviceChanged', profile, service: catalogEvent })
+      const change = catalogEvent === 'connection.update' && sid ? this.cards.update(profile, sid, p) : undefined
+      if (change?.question) this.emit({ kind: 'request', profile, sid: sid!, request: change.question })
+      else if (change?.settled) this.emit({ kind: 'chat', profile, sid: sid!, type: 'request.cancel',
+        payload: { id: string(p.op_id), connected: change.settled }, seq: e.seq, epoch: e.replay_epoch, run: e.admission_id })
+      return
+    }
+    if (type === 'connection.request') {
+      const request = sid ? this.cards.open(profile, sid, p) : undefined
+      if (request) this.emit({ kind: 'request', profile, sid: sid!, request })
+      return
     }
     if (catalogEvent === 'model_catalog.changed' || catalogEvent === 'accounts.changed') {
       this.readCache.invalidateDomain('misc', catalogEvent === 'accounts.changed' ? undefined : profile)
@@ -819,6 +834,10 @@ export class Hermes {
     }
     this.requests.set(ref(profile, sid, id), { frame, question })
     this.emit({ kind: 'request', profile, sid, request: question })
+  }
+  async connectionCard(q: Ops['connectionCard'][0]) {
+    const client = this.client(q.profile)
+    await this.cards.act(q, (method, params) => client.request(method, params))
   }
   managerPrompt(a: Ops['answer'][0]) {
     const q = this.requests.get(ref(a.profile,a.sid,a.id))?.question
@@ -1285,7 +1304,7 @@ export class Hermes {
     if (Array.isArray(data.errors) && data.errors.some((e) => string(record(e).profile) === profile)) return
     const rawRows = data.sessions
     const hasTotal = Number.isSafeInteger(data.total)
-    if (hasTotal ? Number(data.total) > rawRows.length : rawRows.length >= 200) {
+    if (data.has_more === true || (hasTotal ? Number(data.total) > rawRows.length : rawRows.length >= 200)) {
       this.remoteSessionsPartial = true
       return
     }
@@ -1304,10 +1323,12 @@ export class Hermes {
       if (r.hidden === true || r.archived === true) continue
       const running = r.running === true || r.is_active === true
       if (scope === 'live' && !running) continue
-      const id = string(r.id) || string(r.session_id)
-      if (!id || id.length > 200 || seen.has(id)) continue
+      const tip = string(r.id) || string(r.session_id)
+      if (!tip || tip.length > 200) continue
+      const root = string(r._lineage_root_id) || tip
+      const id = hermesSessionId(tip, root)
+      if (seen.has(id)) continue
       seen.add(id)
-      const root = string(r._lineage_root_id) || id
       const active = Number(r.last_active ?? r.last_active_at)
       sessions.push({
         session_id: id,
@@ -1328,7 +1349,7 @@ export class Hermes {
         ...(typeof r.profile_name === 'string' ? { profile_name: r.profile_name } : {}),
       } as W.CanonicalSessionListRow)
     }
-    if (scope === 'stored' && sessions.length >= 50) return
+    // A complete HTTP batch can include pins beyond the RPC picker's first 50 rows.
     return { scope, sessions, next_cursor: null }
   }
   // Read only for a verifiable unread boundary. A zero mark is intentional,
@@ -1737,6 +1758,7 @@ export class Hermes {
         for (const [key, { frame }] of this.requests)
           if (key === ref(profile, session_id, frame.id) && !open.has(frame.id)) this.requests.delete(key)
       }
+      this.cards.restore(profile, session_id, snapshot.pending_connection)
       const requests = [...this.requests]
         .filter(([key, r]) => key === ref(profile, session_id, r.frame.id))
         .map(([, r]) => r.question)
@@ -1786,7 +1808,8 @@ export class Hermes {
         held: snapshot.queue_held ?? false,
         interruptedReply: interruptedReply(pending),
         queued: pending.filter((p) => p.status === 'queued' && p.display_kind !== 'hidden'),
-        prompts: [...prompts.map((p) => this.pendingQuestion(profile, session_id, p)), ...requests],
+        prompts: [...prompts.map((p) => this.pendingQuestion(profile, session_id, p)), ...requests,
+          ...this.cards.list(profile, session_id)],
       }
     } finally {
       clearTimeout(timer)

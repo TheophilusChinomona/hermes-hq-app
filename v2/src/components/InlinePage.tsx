@@ -43,10 +43,11 @@ export function FencedPage({ html, source }: { html: string; source: ReactNode }
 
 // Keep one frame in one place in the tree. Opening its containing dialog in
 // the top layer resizes the viewport without restarting the page or the game.
-export function InlinePage({ source, name, previewFallback }: {
+export function InlinePage({ source, name, previewFallback, dismissParentOnEscape = false }: {
   source: string
   name: string
   previewFallback?: ReactNode
+  dismissParentOnEscape?: boolean
 }) {
   const preview = previewFallback !== undefined
   const dialog = useRef<HTMLDialogElement>(null)
@@ -64,7 +65,11 @@ export function InlinePage({ source, name, previewFallback }: {
       toggle.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     const receive = (event: MessageEvent) => {
       if (!frame.current || event.source !== frame.current.contentWindow) return
-      if (event.data === 'hq-collapse-page' && dialog.current?.open) dialog.current.close()
+      if (event.data === 'hq-collapse-page') {
+        if (dialog.current?.open) dialog.current.close()
+        else if (dismissParentOnEscape && document.activeElement === frame.current)
+          dialog.current?.closest<HTMLDialogElement>('dialog[open]')?.requestClose()
+      }
       if (event.data === 'hq-page-running') window.clearTimeout(timer.current)
       if (preview && event.data === 'hq-page-empty') end(true)
     }
@@ -73,7 +78,7 @@ export function InlinePage({ source, name, previewFallback }: {
       window.clearTimeout(timer.current)
       window.removeEventListener('message', receive)
     }
-  }, [preview])
+  }, [preview, dismissParentOnEscape])
   const runner = (
     <iframe
       ref={frame}

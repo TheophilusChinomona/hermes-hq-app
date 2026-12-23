@@ -1,31 +1,19 @@
 import { uiText } from '../shared/localization'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { openAgent, useHQ } from '../store'
 import type { Ops } from '../shared/types'
 import { Dialog, Feedback, Row, Section, Toggle, useResource } from './ui'
 import { Refresh, useAction } from './agent/Workspace'
 import { AgentSearch } from './agent/Config'
 import '../agent.css'
+/** Opens the editor on one task, so a page can offer it directly. */
+export type AccountTask = { mode: 'add' | 'tools' } | { mode: 'remove'; id: string }
 type Props = { profile: string; slug: string; name: string; changed: () => void }
 type Result = Ops['nous'][1]
 type Account = NonNullable<Result['view']>['accounts'][number]
 type Scoped<Q> = Q extends unknown ? Omit<Q, 'profile' | 'slug'> : never
 type Command = Scoped<Ops['nous'][0]>
-export function NousAccounts(props: Props) {
-  const [open, show] = useState(false)
-  return (
-    <>
-      <Row
-        action={() => show(true)}
-        detail={uiText("Add another login, rename or remove an account and review shared permissions")}
-      >
-        Nous accounts & tool access
-      </Row>
-      {open && <Editor {...props} close={() => show(false)} />}
-    </>
-  )
-}
-function Editor({ profile, slug, name, changed, close }: Props & { close: () => void }) {
+export function NousAccounts({ profile, slug, name, changed, close, task }: Props & { close: () => void; task?: AccountTask }) {
   const locked = useHQ((s) => s.host?.readOnly)
   const call = (q: Command) => window.hq.call('nous', { profile, slug, ...q })
   const [tick, update] = useState(0)
@@ -83,6 +71,15 @@ function Editor({ profile, slug, name, changed, close }: Props & { close: () => 
     type(next === 'rename' ? (row?.alias ?? '') : '')
     if (next === 'remove' && row) run({ action: 'impact', revision, id: row.id })
   }
+  const asked = useRef(task)
+  useEffect(() => {
+    const next = asked.current
+    if (!view || !next) return
+    asked.current = undefined
+    if (next.mode !== 'remove') return start(next.mode)
+    const row = view.accounts.find((a) => a.id === next.id)
+    if (row) start('remove', row)
+  }, [view])
   useEffect(() => window.hq.listen(event => {
     if (event.kind !== 'serviceChanged' || event.service !== 'connection.update' || event.profile !== profile) return
     if (flow && !action.busy) run({ action: 'check', passive: true, ticket: flow.ticket })

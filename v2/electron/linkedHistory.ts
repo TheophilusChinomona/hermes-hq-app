@@ -1,4 +1,4 @@
-import { millis, record, storedId, string } from '../src/shared/identity'
+import { hermesSessionId, millis, record, storedId, string } from '../src/shared/identity'
 import type { LinkedSession } from '../src/shared/linkedBots'
 import { mergeHistory, ordinaryChat, primaryChat } from '../src/shared/sessionVisibility'
 import type { Ops } from '../src/shared/types'
@@ -46,7 +46,7 @@ export async function hermesSidebar(
       ...row,
       id: string(row._lineage_root_id || row.id),
       session_id: string(row.id),
-      resolved_id: string(row.id),
+      resolved_id: hermesSessionId(string(row.id), string(row._lineage_root_id)),
       title: string(row.title),
       source: visibleLinkedChat(row, profile) ? string(row.source) : 'internal',
       started_at: Number(row.started_at) || null,

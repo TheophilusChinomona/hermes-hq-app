@@ -47,7 +47,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'clawTool':return q.action==='page'||q.action==='controlUi'||q.action==='visit'||q.action==='back'||q.action==='refresh'||q.action==='close'||q.action==='cancel'||q.action==='stop'
     case 'clawSide':return q.action==='history'
     case 'composio':return q.action==='status'||q.action==='catalog'||q.action==='detail'||q.action==='cancel'
-    case 'nous':return q.action==='list'||q.action==='impact'
+    case 'nous':return q.action==='list'||q.action==='labels'||q.action==='impact'
     case 'dashboardPages':return q.action==='list'||q.action==='open'
     case 'gbrain':return q.action==='status'||q.action==='pages'||q.action==='page'||q.action==='facts'||q.action==='ask'
     case 'groupControl':return q.action==='policy'&&q.value===undefined

@@ -90,7 +90,7 @@ export function eventNotice(ev:Extract<DesktopEvent,{kind:'chat'|'request'}>,thr
     const category=approval?'approvals':'questions'
     if(!alertsOn(prefs,profile,category) || request.expiresAt && request.expiresAt<=now)return
     return {...base(),category,eventId:'request:'+request.id+':'+request.generation,expires:request.expiresAt,
-      detail:approval?'Review an approval request':request.type==='clarify'?'A question needs your reply':'Private input needed',
+      detail:approval?'Review an approval request':request.type==='clarify'?'A question needs your reply':request.type==='connection'?'An app needs to be connected':'Private input needed',
     }
   }
   if(type==='tool.start' && computerCall(string(payload.name || payload.tool_name))) {

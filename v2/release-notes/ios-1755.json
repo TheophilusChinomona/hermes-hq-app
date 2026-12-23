@@ -1,0 +1,25 @@
+{
+  "build": "1755",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-23",
+  "summary": "Review a whole grocery cart on one card, and connect your apps from one page.",
+  "new": [
+    {"title": "Grocery cart card", "detail": "See your cart grouped by meal, with every price and the total. Tap Change Items to adjust quantities, and your bot sends back a new total before you pay."},
+    {"title": "One Connect Apps page", "detail": "Find every app in one searchable list. Tap Connect, sign in, and HQ notices when you’re done."},
+    {"title": "Connect from a chat", "detail": "When your bot needs an app, a card lets you sign in. Your bot then carries on by itself."},
+    {"title": "Interface fonts", "detail": "Choose from 20 more fonts in Appearance."}
+  ],
+  "improved": [
+    {"title": "Expired sign-ins", "detail": "Apps that need you to sign in again move to the top with a Reconnect button."},
+    {"title": "Composio setup", "detail": "You’re asked for a key once, and only when you pick an app that needs it."}
+  ],
+  "fixed": [
+    {"title": "Cards in chat", "detail": "Cards from your bot show again instead of plain text."}
+  ],
+  "test": [
+    "Ask your bot to fill a grocery cart. Open a group on the card, change a quantity, and check that Pay stays away until a new total arrives.",
+    "Open More, then Connect Apps. Connect one real app, such as Gmail, and try one of the suggestions.",
+    "Ask your bot for something that needs an app you haven’t connected. Sign in from the card and check that the bot carries on."
+  ]
+}

@@ -261,3 +261,44 @@ test.describe('v1 mixed tool group', () => {
     expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
   })
 })
+
+test('read-only Slack drafts stay editable and card repair leaves the prompt untouched', async ({hq:{server,page,resize}}) => {
+  const root = '/api/plugins/hermes-hq-push'
+  let working = false, shown = false
+  const requests = services(server, ({path,method}) => {
+    if (path === root + '/status') return {ok:true, draftCards:true, draftCardsShown:shown, actCards:false}
+    if (path === root + '/drafts/cards' && method === 'PUT') return {ok:shown=working}
+    return 404
+  })
+  server.threads.get('jasper-main')!.push({...draft(), args:{app:'Slack (Studio)', to:'#design',
+    delivery:'read_only', file_name:'Launch checklist.pdf', body:'Please review the screens by 3 PM.'}})
+  await page.getByTitle('Jasper',{exact:true}).click()
+  await resize(720,850)
+  const card = page.locator('.result-card.draft')
+  await expect(card).toContainText('Slack is read-only')
+  await card.scrollIntoViewIfNeeded()
+  await page.screenshot({path:'test-results/slack-draft.png'})
+  await expect(card).toContainText('Launch checklist.pdf')
+  await expect(card.getByRole('button',{name:'Send',exact:true})).toHaveCount(0)
+  await card.getByRole('button',{name:'Edit and share…'}).click()
+  await card.getByRole('textbox').fill('Review the screens by 4 PM.')
+  await card.getByRole('button',{name:'Keep draft'}).click()
+  await card.getByRole('button',{name:'Edit and share…'}).click()
+  await expect(card.getByRole('textbox')).toHaveValue('Review the screens by 4 PM.')
+  const prompt = page.getByRole('textbox',{name:'Prompt',exact:true})
+  await prompt.fill('/cards')
+  await prompt.press('Enter')
+  const info = page.getByRole('main',{name:'Bot Info'})
+  await expect(info).toContainText('Needs repair')
+  const count = () => requests.filter(r => r.method === 'PUT' && r.path === root + '/drafts/cards').length
+  const before = count()
+  working = true
+  await info.getByRole('button',{name:'Fix cards'}).click()
+  await expect.poll(count).toBe(before+1)
+  await expect(info).toContainText('Restored')
+  await page.screenshot({path:'test-results/card-access.png'})
+  await info.getByText('Prepare a draft request').click()
+  await expect(prompt).toHaveValue(/draft card/)
+  await expect(card).toContainText('Review the screens by 4 PM.')
+  expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
+})

@@ -105,19 +105,32 @@ extension PhoneDock {
         let autoPixels = featurePixels(offline) { r, g, b in r > 215 && g > 80 && g < 150 && b < 45 }
         XCTAssertGreaterThan(autoPixels, 8500, "Automatic sandboxed square preview")
         shot(appearance + " automatic tile previews")
+        // The fixture changes color on a timer. Check the first draw before opening the sheets.
+        let trend = all["pin-card-Studio trend"].firstMatch
+        if !trend.isHittable { app.swipeUp() }
+        XCTAssertTrue(trend.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        XCTAssertGreaterThan(trend.frame.width, trend.frame.height * 1.5)
+        let blue = featurePixels(trend) { r, g, b in r < 75 && g > 70 && g < 135 && b > 200 }
+        XCTAssertGreaterThan(blue, 8000, "First wide preview fills its viewport")
+        if !offline.isHittable { app.swipeDown() }
+        XCTAssertTrue(offline.wait(for: \.isHittable, toEqual: true, timeout: 8))
         offline.tap()
         let run = app.buttons["Run Interactive Tile"].firstMatch
-        XCTAssertTrue(run.wait(for: \.isHittable, toEqual: true, timeout: 10))
         let chart = app.staticTexts["Chart ready undefined"].firstMatch
-        XCTAssertFalse(chart.exists)
-        shot(appearance + " interactive tile")
-        run.tap()
         XCTAssertTrue(chart.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Stop"].firstMatch.exists)
+        XCTAssertFalse(run.exists)
+        let stop = app.buttons["Stop"].firstMatch
+        XCTAssertTrue(stop.isHittable)
+        shot(appearance + " interactive tile")
+        stop.tap()
+        XCTAssertTrue(chart.waitForNonExistence(timeout: 5))
+        app.buttons["sheet.close"].firstMatch.tap()
+        XCTAssertTrue(offline.wait(for: \.isHittable, toEqual: true, timeout: 8))
+        offline.tap()
+        XCTAssertTrue(chart.waitForExistence(timeout: 10))
         chart.tap()
         app.buttons["Use as Preview"].firstMatch.tap()
-        XCTAssertTrue(run.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        app.buttons["sheet.close"].firstMatch.tap()
+        XCTAssertTrue(chart.waitForNonExistence(timeout: 5))
         XCTAssertTrue(offline.wait(for: \.isHittable, toEqual: true, timeout: 8))
         let savedPixels = featurePixels(offline) { r, g, b in r > 110 && r < 190 && g < 90 && b > 190 }
         XCTAssertGreaterThan(savedPixels, 8500, "Chosen tile state fills the square")
@@ -128,13 +141,10 @@ extension PhoneDock {
         XCTAssertTrue(app.staticTexts["Orders 42"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Totals 37"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(run.exists)
+        XCTAssertFalse(stop.exists)
         app.buttons["sheet.close"].firstMatch.tap()
-        let trend = all["pin-card-Studio trend"].firstMatch
         if !trend.isHittable { app.swipeUp() }
         XCTAssertTrue(trend.wait(for: \.isHittable, toEqual: true, timeout: 8))
-        XCTAssertGreaterThan(trend.frame.width, trend.frame.height * 1.5)
-        let blue = featurePixels(trend) { r, g, b in r < 75 && g > 70 && g < 135 && b > 200 }
-        XCTAssertGreaterThan(blue, 8000, "First wide preview fills its viewport")
         let deadline = Date().addingTimeInterval(65)
         var green = 0
         repeat {

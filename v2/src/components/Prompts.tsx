@@ -4,7 +4,7 @@ import {OnePassword} from './agent/OnePassword'
 import type { ManagerResponse } from '../../electron/onePassword'
 import {available,moveToThread} from '../sideThreads'
 import {canQueueToThread} from '../shared/threads'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronUp, CircleHelp, Pencil, ShieldCheck, X } from 'lucide-react'
 import type { Question, Thread } from '../shared/types'
 import { get, loadChat, toast, toggle, update, useHQ } from '../store'
@@ -14,6 +14,9 @@ import { canCancelQueuedMessage, withoutQueuedMessage } from '../shared/messages
 import { decisionMark, requestText } from '../shared/conversationText'
 import { Button, Spinner } from './ui'
 import { DismissQuestion } from './QuestionDismissal'
+import { load } from '../lazy'
+
+const ConnectionCard = lazy(() => load.connectionCard().then((m) => ({ default: m.ConnectionCard })))
 
 function QuestionHeading({ text }: { text: string }) {
   const { context, title } = questionParts(text)
@@ -23,7 +26,14 @@ function QuestionHeading({ text }: { text: string }) {
   </>
 }
 
-export function Prompt({ q, t, chatKey, dictating }: { q: Question; t: Thread; chatKey?: string; dictating?: boolean }) {
+type PromptProps = { q: Question; t: Thread; chatKey?: string; dictating?: boolean }
+export function Prompt(props: PromptProps) {
+  const { q, t, chatKey } = props
+  if (q.operation)
+    return <Suspense><ConnectionCard key={q.id} q={q} t={t} chatKey={chatKey ?? get().key} /></Suspense>
+  return <Request {...props} />
+}
+function Request({ q, t, chatKey, dictating }: PromptProps) {
   const key = chatKey ?? get().key
   const review = promptReview(q)
   const reviewKey = JSON.stringify([t.profile, t.sid, q.frame, review])

@@ -115,8 +115,8 @@ async function checkMarketplace(page: Page, entries: [string, string, string][],
         if (name === 'Skills & Plugins')
           await expect(dialog.getByLabel('Install to Bot')).toHaveValue('jasper')
         else {
-          await expect(dialog.locator('.row-body > span')).toHaveText(['Built-in Connectors', 'Composio'])
-          await expect(dialog.getByText('Nous Research · Built into Hermes')).toBeVisible()
+          await expect(dialog.getByRole('searchbox', { name: 'Search all apps' })).toBeFocused()
+          await expect(dialog.getByRole('button', { name: 'Connect GitHub' })).toBeVisible()
           await expect(dialog.getByLabel('Composio API key')).toHaveCount(0)
         }
       }
@@ -182,7 +182,7 @@ test.describe('Marketplace', () => {
     )
   })
 
-  test('Connect Apps keeps both providers in this Bot and returns to the chooser', async ({
+  test('Connect Apps lists every app once and keeps the draft', async ({
     hq: { page, app, resize },
   }, info) => {
     await jasper(page)
@@ -192,8 +192,6 @@ test.describe('Marketplace', () => {
     await chat.fill('Review the shortlist')
     const dialog = (name: string) => page.getByRole('dialog', { name, exact: true })
     const chooser = dialog('Connect Apps')
-    const builtIn = dialog('Built-in Connectors')
-    const composio = dialog('Composio')
     const windows = app.windows().length
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
@@ -205,33 +203,22 @@ test.describe('Marketplace', () => {
       await expect(menu.getByRole('button', { name: 'Composio', exact: true })).toHaveCount(0)
       await menu.screenshot({ path: info.outputPath('mac-more-' + colorScheme + '.png'), scale: 'css' })
       await first.press('Enter')
-      const native = chooser.getByRole('button', { name: /^Built-in Connectors/ })
-      await expect(native).toBeVisible()
-      await chooser.screenshot({ path: info.outputPath('mac-choose-' + colorScheme + '.png'), scale: 'css' })
-      await page.keyboard.press('Tab')
-      await expect(native).toBeFocused()
-      await native.press('Enter')
-      const search = builtIn.getByLabel('Search connectors')
-      await expect(builtIn.locator('[data-app="gmail"]')).toBeVisible()
-      await expect(builtIn).toContainText('Jasper (@jasper)')
-      await expect(builtIn).not.toContainText(/HQ Workspace|Skills/)
-      await builtIn.screenshot({ path: info.outputPath('mac-native-' + colorScheme + '.png'), scale: 'css' })
+      const search = chooser.getByRole('searchbox', { name: 'Search all apps' })
+      await expect(search).toBeFocused()
+      await expect(chooser.locator('[data-app="gmail"]')).toHaveCount(1)
+      await expect(chooser).not.toContainText(/HQ Workspace|Skills|Built-in/)
+      await chooser.screenshot({ path: info.outputPath('mac-connect-' + colorScheme + '.png'), scale: 'css' })
       await search.fill('GitHub')
-      await expect(builtIn.locator('[data-app]')).toHaveCount(1)
-      await builtIn.locator('[data-app="github"]').click()
-      await builtIn.getByRole('button', { name: 'Back to apps', exact: true }).click()
+      await expect(chooser.locator('[data-app="github"]')).toHaveCount(1)
+      await expect(chooser.locator('[data-app]').first()).toHaveAttribute('data-app', 'github')
+      await chooser.locator('[data-app="github"]').click()
+      await chooser.getByRole('button', { name: 'Back to apps', exact: true }).click()
       await expect(search).toHaveValue('GitHub')
-      await builtIn.getByRole('button', { name: 'Back to Connect Apps' }).click()
-      await chooser.getByRole('button', { name: /^Composio/ }).click()
-      await expect(composio.locator('.app-name')).toHaveCount(8)
-      await composio.screenshot({ path: info.outputPath('mac-composio-' + colorScheme + '.png'), scale: 'css' })
-      await composio.getByRole('button', { name: 'Back to Connect Apps' }).click()
-      await expect(chooser).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(chat).toHaveValue('Review the shortlist')
     }
 
-    for (const [query, name] of [['Nous Research connectors', 'Built-in Connectors'], ['Composio', 'Composio']]) {
+    for (const [query, name] of [['Nous Research connectors', 'Connect Apps'], ['Composio', 'Composio']]) {
       await page.getByRole('button', { name: 'Search', exact: true }).click()
       const input = dialog('Search').getByRole('combobox')
       await input.fill(query)

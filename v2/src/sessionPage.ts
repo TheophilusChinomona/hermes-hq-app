@@ -1,6 +1,7 @@
 import type { Ops } from './shared/types'
 import { storedId } from './shared/identity'
 import { collect } from './sessionReads'
+import type { SessionRow } from './sessionActions'
 import { ordinaryChat } from './shared/sessionVisibility'
 
 // A gateway page may consist entirely of scheduled work. Stop on a repeated
@@ -23,6 +24,28 @@ export async function sessionPage(request: Ops['sessions'][0], includeRuns = fal
     skipped.push(...page.sessions)
     cursor = next
   }
+}
+
+// The canonical picker can omit read markers or stop before older unread
+// chats. Supplement it from the filtered index without losing live activity,
+// folder paths or the original source of a scheduled conversation.
+export async function addProjectUnreads(profile: string, rows: Map<string, SessionRow>, signal: AbortSignal) {
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    signal.throwIfAborted()
+    const page = await window.hq.call('sessions', { profile, scope: 'unread', cursor }).catch(() => undefined)
+    signal.throwIfAborted()
+    if (!page) return // Older gateways may have only the picker.
+    for (const row of page.sessions) {
+      const sid = storedId(row)
+      if (!sid || !ordinaryChat(row)) continue
+      rows.set(sid, { ...row, ...rows.get(sid), unread: true })
+    }
+    cursor = page.next_cursor || undefined
+    if (!cursor || seen.has(cursor)) return
+    seen.add(cursor)
+  } while (seen.size < 10)
 }
 
 // Older gateways may expose the history picker but no filtered index. A

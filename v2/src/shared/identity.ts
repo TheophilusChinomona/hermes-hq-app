@@ -15,6 +15,11 @@ export const string = (v: unknown) => (typeof v === 'string' ? v : '')
 export const millis = (n: unknown) =>
   typeof n === 'number' && Number.isFinite(n) ? (n < 1e11 ? n * 1000 : n) : 0
 export const storedId = (s?: CanonicalSessionListRow) => s?.resolved_id || s?.session_id || s?.id
+// Hermes keeps local chat receipts on the lineage root, even when HTTP
+// summaries carry the title and activity on a newer physical segment.
+export function hermesSessionId(tip: string, root: string) {
+  return root.startsWith('local-') && root.length <= 200 ? root : tip
+}
 // Compact OpenClaw listings may omit the count even for nonempty chats.
 export function sessionCount(row: CanonicalSessionListRow, openClaw: boolean) {
   if (openClaw && !row.message_count) return ''

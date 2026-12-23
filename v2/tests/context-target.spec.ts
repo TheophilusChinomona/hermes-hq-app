@@ -79,9 +79,9 @@ test('connected app permissions follow the selected Bot while the chat stays in 
   await selected.selectOption('scout')
   await settings.getByRole('button', { name: 'Apps & extensions', exact: true }).click()
   await settings.getByRole('button', { name: /^Apps & connectors/ }).click()
-  const apps = page.getByRole('dialog', { name: 'Connect apps' })
-  await apps.getByRole('button', { name: 'Gmail connected' }).click()
-  await apps.getByRole('button', { name: /Bot permissions.*Scout/ }).click()
+  const apps = page.getByRole('dialog', { name: 'Connect Apps' })
+  await apps.getByRole('button', { name: 'Manage Gmail' }).click()
+  await apps.getByRole('button', { name: /^Bots/ }).click()
   await expect(selected).toHaveValue('scout')
   await settings.getByRole('switch', { name: 'Use files' }).click()
   await expect

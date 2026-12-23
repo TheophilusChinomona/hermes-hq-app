@@ -130,7 +130,7 @@ function example(catalog?: (query: URLSearchParams) => Response) {
     (id) => id,
   )
   const api = new ComposioApi(async (_raw, init) => {
-    assert.equal(new Headers(init?.headers).get('x-api-key'), secret)
+    assert.ok([secret, secret + '_NEW'].includes(new Headers(init?.headers).get('x-api-key')!))
     const endpoint = new URL(String(_raw))
     if (catalog && endpoint.pathname.endsWith('/toolkits')) return catalog(endpoint.searchParams)
     if (init?.method === 'POST')
@@ -330,4 +330,18 @@ test('unlink is blocked while future Bot access is enabled even when no server i
   await assert.rejects(service.run({ action: 'unlink', revision: (await state()).revision }), /All Bots/)
   assert.ok(data.value)
   assert.ok(data.record)
+})
+
+test('a replaced project key reaches the Bots that used the old one and leaves other keys alone', async () => {
+  const { connect, access, state, service, env, data } = example()
+  await connect()
+  await access({ ivy: true, default: true })
+  const next = secret + '_NEW'
+  const replace = async () =>
+    service.run({ action: 'setup', label: 'Example', key: next, revision: (await state()).revision })
+  env.set('default', 'another')
+  await assert.rejects(replace(), /@default/)
+  assert.equal(data.value?.key, next)
+  assert.equal(env.get('ivy'), next)
+  assert.equal(env.get('default'), 'another')
 })

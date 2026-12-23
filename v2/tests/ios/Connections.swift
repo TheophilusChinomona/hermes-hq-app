@@ -78,17 +78,30 @@ extension PhoneDock {
         let apps = all["more-row-connect-apps"].firstMatch
         XCTAssertTrue(apps.wait(for: \.isHittable, toEqual: true, timeout: 6))
         checkMarketplaceRow(apps, like: all["more-row-tasks"].firstMatch, title: "Connect Apps",
-                            spokenDetail: "Built-in Connectors and Composio")
+                            spokenDetail: "Gmail, Slack, Notion and more")
         shot("Linked More destinations")
         apps.tap()
-        let composio = all["connect-apps.provider.composio"].firstMatch
-        XCTAssertTrue(composio.wait(for: \.isHittable, toEqual: true, timeout: 6))
-        XCTAssertEqual(composio.value as? String, "Project connected")
+        let options = app.buttons["connect-apps.options"].firstMatch
         let hidden = Bundle(for: PhoneDock.self).url(forResource: "page-toggle", withExtension: "txt") != nil
-        // The provider picker has no field, regardless of the global switch.
-        checkDockRim(app, visible: hidden)
-        shot("Linked Connect Apps")
-        composio.tap()
+        let broken = app.buttons["app-connect-github"].firstMatch, linked = app.buttons["app-manage-gmail"].firstMatch
+        XCTAssertTrue(broken.wait(for: \.isHittable, toEqual: true, timeout: 12))
+        XCTAssertTrue(linked.waitForExistence(timeout: 6))
+        XCTAssertEqual(broken.label, "Reconnect GitHub")
+        XCTAssertLessThan(broken.frame.minY, linked.frame.minY)
+        shot("Connect Apps")
+        linked.tap()
+        XCTAssertTrue(all["app-page"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(all["app-page.connected"].firstMatch.waitForExistence(timeout: 6))
+        shot("Connected app")
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        func openComposio() {
+            XCTAssertTrue(options.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            options.tap()
+            let item = app.buttons["Composio Settings"].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.tap()
+        }
+        openComposio()
         XCTAssertTrue(active.waitForExistence(timeout: 15))
         XCTAssertTrue(all["connect-apps.all"].firstMatch.exists)
         XCTAssertFalse(all["connect-apps.directory"].firstMatch.exists)
@@ -161,7 +174,7 @@ extension PhoneDock {
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(all["connect-apps.home"].firstMatch.waitForExistence(timeout: 6))
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
-        XCTAssertTrue(composio.waitForExistence(timeout: 6))
+        XCTAssertTrue(options.waitForExistence(timeout: 6))
 
         // Hide only this pair of lists. More must keep its own field.
         guard !hidden else { return }
@@ -178,7 +191,7 @@ extension PhoneDock {
         app.buttons["settings.close"].firstMatch.tap()
         XCTAssertTrue(all["more.search.field"].firstMatch.waitForExistence(timeout: 6))
         apps.tap()
-        composio.tap()
+        openComposio()
         for list in ["connect-apps.home", "connect-apps.all-list"] {
             if list == "connect-apps.all-list" { all["connect-apps.all"].firstMatch.tap() }
             XCTAssertTrue(all[list].firstMatch.waitForExistence(timeout: 8))

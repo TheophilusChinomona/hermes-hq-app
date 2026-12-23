@@ -1,0 +1,119 @@
+--- a/hermes-hq-push/__init__.py
++++ b/hermes-hq-push/__init__.py
+@@ -459,6 +459,8 @@
+             note = show_cards.context_for(
+                 data_dir=root, travel=travel.switched_on(root) and travel.cards_shown(root),
+                 shopping=shopping.switched_on(root) and shopping.cards_shown(root), platform=platform,
++                drafts=drafts.switched_on(root) and drafts.cards_shown(root),
++                actions=asks.switched_on(root) and asks.cards_shown(root),
+                 parent_session_id=parent_session_id, user_message=user_message,
+                 conversation_history=conversation_history, in_app_chat=True)
+             if note:
+--- a/hermes-hq-push/show_cards.py
++++ b/hermes-hq-push/show_cards.py
+@@ -33,11 +33,30 @@
+     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " or " + words[-1]
+ 
+ 
+-def note(travel: bool, shopping: bool) -> str | None:
++def note(travel: bool, shopping: bool, *, drafts: bool = False, actions: bool = False) -> str | None:
+     """The note for the card tools that exist here, or None when none do."""
+     kinds = (TRAVEL if travel else ()) + (SHOPPING if shopping else ())
++    guidance = []
++    if drafts:
++        guidance.append(
++            "When you write a Slack message, email or other outgoing text for review, call `draft_message` "
++            "with the requested app, destination and exact body. Use the card instead of asking them to copy "
++            "and paste or asking for approval in prose. It sends nothing. Verify access to the requested "
++            "destination and any file upload separately. State any limitation and never switch channels or "
++            "send without their approval. For Slack set delivery=read_only when posting is not supported, "
++            "or needs_access only when authorization is missing. For a requested file include file_name "
++            "as a reminder to choose it locally. Never claim the draft includes file bytes. "
++            "If cards are missing, suggest /cards in this chat to check or repair support."
++        )
++    if actions:
++        guidance.append("When they need to choose how you should act on a request, use `ask_to_act` for the choices.")
++    if guidance:
++        guidance.append("For deferred tools use `tool_describe` then `tool_call`. Call each card separately.")
++    intro = " ".join(guidance)
+     if not kinds:
+-        return None
++        return f"{MARK} {intro}]" if intro else None
++    if intro:
++        intro += " "
+     things = _either([thing for thing, _ in kinds])
+     tools = _either([tool for _, tool in kinds])
+     if shopping and travel:
+@@ -60,7 +79,7 @@
+             "— don't answer with a text list of names; show them as cards right away on the first reply."
+         )
+     return (
+-        f"{MARK} this chat draws cards. When you have found {things} for them, show what you found by calling "
++        f"{MARK} this chat draws cards. {intro}When you have found {things} for them, show what you found by calling "
+         f"{tools} instead of writing a table or a list: they see each one as a card they can tap, with its picture, "
+         f"price and buttons.{options_hint} Every product or hotel card needs a real `image` photo URL from the page "
+         "(check `web_extract` markdown image links, `og:image`/JSON-LD, or the browser — never leave `image` out). "
+@@ -94,11 +113,11 @@
+ 
+ 
+ def context_for(*, data_dir: Path, travel: bool, shopping: bool, platform: str = "", parent_session_id: str = "",
+-                user_message=None, conversation_history=None, in_app_chat: bool = False):
++                user_message=None, conversation_history=None, in_app_chat: bool = False, drafts: bool = False, actions: bool = False):
+     """The note for this turn, or None."""
+     app_surface = platform == "desktop" or (in_app_chat and platform in ("tui", "cli"))
+     if not app_surface or parent_session_id or not isinstance(user_message, str) or not_typed(user_message):
+         return None
+     if not switched_on(data_dir) or recently_noted(conversation_history):
+         return None
+-    return note(travel, shopping)
++    return note(travel, shopping, drafts=drafts, actions=actions)
+--- a/hermes-hq-push/test_show_cards.py
++++ b/hermes-hq-push/test_show_cards.py
+@@ -105,6 +105,16 @@
+     res_tui = plugin.pre_llm_call(platform="tui", user_message="Find me a tan t-shirt", conversation_history=[])
+     assert res_tui and "`show_products`" in res_tui["context"]
+ 
++    assert "draft_message" not in res_tui["context"]
++    plugin.drafts.note_cards(tmp_path)
++    plugin.asks.note_cards(tmp_path)
++    for surface in ("desktop", "tui"):
++        reply = plugin.pre_llm_call(platform=surface, user_message="Write a Slack update", conversation_history=[])
++        assert all(name in reply["context"] for name in ("draft_message", "ask_to_act", "show_products"))
++    (tmp_path / plugin.drafts.SWITCH).touch()
++    reply = plugin.pre_llm_call(platform="tui", user_message="Write an email", conversation_history=[])
++    assert "draft_message" not in reply["context"] and "ask_to_act" in reply["context"]
++
+     # Non-local messaging chats and cron turns still get no card note.
+     state["key"] = "agent:main:telegram:dm:12345"
+     assert plugin.pre_llm_call(platform="desktop", user_message="Find me a black t-shirt", conversation_history=[]) is None
+@@ -113,2 +123,15 @@
+     state["env"] = {"HERMES_CRON_SESSION": "1"}
+     assert plugin.pre_llm_call(platform="desktop", user_message="Find me a black t-shirt", conversation_history=[]) is None
++
++
++def test_draft_only_and_action_only_cards(tmp_path):
++    options = dict(travel=False, shopping=False, drafts=True, user_message="Write a Slack update")
++    text = note(tmp_path, **options)
++    assert all(word in text for word in ("draft_message", "tool_describe", "tool_call", "approval", "/cards", "file_name", "read_only"))
++    assert all(word not in text for word in ("show_flights", "show_products", "ask_to_act"))
++    assert note(tmp_path, conversation_history=[{"role": "user", "api_content": text}], **options) is None
++    assert note(tmp_path, parent_session_id="helper", **options) is None
++    options.update(drafts=False, actions=True)
++    text = note(tmp_path, **options)
++    assert "ask_to_act" in text and "draft_message" not in text
++    assert note(tmp_path, **dict(options, user_message="[Hermes HQ draft d-12345678: send]")) is None
+--- a/hermes-hq-push/drafts.py
++++ b/hermes-hq-push/drafts.py
+@@ -94,6 +94,12 @@
+             "from": {"type": "string",
+                      "description": "The account or address it is sent from, when the user has more than one."},
+             "body": {"type": "string", "description": "The message, exactly as it would be sent."},
++            "delivery": {"type": "string", "enum": ["read_only", "needs_access"],
++                         "description": "Slack only. Use read_only when posting is unavailable, needs_access when "
++                                        "a supported tool needs authorization. Omit otherwise. Never grants access."},
++            "file_name": {"type": "string", "maxLength": 160,
++                          "description": "Slack only. Display name of the file the user should choose when sharing "
++                                         "from their device. No paths or URLs. No file is attached automatically."},
+             "thread": {
+                 "type": "array",
+                 "description": (

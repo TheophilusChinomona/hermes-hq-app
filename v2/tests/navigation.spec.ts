@@ -96,19 +96,19 @@ test('search, keyboard movement, mouse menus, and settings tabs', async ({ hq: {
   await page.keyboard.press('Enter')
   await expect(page.locator('.profile-editor')).toBeVisible()
 })
-test('connector filters, tool list, and skill switches reach the selected Bot', async ({
+test('connected apps, tool access, and skill switches reach the selected Bot', async ({
   hq: { page, server },
 }) => {
   await jasper(page)
   await accountAction(page, 'Connect apps')
-  await expect(page.locator('.app-grid .app-name')).toHaveCount(14)
-  await button(page, 'Connected').click()
-  await expect(page.locator('.app-name')).toHaveCount(1)
-  await page.locator('.app-name').click()
-  await button(page, 'View tools').click()
-  await expect(page.locator('.app-detail')).toContainText('Find notes')
+  const connected = page.locator('.app-list section').filter({ has: page.getByRole('heading', { name: 'Connected' }) })
+  await expect(connected.locator('.app-name')).toHaveCount(1)
+  await connected.locator('.app-name').click()
+  await expect(page.locator('.app-detail')).toContainText('What they can do')
   await button(page, 'Back to apps').click()
-  await button(page, 'Skills').click()
+  await page.keyboard.press('Escape')
+  await page.locator('.place-bar').getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Skills', exact: true }).click()
   await page.getByRole('switch', { name: 'Enable calendar' }).click()
   await expect
     .poll(() => server.calls.filter((x) => x.method === 'profiles.configure').map((c) => c.params))
@@ -194,9 +194,9 @@ test('no serious accessibility issues on the main window and dialogs', async ({ 
       if (item === 'Connect apps') await accountAction(page, item)
       else await button(page, item).click()
       // Wait for lazy dialogs before scanning or Escape can reach the underlying chat.
-      const dialog = page.getByRole('dialog', { name: item === 'New Bot' ? 'Create new Bot' : item, exact: true })
+      const dialog = page.getByRole('dialog', { name: item === 'New Bot' ? 'Create new Bot' : item === 'Connect apps' ? 'Connect Apps' : item, exact: true })
       await expect(dialog).toBeVisible()
-      if (item === 'Connect apps') await dialog.locator('.app-cell').first().waitFor()
+      if (item === 'Connect apps') await dialog.locator('.app-name').first().waitFor()
       await scan(item)
       await page.keyboard.press('Escape')
       await expect(dialog).toBeHidden()

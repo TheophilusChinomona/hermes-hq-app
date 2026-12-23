@@ -5,7 +5,7 @@ import {modal,pref,useHQ} from '../store'
 import {workPages} from '../workspace'
 import {isDivider,moveRail,nativeIds,railAvailable,railLayout,defaultRail,saveRail,commitLayout,sidebarLayout,type RailLayout} from '../shared/rail'
 import {desktopTools} from '../shared/clawSections'
-import {railItem} from '../rail'
+import {railItem,retiredTools} from '../rail'
 import {pinIcon} from './NavigationIcon'
 import {Button,Dialog,Row,Toggle} from './ui'
 import './pin-editor.css'
@@ -20,7 +20,7 @@ export function PinEditor(){
  const [status,announce]=useState('')
  const moving=useRef<string>('')
  const list=useRef<HTMLOListElement>(null)
- const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && (host?.engine==='openclaw'||id==='tasks'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
+ const choices=[...workPages,...nativeIds].filter(id=>!draft.order.includes(id) && !retiredTools.some(tool=>tool===id) && (host?.engine==='openclaw'||id==='tasks'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
  const {order,hidden}=draft
  function change(next:RailLayout,focus?:string,restoreDefaults=false){
     remember(history=>[...history.slice(-19),{layout:draft,reset:reset.current}])

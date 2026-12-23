@@ -68,6 +68,31 @@ test('an internal first page does not hide human chats, looped cursors stop and 
   }
 })
 
+test('project unread index keeps picker metadata and includes older chats once', async () => {
+  const { addProjectUnreads } = await import('../src/sessionPage')
+  const root = globalThis as unknown as { window?: unknown }
+  const old = root.window
+  const calls: string[] = []
+  root.window = { hq: { call: async (_method: string, q: {scope: string; cursor?: string}) => {
+    calls.push(q.scope + '/' + (q.cursor ?? 'first'))
+    return { sessions: q.cursor ? [{id:'older'}, {id:'cron_nightly'}] : [{id:'proof', running:false}], next_cursor:'next' }
+  } } }
+  try {
+    const rows = new Map<string, import('../src/sessionActions').SessionRow>()
+    const proof = {id:'proof', session_id:'proof', title:'Proof', source:'gui', started_at:1,
+      message_count:1, running:true, cwd:'/Studio'}
+    rows.set(proof.id, proof)
+    await addProjectUnreads('jasper', rows, new AbortController().signal)
+    assert.deepEqual(calls, ['unread/first', 'unread/next'])
+    assert.deepEqual([...rows.keys()], ['proof', 'older'])
+    assert.deepEqual(rows.get('proof'), {...proof, unread:true})
+    assert.equal(rows.get('older')?.unread, true)
+  } finally {
+    if (old === undefined) delete root.window
+    else root.window = old
+  }
+})
+
 test('project membership uses profile and project identity when the gateway omits paths',async()=>{
  const {projectAlertKey,projectInRecent,projectEmoji}=await import('../src/shared/projectChats')
  const prefs={projectRoots:{'id:bot/p':'/studio'},projectMembership:{'["bot","s"]':'id:bot/q'}}

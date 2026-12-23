@@ -32,11 +32,15 @@ test.describe('Connection management', () => {
       return original(profile, method, params)
     }
     await accountAction(page, 'Connect apps')
-    const dialog = page.getByRole('dialog', { name: 'Connect apps' })
+    const dialog = page.getByRole('dialog', { name: 'Connect Apps' })
     const button = (name: string) => dialog.getByRole('button', { name, exact: true })
-    await expect(dialog).toContainText('Jasper (@jasper)')
-    await expect(dialog.locator('.apps-header')).toContainText('1 connected')
-    await expect(dialog.locator('h3').first()).toHaveText('Needs attention')
+    const section = (name: string) => dialog.locator('.app-list section').filter({ has: page.getByRole('heading', { name }) })
+    await expect(section('Needs attention').locator('.app-name')).toHaveText(/Slack\s*Sign-in expired/)
+    await expect(section('Connected').locator('[data-app="gmail"]')).toBeVisible()
+    await expect(section('Connected').locator('[data-app="github"]')).toBeVisible()
+    await expect(section('Popular').locator('.app-name')).toHaveCount(8)
+    // One list: the person never chooses how an app connects.
+    for (const name of ['Built-in Connectors', 'Composio']) await expect(button(name)).toHaveCount(0)
     for (const theme of ['dark', 'light'] as const) {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' })
       for (const [w, h] of [
@@ -44,24 +48,17 @@ test.describe('Connection management', () => {
         [520, 500],
       ]) {
         await resize(w, h)
-        await expect(button('Refresh connections')).toBeInViewport()
-        await expect(dialog.locator('.app-workspace')).toHaveCount(0)
+        await expect(button('Refresh apps')).toBeInViewport()
         expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
         await dialog.screenshot({ path: info.outputPath(`connections-${theme}-${w}.png`), scale: 'css' })
       }
     }
-    // Provider selection now belongs to More → Connect Apps on the same gateway.
-    for (const link of ['Connectors', 'Composio']) await expect(button(link)).toHaveCount(0)
     await dialog.getByRole('combobox', { name: 'App category' }).selectOption('Developer')
     await expect(dialog.locator('[data-app="github"]')).toBeVisible()
     await expect(dialog.locator('[data-app="gmail"]')).toHaveCount(0)
     await dialog.getByRole('searchbox').fill('unfinished')
-    await button('Show all apps and skills').press('Enter')
-    await expect(dialog.locator('[data-app="gmail"]')).toBeVisible()
-    await button('Needs attention').press('Enter')
-    const slack = dialog.locator('.app-name')
-    await expect(slack).toHaveCount(1)
-    await expect(slack).toContainText('Access expired')
+    await button('Clear search').last().press('Enter')
+    const slack = dialog.locator('[data-app="slack"]')
     await slack.press('Enter')
     await expect(button('Back to apps')).toBeFocused()
     await button('Back to apps').press('Enter')
@@ -70,13 +67,59 @@ test.describe('Connection management', () => {
     await expect
       .poll(() => server.calls.filter((c) => c.method === 'connectors.connect').map((c) => c.params))
       .toEqual([{ profile: 'jasper', owner: { type: 'account' }, connectors: ['slack'], reconnect: true }])
-    await button('Connected').click()
-    await expect(dialog.locator('.app-name')).toHaveCount(1)
-    await expect(dialog.locator('.app-name')).toContainText('Gmail')
-    await button('Manage Gmail connected account').press('Enter')
-    await expect(button('Reconnect')).toBeVisible()
-    await expect(dialog).toContainText('Bot permissions')
+    // The finished sign-in opens its own page. Nothing is sent to the Bot.
+    await expect(dialog.getByRole('heading', { name: 'Slack' })).toBeVisible()
+    await button('Back to apps').click()
+    await button('Manage Gmail').press('Enter')
+    await expect(dialog).toContainText('Try it')
+    await expect(dialog.getByRole('button', { name: /^Bots/ })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(draft).toHaveValue('Keep the connection notes')
+    expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
+  })
+
+  test('one click opens the sign-in, waits for it and offers something to try', async ({
+    hq: { page, server, app },
+  }, info) => {
+    let signedIn = false, begun = false
+    const original = server.answer.bind(server)
+    server.answer = (profile, method, params) => {
+      const target = { name: 'linear', state: signedIn ? 'connected' : 'initiated', connect_url: 'https://accounts.example.com/connect?state=demo' }
+      if (method === 'connectors.list')
+        return { available: true, connectors: signedIn ? [{ connector: 'linear', enabled: true, connected: true, connection_status: 'active' }] : [] }
+      if (method === 'connectors.connect') { begun = true; return { op_id: 'op-demo', targets: [target], settled: false } }
+      if (method === 'connectors.operation.status') return { op_id: 'op-demo', targets: [target], settled: signedIn }
+      if (method === 'connection.respond') return {}
+      return original(profile, method, params)
+    }
+    await app.evaluate(({ shell }) => {
+      const links: string[] = []
+      ;(globalThis as typeof globalThis & { signInLinks: string[] }).signInLinks = links
+      shell.openExternal = async (url) => void links.push(url)
+    })
+    const links = () => app.evaluate(() => (globalThis as typeof globalThis & { signInLinks: string[] }).signInLinks.length)
+    await jasper(page)
+    await page.locator('#composer').fill('Keep the launch notes')
+    await accountAction(page, 'Connect apps')
+    const dialog = page.getByRole('dialog', { name: 'Connect Apps' })
+    const button = (name: string) => dialog.getByRole('button', { name, exact: true })
+    expect(begun).toBe(false)
+    await button('Connect Linear').click()
+    await expect.poll(links).toBe(1)
+    await expect(dialog.getByRole('status')).toContainText('Finish signing in in your browser')
+    await expect(button('Connect Notion')).toBeDisabled()
+    await dialog.screenshot({ path: info.outputPath('signing-in.png'), scale: 'css' })
+    await button('Open again').click()
+    await expect.poll(links).toBe(2)
+    await button('Cancel sign-in').click()
+    await expect(button('Connect Linear')).toBeEnabled()
+    await button('Connect Linear').click()
+    await expect.poll(links).toBe(3)
+    signedIn = true
+    await expect(dialog.locator('.connected-text')).toContainText('Connected', { timeout: 15000 })
+    await dialog.screenshot({ path: info.outputPath('connected.png'), scale: 'css' })
+    await dialog.getByRole('button', { name: /^Ask Jasper: What issues are assigned/ }).click()
+    await expect(page.locator('#composer')).toHaveValue('What issues are assigned to me?')
+    expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
   })
 })

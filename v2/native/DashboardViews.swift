@@ -11,17 +11,17 @@ import WebKit
 
     // With content JavaScript disabled, WebKit removes even application/json
     // elements. Read the original file as data and bind only scalar text.
-    @concurrent private static func source(_ url: URL) async -> String? {
+    @concurrent static func source(_ url: URL) async -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         guard let bytes = try? handle.read(upToCount: 2_097_153), bytes.count <= 2_097_152 else { return nil }
         return String(data: bytes, encoding: .utf8)
     }
 
-    static func prepare(_ web: WKWebView, file: URL) async -> String? {
+    static func prepare(_ web: WKWebView, file: URL, full: Bool = false) async -> String? {
         guard let raw = await source(file), !Task.isCancelled, !web.isLoading else { return nil }
         let result = try? await web.callAsyncJavaScript(
-            binding, arguments: ["raw": raw], in: nil, contentWorld: .defaultClient)
+            binding, arguments: ["raw": raw, "full": full], in: nil, contentWorld: .defaultClient)
         return result as? Bool == true ? raw : nil
     }
 
@@ -49,6 +49,11 @@ import WebKit
               }
             }
           }
+        }
+        if (full) {
+          if (body.querySelector('[data-hermes-send],[onclick*="hermes." i]')) return false
+          if (body.querySelector('[onclick],[oninput],[onchange],[onpointerdown],[onkeydown]') ||
+              (scripted && body.querySelector('button,input,select,textarea,[role=button],canvas,svg'))) return true
         }
         if (!scripted || body.querySelector('img,svg > *,video,button,input,select,textarea,[data-hermes-send]')) return false
         if (body.querySelector('canvas,svg:empty')) return true

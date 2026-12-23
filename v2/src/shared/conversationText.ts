@@ -165,10 +165,14 @@ export function cardReceipt(text: string) {
       )
     case 'order':
       return mark.choice === 'cancel'
-        ? 'Cancel the order'
+        ? body[0]?.startsWith("Don't place this order yet.")
+          ? 'Cart changes sent'
+          : 'Cancel the order'
         : /^Approve this order in (Link|PayPal):/.test(body[0] || '')
           ? 'Sent to ' + body[0].split(':')[0].split(' ').at(-1) + ' for approval'
-          : 'Approve ' + (/, total (.*?)\. Pay exactly/.exec(body[0] || '')?.[1] || 'the order')
+          : 'Approve ' + (/, total (.*?)\. Pay exactly/.exec(body[0] || '')?.[1] ||
+              (/, estimated total (.*?)\. Place it only/.exec(body[0] || '')?.[1] ?? '').replace(/^(?=.)/, 'about ') ||
+              'the order')
     case 'shopping':
     case 'travel':
       return body[0] || 'Selection sent'
