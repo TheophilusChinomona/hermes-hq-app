@@ -65,9 +65,13 @@ function invalidCredentials() {
   return terminalError('INVALID_CREDENTIALS', 'Check the OpenClaw sign-in details and try again.')
 }
 
-function secret(value: unknown): value is string {
+function secret(value: unknown, allowPipe = false): value is string {
   return (
-    typeof value === 'string' && !!value.trim() && value.length <= 16384 && !/[\x00-\x1f\x7f]/.test(value)
+    typeof value === 'string' &&
+    !!value.trim() &&
+    value.length <= 16384 &&
+    !/[\x00-\x1f\x7f]/.test(value) &&
+    (allowPipe || !value.includes('|'))
   )
 }
 
@@ -82,10 +86,16 @@ const sameScopes = (a?: string[], b?: string[]) =>
 export function isOpenClawCredentials(value: unknown): value is OpenClawCredentials {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const { privateKey, token, password, bootstrapToken, deviceToken, scopes } = value as OpenClawCredentials
-  const supplied = [token, password, bootstrapToken, deviceToken].filter((v) => v !== undefined)
+  const tokens = [token, bootstrapToken, deviceToken].filter((v) => v !== undefined)
+  const suppliedCount = tokens.length + (password !== undefined ? 1 : 0)
   if(value && 'management' in value && value.management!==true && value.management!==undefined)return false
   const allowed=(value as OpenClawCredentials).management?[...deviceScopes,'operator.admin']:deviceScopes
-  if (supplied.length > 1 || !supplied.every(secret)) return false
+  if (
+    suppliedCount > 1 ||
+    !tokens.every((v) => secret(v, false)) ||
+    (password !== undefined && !secret(password, true))
+  )
+    return false
   if (
     scopes !== undefined &&
     (!deviceToken ||
@@ -137,14 +147,15 @@ export function createOpenClawCredentials(
 function connectParams(credentials: OpenClawCredentials, challenge: Record<string, unknown>) {
   const nonce = typeof challenge.nonce === 'string' ? challenge.nonce.trim() : ''
   const signedAt = challenge.ts
+  const now = Date.now()
   if (
     !nonce ||
     nonce.length > 4096 ||
     /[|\x00-\x1f]/.test(nonce) ||
     typeof signedAt !== 'number' ||
     !Number.isSafeInteger(signedAt) ||
-    signedAt < 0 ||
-    signedAt > Date.now() + 300000
+    signedAt < now - 300000 ||
+    signedAt > now + 300000
   )
     throw terminalError(
       'BAD_CHALLENGE',

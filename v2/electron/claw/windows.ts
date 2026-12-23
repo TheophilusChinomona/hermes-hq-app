@@ -8,6 +8,7 @@ import { safe, type Data } from './fields'
 import { record } from '../../src/shared/identity'
 import { responseBytes } from '../gatewayHttp'
 import type { OpenClawCredentials } from '../openClawTransport'
+import { externalDownload, hardenFrameHtml, isolatedHeaders } from './isolation'
 import type { CodeWindow } from './page'
 
 const hostName = (value: string) => value.replace(/^\[|\]$/g, '').toLowerCase()
@@ -65,8 +66,15 @@ export class ClawWindows {
     const { base, device } = this.account()
     const same = resolveFrame(base, raw)
     const url = same || new URL(authorizationPage(raw).url)
+    if (!same) {
+      try {
+        return await externalDownload(url, signal, 32 * 1024 * 1024)
+      } catch {
+        throw Error('The file could not be downloaded. Check its size and access on the gateway.')
+      }
+    }
     const site = session.fromPartition('hq-claw-file-' + randomUUID(), { cache: false })
-    if (same) verify(site, url, device.tlsFingerprint)
+    verify(site, url, device.tlsFingerprint)
     try {
       const result = await site.fetch(url.href, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
@@ -168,14 +176,10 @@ export class ClawWindows {
     if (inline)
       site.protocol.handle('hq-plugin', (request) => {
         if (request.method !== 'GET' || request.url !== url.href) return new Response(null, { status: 403 })
-        return new Response(inline, {
-          headers: {
-            'Content-Type': 'text/html; charset=utf-8',
-            'Content-Security-Policy':
-              "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            'Cache-Control': 'no-store',
-            'Referrer-Policy': 'no-referrer',
-          },
+        return new Response(hardenFrameHtml(inline), {
+          headers: isolatedHeaders(
+            "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'",
+          ),
         })
       })
     const pin = !inline && device.tlsFingerprint
@@ -210,6 +214,7 @@ export class ClawWindows {
     this.windows.add(win)
     win.on('page-title-updated', (event) => event.preventDefault())
     const web = win.webContents
+    web.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
     web.setWindowOpenHandler(() => ({ action: 'deny' }))
     web.on('will-attach-webview', (e) => e.preventDefault())
     web.on('will-navigate', (event) => {
@@ -217,6 +222,9 @@ export class ClawWindows {
     })
     web.on('will-redirect', (event) => {
       if (!same(event.url)) event.preventDefault()
+    })
+    web.on('will-frame-navigate', (event) => {
+      if (!event.isMainFrame && !same(event.url)) event.preventDefault()
     })
     win.once('closed', () => {
       this.windows.delete(win)

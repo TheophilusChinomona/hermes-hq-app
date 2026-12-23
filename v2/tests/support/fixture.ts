@@ -134,6 +134,8 @@ export class Fixture {
   worker = false
   child = false
   subgoals: string[] = []
+  /** Give each chat an active goal. */
+  goal = false
   goalState = 'running'
   goalRevision = 2
   pluginEnabled = true
@@ -722,7 +724,7 @@ export class Fixture {
         return {
           control: {
             revision: String(this.goalRevision),
-            goal: {
+            goal: !this.goal ? null : {
               title: 'Review the collection',
               status: this.goalState,
               turns_used: 2,

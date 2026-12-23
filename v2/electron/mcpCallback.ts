@@ -33,6 +33,7 @@ export async function mcpCallback(port: number, receive: (value: Result) => void
       !/[\x00-\x1f\x7f]/.test(code + error + iss)
     res.writeHead(valid ? 200 : 400, {
       'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
       'cache-control': 'no-store',
       'content-security-policy': "default-src 'none'",
       'referrer-policy': 'no-referrer',

@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { HEAD_KEY, HEAD_VERSION } from '../src/hq/heads/head'
+import { interfaceFonts } from '../src/shared/desktop'
 import { swatches } from '../src/shared/types'
 import { expect, jasper, test } from './support/fixture'
 
@@ -249,4 +250,72 @@ test('conversation preferences independently control summaries, cards and file c
   expect(await panel.locator('.agent-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(
     2,
   )
+})
+
+test('Installed interface fonts render by name in Settings and chat', async ({ hq: { page, resize } }) => {
+  await resize(1440, 900)
+  await jasper(page)
+  const panel = await appearance(page)
+  const picker = panel.getByLabel('Interface font', { exact: true })
+  await expect(picker.locator('option')).toHaveCount(20)
+  const bundled = ['Barlow Condensed', 'Bebas Neue', 'Manrope', 'Outfit', 'Sora', 'Space Grotesk']
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('DOM.enable')
+  await cdp.send('CSS.enable')
+  const { root } = await cdp.send('DOM.getDocument')
+  for (const [id, family] of interfaceFonts) {
+    if (['standard', 'nous', 'system', 'mono'].includes(id)) continue
+    await picker.selectOption({ label: family })
+    await expect(picker).toHaveValue(id)
+    await expect(page.locator('#composer')).toHaveCSS('font-family', new RegExp(family))
+    await expect(page.locator('.chat .assistant .bubble').last()).toHaveCSS('font-family', new RegExp(family))
+    if (process.platform === 'darwin' || bundled.includes(family)) {
+      await page.evaluate(async () => { await document.fonts.ready })
+      for (const selector of ['dialog .agent-top h2', '.chat .assistant .markdown p']) {
+        const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector })
+        const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId })
+        if (bundled.includes(family)) expect.soft(fonts.some(font => font.isCustomFont), family).toBe(true)
+        // Core Text can include the weight in the heading's family, e.g. Avenir Next Demi Bold.
+        expect.soft(fonts.map(font => font.familyName), selector).toContainEqual(expect.stringMatching(new RegExp('^' + family + '( |$)')))
+      }
+    }
+  }
+  await cdp.detach()
+})
+
+test('Interface font changes titles and chat independently of theme and text size', async ({ hq: { page, resize } }) => {
+  await resize(1440, 900)
+  await jasper(page)
+  const composer = page.locator('#composer')
+  await composer.fill('Keep this draft')
+  const panel = await appearance(page)
+  const font = panel.getByLabel('Interface font', { exact: true })
+  const size = panel.getByLabel('Interface text', { exact: true })
+  await expect(font).toHaveValue('standard')
+  await size.selectOption('large')
+  await font.selectOption('nous')
+  await expect(panel.locator('.agent-top h2')).toHaveCSS('font-family', /^Oswald/)
+  await expect(page.locator('html')).toHaveCSS('font-weight', '500')
+  await expect(composer).toHaveCSS('font-family', /Mona Sans/)
+  await expect(page.locator('.chat .assistant .bubble').last()).toHaveCSS('font-family', /Mona Sans/)
+  expect(await page.evaluate(async () => {
+    await document.fonts.ready
+    return [...document.fonts].filter(face => face.status === 'loaded').map(face => face.family).join(' ')
+  })).toMatch(/Mona Sans.*Oswald|Oswald.*Mona Sans/)
+  await panel.getByLabel('Theme', { exact: true }).selectOption('dark')
+  await page.reload()
+  await expect(composer).toHaveValue('Keep this draft')
+  await expect(composer).toHaveCSS('font-family', /Mona Sans/)
+  await appearance(page)
+  await expect(size).toHaveValue('large')
+  await expect(font).toHaveValue('nous')
+  await font.selectOption('system')
+  await expect(composer).toHaveCSS('font-family', /^system-ui/)
+  await font.selectOption('mono')
+  await expect(composer).toHaveCSS('font-family', /monospace/)
+  await panel.getByRole('button', { name: 'Reset chat appearance', exact: true }).click()
+  await expect(font).toHaveValue('mono')
+  await panel.getByRole('button', { name: 'Reset interface and chat appearance' }).click()
+  await expect(font).toHaveValue('standard')
+  await expect(composer).toHaveCSS('font-family', /^Inter/)
 })

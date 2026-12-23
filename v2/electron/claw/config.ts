@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
 import type { ClawField } from '../../src/shared/clawTools'
-import { text, validKey, type Data, type Values } from './fields'
+import { sensitive, text, validKey, type Data, type Values } from './fields'
 import type { Page } from './page'
 
 // `active` includes the gateway's own defaults, which its list check also reads.
@@ -114,6 +114,74 @@ export async function applyPatch(
     return 'No configuration change was needed.'
   return 'OpenClaw accepted the configuration. A gateway restart may interrupt active sessions.'
 }
+const sensitiveTopLevel = new Set([
+  'desktop',
+  'mcp',
+  'cloudWorkers',
+  'gateway',
+  'env',
+  'secrets',
+  'channels',
+  'hooks',
+  'update',
+  'updates',
+  'browser',
+  'nodeHost',
+  'nodes',
+  'security',
+  'auth',
+  'approvals',
+  'execApprovals',
+  'sandbox',
+  'ssh',
+  'proxy',
+  'network',
+  'tls',
+])
+const sensitiveSecondLevel = new Set([
+  'tools.exec',
+  'tools.codeMode',
+  'tools.sandbox',
+  'tools.elevated',
+  'tools.shell',
+  'tools.bash',
+  'tools.computer',
+  'tools.desktop',
+  'plugins.load',
+  'plugins.install',
+  'plugins.allow',
+  'plugins.deny',
+  'plugins.enabled',
+  'plugins.paths',
+  'plugins.sources',
+  'agents.defaults.sandbox',
+  'agents.defaults.exec',
+])
+const sensitiveSegment =
+  /^(?:command|cmd|exec|shell|script|setup|launcher|binary|executable|hooks?|webhook|proxy|endpoint|baseUrl|url|sandbox|elevated)$/i
+
+export function isSensitiveConfigPatch(values: Data): boolean {
+  function walk(node: unknown, prefix: string[], depth: number): boolean {
+    if (depth > 32) return true
+    if (Array.isArray(node)) return node.some((item) => walk(item, prefix, depth + 1))
+    if (!object(node)) return false
+    for (const [key, child] of Object.entries(node)) {
+      const next = [...prefix, key]
+      const joined = next.join('.')
+      if (
+        (next.length === 1 && sensitiveTopLevel.has(key)) ||
+        sensitiveSecondLevel.has(joined) ||
+        sensitive(key) ||
+        sensitiveSegment.test(key)
+      )
+        return true
+      if (walk(child, next, depth + 1)) return true
+    }
+    return false
+  }
+  return walk(values, [], 0)
+}
+
 export function patch(
   p: Page,
   base: Config | undefined,
@@ -137,6 +205,7 @@ export function patch(
         build(v)
       },
       danger,
+      sensitive: (v) => danger || isSensitiveConfigPatch(build(v)),
       summarize: removes && ((v) => removedRow(removes(v))),
     },
   )

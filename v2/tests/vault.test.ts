@@ -302,7 +302,7 @@ test('moving a reviewed login authorizes the sentinel only at the selected origi
       if (q.path.endsWith('/move')) return { job: 'm', state: 'waiting' }
       return q.method === 'POST'
         ? { job: 'm', state: 'done', moved_to: 'Bots' }
-        : { job: 'm', state: 'found', matches: [{ id: 'item', title: 'Shop', vault: 'Private' }] }
+        : { job: 'm', state: 'found', site: 'shop.example', matches: [{ id: 'item', title: 'Shop', vault: 'Private' }] }
     },
     () => 'account',
     async () => {},

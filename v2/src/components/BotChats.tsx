@@ -6,12 +6,13 @@ import { windowHidden, onVisibilityChange, offVisibilityChange } from '../window
 import { threadMeta } from '../threadViews'
 import {useChatMenu} from './SessionMenu'
 import {shortcutRows} from '../sessionPage'
-import {fetchSessionsPage,SESSIONS_TTL_MS,useGatewayScope,useProfileResults} from './sessionDirectory'
+import {useProfileResults} from './sessionDirectory'
+import {useBotDirectory} from './botDirectory'
 import {mergeSession,ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import { composerMessage } from '../shared/backgroundText'
 import {useEffect,useMemo,useState} from 'react'
 import {ListChecks,History,CornerDownRight,Pin,MinusCircle,MessageCircle} from 'lucide-react'
-import {get,modal,pref,selectBot,useHQ,type Preferences} from '../store'
+import {get,modal,pref,selectBot,sessionDirectoryScope,useHQ,type Preferences} from '../store'
 import {cardsFor,cardId} from '../shared/chatCards'
 import {cardChoices,decisionState,expiresAt} from '../shared/cardActions'
 import {dismissedTools} from '../shared/questions'
@@ -152,19 +153,19 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
  const threads=useHQ(threadMeta)
  const cards=useHQ(s=>s.chatCards)
  const needs=useAttention(profile,online)
- const owner=useGatewayScope()
- const idsKey=useMemo(()=>ids.join('\0'),[ids])
- const directory=useProfileResults([profile],async (profile,signal,force)=>{
-   const [stored,live]=await Promise.all([
-     fetchSessionsPage(owner,profile,'stored',{force,signal}),
-     fetchSessionsPage(owner,profile,'live',{force}).catch(()=>({sessions:[]})),
-   ])
-   const rows=[...stored.sessions,...live.sessions]
-   const more=!!stored.next_cursor
-   if(ids.length)rows.push(...await shortcutRows(profile,ids,rows,stored.next_cursor,signal))
-   return {rows,more}
- },[owner,profile,idsKey],[version],online,{id:'botchats:'+idsKey,domain:'sessions',ttlMs:SESSIONS_TTL_MS})
- const page=directory.value?.results.get(profile)
+ const owner=sessionDirectoryScope(profile)
+ const listed=useBotDirectory(profile,online,bot.lastActive,true)
+ const profiles=useMemo(()=>[profile],[profile])
+ // Saved shortcuts can be older than the first page. Look up only those.
+ const missing=useMemo(()=>{
+   const present=new Set(listed?.rows.map(storedId))
+   return listed?ids.filter(id=>!present.has(id)):[]
+ },[listed,ids])
+ const older=useProfileResults(profiles,(profile,signal)=>shortcutRows(profile,missing,[],listed?.cursor,signal),
+   [owner,profile,missing.join('\0')],[version],online&&missing.length>0,{id:'shortcuts:'+owner+missing.join('\0'),domain:'sessions',retainKey:'shortcuts:'+owner})
+ const found=older.value?.results.get(profile)
+ const page=useMemo(()=>listed&&{
+   rows:[...listed.rows,...(found??[]).filter(row=>missing.includes(storedId(row)!))],more:listed.more},[listed,found,missing])
  const {rows,shown,more}=useMemo(()=>{
    if(!page)return {rows:new Map<string,SessionRow>(),shown:[],more:0}
    const marks=sessionListMarks(profile)
@@ -195,7 +196,7 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
    }),mode,ids)
    return {rows:map,...list}
  },[page,profile,bot.session,threads,pending,cards,needs,mode,ids,tasks,unread])
- if(!online||!page)return null
+ if(!page)return null
  return <BotChatRows label={bot.name} shown={shown} more={more} partial={page.more&&mode!=='off'}
    selected={sid=>selected===keyFor(profile,sid)} open={sid=>void selectBot(profile,sid)} history={()=>modal('sessions',profile)}
    context={(e,c)=>menu.open(e,bot,{...rows.get(c.sid)!,running:c.running,unread:c.unread,pinned:c.pinned},shortcutAction(bot,c.sid))}>

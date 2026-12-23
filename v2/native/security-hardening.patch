@@ -1,0 +1,282 @@
+diff --git a/App/Links/LinkOpener.swift b/App/Links/LinkOpener.swift
+--- a/App/Links/LinkOpener.swift
++++ b/App/Links/LinkOpener.swift
+@@ -130,9 +130,14 @@ enum LinkOpener {
+ 
+     static func openOutside(_ url: URL, choice: LinkBrowserChoice, platform: Platform) {
+         if staysInChat(url) { AppLog.note("links", "a file link isn't sent outside the app"); return }
+-        let target = LinkTargets.target(url)
+-        guard case .page(let page) = target else { platform.openSystem(url); return }
+-        if case .browser(let id) = choice { hand(page, to: id, platform: platform) } else { hand(page, to: nil, platform: platform) }
++        switch LinkTargets.target(url) {
++        case .page(let page):
++            if case .browser(let id) = choice { hand(page, to: id, platform: platform) } else { hand(page, to: nil, platform: platform) }
++        case .system(let other):
++            platform.openSystem(other)
++        case .file, .loopback, .refused:
++            AppLog.note("links", "refused link outside the app")
++        }
+     }
+ 
+     /// For SwiftUI pages (`.environment(\.openURL, LinkOpener.openURLAction)`): an installed app that claims the link,
+@@ -158,17 +163,23 @@ enum LinkOpener {
+             AppLog.note("links", "a file link isn't sent outside the app")
+             return .handled
+         }
+-        let target = LinkTargets.target(url)
+-        guard case .page = target else { return .systemAction }
+-        if choice == .inApp {
+-            if let presenter = host() {
+-                open(url, from: presenter, choice: choice, platform: platform)
+-                return .handled
++        switch LinkTargets.target(url) {
++        case .page:
++            if choice == .inApp {
++                if let presenter = host() {
++                    open(url, from: presenter, choice: choice, platform: platform)
++                    return .handled
++                }
++                return .systemAction(url, prefersInApp: true)
+             }
+-            return .systemAction(url, prefersInApp: true)
++            openOutside(url, choice: choice, platform: platform)
++            return .handled
++        case .system(let other):
++            return .systemAction(other)
++        case .file, .loopback, .refused:
++            AppLog.note("links", "refused link in SwiftUI openURL")
++            return .handled
+         }
+-        openOutside(url, choice: choice, platform: platform)
+-        return .handled
+     }
+ 
+     private static func presentSafari(_ page: URL, from host: UIViewController) {
+diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/WebSurface/OpenClawWebSurface.swift
+--- a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift
++++ b/App/OpenClaw/WebSurface/OpenClawWebSurface.swift
+@@ -139,13 +139,30 @@ enum WebSandboxPolicy {
+     @MainActor private static var cachedRuleList: WKContentRuleList?
+     @MainActor private static var compileTask: Task<WKContentRuleList?, Never>?
+ 
+-    /// Synchronously installs the document-start CSP meta user script and cached `WKContentRuleList` if compiled,
++    /// Document-start `WKUserScript` that disables peer/socket APIs outside URL filtering
++    /// (`RTCPeerConnection`, `webkitRTCPeerConnection`, `WebTransport`) and `navigator.geolocation`.
++    @MainActor
++    static func privacyBlockUserScript() -> WKUserScript {
++        WKUserScript(source: """
++            for (const key of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
++              try {
++                Object.defineProperty(window, key, { value: undefined, writable: false, configurable: false });
++              } catch (_) {}
++            }
++            try {
++              Object.defineProperty(Navigator.prototype, 'geolocation', { value: undefined, configurable: false });
++            } catch (_) {}
++            """, injectionTime: .atDocumentStart, forMainFrameOnly: false)
++    }
++
++    /// Synchronously installs the document-start CSP/privacy user scripts and cached `WKContentRuleList` if compiled,
+     /// compiling and attaching the rule list asynchronously if not yet cached.
+     @MainActor
+     static func harden(_ controller: WKUserContentController, csp: String = localDocumentCSP, addCSPScript: Bool = true) {
+         if addCSPScript {
+             controller.addUserScript(cspMetaUserScript(csp: csp))
+         }
++        controller.addUserScript(privacyBlockUserScript())
+         if let cached = cachedRuleList {
+             controller.add(cached)
+             return
+@@ -158,11 +175,13 @@ enum WebSandboxPolicy {
+     }
+ 
+     /// Awaits compilation of the network-egress `WKContentRuleList` and installs it before loading untrusted HTML.
++    /// Returns `true` only when the rule list compiled and was installed; callers should fail closed on `false`.
+     @MainActor
+-    static func installEgressRuleList(on controller: WKUserContentController) async {
+-        if let list = await compiledEgressRuleList() {
+-            controller.add(list)
+-        }
++    @discardableResult
++    static func installEgressRuleList(on controller: WKUserContentController) async -> Bool {
++        guard let list = await compiledEgressRuleList() else { return false }
++        controller.add(list)
++        return true
+     }
+ 
+     @MainActor
+@@ -1098,6 +1117,7 @@ private struct OpenClawAuthURLWKRepresentable: UIViewRepresentable {
+             var req = URLRequest(url: url)
+             req.cachePolicy = .reloadIgnoringLocalCacheData
+             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
++            web.configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+             onLoadingChanged(true)
+             web.load(req)
+         }
+@@ -1153,6 +1173,21 @@ private struct OpenClawAuthURLWKRepresentable: UIViewRepresentable {
+             }
+             return nil
+         }
++
++        func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
++                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
++
++        func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
++                     initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
++            decisionHandler(.deny)
++        }
++
++        @available(iOS 27.0, *)
++        func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
++                     initiatedBy frame: WKFrameInfo) async -> WKPermissionDecision { .deny }
++
++        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
++                     initiatedByFrame frame: WKFrameInfo) async -> [URL]? { nil }
+     }
+ }
+ 
+@@ -1176,7 +1211,9 @@ private struct OpenClawIsolatedHTMLWKRepresentable: UIViewRepresentable {
+     func makeUIView(context: Context) -> WKWebView {
+         let config = WKWebViewConfiguration()
+         config.websiteDataStore = .nonPersistent()
+-        WebSandboxPolicy.harden(config.userContentController, csp: WebSandboxPolicy.localDocumentCSP, addCSPScript: true)
++        config.preferences.javaScriptCanOpenWindowsAutomatically = false
++        config.userContentController.addUserScript(WebSandboxPolicy.cspMetaUserScript(csp: WebSandboxPolicy.localDocumentCSP))
++        config.userContentController.addUserScript(WebSandboxPolicy.privacyBlockUserScript())
+         let web = WKWebView(frame: .zero, configuration: config)
+         web.navigationDelegate = context.coordinator
+         web.uiDelegate = context.coordinator
+@@ -1189,17 +1226,26 @@ private struct OpenClawIsolatedHTMLWKRepresentable: UIViewRepresentable {
+     }
+ 
+     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+-        webView.stopLoading()
++        coordinator.teardown(webView)
+     }
+ 
+     @MainActor
+     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+         private var lastHTMLHash: Int?
++        private var loadTask: Task<Void, Never>?
++        private var rulesInstalled = false
++
++        func teardown(_ web: WKWebView) {
++            loadTask?.cancel()
++            loadTask = nil
++            web.stopLoading()
++        }
+ 
+         func load(_ html: String, in web: WKWebView) {
+             let hash = html.hashValue
+             guard hash != lastHTMLHash else { return }
+             lastHTMLHash = hash
++            loadTask?.cancel()
+             let hardenedHTML = WebSandboxPolicy.injectCSPMeta(into: html, csp: WebSandboxPolicy.localDocumentCSP)
+             let escaped = hardenedHTML
+                 .replacingOccurrences(of: "&", with: "&amp;")
+@@ -1223,7 +1269,21 @@ private struct OpenClawIsolatedHTMLWKRepresentable: UIViewRepresentable {
+             </body>
+             </html>
+             """
+-            web.loadHTMLString(shell, baseURL: nil)
++            if rulesInstalled {
++                web.loadHTMLString(shell, baseURL: nil)
++                return
++            }
++            loadTask = Task { [weak self, weak web] in
++                guard let self, let web else { return }
++                let installed = await WebSandboxPolicy.installEgressRuleList(on: web.configuration.userContentController)
++                guard !Task.isCancelled else { return }
++                guard installed else {
++                    web.stopLoading()
++                    return
++                }
++                self.rulesInstalled = true
++                web.loadHTMLString(shell, baseURL: nil)
++            }
+         }
+ 
+         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+@@ -1254,5 +1314,20 @@ private struct OpenClawIsolatedHTMLWKRepresentable: UIViewRepresentable {
+             }
+             return nil
+         }
++
++        func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
++                     initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
++
++        func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
++                     initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
++            decisionHandler(.deny)
++        }
++
++        @available(iOS 27.0, *)
++        func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
++                     initiatedBy frame: WKFrameInfo) async -> WKPermissionDecision { .deny }
++
++        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
++                     initiatedByFrame frame: WKFrameInfo) async -> [URL]? { nil }
+     }
+ }
+diff --git a/App/Capabilities/PluginPages/PluginWebPage.swift b/App/Capabilities/PluginPages/PluginWebPage.swift
+--- a/App/Capabilities/PluginPages/PluginWebPage.swift
++++ b/App/Capabilities/PluginPages/PluginWebPage.swift
+@@ -189,7 +189,7 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
+                 AppLog.trace("plugin-pages", "\(page.name) bundle \(bundle.count) B\(css.map { ", css \($0.count) B" } ?? "") in \(AppLog.ms(since: started)) ms")
+                 self.bundle = bundle
+                 self.stylesheet = css
+-                self.showWeb()
++                await self.showWeb()
+             } catch is CancellationError {
+             } catch {
+                 guard let self, !Task.isCancelled else { return }
+@@ -206,10 +206,12 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
+         }
+     }
+ 
+-    private func showWeb() {
++    private func showWeb() async {
+         web?.removeFromSuperview()
++        web = nil
+         let config = WKWebViewConfiguration()
+         config.websiteDataStore = .nonPersistent()
++        config.preferences.javaScriptCanOpenWindowsAutomatically = false
+         let handler = PluginPageSchemeHandler(owner: self)
+         schemes = handler
+         config.setURLSchemeHandler(handler, forURLScheme: Self.scheme)
+@@ -217,7 +219,15 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
+         let proxy = PluginPageWeakHandler(self)
+         content.addScriptMessageHandler(proxy, contentWorld: .page, name: "hq")
+         content.add(proxy, name: "hqNote")
+-        WebSandboxPolicy.harden(content, csp: WebSandboxPolicy.pluginPageCSP, addCSPScript: false)
++        content.addUserScript(WebSandboxPolicy.privacyBlockUserScript())
++        guard await WebSandboxPolicy.installEgressRuleList(on: content) else {
++            guard !Task.isCancelled else { return }
++            AppLog.note("plugin-pages", "\(page.name) refused to open: egress rule list failed to compile")
++            state.phase = .failed(title: "Couldn’t Open \(page.label)",
++                                  words: "Couldn’t prepare this page’s network sandbox. Try again.")
++            return
++        }
++        guard !Task.isCancelled else { return }
+         let web = WKWebView(frame: .zero, configuration: config)
+         web.navigationDelegate = self
+         web.uiDelegate = self
+@@ -541,6 +551,18 @@ final class PluginWebPageController: UIViewController, WKNavigationDelegate, WKU
+         return nil
+     }
+ 
++    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
++                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
++
++    func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
++                 initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
++        decisionHandler(.deny)
++    }
++
++    @available(iOS 27.0, *)
++    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
++                 initiatedBy frame: WKFrameInfo) async -> WKPermissionDecision { .deny }
++
+     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
+         _ = await runConfirmPanel(message, cancel: false)
+     }

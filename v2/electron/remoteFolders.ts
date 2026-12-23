@@ -21,8 +21,9 @@ export class RemoteFolders{
   constructor(private files:RemoteFiles){}
   async open(profile:string,sid?:string,knownRoot?:string){
     const root=knownRoot||string((await this.files.http({profile,path:'/api/fs/default-cwd',includeDefaultProfile:true})).cwd)
-    if(!gatewayFilePath(root)||!pathStyle(root).isAbsolute(root))throw Error('The Bot has no available working directory.')
+    if(!gatewayFilePath(root)||!pathStyle(root).isAbsolute(root)||root.split(/[\\/]/).includes('..'))throw Error('The Bot has no available working directory.')
     const normalized=pathStyle(root).normalize(root)
+    if(!gatewayFilePath(normalized))throw Error('The Bot has no available working directory.')
     const owner=this.files.identity({profile,sid:sid||'',path:normalized})
     const grant=randomUUID()
     this.selected={profile,root:normalized,grant,owner,sid:sid||''}

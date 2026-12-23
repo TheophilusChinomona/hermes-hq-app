@@ -7,6 +7,7 @@ import type { HostInfo } from './shared/types'
 import { destinations } from './workspace'
 import type { GatewayEntry } from './shared/utilityWindows'
 import { themesFor } from './shared/macTheme'
+import { interfaceFonts } from './shared/desktop'
 import { fieldMatches, type FieldInfo } from './shared/settingsIndex'
 import type { Preferences, SettingsTab, SettingsRoute } from './store'
 
@@ -41,7 +42,8 @@ const sections: Record<SettingsTab, Section> = {
       ['Desktop look','hermes OpenClaw palette'],
       ['Desktop radius','desktop look corners'],
       ['Desktop composer','desktop look glass box'],
-      ['Interface text','scale font larger'],
+      ['Interface font', 'font family typeface typography serif mona sans oswald ' + interfaceFonts.map(([, label]) => label).join(' ')],
+      ['Interface text','scale font size larger'],
       ['Interface spacing','density compact relaxed'],
       ['Interface corners','square rounded'],
       ['Attach files','composer toolbar'],

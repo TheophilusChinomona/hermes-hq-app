@@ -14,7 +14,7 @@ Selecting a helper expands the sheet. Tap **Full assignment** to read a long bri
 
 ## Mac
 
-In a direct Bot conversation, expand the helper count above the message field and select an assignment. **Reports & Steps** shows recent results, tools, files and available output. A finished report stays in the card until the next turn. **More → Subagents** still opens the session controls.
+In a direct Bot conversation, open the **Activity** pill above the message field, choose **Helpers** and select an assignment. **Reports & Steps** shows recent results, tools, files and available output. When the last helper finishes, an open report stays in the card until you leave it. Later, find it in the Inspector under **Activity → Helpers**. A failed helper stays in the pill until you open its report. **More → Subagents** still opens the session controls.
 
 Press **Escape** to cancel a stop confirmation, return to the list or collapse the card, one level at a time.
 

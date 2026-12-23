@@ -134,22 +134,97 @@ struct SharePayload: Identifiable, Sendable {
         return try SharePayload(name: named(proposed, type: type), file: url)
     }
 
+    private static func sniffImage(_ url: URL) -> Bool {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let identifier = CGImageSourceGetType(source) as String?,
+              let detected = UTType(identifier),
+              detected.conforms(to: .image),
+              CGImageSourceGetCount(source) > 0
+        else { return false }
+        return true
+    }
+
+    private static func sniffMovieExtension(_ url: URL) -> String? {
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let count = read(fd, &bytes, bytes.count)
+        guard count >= 12 else { return nil }
+        let box = String(bytes: bytes[4..<8], encoding: .ascii)
+        if box == "ftyp" {
+            let brand = String(bytes: bytes[8..<12], encoding: .ascii)
+            return brand == "qt  " ? "mov" : "mp4"
+        }
+        if box == "moov" || box == "mdat" || box == "wide" || box == "free" || box == "skip" {
+            return "mov"
+        }
+        if bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+           bytes[8] == 0x41 && bytes[9] == 0x56 && bytes[10] == 0x49 && bytes[11] == 0x20 {
+            return "avi"
+        }
+        if bytes[0] == 0x1A && bytes[1] == 0x45 && bytes[2] == 0xDF && bytes[3] == 0xA3 {
+            return "webm"
+        }
+        return nil
+    }
+
     func prepared(as type: UTType) async throws -> SharePayload {
         try Task.checkCancellation()
         guard try Snapshot(file) == snapshot else { throw ShareProblem.unreadable }
         let folder = file.deletingLastPathComponent()
         let namedType = UTType(filenameExtension: (name as NSString).pathExtension)
-        if type.conforms(to: .image) || namedType?.conforms(to: .image) == true {
+        if type.conforms(to: .image) || namedType?.conforms(to: .image) == true || Self.sniffImage(file) {
             let data = try Self.picture(file)
             guard try Snapshot(file) == snapshot else { throw ShareProblem.unreadable }
             return try Self.stage(data, to: folder, proposed: name, type: .jpeg)
         }
-        if type.conforms(to: .movie) || namedType?.conforms(to: .movie) == true {
+        let declaredMovie = type.conforms(to: .movie) || namedType?.conforms(to: .movie) == true
+        let fileExt = file.pathExtension.lowercased()
+        let fileType = UTType(filenameExtension: fileExt)
+        var probeLink: URL?
+        defer {
+            if let probeLink { try? FileManager.default.removeItem(at: probeLink) }
+        }
+        let mediaURL: URL
+        let hintedExt: String?
+        if fileType?.conforms(to: .movie) == true {
+            mediaURL = file
+            hintedExt = fileExt
+        } else if let magicExt = Self.sniffMovieExtension(file) {
+            let link = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(magicExt)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+            probeLink = link
+            mediaURL = link
+            hintedExt = magicExt
+        } else if declaredMovie {
             let ext = (name as NSString).pathExtension.lowercased()
-            let output: AVFileType = ext == "mp4" ? .mp4 : ext == "m4v" ? .m4v : .mov
-            let suffix = output == .mov ? "mov" : ext
+            let fallbackExt = ext == "mp4" || ext == "m4v" || ext == "mov" ? ext : "mov"
+            let link = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(fallbackExt)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+            probeLink = link
+            mediaURL = link
+            hintedExt = fallbackExt
+        } else {
+            mediaURL = file
+            hintedExt = nil
+        }
+        let asset = AVURLAsset(url: mediaURL)
+        let isMovie: Bool
+        if declaredMovie {
+            isMovie = true
+        } else {
+            let tracks = try? await asset.loadTracks(withMediaType: .video)
+            try Task.checkCancellation()
+            isMovie = tracks?.isEmpty == false
+        }
+        if isMovie {
+            let ext = (name as NSString).pathExtension.lowercased()
+            let resolvedExt = ext == "mp4" || ext == "m4v" ? ext : (hintedExt == "mp4" ? "mp4" : "mov")
+            let output: AVFileType = resolvedExt == "mp4" ? .mp4 : resolvedExt == "m4v" ? .m4v : .mov
+            let suffix = output == .mov ? "mov" : resolvedExt
             let url = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
-            guard let exporter = AVAssetExportSession(asset: AVURLAsset(url: file), presetName: AVAssetExportPresetPassthrough) else {
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
                 throw ShareProblem.type
             }
             exporter.metadataItemFilter = .forSharing()
@@ -164,7 +239,9 @@ struct SharePayload: Identifiable, Sendable {
             try Task.checkCancellation()
             guard try Snapshot(file) == snapshot else { throw ShareProblem.unreadable }
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            return try SharePayload(name: (name as NSString).deletingPathExtension + "." + suffix, file: url)
+            let stem = (name as NSString).deletingPathExtension
+            let cleanName = (stem.isEmpty ? "Shared file" : stem) + "." + suffix
+            return try SharePayload(name: cleanName, file: url)
         }
         return self
     }

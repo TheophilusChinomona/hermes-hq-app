@@ -9,6 +9,7 @@ import UIKit
 @MainActor @Observable final class PreviewBrowser: NousBrowser {
     typealias Launch = @MainActor (URL, @escaping @MainActor (Bool) -> Void) -> Void
     let external: Bool
+    let gateway: URL?
     private(set) var waiting = false
     private(set) var failedToOpen = false
     private(set) var wasCancelled = false
@@ -20,25 +21,35 @@ import UIKit
     @ObservationIgnored private let launch: Launch
     @ObservationIgnored private var sheet: WebAuthBrowser?
 
-    init(external: Bool, launch: @escaping Launch = { url, completion in
+    init(external: Bool, gateway: URL? = nil, launch: @escaping Launch = { url, completion in
         UIApplication.shared.open(url, options: [:]) { opened in completion(opened) }
     }) {
         self.external = external
+        self.gateway = gateway
         self.launch = launch
     }
 
     // Only the two native authorization URLs constructed by HQ may go to the
     // default browser. Service headers stay in the original Access controller.
-    static func allows(_ url: URL, redirect: URL?) -> Bool {
+    static func allows(_ url: URL, redirect: URL?, gateway: URL? = nil) -> Bool {
         guard let redirect, redirect.scheme == "http", redirect.host == "127.0.0.1",
               let port = redirect.port, (1...65535).contains(port),
               redirect.absoluteString == "http://127.0.0.1:\(port)/callback",
               url.scheme == "https", url.host?.isEmpty == false,
               url.user == nil, url.password == nil, url.fragment == nil,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
-        let gateway = url.path.hasSuffix("/auth/native/authorize")
-        let portal = url.host == Portal.base.host && url.port == Portal.base.port && url.path == "/oauth/authorize"
-        guard gateway || portal else { return false }
+        let matchesGateway: Bool
+        if let gateway {
+            matchesGateway = gateway.scheme?.lowercased() == "https" &&
+                gateway.host?.isEmpty == false &&
+                url.host?.lowercased() == gateway.host?.lowercased() &&
+                (url.port ?? 443) == (gateway.port ?? 443) &&
+                url.path.hasSuffix("/auth/native/authorize")
+        } else {
+            matchesGateway = url.path.hasSuffix("/auth/native/authorize")
+        }
+        let portal = gateway == nil && url.host == Portal.base.host && url.port == Portal.base.port && url.path == "/oauth/authorize"
+        guard matchesGateway || portal else { return false }
         func unique(_ name: String) -> String? {
             let matches = items.filter { $0.name == name }
             return matches.count == 1 ? matches.first?.value : nil
@@ -57,7 +68,7 @@ import UIKit
         cancelled = userCancelled
         waiting = true
         if external {
-            guard Self.allows(url, redirect: redirectURI) else {
+            guard Self.allows(url, redirect: redirectURI, gateway: gateway) else {
                 failedToOpen = true
                 close()
                 return false

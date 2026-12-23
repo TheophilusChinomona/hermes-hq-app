@@ -1,0 +1,44 @@
+--- a/App/Pages/More/MoreSearchUI.swift
++++ b/App/Pages/More/MoreSearchUI.swift
+@@ -429,6 +429,7 @@
+     private func authorizedRows(_ context: MorePages.Context) -> (pages: [MoreSearch.Item], settings: [SettingsSearchEntry], actions: [MoreSearch.Item]) {
+         let isOpenClaw = context.account.isOpenClaw
+         func pageKeywords(_ id: String) -> [String] {
++            if id == "build-notes" { return ["changelog", "release notes", "what's new", "updates", "build", "version", "test"] }
+             if id == "hq2-guide" { return ["v1", "v2", "HQ 1", "walkthrough", "migration", "upgrade", "tour"] }
+             let words = MorePages.keywords(for: id) + (isOpenClaw ? SettingsSearch.openClawMoreKeywords[id] ?? [] : [])
+             guard isOpenClaw else { return words }
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -629,7 +629,7 @@
+     /// [quick-actions] Every page a Quick Actions tile can open: More's rows in More's groups (those that are tabs now
+     /// too), without the gateway card, Quick Actions itself, or a row listed twice.
+     func quickActionChoices() -> [MoreSection] {
+-        var seen: Set<String> = [QuickTileStore.rowID, "hq2-guide"]
++        var seen: Set<String> = [QuickTileStore.rowID, "hq2-guide", "build-notes"]
+         return moreSections().compactMap { section in
+             let rows = section.rows().filter { $0.card == nil && seen.insert($0.id).inserted }
+             return rows.isEmpty ? nil : MoreSection(id: section.id, header: section.header) { rows }
+@@ -711,7 +711,7 @@
+         }
+         let system = all["system"]
+         all["system"] = MoreSection(id: "system", header: system?.header ?? "Help") { [weak self] in
+-            (system?.rows() ?? []) + [HQ2Guide.row(in: self?.more)]
++            (system?.rows() ?? []) + (BuildNotes.all.isEmpty ? [] : [BuildNotes.row(in: self?.more)]) + [HQ2Guide.row(in: self?.more)]
+         }
+         // An unknown section would otherwise silently land at the bottom of More.
+         assert(Set(all.keys).isSubset(of: Self.sectionOrder),
+--- a/App/WhatsNew/WhatsNewView.swift
++++ b/App/WhatsNew/WhatsNewView.swift
+@@ -21,7 +21,10 @@
+                     .padding(.top, dp(24))
+                     .padding(.bottom, dp(24))
+ 
+-                HQ2GuideLink().padding(.bottom, dp(16))
++                VStack(spacing: 0) {
++                    BuildNotesLink()
++                    HQ2GuideLink()
++                }.padding(.bottom, dp(16))
+ 
+                 VStack(alignment: .leading, spacing: dp(16)) {
+                     ForEach(Array(release.features.enumerated()), id: \.element.id) { index, feature in

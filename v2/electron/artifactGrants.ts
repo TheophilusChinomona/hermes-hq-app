@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto'
 import {realpath,stat} from 'node:fs/promises'
 import type {Tile} from '../src/shared/tiles'
+import {safeArtifactPath} from '../src/shared/artifacts'
 import {SealedFile,type VaultCipher} from './continuity'
 
 const digest=(parts:unknown[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -25,7 +26,10 @@ export class ArtifactGrants {
   async prepare(pin:Tile,path:string){
     const scope=this.scope(pin)
     if(!scope)return
-    const grant={id:digest([pin.id]),scope,file:await identity(path)}
+    if(!safeArtifactPath(path))throw Error('This file cannot be opened as a tile.')
+    const real=await realpath(path)
+    if(real!==path||!safeArtifactPath(real))throw Error('Choose a regular local tile file.')
+    const grant={id:digest([pin.id]),scope,file:await identity(real)}
     return ()=>this.change(grant.id,grant)
   }
   private change(id:string,add?:Grant) {
@@ -37,12 +41,14 @@ export class ArtifactGrants {
   }
   forget(id:string){this.change(digest([id]))}
   async resolve(pin:Tile,local:string){
+    if(!safeArtifactPath(local))throw Error('This file cannot be opened as a tile.')
     const scope=this.scope(pin)
     if(!scope)return
     let grant
     try {grant=this.store.read()?.find(g=>g.scope===scope)}catch{return}
     if(!grant)return
     const path=await realpath(local)
+    if(path!==local||!safeArtifactPath(path))throw Error('Choose a regular local tile file.')
     if(await identity(path)!==grant.file)throw Error('This file changed. Choose it again before opening its preview.')
     return path
   }

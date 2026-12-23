@@ -24,9 +24,15 @@ const failPath = () => {
   throw Error('File uploaded, but its path cannot be entered safely. Check the terminal workspace.')
 }
 export function quoteUpload(path: string, shell: string, native = false) {
-  if (!path || path.length > 8192 || /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(path))
+  if (
+    !path ||
+    path.length > 8192 ||
+    path.startsWith('-') ||
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(path)
+  )
     return failPath()
   const name = shell
+    .trim()
     .split(/[\\/]/)
     .at(-1)
     ?.toLowerCase()
@@ -37,8 +43,12 @@ export function quoteUpload(path: string, shell: string, native = false) {
     if (/["%!$\x60]/.test(path)) return failPath()
     return '"' + path + '"'
   }
+  if (!name) {
+    if (/^\/[\w./-]+$/.test(path)) return path
+    return failPath()
+  }
   if (native && !path.startsWith('/')) return failPath()
-  if (name && !/^(?:(?:ba|da|a|k|z)?sh|fish)$/.test(name)) return failPath()
+  if (!/^(?:(?:ba|da|a|k|z)?sh|fish)$/.test(name)) return failPath()
   if (/^[\w@%+=:,./-]+$/.test(path)) return path
   if (name === 'fish') path = path.replaceAll('\\', '\\\\')
   return "'" + path.replaceAll("'", "'\\''") + "'"

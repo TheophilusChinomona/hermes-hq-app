@@ -1534,6 +1534,7 @@ extension LinkedBots {
 
     fileprivate func canEdit(_ row: LinkedBotRow, client: any GatewayClient) -> Bool {
         guard app?.readOnlyGateway == false,
+              !client.account.locallyReadOnly,
               app?.gatewayPool.context(for: row.key.accountId)?.botStore?.readOnlyGateway != true else { return false }
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HQPagesReadOnly") { return false }
@@ -1620,7 +1621,8 @@ extension LinkedBots {
             FailureAlert.present(title: "Bot unavailable", reason: "Check that the gateway is still signed in and the Bot is linked.", from: host)
             return
         }
-        let model = LinkedBotChat(links: self, source: source, row: row, readOnly: app.readOnlyGateway)
+        let model = LinkedBotChat(links: self, source: source, row: row,
+                                  readOnly: app.readOnlyGateway || source.account.locallyReadOnly)
         if chats {
             guard host.presentedViewController == nil else { return }
             let launcher = DrawerLauncher()
@@ -2084,16 +2086,14 @@ extension LinkedBots {
     }
 
     var canAnswer: Bool {
-        guard !readOnly, !switching, !primaryChanged, visible, let client, let live, live.connection == .ready,
+        guard !readOnly, !source.account.locallyReadOnly, !switching, !primaryChanged, visible,
+              let client, let live, live.connection == .ready,
               client.connectionState == .ready, live.openSettled else { return false }
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HQPagesReadOnly") { return false }
         #endif
-        if !row.openClaw { return true }
-        guard let info = client.openClawHandshakeInfo, info.isPopulated else { return false }
-        return ["approval.resolve", "exec.approval.resolve", "plugin.approval.resolve"].contains { method in
-            info.supportsMethod(method) && info.hasScope("operator.approvals", method: method)
-        }
+        if row.openClaw { return false }
+        return true
     }
 
     private func mayAnswer(_ request: String, digest: String?) async -> Bool {
@@ -2326,6 +2326,7 @@ extension LinkedBots {
     }
 
     private func readOnlyReason(_ client: any GatewayClient) -> String? {
+        if source.account.locallyReadOnly { return GatewayLock.reason }
         guard !readOnly else { return "This chat is read-only." }
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "HQPagesReadOnly") { return "This chat is read-only." }

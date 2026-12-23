@@ -1,0 +1,290 @@
+--- a/App/QuickActions/FavoriteDashboardTiles.swift
++++ b/App/QuickActions/FavoriteDashboardTiles.swift
+@@ -96,7 +96,7 @@
+     var picture: UIImage?
+     var busy: Bool
+     var health: TileJobs.Health
+-    var live: WKWebView?
++    var dashboard: DashboardReading? = nil
+     var hover: PinHover? = nil
+     var failed: Bool
+     var working: String?
+@@ -105,7 +105,7 @@
+
+     var body: some View {
+         PinTileView(pin: pin, picture: picture, fills: pin.kind == .image, busy: busy, showsName: ArtifactPins.showsNames,
+-                    health: health, editing: false, live: live, liveZoom: ArtifactsViewController.tileScale, hover: hover, failed: failed, working: working, unpin: nil)
++                    health: health, editing: false, dashboard: dashboard, hover: hover, failed: failed, working: working, unpin: nil)
+             .frame(minHeight: height, idealHeight: height, maxHeight: .infinity)
+             .opacity(dimmed ? 0.4 : 1)
+     }
+@@ -193,7 +193,7 @@
+         let busy = picture == nil && kept.map { pictures?.source.pictures.waiting($0, dark: dark, highContrast: high, shape: FavoriteTiles.shape(size)) ?? false } == true
+         HStack {
+             Spacer(minLength: 0)
+-            FavoriteTileFace(pin: pin, picture: picture, busy: busy, health: .none, live: nil,
++            FavoriteTileFace(pin: pin, picture: picture, busy: busy, health: .none,
+                              failed: failed, working: nil, height: height, dimmed: kept == nil)
+                 .frame(width: size.width, height: height)
+             Spacer(minLength: 0)
+--- a/App/QuickActions/QuickActionsViewController.swift
++++ b/App/QuickActions/QuickActionsViewController.swift
+@@ -23,7 +23,8 @@
+
+     // Live Dashboard tiles & native live cards data hub
+     private var dashboard: FavoriteTiles?
+-    private var liveTiles: LiveTiles?
++    private let dashboardActivity = DashboardActivity()
++    private var readings: [String: DashboardReading] = [:]
+     private var tileWatch: Task<Void, Never>?
+     private var tilesLeftApp = false
+     private var tilesCaughtUp: Date?
+@@ -156,7 +157,9 @@
+                 if let self {
+                     let pins = self.displayedDashboardPins()
+                     self.dashboard?.pictures.redraw(pins)
+-                    for pin in pins { self.liveTiles?.reload(pin.id) }
++                    for pin in pins {
++                        if let reading = self.readings[pin.id], !reading.legacy { await reading.load() }
++                    }
+                     if self.viewIfLoaded?.window != nil { self.watchTiles(true) }
+                 }
+                 await self?.liveModel.refreshAll()
+@@ -213,7 +216,6 @@
+         observers.append(center.addObserver(forName: Theme.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated {
+                 guard let self else { return }
+-                if self.viewIfLoaded?.window != nil { self.liveTiles?.updateTheme(self.traitCollection) }
+                 if HTMLPageSheet.themeKey(self.traitCollection) != self.drawnThemeKey || HQFont.scale != self.drawnScale {
+                     self.reload()
+                 }
+@@ -256,7 +258,6 @@
+             MainActor.assumeIsolated {
+                 guard let self, let id, let pin = self.dashboard?.pin(id) else { return }
+                 self.dashboard?.pictures.redraw([pin])
+-                self.liveTiles?.reload(id)
+                 self.redraw(pin: id)
+             }
+         })
+@@ -266,7 +267,6 @@
+                 || previous[ThemeGenerationTrait.self] != self.traitCollection[ThemeGenerationTrait.self]
+                 || previous.accessibilityContrast != self.traitCollection.accessibilityContrast
+             if appearanceChanged {
+-                self.liveTiles?.updateTheme(self.traitCollection)
+                 PageSnapshots.shared.cancelPrewarm()
+                 guard self.viewIfLoaded?.window != nil else { return }
+                 self.reload()
+@@ -401,6 +401,14 @@
+         else { syncTopBanner() }
+     }
+
++    override func viewIsAppearing(_ animated: Bool) {
++        super.viewIsAppearing(animated)
++        dashboardActivity.appear(in: view.window?.windowScene) { [weak self] in
++            guard let self else { return }
++            for reading in self.readings.values { reading.cancelLoads() }
++        }
++    }
++
+     override func viewWillAppear(_ animated: Bool) {
+         super.viewWillAppear(animated)
+         catchUpTiles(reloadAlways: true)
+@@ -412,7 +420,7 @@
+         prewarmTask?.cancel()
+         prewarmTask = nil
+         watchTiles(false)
+-        liveTiles?.watch(false)
++        dashboardActivity.visible = false
+         liveModel.setVisible(false, tiles: [])
+         if isEditing, navigationController?.presentedViewController == nil, presentedViewController == nil {
+             setEditing(false, animated: false)
+@@ -1036,7 +1044,7 @@
+             }
+         }
+         cell.accessibilityTraits = .button
+-        cell.accessibilityCustomActions = liveButtonActions(tile) + accessibilityActions(tile)
++        cell.accessibilityCustomActions = accessibilityActions(tile)
+         cell.onRemove = isEditing ? { [weak self] in self?.remove(tile.id) } : nil
+         cell.badgeLabel = "Remove \(name)"
+         cell.onResize = isEditing && !stacked ? { [weak self] in self?.cycleResize(tile.id) } : nil
+@@ -1224,7 +1232,8 @@
+     private func dashboardTiles() -> FavoriteTiles? {
+         guard let store = FavoriteTiles.store() else { return nil }
+         if dashboard?.store !== store {
+-            liveTiles?.watch(false)
++            for reading in readings.values { reading.invalidate() }
++            readings.removeAll()
+             let made = FavoriteTiles(store: store)
+             made.pictures.onUpdate = { [weak self, weak made] id in
+                 guard let self, let made else { return }
+@@ -1238,10 +1247,24 @@
+                 if id.hasPrefix("pin:") { self?.redraw(pin: String(id.dropFirst(4))) }
+             }
+             dashboard = made
+-            liveTiles = makeLiveTiles(made)
+-            if viewIfLoaded?.window != nil { liveTiles?.watch(true); watchTiles(true) }
++            if viewIfLoaded?.window != nil { watchTiles(true) }
+         }
+         return dashboard
++    }
++
++    // Use the same approved, offline pictures as Tiles. A live web view per
++    // favorite would swap back to a scriptless face whenever the pool fills.
++    private func favoriteReading(_ pin: ArtifactPin, source: FavoriteTiles) -> DashboardReading? {
++        guard pin.dashboardCandidate else { return nil }
++        if let reading = readings[pin.id], reading.pin == pin, reading.ownsSource { return reading }
++        readings[pin.id]?.invalidate()
++        let reading = DashboardReading(pin, account: source.accountId, services: MainTabController.current?.pages?.services,
++                                       activity: dashboardActivity) { [weak source] in
++            source?.pin(pin.id) == pin
++        }
++        readings[pin.id] = reading
++        reading.didClassify = { [weak self] in self?.redraw(pin: pin.id) }
++        return reading
+     }
+
+     private func configureDashboardTile(_ cell: QuickTileCell, _ tile: QuickTile, missing: Bool) -> String {
+@@ -1254,19 +1277,25 @@
+         var pin = kept ?? ArtifactPin.standIn(id: tile.pin, name: name)
+         pin.title = name
+         var picture: UIImage?, busy = false, failed = missing, health = TileJobs.Health.none
+-        var working: String?, live: WKWebView?
++        var working: String?, face: DashboardReading?
+         if let kept, let source {
+             let shape = FavoriteTiles.shape(size)
+-            picture = source.pictures.picture(kept, traits: traits, pixels: max(size.width, size.height) * traitCollection.displayScale, shape: shape)
++            let reading = favoriteReading(kept, source: source)
++            if let reading, !reading.legacy {
++                face = reading
++            } else {
++                picture = source.pictures.picture(kept, traits: traits, pixels: max(size.width, size.height) * traits.displayScale,
++                                                  shape: shape, preview: reading)
++            }
+             busy = picture == nil && source.pictures.waiting(kept, traits: traits, shape: shape)
+             failed = source.pictures.failed(kept)
+             health = failed && kept.isPage ? .failed(TileHealthMark.goneWords) : TileUpdates.shared.health(kept.id)
+             working = TileMaker.working(on: kept.id, accountId: source.accountId)?.tileWords
+-            live = isEditing ? nil : liveTiles?.view(for: kept, traits: traits)
+         }
+         let shown = pin
+         cell.contentConfiguration = UIHostingConfiguration {
+-            FavoriteTileFace(pin: shown, picture: picture, busy: busy, health: isEditing ? .none : health, live: live,
++            FavoriteTileFace(pin: shown, picture: picture, busy: busy, health: isEditing ? .none : health,
++                             dashboard: face,
+                              hover: cell.pinHover, failed: failed, working: isEditing ? nil : working, height: height, dimmed: missing)
+         }.hqMargins()
+         .margins(.all, 0)
+@@ -1313,7 +1342,6 @@
+         let shown = displayedDashboardPins()
+         let cutoff = Date().addingTimeInterval(-Self.tileStale)
+         let pictures = dashboard?.pictures.redraw(shown, drawnBefore: cutoff) ?? false
+-        _ = liveTiles?.catchUp(olderThan: Self.tileStale, appearing: reloadAlways)
+         watchTiles(true)
+         if reloadAlways || pictures { reload() }
+     }
+@@ -1327,9 +1355,33 @@
+         tileWatch = Task { [weak self] in
+             while !Task.isCancelled {
+                 guard let gap = await self?.readTileJobs() else { return }
+-                await PowerPolls.wait(gap, floor: .zero)
+-            }
+-        }
++                var remaining = gap
++                while remaining > .zero && !Task.isCancelled {
++                    let step = min(remaining, .seconds(15))
++                    await PowerPolls.wait(step, floor: .zero)
++                    remaining -= step
++                    if !Task.isCancelled { self?.refreshDuePictures() }
++                }
++            }
++        }
++    }
++
++    private func refreshDuePictures() {
++        guard dashboardActivity.visible, dashboardActivity.isActive, let source = dashboard else { return }
++        var due: [ArtifactPin] = []
++        for index in collectionView.indexPathsForVisibleItems {
++            guard let id = dataSource.itemIdentifier(for: index),
++                  let tile = list.tiles.first(where: { $0.id == id }), let key = tile.pin,
++                  let reading = readings[key], reading.permitsDrawing(reading.generation),
++                  let size = pictureSize(tile), let path = reading.pin.gatewayPath,
++                  let seconds = PageSnapshots.shared.head(path: path, context: source.pictures.context(reading.pin))?.refreshSeconds,
++                  !source.pictures.drawnRecently(reading.pin, within: TimeInterval(min(seconds, 86_400))),
++                  !source.pictures.waiting(reading.pin, traits: traitCollection, shape: FavoriteTiles.shape(size)) else { continue }
++            due.append(reading.pin)
++        }
++        guard !due.isEmpty else { return }
++        source.pictures.redraw(due)
++        for pin in due { redraw(pin: pin.id) }
+     }
+
+     private func readTileJobs() async -> Duration {
+@@ -1341,7 +1393,6 @@
+         if !ran.isEmpty { AppLog.trace("pages", "favorites: \(ran.count) tile(s) redrawn after their job ran") }
+         for id in ran {
+             if let pin = source.pin(id) { source.pictures.redraw([pin]) }
+-            liveTiles?.reload(id)
+             redraw(pin: id)
+         }
+         for id in Set(marks).subtracting(ran) { redraw(pin: id) }
+@@ -1377,45 +1428,9 @@
+                 pins.append(pin)
+             }
+             guard !pins.isEmpty else { return }
+-            source.pictures.prewarmOppositeMode(pins, traits: self.traitCollection) {
++            let approved = pins.filter { self.readings[$0.id]?.legacy == true }
++            source.pictures.prewarmOppositeMode(approved, traits: self.traitCollection) {
+                 shapes[$0.id] ?? .box(aspect: 1)
+-            }
+-        }
+-    }
+-
+-    private func makeLiveTiles(_ source: FavoriteTiles) -> LiveTiles {
+-        let live = LiveTiles(host: self)
+-        live.pin = { [weak source] id in source?.pin(id) }
+-        live.fileIsFresh = { [weak source] pin in source?.pictures.drawnRecently(pin, within: Self.tileStale) ?? false }
+-        live.context = { [weak source] pin in source?.pictures.context(pin) ?? MediaContext(accountId: "", profile: pin.profile) }
+-        live.onChange = { [weak self] id in self?.redraw(pin: id) }
+-        live.onScreen = { [weak self] in
+-            guard let self, let collectionView = self.collectionView else { return [] }
+-            return Set(collectionView.indexPathsForVisibleItems.compactMap { path -> String? in
+-                guard let id = self.dataSource.itemIdentifier(for: path) else { return nil }
+-                return self.list.tiles.first { $0.id == id && self.isPicture($0) }?.pin
+-            })
+-        }
+-        live.open = { [weak self] id in
+-            guard let self, !self.isEditing, self.presentedViewController == nil,
+-                  let tile = self.list.tiles.first(where: { self.isPicture($0) && $0.pin == id }) else { return }
+-            Haptics.play(.soft)
+-            QuickActionsRouter.run(tile, from: self, live: self.liveModel) { [weak self] said in self?.say(said) }
+-        }
+-        live.send = { [weak self, weak source] id, prompt in
+-            guard let self, let source else { return false }
+-            return ArtifactsViewController.sendFromTile(source.pin(id), prompt, services: MainTabController.current?.pages?.services,
+-                                                        accountId: source.accountId, page: self, from: self)
+-        }
+-        return live
+-    }
+-
+-    private func liveButtonActions(_ tile: QuickTile) -> [UIAccessibilityCustomAction] {
+-        guard isPicture(tile), !isEditing, let id = tile.pin, let liveTiles, liveTiles.isRunning(id) else { return [] }
+-        return liveTiles.buttons(id).map { words in
+-            UIAccessibilityCustomAction(name: words) { [weak liveTiles] _ in
+-                liveTiles?.press(id, button: words)
+-                return true
+             }
+         }
+     }
+@@ -1480,12 +1495,6 @@
+     }
+
+     // MARK: Taps
+-
+-    func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+-        guard !isEditing, !HQAccessibility.voiceOver, let id = dataSource.itemIdentifier(for: indexPath),
+-              let tile = list.tiles.first(where: { $0.id == id }), isPicture(tile), let pin = tile.pin else { return true }
+-        return liveTiles?.isRunning(pin) != true
+-    }
+
+     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+         collectionView.deselectItem(at: indexPath, animated: true)

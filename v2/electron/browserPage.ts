@@ -96,7 +96,18 @@ function interact(q:PageRequest,url:string){
   }else{
     if(el.matches(':disabled,[aria-disabled=true]')||el.closest('form:has(input[type=password]),form:has([autocomplete^="cc-"])'))return fail('This control needs the user.')
     if(q.action==='click'){
-      if(el instanceof HTMLAnchorElement&&!/^https?:$/.test(el.protocol))return fail('Only web links can be opened.')
+      const link:Element|null=el.closest('a')
+      if(link){
+        if(link instanceof HTMLAnchorElement){
+          if((link.hasAttribute('href')||!!link.protocol)&&!/^https?:$/.test(link.protocol))return fail('Only web links can be opened.')
+        }else{
+          const href=link.getAttribute('href')||link.getAttribute('xlink:href')||''
+          if(href){
+            try{if(!/^https?:$/.test(new URL(href,location.href).protocol))return fail('Only web links can be opened.')}
+            catch{return fail('Only web links can be opened.')}
+          }
+        }
+      }
       el.click()
     }else if(q.action==='type'){
       if(!(el instanceof HTMLTextAreaElement||el instanceof HTMLInputElement&&['text','search','url','email'].includes(el.type))||el.readOnly)return fail('Choose an editable text field.')

@@ -166,6 +166,16 @@ test('mobile HTML fallback binds a single JSON object as text only, leaving mark
   }
 })
 
+test('Favorites uses approved board pictures even when more tiles are visible than live web views', () => {
+  const patch = readFileSync('native/favorite-tile-previews.patch', 'utf8')
+  const swift = patch.split('\n').filter(line => !line.startsWith('-')).map(line => line.slice(1)).join('\n')
+  assert.match(swift, /if let reading, !reading\.legacy \{\s*face = reading/)
+  assert.match(swift, /source\.pictures\.picture\(kept,[\s\S]*?shape: shape, preview: reading\)/)
+  assert.match(swift, /FavoriteTileFace\(pin: shown,[\s\S]*?dashboard: face/)
+  assert.doesNotMatch(swift, /LiveTiles\(|liveTiles\?\.view\(/)
+  assert.match(swift, /reading\.permitsDrawing\(reading\.generation\)/)
+})
+
 test('script-disabled WebKit restores fields from file data and distinguishes interactive tiles from static ones', () => {
   const swift = readFileSync('native/DashboardViews.swift', 'utf8')
   const binding = swift.split('static let binding = #"""')[1].split('"""#')[0]

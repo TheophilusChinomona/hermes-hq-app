@@ -34,8 +34,9 @@ export async function prepareApp(source: string): Promise<LiveApp> {
   const programs = join(bundle, 'Contents/MacOS')
   const executable = join(programs, name + '-live')
   const refusals = join(dir, 'refused-launches.log')
+  const shQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'"
   await rename(join(programs, name), executable)
-  await writeFile(join(programs, name), `#!/bin/sh\necho "refused $(date '+%T') pid $$ parent $PPID" >> '${refusals}'\nexit 78\n`, { mode: 0o755 })
+  await writeFile(join(programs, name), `#!/bin/sh\necho "refused $(date '+%T') pid $$ parent $PPID" >> ${shQuote(refusals)}\nexit 78\n`, { mode: 0o755 })
   await run('/usr/bin/plutil', ['-replace', 'CFBundleIdentifier', '-string', (await get('CFBundleIdentifier')) + '.livetest', plist])
   await run('/usr/bin/plutil', ['-replace', 'SUEnableAutomaticChecks', '-bool', 'NO', plist])
   // Nothing on this Mac may route a link, file, share or alert to the copy.

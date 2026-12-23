@@ -71,7 +71,7 @@ enum MacService {
         case "contacts": _ = try? await CNContactStore().requestAccess(for: .contacts)
         case "photos": _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         case "location": await MacLocation().ask()
-        case "music": return MacMusic.permission(ask: true)
+        case "music": return await MacMusic.requestPermission()
         default: break
         }
         return permission(kind)

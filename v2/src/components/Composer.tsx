@@ -66,7 +66,6 @@ import {useClawCommands} from './ClawCommands'
 import {useHermesCommands} from './HermesCommands'
 import {commandInput} from '../shared/hermesCommands'
 import {sideCommand} from '../shared/clawSide'
-import {PhoneChip} from './PhoneCall'
 import {openPhone} from './PhoneControls'
 import {useLiveTool} from '../liveTools'
 import { GBrainAsk, privateBrainChat } from './GBrainChat'
@@ -474,7 +473,6 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       {savedMemo && !chatKey && !readOnly && !t.readonly &&
         <button className="phone-chip" disabled={listening || transcribing}
           onClick={()=>modal('voiceMemo')}><Mic size={14}/>{uiText("Review unsent recording")}</button>}
-      {!claw&&!chatKey&&!bot.members&&t.sid&&<PhoneChip key={key+':'+t.sid} profile={t.profile} sid={t.sid}/>}
       {t.prompts.length > 0 && (
         <Prompt
           key={JSON.stringify([

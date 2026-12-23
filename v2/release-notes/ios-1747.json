@@ -1,0 +1,27 @@
+{
+  "build": "1747",
+  "platform": "ios",
+  "version": "2.0",
+  "date": "2026-12-21",
+  "summary": "HTML tiles draw their own previews and keep them up to date.",
+  "new": [
+    {
+      "title": "Automatic tile previews",
+      "detail": "Tiles you’ve approved draw a still preview offline, including charts that used to need opening first."
+    }
+  ],
+  "improved": [
+    {
+      "title": "Previews stay current",
+      "detail": "They refresh when the tile’s files change. Newly synced tiles still wait for you to tap Show Preview."
+    },
+    {
+      "title": "Better fit",
+      "detail": "Square and wide previews fill their space instead of using a tall page layout."
+    }
+  ],
+  "test": [
+    "Change a tile’s data. Does its preview update?",
+    "Do square and wide tiles fill their space?"
+  ]
+}

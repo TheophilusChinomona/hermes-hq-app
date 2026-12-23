@@ -1,4 +1,5 @@
 import { taskRunner } from '../src/shared/taskRunner'
+import { maskSecrets } from '../src/shared/maskSecrets'
 import {websiteOrigin} from '../src/shared/vault'
 import {itemMetadata,sourceMetadata} from './vault'
 import {EditCache,displayExtras} from '../src/shared/changedFiles'
@@ -61,6 +62,10 @@ import { compressionReceipt } from './compression'
 
 const TITLE = 'Bot Chat'
 const HISTORY_PAGE_SIZE = 90
+function previewStamp(row: W.CanonicalSessionListRow) {
+  return JSON.stringify([storedId(row), row.message_count, row.last_active_at, row.running,
+    hash(string(row.preview)), hash(string(row.last_reply))])
+}
 const CACHED_RPC_TTL: Partial<Record<RpcName, { domain: string; ttl: number }>> = {
   'projects.list': { domain: 'projects', ttl: 0 },
   'projects.tree': { domain: 'projects', ttl: 0 },
@@ -103,6 +108,7 @@ const chatEvents = new Set([
   'tool.progress',
   'tool.complete',
   'session.title',
+  'session.control.update',
   'todo.updated',
   'subagent.spawn_requested',
   'subagent.start',
@@ -119,6 +125,35 @@ const chatEvents = new Set([
   'error',
   'session.replay_gap',
 ])
+const SESSION_SCOPED_RPC = new Set<RpcName>([
+  'process.kill',
+  'subagent.interrupt',
+  'subagent.steer',
+  'subagent.tail',
+  'session.interrupt',
+  'session.context_breakdown',
+  'session.control.read',
+  'session.stats',
+  'rollback.list',
+  'rollback.diff',
+  'prompt.cancel',
+  'prompt.resume_queue',
+  'prompt.steer_queued',
+  'prompt.replace_queued',
+])
+const CRON_ADD_FIELDS = new Set(['action', 'name', 'schedule', 'prompt', 'deliver', 'repeat', 'continuity'])
+const CRON_JOB_ID = /^[\w.-]{1,150}$/
+const cleanPromptSite = (parts: (string | undefined)[]) =>
+  parts
+    .map((part) =>
+      string(part)
+        .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean)
+    .join(' · ')
+    .slice(0, 256)
 const ref = (profile: string, sid: string, id: string) => JSON.stringify([profile, sid, id])
 
 import { readControls,changeModel } from './chatModel'
@@ -168,6 +203,8 @@ export class Hermes {
   private clientBootstrapFailed = new WeakSet<GatewayClient>()
   private previewVersion = new Map<string, number>()
   private remoteSessionsMissing = false
+  // Set once the shared list is cut short. Every later read would download it only to discard it.
+  private remoteSessionsPartial = false
   invalidateProfiles(profile?: string) {
     this.readCache.invalidateDomain('profiles', profile)
   }
@@ -339,7 +376,11 @@ export class Hermes {
     return { ...q, expiresAt: this.deadline(profile, sid, p.prompt_id, record(p)) }
   }
   private creating = new Map<string, Promise<string>>()
-  private previewCache = new Map<string, { stamp: string; preview: Partial<Bot> }>()
+  private previewCache = new Map<string, {
+    stamp: string
+    preview: Partial<Bot>
+    opening?: { rows: Message[]; version?: number; until: number }
+  }>()
   private finishedProcesses = new Map<string, string>()
   profiles = new Profiles(() => this.client('default'))
   constructor(
@@ -375,6 +416,7 @@ export class Hermes {
     this.displayHistory.forget(profile)
     for (const key of this.workspaces.keys()) if (key.startsWith(profile+'::')) this.workspaces.delete(key)
     for (const [key, owner] of this.finishedProcesses) if (owner === profile) this.finishedProcesses.delete(key)
+    this.files.forget(profile)
     this.shots?.forget(profile)
     this.outputs.forget(profile)
     this.conversation.detach(profile)
@@ -390,11 +432,13 @@ export class Hermes {
     this.profiles.local.delete(profile)
   }
   close() {
+    this.files.forget()
     this.files.thumbnails?.clear()
     this.closes++
     this.readCache.invalidateAll()
     this.previewVersion.clear()
     this.remoteSessionsMissing = false
+    this.remoteSessionsPartial = false
     this.commands.clear()
     this.commandHistory.disconnect()
     this.finishedProcesses.clear()
@@ -792,7 +836,7 @@ export class Hermes {
         (q.type==='sudo'||q.protectedKind==='password'||q.protectedKind==='unlock') &&
         a.frame && q.frame===a.frame && q.generation===a.generation && a.review===promptReview(q) &&
         (!q.expiresAt||q.expiresAt>Date.now()) && !a.value && !a.answers && !a.lock && !a.dismiss) {
-      return {site:[q.title,q.site,q.detail].filter(Boolean).join('\n'),field:q.type,
+      return {site:cleanPromptSite([q.title,q.site,q.detail]),field:q.type,
         expires:Math.min(q.expiresAt ?? Infinity,Date.now()+180_000)}
     }
     if (!q?.rpc || !q.vaultHost || !a.rpc || a.type !== 'secret' || q.type !== 'secret' ||
@@ -1011,8 +1055,9 @@ export class Hermes {
         throw Error('Choose a message from the open chat.')
       return this.client(profile).request(method,{session_id,emoji,author,...(row_id!=null?{row_id}:{newest_role})})
     }
-    if (['process.kill', 'subagent.interrupt', 'subagent.steer'].includes(method)) {
-      if (!this.subscriptions.has(keyFor(profile, string(params.session_id))))
+    if (SESSION_SCOPED_RPC.has(method)) {
+      const sid = params.session_id
+      if (typeof sid !== 'string' || !this.hasChat(profile, sid))
         throw new Error('Open the matching conversation first.')
     }
     if(method==='bot_delivery.list'){
@@ -1024,16 +1069,88 @@ export class Hermes {
       // Scope even when several profiles use a shared primary gateway.
       return this.client(profile).request(method, { profile })
     }
-    if (
-      method === 'cron.manage' &&
-      !['list', 'add', 'pause', 'resume', 'remove'].includes(string(params.action))
-    )
-      throw new Error('Unsupported routine action.')
-    if (method === 'cron.manage' && params.action === 'list') {
-      const response = await this.client(profile).request<Record<string, unknown>>(method, params)
-      return Array.isArray(response.jobs)
-        ? { ...response, jobs: response.jobs.filter(job => !taskRunner(job)) }
-        : response
+    if (method === 'cron.manage') {
+      const action = string(params.action)
+      if (!['list', 'add', 'pause', 'resume', 'remove'].includes(action))
+        throw new Error('Unsupported routine action.')
+      if (action === 'list') {
+        const listParams: Record<string, unknown> = { action: 'list' }
+        if (params.include_disabled !== undefined) listParams.include_disabled = params.include_disabled === true
+        const response = await this.client(profile).request<Record<string, unknown>>(method, listParams)
+        return Array.isArray(response.jobs)
+          ? { ...response, jobs: response.jobs.filter(job => !taskRunner(job)) }
+          : response
+      }
+      if (action === 'add') {
+        for (const key of Object.keys(params)) {
+          if (!CRON_ADD_FIELDS.has(key)) throw new Error('A job field is invalid or too long.')
+        }
+        const checkString = (value: unknown, max: number, required: boolean) => {
+          if (value == null || (!required && value === '')) return undefined
+          if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0'))
+            throw new Error('A job field is invalid or too long.')
+          if (maskSecrets(value) !== value)
+            throw new Error('Remove credentials from the scheduled job before saving.')
+          return value
+        }
+        const schedule = checkString(params.schedule, 256, true)!
+        const prompt = checkString(params.prompt, 64000, true)!
+        const name = checkString(params.name, 150, false)
+        const deliver = checkString(params.deliver, 256, false)
+        let repeat: number | string | undefined
+        if (params.repeat != null) {
+          if (
+            (typeof params.repeat === 'number' && Number.isSafeInteger(params.repeat) && params.repeat >= 0 && params.repeat <= 100000) ||
+            (typeof params.repeat === 'string' && /^\d{1,6}$/.test(params.repeat))
+          ) {
+            repeat = params.repeat
+          } else {
+            throw new Error('A job field is invalid or too long.')
+          }
+        }
+        let continuity: boolean | string | undefined
+        if (params.continuity != null) {
+          if (typeof params.continuity === 'boolean' || (typeof params.continuity === 'string' && ['true', 'false'].includes(params.continuity))) {
+            continuity = params.continuity
+          } else {
+            throw new Error('A job field is invalid or too long.')
+          }
+        }
+        if (taskRunner({ name, prompt })) throw new Error('This routine is managed by Hermes HQ.')
+        return this.client(profile).request(method, {
+          action: 'add',
+          schedule,
+          prompt,
+          ...(name !== undefined ? { name } : {}),
+          ...(deliver !== undefined ? { deliver } : {}),
+          ...(repeat !== undefined ? { repeat } : {}),
+          ...(continuity !== undefined ? { continuity } : {}),
+        })
+      }
+      for (const key of Object.keys(params)) {
+        if (key !== 'action' && key !== 'name') throw new Error('Select a valid job for this Bot.')
+      }
+      const name = params.name
+      if (typeof name !== 'string' || !CRON_JOB_ID.test(name) || ['unknown', '.', '..'].includes(name))
+        throw new Error('Select a valid job for this Bot.')
+      const listed = await this.client(profile).request<Record<string, unknown>>(method, {
+        action: 'list',
+        include_disabled: true,
+      })
+      if (listed.success === false || listed.error || !Array.isArray(listed.jobs))
+        throw new Error('Refresh Jobs to verify this routine before updating it.')
+      if (
+        listed.jobs.some((job) => {
+          const row = record(job)
+          return (
+            (string(row.job_id) === name || string(row.id) === name || string(row.name) === name) &&
+            taskRunner(row)
+          )
+        })
+      ) {
+        throw new Error('This routine is managed by Hermes HQ.')
+      }
+      return this.client(profile).request(method, { action, name })
     }
     if (method === 'profiles.get_asset' && params.asset !== 'avatar')
       throw new Error('Only profile images are supported.')
@@ -1113,7 +1230,7 @@ export class Hermes {
     return candidates[0]
   }
   private async remoteAllSessions(): Promise<Record<string, unknown> | undefined> {
-    if (!this.remote || this.remoteSessionsMissing) return
+    if (!this.remote || this.remoteSessionsMissing || this.remoteSessionsPartial) return
     const remote = this.remote
     const gate = reachability(this.peekClient('default') ?? remote)
     try {
@@ -1168,8 +1285,10 @@ export class Hermes {
     if (Array.isArray(data.errors) && data.errors.some((e) => string(record(e).profile) === profile)) return
     const rawRows = data.sessions
     const hasTotal = Number.isSafeInteger(data.total)
-    if (hasTotal && Number(data.total) > rawRows.length) return
-    if (rawRows.length >= 200 && !hasTotal) return
+    if (hasTotal ? Number(data.total) > rawRows.length : rawRows.length >= 200) {
+      this.remoteSessionsPartial = true
+      return
+    }
     // Refuse unscoped responses when rows exist so we never bleed across profiles.
     if (rawRows.length && rawRows.every((raw) => {
       const r = record(raw)
@@ -1352,17 +1471,18 @@ export class Hermes {
       const row = await this.registry(profile, false, false),
         sid = storedId(row)
       if (!sid || !row) return {}
-      const stamp = JSON.stringify([sid, row.message_count, row.last_active_at, row.running,
-        hash(string(row.preview)), hash(string(row.last_reply))])
+      const stamp = previewStamp(row)
       const saved = this.previewCache.get(profile)
       if (saved?.stamp === stamp) return saved.preview
       const historyVersion = this.historyVersion.get(profile)
       // Fold the raw pages together. A silent answer can sit on a different
       // page from the routine that woke the Bot. No extra reads for unread state.
       const history: W.StoredTranscriptRow[] = []
+      let identified = true
       const load = async (limit: number, cursor?: string) => {
         const { source } = await this.storedPage(profile, sid, limit, cursor)
         if (source.reset) throw Error('The conversation changed. Refresh the Bot list.')
+        if (source.session_id !== sid) identified = false
         history.unshift(...source.rows)
         const rows = toMessages(history, undefined, undefined, {
           submitted: (id, text) => this.conversation.matches(profile, sid, id, text),
@@ -1387,7 +1507,13 @@ export class Hermes {
         unreadAt: unreadTime(rows, !!next),
         lastActive: Math.max(rows.at(-1)?.time ?? 0, millis(row.last_active_at)),
       }
-      if (historyVersion === this.historyVersion.get(profile) && version === (this.previewVersion.get(profile) ?? 0)) this.previewCache.set(profile, { stamp, preview })
+      if (historyVersion === this.historyVersion.get(profile) && version === (this.previewVersion.get(profile) ?? 0)) {
+        // Keep only inert text from the already fetched sidebar preview. This
+        // never substitutes for a subscription or a freshly loaded transcript.
+        const recent = identified && !row.running ? publicRows(rows.slice(-8)).filter(r => r.text) : []
+        const opening = recent.length ? { rows: recent, version: historyVersion, until: Date.now() + 60_000 } : undefined
+        this.previewCache.set(profile, { stamp, preview, opening })
+      }
       return preview
     })
   }
@@ -1513,7 +1639,8 @@ export class Hermes {
       }
       this.client(profile, connect === 'start')
     }
-    const sid = explicit || storedId(await this.registry(profile, linked))
+    const main = explicit ? undefined : await this.registry(profile, linked)
+    const sid = explicit || storedId(main)
     const base = { running: false, generation: 0, prompts: [], queued: [], rows: [] }
     if (!sid) return base
     const client = this.client(profile)
@@ -1523,6 +1650,15 @@ export class Hermes {
     let timer: ReturnType<typeof setTimeout> | undefined
     const key = keyFor(profile, sid)
     const version = this.historyVersion.get(profile)
+    // Wait for the canonical lookup before painting anything. In particular,
+    // a renamed Bot, changed conversation or linked account cannot reuse it.
+    const cached = opening && main && !linked && !background ? this.previewCache.get(profile) : undefined
+    const recent = cached?.opening
+    const showRecent = main && recent && recent.version === version && recent.until > Date.now() &&
+      cached?.stamp === previewStamp(main) && current()
+    if (opening && showRecent) {
+      this.emit({ kind: 'openingHistory', id: opening, profile, sid, rows: recent.rows })
+    }
     const saved = this.historyChecks.get(key)
     const check = historyToken && saved?.token === historyToken && saved.until > Date.now() &&
       saved.current() && this.hasChat(profile, sid) ? saved : undefined

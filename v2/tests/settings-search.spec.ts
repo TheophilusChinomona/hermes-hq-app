@@ -90,6 +90,9 @@ test.describe('Search with HQ Workspace installed', () => {
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
     for (const [query, tab, label] of [
       ['dark mode', 'Appearance', 'Theme'],
+      ['Oswald', 'Appearance', 'Interface font'],
+      ['Avenir Next', 'Appearance', 'Interface font'],
+      ['Space Grotesk', 'Appearance', 'Interface font'],
       ['files in chat', 'Appearance', 'Files in chat'],
       ['greeting on empty chats', 'Appearance', 'New chat introduction'],
       ['bottom text input', 'Appearance', 'Composer shape'],

@@ -391,23 +391,22 @@ export function browserAuthorization(verifier:string,signal:AbortSignal,launch:(
         !params ||
         (!params.has('code') && !params.has('error'))
       ) {
-        res.writeHead(404, { Connection: 'close' }).end()
+        res.writeHead(404, { 'X-Content-Type-Options': 'nosniff', Connection: 'close' }).end()
         return
       }
       const got = Buffer.from(params.get('state') ?? '')
       const code = params.get('code')
-      const valid =
+      const stateValid =
         params.getAll('state').length === 1 &&
         got.length === state.length &&
-        timingSafeEqual(got, Buffer.from(state)) &&
-        params.getAll('code').length === 1 &&
-        !!code &&
-        !params.has('error')
+        timingSafeEqual(got, Buffer.from(state))
+      const valid = stateValid && params.getAll('code').length === 1 && !!code && !params.has('error')
       res.writeHead(valid ? 200 : 400, {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
         'Referrer-Policy': 'no-referrer',
         'Content-Security-Policy': "default-src 'none'",
+        'X-Content-Type-Options': 'nosniff',
         Connection: 'close',
       })
       res.end(
@@ -416,7 +415,7 @@ export function browserAuthorization(verifier:string,signal:AbortSignal,launch:(
           : 'Sign-in failed. Return to HQ and try again.',
       )
       if (valid) finish(code)
-      else finish(undefined, 'Nous couldn’t confirm the sign-in. Return to HQ and try again.')
+      else if (stateValid) finish(undefined, 'Nous couldn’t confirm the sign-in. Return to HQ and try again.')
     })
     server.maxConnections = 8
     server.setTimeout(10000)

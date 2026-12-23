@@ -84,6 +84,9 @@ extension PhoneDock {
         let composio = all["connect-apps.provider.composio"].firstMatch
         XCTAssertTrue(composio.wait(for: \.isHittable, toEqual: true, timeout: 6))
         XCTAssertEqual(composio.value as? String, "Project connected")
+        let hidden = Bundle(for: PhoneDock.self).url(forResource: "page-toggle", withExtension: "txt") != nil
+        // The provider picker has no field, regardless of the global switch.
+        checkDockRim(app, visible: hidden)
         shot("Linked Connect Apps")
         composio.tap()
         XCTAssertTrue(active.waitForExistence(timeout: 15))
@@ -92,7 +95,6 @@ extension PhoneDock {
         XCTAssertFalse(key.exists)
         XCTAssertTrue(app.buttons["connect-apps.account"].firstMatch.exists)
         shot("Composio linked catalog")
-        let hidden = Bundle(for: PhoneDock.self).url(forResource: "page-toggle", withExtension: "txt") != nil
         let field = app.textViews["connect-apps.search.field"].firstMatch
         let search = app.buttons["connect-apps.search"].firstMatch
         let cancel = app.buttons["connect-apps.search.cancel"].firstMatch
@@ -182,7 +184,7 @@ extension PhoneDock {
             XCTAssertTrue(all[list].firstMatch.waitForExistence(timeout: 8))
             XCTAssertTrue(search.wait(for: \.isHittable, toEqual: true, timeout: 6))
             XCTAssertFalse(field.exists)
-            checkDockRim(app, visible: true)
+            checkDockRim(app, visible: false)
             shot(list + " with field hidden")
         }
     }

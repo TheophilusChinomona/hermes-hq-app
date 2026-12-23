@@ -45,8 +45,18 @@ function projectTaskInfo(task: Row): TaskInfo {
   }
 }
 
+const moveLanes = new Set(['ready', 'triage', 'todo', 'review'])
+const archiveLanes = new Set(['done', 'blocked', 'scheduled', 'review', 'ready', 'triage', 'todo'])
+
 function multipartFile(name: string, data: Buffer) {
-  const cleanName = name.replace(/[\r\n"\\]/g, '_').replace(/^.*[\\/]/, '').trim() || 'attachment'
+  const cleanName =
+    name
+      .replace(/^.*[\\/]/, '')
+      .replace(/[\x00-\x1f\x7f"\\]/g, '_')
+      .trim()
+      .replace(/^[.\s]+/, '')
+      .trim()
+      .slice(0, 200) || 'attachment'
   const boundary = '----hqbot-' + randomBytes(12).toString('hex')
   const head = Buffer.from(
     `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${cleanName}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
@@ -347,19 +357,40 @@ export function remoteKanban(
         if (q.change.revision !== detail.revision)
           throw Error('The task changed. Refresh before editing it.')
         const c = q.change
+        const currentStatus = string(rawTask.status) || 'todo'
+        const archivedAction = currentStatus === 'archived' && (c.action === 'delete' || c.action === 'restore')
+        const activeAction =
+          currentStatus !== 'archived' &&
+          (c.action === 'comment' ||
+            c.action === 'reclaim' ||
+            c.action === 'attach' ||
+            (currentStatus !== 'running' && !rawTask.claim_lock))
+        if (!archivedAction && !activeAction)
+          throw Error('This task is running or archived. Refresh after the worker finishes.')
         if (c.action === 'assign' && c.assignee && !profiles.known(c.assignee))
           throw Error('Choose an existing Bot.')
-        if (c.action === 'comment') {
-          const text = c.text.trim()
+        const checkNote = (raw: string) => {
+          const text = typeof raw === 'string' ? raw.trim() : ''
           if (!text || text.length > 16000 || hasSecret(text))
             throw Error('Enter a short note without credentials.')
+          return text
+        }
+        if (c.action === 'comment') {
+          const text = checkNote(c.text)
           await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { author: 'user', body: text })
         } else if (c.action === 'reclaim') {
-          const text = c.text.trim()
-          if (!text || hasSecret(text)) throw Error('Enter a short note without credentials.')
+          if (currentStatus !== 'running') throw Error('Choose a running task.')
+          const text = checkNote(c.text)
           await json(q.profile, `/tasks/${seg(q.id)}/reclaim`, 'POST', query, { reason: text })
           await nudge(q.profile, board)
         } else if (c.action === 'attach') {
+          if (
+            typeof c.name !== 'string' ||
+            !c.name ||
+            c.name.length > 200 ||
+            /[\x00/\\]/.test(c.name)
+          )
+            throw Error('Select a file.')
           const data = Buffer.from(c.data, 'base64')
           if (!data.length || data.length > 25 * 1024 * 1024) throw Error('Choose a file up to 25 MB.')
           const identity = ensureOwner(q.profile)
@@ -376,14 +407,29 @@ export function remoteKanban(
             current: () => (owner('default') ?? owner(q.profile)) === identity,
           })
         } else if (c.action === 'delete') {
-          if (rawTask.status !== 'archived') throw Error('Archive this card before deleting it.')
+          if (currentStatus !== 'archived') throw Error('Archive this card before deleting it.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'DELETE', query)
           return { ...detail, status: 'deleted', filesLeft: false }
         } else if (c.action === 'edit') {
           const title = c.title.trim(),
             body = c.body.trim()
-          if (!title || title.length > 240 || body.length > 32000 || hasSecret(title) || hasSecret(body))
+          if (
+            !title ||
+            title.length > 240 ||
+            body.length > 32000 ||
+            typeof c.priority !== 'number' ||
+            !Number.isInteger(c.priority) ||
+            c.priority <= -100000 ||
+            c.priority >= 100000
+          )
             throw Error('Check the task title, description and priority.')
+          if (
+            hasSecret(title) ||
+            hasSecret(body) ||
+            hasSecret(string(rawTask.title)) ||
+            hasSecret(string(rawTask.body))
+          )
+            throw Error('Edit sensitive task text in its original client.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, {
             title,
             body,
@@ -394,25 +440,40 @@ export function remoteKanban(
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { assignee: c.assignee || '' })
           await nudge(q.profile, board)
         } else if (c.action === 'move') {
+          if (!moveLanes.has(c.lane) || c.lane === currentStatus) throw Error('Choose a different stage.')
+          if (currentStatus === 'review' && c.lane !== 'ready') throw Error('Return a review to Ready first.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: c.lane })
           await nudge(q.profile, board)
         } else if (c.action === 'requeue') {
-          const text = c.text.trim()
-          if (!text || hasSecret(text)) throw Error('Enter a short note without credentials.')
+          const text = checkNote(c.text)
           await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { author: 'user', body: text })
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
           await nudge(q.profile, board)
         } else if (c.action === 'block') {
-          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'blocked', reason: c.text.trim() })
+          if (currentStatus !== 'ready') throw Error('Choose a ready task.')
+          const text = checkNote(c.text)
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'blocked', reason: text })
         } else if (c.action === 'unblock') {
+          if (currentStatus !== 'blocked' && currentStatus !== 'scheduled') throw Error('Choose a blocked task.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
           await nudge(q.profile, board)
         } else if (c.action === 'complete') {
-          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'done', result: c.text.trim() })
+          if (!['blocked', 'ready', 'review'].includes(currentStatus)) throw Error('Choose an unfinished task.')
+          const text = checkNote(c.text)
+          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'done', result: text })
           await nudge(q.profile, board)
         } else if (c.action === 'archive') {
+          if (!archiveLanes.has(currentStatus) || (currentStatus !== 'done' && c.from !== undefined && c.from !== currentStatus))
+            throw Error('Review this task and its dependencies before archiving it.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'archived' })
         } else if (c.action === 'restore') {
+          if (
+            currentStatus !== 'archived' ||
+            rawTask.claim_lock ||
+            !archiveLanes.has(c.lane) ||
+            detail.restoreLane !== c.lane
+          )
+            throw Error('Review the archived task and its original stage.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: c.lane })
           await nudge(q.profile, board)
         } else {

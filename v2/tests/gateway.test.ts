@@ -1876,3 +1876,44 @@ test('a chat link verifies the exact stored session without subscribing, creatin
   clients[0].emit('exit')
   assert.equal(await stale, false)
 })
+
+test('the verified sidebar preview paints a main chat while its full history is still pending', async t => {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const { service, events, clients } = fixture((method, p) => {
+    if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', message_count: 1 }] }
+    if (method === 'session.resume') return settledSnapshot()
+    if (method === 'session.transcript') return p.limit === 18 ? exactPage('Preview') : wait.then(() => exactPage('Full history'))
+    throw Error(method)
+  })
+  t.after(() => service.close())
+  await service.preview('default')
+  const result = service.open({ profile: 'default', opening: 'cold' })
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  const early = events.find(e => e.kind === 'openingHistory')
+  assert.ok(early && early.id === 'cold' && early.sid === 'stored')
+  assert.equal(early.rows[0].text, 'Preview')
+  assert.ok(early.rows[0].protectedTurn)
+  assert.equal((await result).rows[0].text, 'Full history')
+  assert.equal(clients[0].calls.filter(c => c.method === 'session.transcript').length, 2)
+})
+
+test('changed, unidentified and invalidated sidebar previews never paint on open', async t => {
+  for (const reason of ['changed', 'legacy', 'invalidated', 'explicit', 'running']) {
+    let count = 1
+    const { service, events, clients } = fixture((method, p) => {
+      if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', message_count: count, running: reason === 'running' }] }
+      if (method === 'session.resume') return settledSnapshot()
+      if (method === 'session.transcript') return reason === 'legacy' && p.limit === 18
+        ? { rows: exactPage().rows } : exactPage()
+      throw Error(method)
+    })
+    t.after(() => service.close())
+    await service.preview('default')
+    if (reason === 'changed') count++
+    if (reason === 'invalidated') clients[0].emit('event', { type: 'sessions.changed', session_id: 'stored', payload: {} })
+    await service.open({ profile: 'default', opening: 'cold', sid: reason === 'explicit' ? 'stored' : undefined })
+    assert.equal(events.some(e => e.kind === 'openingHistory'), false, reason)
+  }
+})

@@ -103,6 +103,7 @@ export function gatewayBackup(
           const info = await fd.stat()
           check()
           if (!info.isFile() || info.nlink !== 1) throw Error('Choose a regular file for this backup.')
+          await fd.chmod(0o600)
           await fd.truncate(0)
           await fd.writeFile(config, 'utf8')
         } finally {

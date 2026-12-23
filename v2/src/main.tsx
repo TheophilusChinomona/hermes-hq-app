@@ -339,6 +339,7 @@ function App() {
     setAttr('desktopComposer', theme.composer)
     setAttr('skin', theme.colors ? 'on' : 'off')
     setAttr('workingRing', prefs.appearance['hqn.workingRing'] === true ? 'on' : 'off')
+    setAttr('uiFont', prefs.interfaceStyle?.font || 'standard')
     setAttr('uiScale', prefs.interfaceStyle?.scale || 'standard')
     setAttr('uiDensity', prefs.interfaceStyle?.density || 'standard')
     setAttr('uiCorners', prefs.interfaceStyle?.corners || 'standard')

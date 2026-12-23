@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
 import { websiteOrigin } from '../src/shared/vault'
@@ -8,7 +8,6 @@ import { validProfile } from './connection'
 const root = '/api/plugins/hermes-hq-push/vault/onepassword'
 const name = (v: unknown) => maskSecrets(string(v)).trim().slice(0, 180)
 const count = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : 0)
-const version = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const stale = 'This 1Password request changed. Check the current access and try again.'
 type Option = { id: string; title: string; detail: string }
 type ManagerStatus = {
@@ -65,7 +64,12 @@ type Active = {
   approved?: boolean
   review: string
 }
-function jobView(raw: Record<string, unknown>, session: Active, ticket: string): ManagerJob {
+function jobView(
+  raw: Record<string, unknown>,
+  session: Active,
+  ticket: string,
+  version: (value: unknown) => string,
+): ManagerJob {
   const state = string(raw.state) as JobState
   if (
     session.job !== raw.job ||
@@ -74,8 +78,10 @@ function jobView(raw: Record<string, unknown>, session: Active, ticket: string):
     (state === 'found' && !session.move)
   )
     throw Error(stale)
-  if (session.origin && raw.site && new URL(session.origin).hostname !== string(raw.site).toLowerCase())
-    throw Error(stale)
+  if (session.origin && (raw.site || (session.move && state === 'found'))) {
+    const site = string(raw.site).trim().toLowerCase()
+    if (!site || new URL(session.origin).hostname !== site) throw Error(stale)
+  }
   const list = session.move ? raw.matches : raw.vaults
   const options = Array.isArray(list)
     ? list.flatMap((v) => {
@@ -136,8 +142,11 @@ export class OnePasswordManager {
       : '\x1dhermes-hq:allowed-in-1password'
   }
   private jobs = new Map<string, Active>()
+  private readonly key = randomBytes(32)
   private busy = false
   private epoch = 0
+  private version = (value: unknown) =>
+    createHmac('sha256', this.key).update(JSON.stringify(value)).digest('hex')
   constructor(
     private http: GatewayHttp,
     private owner: (profile: string) => string | undefined,
@@ -183,7 +192,7 @@ export class OnePasswordManager {
         vaults: Array.isArray(raw.vaults) ? raw.vaults.map(name).filter(Boolean) : [],
         bots: count(raw.bots),
       }
-      return { ...status, revision: version([identity, status, name(raw.name)]) }
+      return { ...status, revision: this.version([identity, status, name(raw.name)]) }
     }
     if (q.action === 'status') return { status: await read() }
     for (const [ticket, job] of this.jobs) if (job.expires <= Date.now()) this.jobs.delete(ticket)
@@ -194,7 +203,7 @@ export class OnePasswordManager {
       return {}
     }
     const project = (raw: Record<string, unknown>, session: Active, ticket: string) => {
-      const job = jobView(raw, session, ticket)
+      const job = jobView(raw, session, ticket, this.version)
       if (job.state === 'done' || job.state === 'failed') {
         this.jobs.delete(ticket)
         if (job.state === 'done' && session.approved && session.frame && !job.unmoved) {
@@ -261,7 +270,7 @@ export class OnePasswordManager {
       if (!entry || (q.action !== 'move' && q.action !== 'select')) throw Error(stale)
       await this.approve()
       const status = await read()
-      const current = jobView(await request(entry.path), entry, q.ticket)
+      const current = jobView(await request(entry.path), entry, q.ticket, this.version)
       if (
         current.revision !== q.revision ||
         status.revision !== entry.review ||

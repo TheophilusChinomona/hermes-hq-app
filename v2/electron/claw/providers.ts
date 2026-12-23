@@ -16,6 +16,7 @@ import {
   text,
   textField,
   toggle,
+  validKey,
   type Data,
   type Values,
 } from './fields'
@@ -236,6 +237,14 @@ export async function providers(p: Page) {
   }
 }
 
+export function searchCredentialPath(raw: unknown): string[] | undefined {
+  const path = text(raw).split('.')
+  if (path.length < 4 || path.length > 30 || path.some((k) => !validKey(k))) return
+  const allowed =
+    (path[0] === 'tools' && path[1] === 'web' && path[2] === 'search') ||
+    (path[0] === 'plugins' && path[1] === 'entries')
+  return allowed ? path : undefined
+}
 function searchRoute(model: Data = {}) {
   return screen('Search route', (page) => search(page, model))
 }
@@ -333,7 +342,7 @@ export async function search(p: Page, model: Data = {}) {
   p.group(
     'Providers',
     providers.map((r) => {
-      const path = text(r.credentialPath).split('.')
+      const path = searchCredentialPath(r.credentialPath)
       const name = label(r, 'label', 'id')
       return row(
         name,
@@ -348,7 +357,7 @@ export async function search(p: Page, model: Data = {}) {
           r.credentialSource,
           r.hint,
         ),
-        path.length > 1 &&
+        !!path &&
           patch(
             p,
             base,

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { ArtifactGrants } from '../electron/artifactGrants'
 import { Files } from '../electron/files'
 import { tileOperations } from '../electron/tiles'
 import { tileDesign, versionFiles, type VersionStore } from '../electron/tile-versions'
@@ -36,7 +37,7 @@ function gateway(pins: Tile[]) {
   let document: Document = { v: 1, at: 20, data: { pins, pages: structuredClone(pages) } }
   let revision = 1
   let hidden = false
-  const connect = () => {
+  const connect = (grants?: ArtifactGrants) => {
     const client = {
       async request(method: string, params: Record<string, any>) {
         if (method === 'profiles.list')
@@ -58,7 +59,7 @@ function gateway(pins: Tile[]) {
         return { ok: true, applied: { ui_meta: true, ui_meta_revisions: { [pinsKey]: revision } } }
       },
     } as unknown as GatewayClient
-    return tileOperations({ client: () => client }, new Files(''))
+    return tileOperations({ client: () => client }, new Files(''), grants)
   }
   return {
     connect,
@@ -125,8 +126,16 @@ test('a background board read cannot retarget an already mounted preview to anot
   const second = filePin(join(dir, 'second.html'))
   await writeFile(first.value, '<h1>First</h1>')
   await writeFile(second.value, '<h1>Second</h1>')
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s),
+    decryptString: (data: Buffer) => data.toString(),
+  }
+  const grants = new ArtifactGrants(dir, cipher, () => 'Studio')
+  const commit = await grants.prepare(first, first.value)
+  commit?.()
   const server = gateway([first])
-  const desktop = server.connect()
+  const desktop = server.connect(grants)
   await desktop.tiles({ action: 'list' })
   const preview = tileReference(first)
   assert.equal((await desktop.tilePreview(preview)).data, '<h1>First</h1>')

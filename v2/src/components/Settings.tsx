@@ -5,7 +5,7 @@ import { forgetPicture } from '../wallpaper'
 import { clearBackgrounds } from '../shared/wallpaper'
 import { useUsage, useUsageProfile } from './useUsage'
 import {kanbanKey,kanbanMode,railAvailable} from '../shared/rail'
-import { hqLinks, textSizes } from '../shared/desktop'
+import { hqLinks, interfaceFonts, textSizes } from '../shared/desktop'
 import { GatewayDirectory } from './Gateways'
 import { sortedToolsets,toolSortKey } from '../shared/gatewayTools'
 import { canOpenWork, canUseMicrophone, isRemote, isOpenClaw } from '../shared/availability'
@@ -509,13 +509,26 @@ export function SettingsContent(props: PageProps) {
           </Section>
           <Section title={uiText("Interface")}>
             {([
+              ['font', 'Interface font', interfaceFonts],
               ['scale','Interface text',textSizes],
               ['density','Interface spacing',[['standard','Standard'],['compact','Compact'],['relaxed','Relaxed']]],
               ['corners','Interface corners',[['standard','Standard'],['soft','Soft'],['square','Square']]]
-            ] as const).map(([key,title,options])=><Row key={key} right={
-              <Select label={uiText(title)} value={p.interfaceStyle?.[key]??'standard'} options={options.map(([v,label])=>[v,uiText(label)])}
-               change={value=>pref({interfaceStyle:{...p.interfaceStyle,[key]:value}})}/>
-            }>{uiText(title)}</Row>)}
+            ] as const).map(([key, title, options]) => (
+              <Row
+                key={key}
+                detail={key === 'font' ? uiText('Nous pairs Mona Sans with Oswald titles.') : undefined}
+                right={
+                  <Select
+                    label={uiText(title)}
+                    value={options.find(([id]) => id === p.interfaceStyle?.[key])?.[0] ?? 'standard'}
+                    options={options.map(([id, label]) => [id, uiText(label)])}
+                    change={value => pref({ interfaceStyle: { ...p.interfaceStyle, [key]: value } })}
+                  />
+                }
+              >
+                {uiText(title)}
+              </Row>
+            ))}
           </Section>
           <Section title={uiText("Sidebar")}>
             <Switch title={uiText("Compact sidebar")} field="compact" />
@@ -621,7 +634,7 @@ export function SettingsContent(props: PageProps) {
             </Row>
             <Row
               label={uiText("Reset interface and chat appearance")}
-              detail={uiText("Restores the theme, backgrounds, chat layout, text size, spacing and toolbar. Keeps your Dock icon and pins.")}
+              detail={uiText("Restores the theme, backgrounds, chat layout, font, text size, spacing and toolbar. Keeps your Dock icon and pins.")}
               action={() => {
                 forgetPicture('chat')
                 forgetPicture('app')

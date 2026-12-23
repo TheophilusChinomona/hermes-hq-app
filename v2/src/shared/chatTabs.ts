@@ -1,3 +1,5 @@
+import { millis, storedId } from './identity'
+import { ordinaryChat } from './sessionVisibility'
 export interface ChatTab {
  id:string
  title:string
@@ -39,4 +41,21 @@ export function dismissTab(state:TabOrder,id:string){
  state.order=state.order.filter(s=>s!==id)
  state.kept.delete(id)
  state.removed.add(id)
+}
+
+type Listed = Parameters<typeof storedId>[0] & Parameters<typeof ordinaryChat>[0]
+const MAX_CARRIED = 12
+const rowTime = (row: Listed) => millis(row.last_active_at ?? row.started_at)
+// Scheduled runs share the stored page with chats, so a chat can slip off the
+// first page while nothing about it changed. Keep those rows. A chat missing
+// from inside the page's own range was archived or deleted.
+export function carryRows<T extends Listed>(before: T[], next: { rows: T[]; more: boolean }): T[] {
+  if (!next.more || !next.rows.length) return next.rows
+  const ids = new Set(next.rows.map(storedId))
+  const times = next.rows.filter(row => !row.pinned).map(rowTime).filter(Boolean)
+  if (!times.length) return next.rows
+  const oldest = Math.min(...times)
+  const carried = before.filter(row => !ids.has(storedId(row)) && ordinaryChat(row) && rowTime(row) > 0 && rowTime(row) < oldest)
+    .sort((a, b) => rowTime(b) - rowTime(a)).slice(0, MAX_CARRIED)
+  return carried.length ? [...next.rows, ...carried] : next.rows
 }

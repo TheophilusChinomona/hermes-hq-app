@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
 import type { GatewayHttp } from './gatewayHttp'
@@ -45,7 +45,7 @@ export type ProviderQuery = { profile: string } & (
 const root = '/api/providers/oauth'
 const clean = (v: unknown) => maskSecrets(string(v)).trim().slice(0, 250)
 const stale = 'This sign-in changed or expired. Refresh the account list.'
-function project(value: unknown) {
+function project(value: unknown, hash: (input: unknown) => string) {
   const item = record(value),
     status = record(item.status)
   const id = string(item.id ?? item.provider)
@@ -78,15 +78,16 @@ function project(value: unknown) {
     management: page?.host,
   }
   // Also invalidate a pending review on an account swap with the same display label.
-  const version = createHash('sha256')
-    .update(JSON.stringify([card, status.sub, status.email, status.account, status.token_preview, page]))
-    .digest('hex')
+  const version = hash([card, status.sub, status.email, status.account, status.token_preview, page])
   return [{ card: { ...card, version }, sub: string(status.sub), page }]
 }
 export class ProviderSignIns {
   private sessions = new Map<string, Session>()
   private opening = new Set<string>()
+  private readonly key = randomBytes(32)
   private epoch = 0
+  private version = (input: unknown) =>
+    createHmac('sha256', this.key).update(JSON.stringify(input)).digest('hex')
   constructor(
     private http: GatewayHttp,
     private owner: (profile: string) => string | undefined,
@@ -167,7 +168,7 @@ export class ProviderSignIns {
     const raw = await this.http({ ...route, path: root })
     check()
     if (!Array.isArray(raw.providers)) throw Error('This gateway does not list sign-ins.')
-    const rows = raw.providers.flatMap(project)
+    const rows = raw.providers.flatMap((item) => project(item, this.version))
     if (q.action === 'list') return { cards: rows.map((row) => row.card) }
     const entry = rows.find((r) => r.card.id === q.provider && r.card.version === q.version)
     if (!entry) throw Error(stale)

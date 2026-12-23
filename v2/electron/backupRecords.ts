@@ -188,7 +188,12 @@ const routing = [
 ]
 const destination = (row: Row) => routing.map((k) => row[k] ?? '')
 const privateLocation = (key: string) =>
-  /^(?:auth|api_key|token|password|bearer|credential|headers|env|secret|credentials|environment)$/i.test(key)
+  /^(?:auth|api_key|token|password|bearer|credential|headers?|env|secret|credentials|environment|extra_headers|query_params|auth_headers|cookies|oauth)$/i.test(
+    key,
+  )
+function hasRoutingKey(row: Row) {
+  return routing.some((k) => own(row, k) && row[k] != null && row[k] !== '')
+}
 function routeConflict(current: Row, file: Row, scope: Mask) {
   if (
     !routing.some(
@@ -203,8 +208,13 @@ function routeConflict(current: Row, file: Row, scope: Mask) {
     ([k, v]) =>
       v != null &&
       v !== '' &&
-      ((privateLocation(k) && (!object(v) || Object.keys(v).length > 0)) ||
-        ((!object(v) || k === 'env') && containsSecret(v, child(k, scope)))),
+      ((privateLocation(k) &&
+        (object(v) ? Object.keys(v).length > 0 : typeof v !== 'boolean' && (!Array.isArray(v) || v.length > 0))) ||
+        (object(v) &&
+          Object.keys(v).length > 0 &&
+          (mapName.test(k) ||
+            (privateName(k, !!scope.connector) && !/(?:^max_|_tokens?$|^token_limit$|^context_|^max_tokens)/i.test(k)))) ||
+        ((!object(v) || k === 'env' || !hasRoutingKey(v)) && containsSecret(v, child(k, scope)))),
   )
 }
 const sameItem = (item: Row, other: Row) => {

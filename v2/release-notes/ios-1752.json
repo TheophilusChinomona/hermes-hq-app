@@ -1,0 +1,21 @@
+{
+  "build": "1752",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-22",
+  "summary": "Pick a model before your first message in a new chat.",
+  "fixed": [
+    {
+      "title": "Choosing a model in a new chat",
+      "detail": "Your model, thinking level or Fast mode is saved right away, before you send anything. It stays if you change project and keep the same bot."
+    },
+    {
+      "title": "If your choice can’t be saved",
+      "detail": "HQ shows why and keeps your unsent draft, so you can try again."
+    }
+  ],
+  "test": [
+    "Start a new chat, choose a model, then send a message. Does the reply use that model?",
+    "Choose a model, then change the project. Does your model stay?"
+  ]
+}

@@ -144,22 +144,23 @@
          guard busy == nil else { return }
          error = nil; notice = nil; addressInvalid = false
          let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
-@@ -453,8 +459,13 @@
+@@ -453,8 +459,14 @@
              error = "Enter the address, then \(DeviceWord.tap) \(browserTitle)."
              return
          }
 +        guard !inBrowser || canUseBrowser else { return }
-+        let preview = PreviewBrowser(external: inBrowser)
++        let normalized = SignInAddress.normalize(text)
++        let preview = PreviewBrowser(external: inBrowser, gateway: URL(string: normalized))
 +        previewBrowser = preview
          busy = .nous
 -        run(method: "nous") { [driver, label] in try await driver.signInWithNous(address: SignInAddress.normalize(text), label: label) }
 +        run(method: "nous") { [driver, label] in
-+            try await driver.signInWithNous(address: SignInAddress.normalize(text), label: label, preview: preview)
++            try await driver.signInWithNous(address: normalized, label: label, preview: preview)
 +        }
      }
  
      /// [nous-different-account] Sign in with Nous in a private sheet: Safari's saved Nous login can't pick the account.
-@@ -685,7 +696,8 @@
+@@ -685,7 +697,8 @@
                  let code = SignInCopy.code(for: error)
                  self.busy = nil
                  if code == "nous-cancelled" {
@@ -169,7 +170,7 @@
                      return
                  }
                  if method == "openclaw" {
-@@ -1160,7 +1172,12 @@
+@@ -1160,7 +1173,12 @@
                      .controlSize(.large)
                      .disabled(model.busy != nil)
                      .accessibilityIdentifier("sign-in-nous")
@@ -222,7 +223,7 @@
          while true {
              do {
 -                try await driver.signInWithNous(address: url.absoluteString, label: agent.name)
-+                let browser = PreviewBrowser(external: useBrowser)
++                let browser = PreviewBrowser(external: useBrowser, gateway: url)
 +                previewBrowser = browser
 +                try await driver.signInWithNous(address: url.absoluteString, label: agent.name, preview: browser)
                  break

@@ -1,0 +1,178 @@
+--- a/HermesKit/Browser/BrowserWire.swift
++++ b/HermesKit/Browser/BrowserWire.swift
+@@ -599,5 +599,5 @@
+ /// and cleaner manual checkout fallback alongside hermes-hq-push 0.9.89's browser_ask_user alert (3.13.1).
+ nonisolated enum BrowserAddOn {
+-    static let wantedVersion = "3.13.1"
++    static let wantedVersion = "3.13.2"
+
+     /// Why an installed browser add-on needs the update.
+--- a/HermesKit/Push/AddOnChanges.swift
++++ b/HermesKit/Push/AddOnChanges.swift
+@@ -388,4 +388,5 @@
+         ],
+         "hermes-hq-browser": [
++            Change(version: "3.13.2", line: "Restores browser handoff for Browser Use cloud sessions"),
+             Change(version: "3.13.1", line: "Alerts when a bot asks for your browser and improves manual checkout fallback"),
+             Change(version: "3.13.0", line: "Adds opt-in on-demand Chrome so browsers start only when needed"),
+--- a/Tests/Browser/BrowserWireTests.swift
++++ b/Tests/Browser/BrowserWireTests.swift
+@@ -269,10 +269,10 @@
+         let copy = BrowserEmptyCopy.addOnOff(drifted)
+         #expect(copy.title == "Browser Add\u{2011}on Is Off")
+-        #expect(copy.body == "This version of Hermes changed something the browser add\u{2011}on needs: browser tools unavailable. Add\u{2011}on 3.13.1 fixes this. Update it to watch your bots’ browsers again.")
++        #expect(copy.body == "This version of Hermes changed something the browser add\u{2011}on needs: browser tools unavailable. Add\u{2011}on 3.13.2 fixes this. Update it to watch your bots’ browsers again.")
+         #expect(copy.action == .update)
+         #expect(BrowserEmptyCopy.updateButton == "Update the Add\u{2011}on")
+
+-        // 3.13.1 off all the same: no update to offer, the old words stand.
+-        let currentOff = try JSONValue.parse(json(["installed": false, "protocol": 3, "drift": ["x changed"], "version": "3.13.1"]))
++        // 3.13.2 off all the same: no update to offer, the old words stand.
++        let currentOff = try JSONValue.parse(json(["installed": false, "protocol": 3, "drift": ["x changed"], "version": "3.13.2"]))
+         #expect(BrowserHealth.setup(currentOff) == .drift)
+         #expect(BrowserEmptyCopy.addOnOff(currentOff).body == "This version of Hermes changed something the browser add\u{2011}on needs: x changed. Reinstalling won’t help \u{2014} an add\u{2011}on update for this Hermes is on the way.")
+@@ -298,6 +298,6 @@
+         let quiet = try JSONValue.parse(json(["installed": false, "protocol": 3, "drift": [1]]))
+         #expect(BrowserHealth.setup(quiet) == .drift && BrowserHealth.driftWords(quiet) == nil)
+-        #expect(BrowserEmptyCopy.addOnOff(quiet).body.hasPrefix("This version of Hermes changed something the browser add\u{2011}on needs. Add\u{2011}on 3.13.1 fixes this."),
+-                "no version: older than 3.13.1, so the update is offered")
++        #expect(BrowserEmptyCopy.addOnOff(quiet).body.hasPrefix("This version of Hermes changed something the browser add\u{2011}on needs. Add\u{2011}on 3.13.2 fixes this."),
++                "no version: older than 3.13.2, so the update is offered")
+     }
+
+@@ -305,11 +305,11 @@
+     @Test func browserAddOnNeedFromHealth() throws {
+         func health(_ object: [String: Any]) throws -> JSONValue { try JSONValue.parse(json(object)) }
+-        #expect(BrowserAddOn.wantedVersion == "3.13.1")
++        #expect(BrowserAddOn.wantedVersion == "3.13.2")
+         let older = try health(["installed": true, "protocol": 3, "version": "3.7.0", "features": ["control": true]])
+         #expect(BrowserAddOn.need(older) == .outdated)
+         #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.6.10"])) == .outdated)
+-        #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.10.0"])) == .outdated, "3.13.1 brings on-demand Chrome and checkout fallback")
+-        #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.13.0"])) == .outdated)
+-        #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.13.1"])) == nil, "numeric, not text, compare")
++        #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.10.0"])) == .outdated, "3.13.2 restores cloud browser handoff")
++        #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.13.1"])) == .outdated)
++        #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "3.13.2"])) == nil, "numeric, not text, compare")
+         #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": " 3.13.2 "])) == nil)
+         #expect(BrowserAddOn.need(try health(["installed": true, "protocol": 3, "version": "4.0"])) == nil)
+@@ -318,5 +318,5 @@
+         #expect(BrowserAddOn.need(off) == .off)
+         // Drift on a current one: nothing an update can do.
+-        #expect(BrowserAddOn.need(try health(["installed": false, "protocol": 3, "version": "3.13.1", "drift": ["x"]])) == nil)
++        #expect(BrowserAddOn.need(try health(["installed": false, "protocol": 3, "version": "3.13.2", "drift": ["x"]])) == nil)
+         // Not this add-on's protocol (the old test plugin): Watch Browser's own page, not this update.
+         #expect(BrowserAddOn.need(try health(["installed": false, "protocol": 2, "version": "1.0.0"])) == nil)
+@@ -326,17 +326,17 @@
+
+         // On: this version or newer, installed, no drift.
+-        #expect(BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.1", "drift": [String]()])))
++        #expect(BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.2", "drift": [String]()])))
+         #expect(BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.2"])))
+-        #expect(!BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.1"]), target: "3.14.0"), "custom target waits for newer version")
++        #expect(!BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.2"]), target: "3.14.0"), "custom target waits for newer version")
+         #expect(!BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.7.0"])), "still the old one")
+-        #expect(!BrowserAddOn.isOn(try health(["installed": false, "protocol": 3, "version": "3.13.1"])), "not installed")
+-        #expect(!BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.1", "drift": ["x"]])), "drifted")
++        #expect(!BrowserAddOn.isOn(try health(["installed": false, "protocol": 3, "version": "3.13.2"])), "not installed")
++        #expect(!BrowserAddOn.isOn(try health(["installed": true, "protocol": 3, "version": "3.13.2", "drift": ["x"]])), "drifted")
+         #expect(!BrowserAddOn.isOn(try health(["installed": true, "protocol": 3])), "no version")
+-        // Restarted onto the new add-on: answering at 3.13.1 (or custom target), whatever else it says.
+-        #expect(BrowserAddOn.restarted(try health(["installed": false, "protocol": 3, "version": "3.13.1", "drift": ["x"]])))
+-        #expect(!BrowserAddOn.restarted(try health(["installed": true, "protocol": 3, "version": "3.13.1"]), target: "3.14.0"))
++        // Restarted onto the new add-on: answering at 3.13.2 (or custom target), whatever else it says.
++        #expect(BrowserAddOn.restarted(try health(["installed": false, "protocol": 3, "version": "3.13.2", "drift": ["x"]])))
++        #expect(!BrowserAddOn.restarted(try health(["installed": true, "protocol": 3, "version": "3.13.2"]), target: "3.14.0"))
+         #expect(BrowserAddOn.restarted(try health(["installed": true, "protocol": 3, "version": "3.14.0"]), target: "3.14.0"))
+         #expect(!BrowserAddOn.restarted(older))
+-        #expect(BrowserAddOn.version(try health(["version": "  3.13.1 "])) == "3.13.1")
++        #expect(BrowserAddOn.version(try health(["version": "  3.13.2 "])) == "3.13.2")
+         #expect(BrowserAddOn.version(try health([:])) == "")
+     }
+--- a/Tests/Notifications/BrowserAddOnUpdateTests.swift
++++ b/Tests/Notifications/BrowserAddOnUpdateTests.swift
+@@ -21,9 +21,9 @@
+     @Test func launchOfferOncePerBrowserVersion() {
+         #expect(PushSetupOffer.shouldOffer(state: .ready, browser: true, account: "O", offered: nil, fromSettings: false))
+-        #expect(!PushSetupOffer.shouldOffer(state: .ready, browser: true, account: "O", offered: nil, browserOffered: "3.13.1", fromSettings: false),
+-                "said Not Now to 3.13.1: only the quiet reminder")
++        #expect(!PushSetupOffer.shouldOffer(state: .ready, browser: true, account: "O", offered: nil, browserOffered: "3.13.2", fromSettings: false),
++                "said Not Now to 3.13.2: only the quiet reminder")
+         #expect(PushSetupOffer.shouldOffer(state: .ready, browser: true, account: "O", offered: nil, browserOffered: "3.10.0", fromSettings: false),
+                 "a build that wants a newer one asks once more")
+-        #expect(PushSetupOffer.shouldOffer(state: .ready, browser: true, account: "O", offered: nil, browserOffered: "3.13.1", fromSettings: true))
++        #expect(PushSetupOffer.shouldOffer(state: .ready, browser: true, account: "O", offered: nil, browserOffered: "3.13.2", fromSettings: true))
+         #expect(!PushSetupOffer.shouldOffer(state: .ready, browser: false, account: "O", offered: nil, fromSettings: true), "nothing to do")
+         #expect(!PushSetupOffer.shouldOffer(state: .ready, browser: true, account: nil, offered: nil, fromSettings: true))
+@@ -45,6 +45,6 @@
+         #expect(try read(["installed": true, "protocol": 3, "version": "3.7.0"]) == .need(.outdated))
+         #expect(try read(["installed": false, "protocol": 3, "version": "3.7.0", "drift": ["browser tools unavailable"]]) == .need(.off))
+-        #expect(try read(["installed": true, "protocol": 3, "version": "3.13.1"]) == .current)
+-        #expect(try read(["installed": false, "protocol": 3, "version": "3.13.1", "drift": ["x"]]) == .other, "current and off: no update to offer")
++        #expect(try read(["installed": true, "protocol": 3, "version": "3.13.2"]) == .current)
++        #expect(try read(["installed": false, "protocol": 3, "version": "3.13.2", "drift": ["x"]]) == .other, "current and off: no update to offer")
+         #expect(try read(["installed": false, "protocol": 2]) == .other, "the old test plugin keeps Watch Browser's own page")
+         #expect(try read(["installed": true, "protocol": 3, "version": "3.0.0"], legacy: true) == .absent, "dispatch-browser: not this update")
+@@ -61,5 +61,5 @@
+         reminder.reportBrowser(account: "A", need: .off)
+         #expect(reminder.badged && reminder.title == "Add-on Update Available" && reminder.spoken == "Add-on update available")
+-        #expect(reminder.footer == "Hermes’s browser add-on switched itself off after Hermes updated, so you can’t watch a bot’s browser. Add-on 3.13.1 turns it back on.")
++        #expect(reminder.footer == "Hermes’s browser add-on switched itself off after Hermes updated, so you can’t watch a bot’s browser. Add-on 3.13.2 turns it back on.")
+         reminder.reportBrowser(account: "A", need: .outdated)
+         #expect(reminder.footer == "Hermes’s browser add-on is out of date, so watching a bot’s browser may not work.")
+@@ -104,5 +104,5 @@
+         #expect(update.addOns == .browser && !update.both)
+         #expect(update.steps.map(\.title) == ["Check Hermes", "Install the browser update", "Restart Hermes", "Check it’s on"])
+-        #expect(AddOnUpdate.why(nil, browser: .off) == "The browser add-on in Hermes switched itself off after Hermes updated, so you can’t watch a bot’s browser. Add-on 3.13.1 turns it back on.")
++        #expect(AddOnUpdate.why(nil, browser: .off) == "The browser add-on in Hermes switched itself off after Hermes updated, so you can’t watch a bot’s browser. Add-on 3.13.2 turns it back on.")
+         #expect(AddOnUpdate.why(nil, browser: .outdated).hasSuffix("This version of the app needs a newer one, or watching may not work."))
+         #expect(AddOnUpdate.why(nil, browser: .off).count <= 160 && AddOnUpdate.why(nil, browser: .outdated).count <= 160)
+@@ -202,5 +202,5 @@
+         let both = PushSetupOffer.restartPrompt(browserUpdate: true)
+         #expect(both.contains("has just installed both through Hermes's own plugin manager"))
+-        #expect(both.contains("hermes-hq-browser at version 3.13.1 or newer"))
++        #expect(both.contains("hermes-hq-browser at version 3.13.2 or newer"))
+         #expect(both.contains("don't update it per profile"))
+         #expect(both.components(separatedBy: PushSetupOffer.restartStep).count == 2, "one restart in the request")
+@@ -208,9 +208,9 @@
+         let alone = PushSetupOffer.restartPrompt(browserUpdate: true, push: false)
+         #expect(alone.hasPrefix(PushSetupOffer.browserWhoAsks))
+-        #expect(alone.contains("has just updated it to version 3.13.1") && alone.contains("don't update it per profile"))
++        #expect(alone.contains("has just updated it to version 3.13.2") && alone.contains("don't update it per profile"))
+         #expect(alone.components(separatedBy: PushSetupOffer.restartStep).count == 2)
+         #expect(!alone.contains("hermes-hq-push,") && alone.hasSuffix("checks for the plugin itself."))
+         #expect(PushSetupOffer.browserRestartTitle == "Restart Hermes so the \(AppIdentity.current.displayName) browser add-on loads.")
+-        #expect(BrowserSetupPrompt.update.contains("version 3.13.1 or newer") && !BrowserSetupPrompt.update.contains("3.7.0"))
++        #expect(BrowserSetupPrompt.update.contains("version 3.13.2 or newer") && !BrowserSetupPrompt.update.contains("3.7.0"))
+     }
+
+@@ -242,6 +242,6 @@
+
+     @Test func updateInstallsTheMainCopyOnceForced() async {
+-        let gateway = ManagerGateway(listed: "3.13.1")
+-        #expect(await PushSetupOffer.updateBrowser(store: store(gateway)) == .installed("3.13.1"))
++        let gateway = ManagerGateway(listed: "3.13.2")
++        #expect(await PushSetupOffer.updateBrowser(store: store(gateway)) == .installed("3.13.2"))
+         let installs = gateway.installs
+         #expect(installs.count == 1, "one install: the other bots' copies come from the add-on itself")
+@@ -252,9 +252,9 @@
+
+     @Test func updateFindsTheNewestOutTooOld() async {
+-        #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.10.0"))) == .notOut(have: "3.10.0", want: "3.13.1"))
+-        #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.13.1")), minimumVersion: "3.14.0") == .notOut(have: "3.13.1", want: "3.14.0"))
++        #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.10.0"))) == .notOut(have: "3.10.0", want: "3.13.2"))
++        #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.13.2")), minimumVersion: "3.14.0") == .notOut(have: "3.13.2", want: "3.14.0"))
+         #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.14.0")), minimumVersion: "3.14.0") == .installed("3.14.0"))
+         #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: nil))) == .installed(nil), "no version listed: the restart's check decides")
+-        #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.13.1", install: .object(["ok": false, "consent_required": true])))) == .unavailable)
++        #expect(await PushSetupOffer.updateBrowser(store: store(ManagerGateway(listed: "3.13.2", install: .object(["ok": false, "consent_required": true])))) == .unavailable)
+         #expect(await PushSetupOffer.updateBrowser(store: nil) == .unavailable)
+     }
+--- a/Tests/Kit/AddOnChangesTests.swift
++++ b/Tests/Kit/AddOnChangesTests.swift
+@@ -114,4 +114,4 @@
+         #expect(AddOnChanges.newerRelease(live: [AddOnChanges.Change(version: "3.14.0", line: "New browser fix")],
+                                           plugin: "hermes-hq-browser", installed: "3.13.1") == "3.14.0")
+-        #expect(AddOnChanges.newerRelease(live: [], plugin: "hermes-hq-browser", installed: "3.13.1") == nil)
++        #expect(AddOnChanges.newerRelease(live: [], plugin: "hermes-hq-browser", installed: "3.13.1") == "3.13.2")
+     }

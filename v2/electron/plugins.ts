@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { maskSecrets } from '../src/shared/maskSecrets'
 import {
   pluginOrigin, countsForPluginBadge, addOnTarget,
   type PluginManagement,
@@ -12,8 +13,15 @@ import type {
 } from '../vendor/hermes/gateway-contract.generated'
 import type { Hermes } from './gateway'
 
-const title = (v: unknown) => (typeof v === 'string' ? v.slice(0, 500) : '')
+const title = (v: unknown) =>
+  typeof v === 'string'
+    ? maskSecrets(v)
+        .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
+        .trim()
+        .slice(0, 500)
+    : ''
 const safeLines = (v: unknown) => (Array.isArray(v) ? v.map(title).filter(Boolean).slice(0, 70) : [])
+const validSha = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{40,64}$/i.test(v)
 function signature(p: AgentPluginRow) {
   return JSON.stringify([
     p.key,
@@ -74,6 +82,7 @@ type Prepared = {
   expires: number
   title: string
   match?: string
+  expectedSha?: string
   source?: string
   key?: string
   batch?: Change[]
@@ -375,10 +384,16 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               ...(computer.length ? { computer } : {}),
             }
           }
+          let checkedCurrent: AgentPluginRow | undefined
           if (item.match) {
             const current = unique(await list(), item.key!)
-            if (!current || signature(current) !== item.match)
+            if (
+              !current ||
+              signature(current) !== item.match ||
+              (item.expectedSha && current.catalog_sha !== item.expectedSha)
+            )
               throw Error('The plugin changed. Review it again.')
+            checkedCurrent = current
           }
           const result = await ask(item.params)
           if (item.match && item.params.action === 'update' && note(item.match, result))
@@ -390,12 +405,30 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               item.params.action === 'update' &&
               result.delta_lines?.length &&
               !item.params.accept_capabilities
-            )
+            ) {
+              const sha = validSha(result.sha) ? result.sha : undefined
+              if (checkedCurrent?.catalog_sha && sha && checkedCurrent.catalog_sha !== sha)
+                throw Error('The plugin changed. Review it again.')
+              const expectedSha = checkedCurrent?.catalog_sha ? (sha ?? checkedCurrent.catalog_sha) : undefined
+              const capHash =
+                sha && typeof result.capabilities?.hash === 'string' && result.capabilities.hash
+                  ? result.capabilities.hash
+                  : undefined
               return prepare(
-                { ...item, params: { ...item.params, accept_capabilities: true } },
+                {
+                  ...item,
+                  ...(expectedSha ? { expectedSha } : {}),
+                  params: {
+                    ...item.params,
+                    accept_capabilities: true,
+                    ...(sha ? { inspected_sha: sha } : {}),
+                    ...(sha && capHash ? { capability_consent: { sha, hash: capHash } } : {}),
+                  },
+                },
                 'This update adds permissions. Review the new access before applying.',
                 safeLines(result.delta_lines),
               )
+            }
             return blocked(
               result.scan_blocked
                 ? 'Hermes blocked this plugin after its safety check.'

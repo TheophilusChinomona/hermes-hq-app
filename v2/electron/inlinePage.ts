@@ -19,7 +19,7 @@ const policy = [
   "connect-src 'none'",
 ].join('; ')
 
-const shell = `<!doctype html><meta charset="utf-8"><script>
+export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
   addEventListener('message', function receive(event) {
     if (event.source !== parent) return
     const preview = typeof event.data?.tile === 'string'
@@ -28,31 +28,93 @@ const shell = `<!doctype html><meta charset="utf-8"><script>
     removeEventListener('message', receive)
     // Keep the response policy and opaque origin when replacing the parser.
     document.open()
+    const define = Object.defineProperty
+    const getDesc = Object.getOwnPropertyDescriptor
+    const bind = Function.prototype.bind
+    const call = Function.prototype.call
+    const uncurry = fn => bind.call(call, fn)
+    const preventDefault = uncurry(Event.prototype.preventDefault)
+    const stopImmediate = uncurry(Event.prototype.stopImmediatePropagation)
+    const composedPath = uncurry(Event.prototype.composedPath)
+    const matches = uncurry(Element.prototype.matches)
+    const some = uncurry(Array.prototype.some)
+    const host = parent
+    const postParent = uncurry(host.postMessage)
+    const keyGet = typeof KeyboardEvent !== 'undefined' ? getDesc(KeyboardEvent.prototype, 'key')?.get : undefined
+    const keyOf = keyGet ? uncurry(keyGet) : (e => e.key)
+    const sourceGet = typeof MessageEvent !== 'undefined' ? getDesc(MessageEvent.prototype, 'source')?.get : undefined
+    const dataGet = typeof MessageEvent !== 'undefined' ? getDesc(MessageEvent.prototype, 'data')?.get : undefined
+    const sourceOf = sourceGet ? uncurry(sourceGet) : (e => e.source)
+    const dataOf = dataGet ? uncurry(dataGet) : (e => e.data)
+    const dragTransferGet = typeof DragEvent !== 'undefined' ? getDesc(DragEvent.prototype, 'dataTransfer')?.get : undefined
+    const clipTransferGet = typeof ClipboardEvent !== 'undefined' ? getDesc(ClipboardEvent.prototype, 'clipboardData')?.get : undefined
+    const filesGet = typeof DataTransfer !== 'undefined' ? getDesc(DataTransfer.prototype, 'files')?.get : undefined
+    const filesLenGet = typeof FileList !== 'undefined' ? getDesc(FileList.prototype, 'length')?.get : undefined
+    const dragTransferOf = dragTransferGet ? uncurry(dragTransferGet) : (e => e.dataTransfer)
+    const clipTransferOf = clipTransferGet ? uncurry(clipTransferGet) : (e => e.clipboardData)
+    const filesOf = filesGet ? uncurry(filesGet) : (d => d.files)
+    const filesLen = filesLenGet ? uncurry(filesLenGet) : (f => f.length)
+    const bodyGet = typeof Document !== 'undefined' ? getDesc(Document.prototype, 'body')?.get : undefined
+    const bodyOf = bodyGet ? uncurry(bodyGet) : (d => d.body)
+    const querySelector = uncurry(Element.prototype.querySelector)
+    const innerTextGet = typeof HTMLElement !== 'undefined' ? getDesc(HTMLElement.prototype, 'innerText')?.get : undefined
+    const innerTextOf = innerTextGet ? uncurry(innerTextGet) : (b => b.innerText)
+    const trim = uncurry(String.prototype.trim)
+    const testEmpty = bind.call(RegExp.prototype.test, /^(?:loading(?: (?:tile|data))?[. …]*)?$/i)
     for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) {
-      Object.defineProperty(window, name, {value: undefined, configurable: false, writable: false})
+      define(window, name, {value: undefined, configurable: false, writable: false})
+    }
+    if (typeof HTMLInputElement !== 'undefined') {
+      define(HTMLInputElement.prototype, 'showPicker', {value: undefined, configurable: false, writable: false})
     }
     addEventListener('keydown', e => {
-      if (e.isTrusted && e.key === 'Escape') parent.postMessage('hq-collapse-page', '*')
+      try {
+        if (e.isTrusted && keyOf(e) === 'Escape') postParent(host, 'hq-collapse-page', '*')
+      } catch {}
     }, true)
     addEventListener('message', e => {
-      if (e.source === parent && e.data === 'hq-page-check') parent.postMessage('hq-page-running', '*')
+      try {
+        if (sourceOf(e) === host && dataOf(e) === 'hq-page-check') postParent(host, 'hq-page-running', '*')
+      } catch {}
     })
     addEventListener('click', e => {
-      if (e.composedPath().some(el => el.matches?.('a[href]:not([href^="#"]),area[href],input[type=file]'))) e.preventDefault()
+      try {
+        if (some(composedPath(e), el => {
+          try {
+            return matches(el, 'a[href]:not([href^="#"]),area[href],input[type=file]')
+          } catch {
+            return false
+          }
+        })) preventDefault(e)
+      } catch {
+        preventDefault(e)
+      }
     }, true)
+    const hasFiles = (e, type) => {
+      try {
+        const dt = type === 'drop' ? dragTransferOf(e) : clipTransferOf(e)
+        if (!dt) return false
+        const files = filesOf(dt)
+        return Boolean(files && filesLen(files))
+      } catch {
+        return false
+      }
+    }
     for (const type of ['drop', 'paste']) addEventListener(type, e => {
-      if ((e.dataTransfer ?? e.clipboardData)?.files.length) {
-        e.preventDefault()
-        e.stopImmediatePropagation()
+      if (hasFiles(e, type)) {
+        preventDefault(e)
+        stopImmediate(e)
       }
     }, true)
     if (preview) {
       setTimeout(() => {
-        const body = document.body
-        if (!body || (!body.querySelector('svg > *,canvas,img') &&
-            /^(?:loading(?: (?:tile|data))?[. …]*)?$/i.test(body.innerText.trim()))) {
-          parent.postMessage('hq-page-empty', '*')
-        }
+        try {
+          const body = bodyOf(document)
+          if (!body || (!querySelector(body, 'svg > *,canvas,img') &&
+              testEmpty(trim(innerTextOf(body))))) {
+            postParent(host, 'hq-page-empty', '*')
+          }
+        } catch {}
       }, 1500)
     }
     document.write(html)
@@ -64,7 +126,7 @@ export function bindInlinePage(web: WebContents) {
   const { protocol } = web.session
   protocol.handle('hq-plugin', (request) => {
     if (request.url !== inlinePageURL || request.method !== 'GET') return new Response(null, { status: 404 })
-    return new Response(shell, {
+    return new Response(inlinePageShell, {
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Security-Policy': policy,

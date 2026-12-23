@@ -20,6 +20,8 @@ export interface Helper {
   output?: string
   feedback?: string
   busy?: boolean
+  /** Local to this chat. Reading one report must not clear another failure. */
+  failureRead?: boolean
 }
 
 export const liveHelper = (h: Helper) => h.status === 'running' || h.status === 'queued'

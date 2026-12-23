@@ -152,12 +152,22 @@ test('tile previews resolve saved profile and ID only, leaving chat file permiss
   await writeFile(text.value, 'Note')
   await symlink(text.value, alias.value)
   const files = new Files(root)
-  const { tiles, tilePreview } = setup([file, alias, text], files)
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s: string) => Buffer.from(s),
+    decryptString: (data: Buffer) => data.toString(),
+  }
+  const grants = new ArtifactGrants(root, cipher, () => 'Studio')
+  const { tiles, tilePreview } = setup([file, alias, text], files, grants)
   await assert.rejects(tilePreview(file), /saved file/)
   const board = await tiles({ action: 'list' })
   await assert.rejects(tilePreview({ profile: 'other', id: file.id }), /saved file/)
   await assert.rejects(tilePreview(alias), /regular local/)
   await assert.rejects(tilePreview(text), /Select/)
+  // Synced .html pins without a local grant or confirmation cannot bypass authorization.
+  await assert.rejects(tilePreview(file), /Select/)
+  const commit = await grants.prepare(file, file.value)
+  commit?.()
   assert.equal((await tilePreview(file)).data, '<p>Ready</p>')
   await assert.rejects(files.inspect(file.value), /Select/)
   await tiles({ action: 'unpin', at: board.at, id: file.id })

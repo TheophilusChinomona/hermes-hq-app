@@ -40,11 +40,14 @@ const keyWords = (key: string) =>
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/[-_./:\s]+/g, ' ')
     .trim()
+const tokenCountKey =
+  /^(?:(?:max|min|total|context|input|output|cached?|cache(?:read|write)|prompt|completion|reasoning|cumulative)+)tokens(?:fresh|limit|used|remaining|per\w+)?$/i
 export const sensitive = (key: string) => {
   const compact = key.replace(/[-_]/g, '')
   const words = keyWords(key)
+  if (!tokenCountKey.test(compact) && /tokens?/i.test(compact)) return true
   return (
-    /(?:token(?!s)|^tokens$|passwd|password|secret|passphrase|credentials?|cookie|apikey|privatekey|signingkey|clientcert|accesskey|webhookurl|jwt|setupcode|viewticket|tokenquery|authorization|bearer|authheader|^keymaterial$|clientkey|^args$|^headers$|^env$)/i.test(
+    /(?:passwd|password|secret|passphrase|credentials?|cookie|apikey|privatekey|signingkey|clientcert|accesskey|webhookurl|jwt|setupcode|viewticket|authorization|bearer|authheader|^keymaterial$|clientkey|^args$|^headers$|^env$)/i.test(
       compact,
     ) || /\b(?:pat|pass)\d*\b/i.test(words)
   )

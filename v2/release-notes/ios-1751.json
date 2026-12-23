@@ -1,0 +1,16 @@
+{
+  "build": "1751",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-22",
+  "summary": "A more compact top on coding project pages.",
+  "improved": [
+    {
+      "title": "More room on project pages",
+      "detail": "The project name, one line with its folder, branch and changed files, then your filters. Tap that line for the full path, repository and commit, or to refresh."
+    }
+  ],
+  "test": [
+    "Open a project with a long branch name. Can you still read the top and use every filter?"
+  ]
+}

@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { record, string } from '../../src/shared/identity'
+import { allowGuardInPolicy, hardenFrameHtml, isolatedHeaders } from './isolation'
 import type { WidgetView } from './widget'
 
 const root = 'hq-plugin://widget/'
@@ -43,16 +44,10 @@ const base =
   "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'; "
 const framePolicy =
   base +
-  "sandbox allow-scripts; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'"
+  "sandbox allow-scripts; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'"
 function page(html: string, policy: string) {
   return new Response(html, {
-    headers: {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': policy,
-      'Cache-Control': 'no-store',
-      'Referrer-Policy': 'no-referrer',
-      'X-Content-Type-Options': 'nosniff',
-    },
+    headers: isolatedHeaders(policy),
   })
 }
 export async function widgetWindow(
@@ -118,7 +113,10 @@ export async function widgetWindow(
     if (r.url === root && r.method === 'GET')
       return page(shell(nonce), base + "connect-src 'self'; frame-src 'self'; frame-ancestors 'none'")
     if (r.url === doc && r.method === 'GET')
-      return page(content, policy ? framePolicy + ', ' + policy : framePolicy)
+      return page(
+        hardenFrameHtml(content),
+        policy ? framePolicy + ', ' + allowGuardInPolicy(policy) : framePolicy,
+      )
     if (r.url !== api || r.method !== 'POST' || r.headers.get('x-hq-widget') !== nonce || count >= 12)
       return deny()
     count++
@@ -143,6 +141,7 @@ export async function widgetWindow(
     }
   })
   const web = win.webContents
+  web.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   win.on('page-title-updated', (e) => e.preventDefault())
   web.setWindowOpenHandler(() => ({ action: 'deny' }))
   web.on('will-attach-webview', (e) => e.preventDefault())

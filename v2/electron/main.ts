@@ -1,4 +1,5 @@
 import { interfaceLanguage, uiText } from '../src/shared/localization'
+import { isLoopbackHost } from '../src/shared/browser'
 import {
   app,
   BrowserWindow,
@@ -65,7 +66,7 @@ import {RemoteFiles} from './remoteFiles'
 import {RemoteFolders} from './remoteFolders'
 import { ArtifactGrants } from './artifactGrants'
 import {TileWork} from './tileWork'
-import {TileWindow} from './tileWindow'
+import { allowedDesktopFile, TileWindow } from './tileWindow'
 import { managedTileRoot } from './managedTiles'
 import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
@@ -737,8 +738,9 @@ function desktop(id: string) {
       utilities.send(event)
     if(event.kind==='watch' && utilities.route('watchBrowser','hq:event',event))return
     if(id&&event.kind==='preview'&&event.url){
-      const host=new URL(event.url).hostname
-      if(/^(?:127\.|0\.|localhost$|\[::1\]$)/i.test(host)&&!(accounts.sshRecord(id)&&sshPreviewTarget(event.url))){
+      const parsed=URL.parse(event.url)
+      const isLoopback=!parsed||isLoopbackHost(parsed.hostname)
+      if(isLoopback&&!(accounts.sshRecord(id)&&sshPreviewTarget(event.url))){
         if(!event.close)emit({kind:'noticeError',detail:'This page runs on the gateway computer. Open a forwarded address in the browser.'})
         return
       }
@@ -1048,6 +1050,17 @@ function desktop(id: string) {
     sidebarReads,
   )
   const folders = new Folders(profile => hermes.profiles.rows.get(profile)?.path ? localOwnerRoot(profile) : undefined)
+  const approveRemoteFolder = async (profile: string, path: string) => {
+    const owner = win
+    if (!owner || owner.isDestroyed()) return false
+    const clean = (v: string) => v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim().slice(0, 512)
+    const response = await dialog.showMessageBox(owner, {
+      type: 'question', buttons: ['Cancel', 'Open folder'], defaultId: 0, cancelId: 0, noLink: true,
+      message: 'Open this folder on ' + clean(accounts.name(id)) + ' for @' + clean(profile) + '?',
+      detail: clean(path) + '\n\nAllow browsing this gateway folder in this window.',
+    })
+    return response.response === 1 && !owner.isDestroyed() && win === owner
+  }
   const favoriteFolders = new FavoriteFolders(folders, remoteFolders, localOwnerRoot,
     async (profile, hint) => {
       const result = await dialog.showOpenDialog(win!, {
@@ -1057,11 +1070,7 @@ function desktop(id: string) {
       })
       return result.canceled ? undefined : result.filePaths[0]
     },
-    async (profile, path) => (await dialog.showMessageBox(win!, {
-      type: 'question', buttons: ['Cancel', 'Open folder'], defaultId: 0, cancelId: 0,
-      message: 'Open this folder on ' + accounts.name(id) + ' for @' + profile + '?',
-      detail: path + '\n\nAllow browsing this gateway folder in this window.',
-    })).response === 1)
+    approveRemoteFolder)
   if(remoteFiles)files.trackRemote=remoteFiles.track.bind(remoteFiles)
   const references=new ComposerReferences(files, remoteFolders??folders,
     profile=>{
@@ -1156,13 +1165,15 @@ function desktop(id: string) {
   async function readProtected(client: Hermes, source: string, q: Ops['answer'][0], linked: boolean) {
     const parent = win
     const native = linked ? nativeMacAccess() : macNative
-    if (!native || !parent?.isFocused() || readingProtected || !/^[A-Za-z0-9_.-]{1,128}$/.test(q.profile))
+    if (!native || !parent || parent.isDestroyed() || !parent.isFocused() || readingProtected || !/^[A-Za-z0-9_.-]{1,128}$/.test(q.profile))
       throw Error(linked ? 'Reopen the request in its original window.' : 'Reopen the vault request in its original window.')
     const prompt = client.protectedPrompt(q,linked)
     const gateway = source ? new URL(accounts.base(source)).host : 'Local Hermes'
+    const handle = parent.getNativeWindowHandle()
+    const windowHandle = Buffer.isBuffer(handle) && handle.length >= 8 ? handle.readBigUInt64LE(0).toString(16) : undefined
     readingProtected = true
     try {
-      const result = await native({ action:'protectedPrompt', ...prompt, gateway, profile:q.profile })
+      const result = await native({ action:'protectedPrompt', ...prompt, gateway, profile:q.profile, ...(windowHandle ? { windowHandle } : {}) })
       if (result.status === 'cancelled') return
       if (win !== parent || prompt.expires <= Date.now()) throw Error('Reopen the original request.')
       client.protectedPrompt(q,linked)
@@ -1288,11 +1299,11 @@ function desktop(id: string) {
   const appGroups=new AppGroups(hermes,dataRoot,safeStorage,profile=>{
     const row=hermes.profiles.rows.get(profile)
     return row&&(ownerRoot(profile)??JSON.stringify(['local',process.env.HERMES_HOME||homedir(),profile,generation(profile)]))
-  },()=>!readOnly,()=>emit({kind:'refresh',profile:'default',rooms:true}))
+  },()=>!readOnly&&!deviceReadOnly,()=>emit({kind:'refresh',profile:'default',rooms:true}))
   const shells=new Shells(dataRoot,safeStorage,service,sockets,emit,{
     owner:id?JSON.stringify([id,accounts.base(id),accounts.identity(id)]):
       JSON.stringify(['local',process.env.HERMES_HOME||homedir()]),
-    ...terminalAccess(()=>win,()=>id?accounts.name(id):'Local Hermes',()=>readOnly)
+    ...terminalAccess(()=>win,()=>id?accounts.name(id):'Local Hermes',()=>readOnly||deviceReadOnly)
   })
   const boardEvents=new BoardEvents(sockets,board=>emit({kind:'boardChanged',board}))
   const watcher=new WatchBrowser(service,sockets,emit,()=>readOnly||deviceReadOnly,localOwnerRoot)
@@ -1574,8 +1585,8 @@ function desktop(id: string) {
     artifactPreview:async q=>{
       const item=library.resolve(q)
       if(remoteFiles){remoteFiles.allow(q);return remoteFiles.preview(q)}
-      files.track([{id:'chosen',role:'assistant',text:'',time:0,files:[{...item.file}]}])
-      return {...await files.inspect(q.path),path:q.path}
+      files.track([{id:'chosen',role:'assistant',text:'',time:0,files:[{...item.file}]}],undefined,q.profile,q.sid)
+      return {...await files.inspect(q.path,true,q.profile,q.sid),path:q.path}
     },
     remotePreview: async (q) => {
       if (!remoteFiles) throw Error('Select a remote Bot first.')
@@ -1587,7 +1598,7 @@ function desktop(id: string) {
     replyImage: async (q) => {
       if (!replyImageType(q.path)) return
       if (remoteFiles) return remoteFiles.replyImage(remoteFiles.check(q), Math.min(replyImageBytes, files.maxBytes()))
-      return files.replyImage(q.path, [hermes.profiles.rows.get(q.profile)?.path, hermes.chatDirectory(q.profile, q.sid)])
+      return files.replyImage(q.path, [hermes.profiles.rows.get(q.profile)?.path, hermes.chatDirectory(q.profile, q.sid)], q.profile, q.sid)
     },
     tileWindow:q=>monitor.apply(q),
     tileWork:q=>tileWork.apply(q),
@@ -1979,7 +1990,7 @@ function desktop(id: string) {
       if(profile) windows.get(next)?.select({profile,sid,page,historyIndex,activationId})
     },
     gatewayRemove: async ({ id: other }) => {
-      if (!other || windows.has(other)) throw new Error('Close that gateway’s window before removing it.')
+      if (!other || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(other) || windows.has(other)) throw new Error('Close that gateway’s window before removing it.')
       const identity=JSON.stringify([other,accounts.base(other),accounts.identity(other)])
       const removed=join(root,'gateways',other)
       const removedPhone = phoneFile(removed, identity, safeStorage)
@@ -2007,11 +2018,7 @@ function desktop(id: string) {
       if (!revoked) emit({ kind:'noticeError', detail:'Sharing stopped on this Mac. The gateway could not confirm removal.' })
       if (!pushRemoved) emit({kind:'noticeError',detail:'The gateway could not confirm removal of this Mac. Generic push alerts may continue.'})
       const {rm}=await import('node:fs/promises')
-      await rm(join(removed,'device-access'),{force:true,recursive:true})
-      await rm(join(removed,'browser-tabs.bin'),{force:true})
-      await rm(join(removed,'command-history.bin'),{force:true})
-      await rm(join(removed,'instruction-drafts.bin'),{force:true})
-      await rm(join(removed,'browser-data'),{force:true,recursive:true})
+      await rm(removed,{force:true,recursive:true})
       return accounts.list(id)
     },
     ...extensions,
@@ -2501,7 +2508,13 @@ function desktop(id: string) {
         if(sid&&!hermes.hasChat(profile,sid))throw Error('Open this Bot’s chat first.')
         const path=projectId?(await hermes.project(profile,projectId)).primary_path:sid?hermes.chatDirectory(profile,sid):undefined
         if(projectId&&!path)throw Error('This project has no working folder.')
-        return remoteFolders.open(profile,sid,projectId?path||undefined:hint||path||undefined)
+        if(!projectId&&hint&&hint!==path){
+          if(!await approveRemoteFolder(profile,hint))return
+          if(!hermes.profiles.rows.has(profile)||(sid&&!hermes.hasChat(profile,sid)))
+            throw Error('Open this Bot’s chat first.')
+          return remoteFolders.open(profile,sid,hint)
+        }
+        return remoteFolders.open(profile,sid,path||undefined)
       }
       const result = await dialog.showOpenDialog(win!, {
         title: 'Choose a folder to browse',
@@ -2585,7 +2598,8 @@ function desktop(id: string) {
     },
     // The page itself cannot read the clipboard. A Paste button asks for its text once.
     clipboardText: async () => {
-      if (!BrowserWindow.getFocusedWindow()) throw Error('Return to HQ to paste.')
+      const owner = askingWindow()
+      if (!owner || owner.isDestroyed() || !owner.isFocused()) throw Error('Return to HQ to paste.')
       return clipboard.readText()
     },
     external: async ({ url }) => {
@@ -3018,17 +3032,24 @@ function desktop(id: string) {
 }
 function trusted(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
   const context = [...windows.values()].find((w) => w.owns(e.sender))
-  if (!context || e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== entry)
+  if (!context || !e.senderFrame || e.senderFrame !== e.sender.mainFrame || e.senderFrame.url !== entry)
     throw new Error('This request did not come from the desktop app.')
   return context
 }
 function configureDesktopPermissions(storage: Electron.Session) {
+  // The local app and its utilities share this partition. Embedded pages
+  // must never navigate to local files or load assets outside the bundle.
+  storage.webRequest.onBeforeRequest({ urls: ['file://*/*'] }, (request, done) => {
+    done({ cancel: !allowedDesktopFile(request.url, request.resourceType, index) })
+  })
   const isDesktop = (web: Electron.WebContents | null) =>
     !!web && web.getURL() === entry && [...windows.values()].some((w) => w.owns(web))
   // Only the app document may copy. Embedded content and clipboard reads stay denied.
   const canCopy = (permission: string, details: { isMainFrame: boolean; requestingUrl?: string }) =>
     permission === 'clipboard-sanitized-write' && details.isMainFrame && details.requestingUrl === entry
 
+  storage.setDevicePermissionHandler(() => false)
+  storage.setDisplayMediaRequestHandler((_request, done) => done(null))
   storage.setPermissionRequestHandler((web, permission, done, details) => {
     done(
       isDesktop(web) &&

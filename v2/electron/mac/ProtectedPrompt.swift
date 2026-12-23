@@ -4,6 +4,57 @@ import Foundation
 // A user-opened AppKit sheet, bound to a pending gateway request. macOS chooses
 // whether to offer suggestions. No browsing session or page script is involved.
 @MainActor enum ProtectedPrompt {
+  private static func sanitize(_ raw: String, limit: Int = 256) -> String {
+    var result = ""
+    var previousWasSpace = true
+    for scalar in raw.unicodeScalars {
+      let value = scalar.value
+      if value == 0x09 || value == 0x0A || value == 0x0B || value == 0x0C || value == 0x0D ||
+        value == 0x20 || value == 0x85 || value == 0x2028 || value == 0x2029 {
+        if !previousWasSpace {
+          result.append(" ")
+          previousWasSpace = true
+        }
+        continue
+      }
+      if value <= 0x1F || (value >= 0x7F && value <= 0x9F) ||
+        value == 0x061C || value == 0x200E || value == 0x200F ||
+        (value >= 0x202A && value <= 0x202E) || (value >= 0x2066 && value <= 0x2069) {
+        continue
+      }
+      result.unicodeScalars.append(scalar)
+      previousWasSpace = false
+    }
+    if result.hasSuffix(" ") { result.removeLast() }
+    if result.count > limit {
+      return String(result.prefix(max(1, limit - 1))) + "…"
+    }
+    return result
+  }
+
+  private static func address(of object: AnyObject) -> UInt64 {
+    UInt64(UInt(bitPattern: Unmanaged.passUnretained(object).toOpaque()))
+  }
+
+  private static func matchesWindow(_ expected: UInt64, window: NSWindow) -> Bool {
+    if address(of: window) == expected { return true }
+    guard let root = window.contentView else { return false }
+    var ancestor: NSView? = root
+    while let view = ancestor {
+      if address(of: view) == expected { return true }
+      ancestor = view.superview
+    }
+    var queue = root.subviews
+    var index = 0
+    while index < queue.count {
+      let view = queue[index]
+      index += 1
+      if address(of: view) == expected { return true }
+      queue.append(contentsOf: view.subviews)
+    }
+    return false
+  }
+
   static func show(_ input: MacFields) async throws -> MacFields {
     guard let parent = NSApp.keyWindow, parent.isVisible, parent.attachedSheet == nil,
       let operation = input["field"] as? String, ["code", "save", "secret", "sudo"].contains(operation),
@@ -12,6 +63,17 @@ import Foundation
       let gateway = input["gateway"] as? String,
       let until = input["expires"] as? Double
     else { throw MacFailure.input }
+    if let rawHandle = input["windowHandle"] {
+      guard let hex = rawHandle as? String, !hex.isEmpty, hex.count <= 16,
+        hex.allSatisfy(\.isHexDigit),
+        let expected = UInt64(hex, radix: 16), expected != 0,
+        matchesWindow(expected, window: parent)
+      else { throw MacFailure.input }
+    }
+    let safeSite = sanitize(site, limit: 256)
+    let safeGateway = sanitize(gateway, limit: 256)
+    let safeProfile = sanitize(profile, limit: 128)
+    guard !safeSite.isEmpty, !safeGateway.isEmpty, !safeProfile.isEmpty else { throw MacFailure.input }
     let timeout = min(180, until / 1000 - Date().timeIntervalSince1970)
     guard timeout > 0 else { throw MacFailure.missing }
     let saving = operation == "save"
@@ -20,7 +82,7 @@ import Foundation
     alert.messageText = saving ? "Save login in the Bot’s vault?" : code ? "Submit verification code?" :
       operation == "sudo" ? "Send administrator password?" : "Send secret to gateway?"
     alert.informativeText =
-      "Gateway  \(gateway)\nBot  @\(profile)\n\(saving || code ? "Requested site" : "Request")  \(site)\n\nContinue only if you started this request and trust this gateway."
+      "Continue only if you started this request and trust this gateway.\n\nGateway  \(safeGateway)\nBot  @\(safeProfile)\n\(saving || code ? "Requested site" : "Request")  \(safeSite)"
     alert.addButton(withTitle: saving ? "Save login" : code ? "Submit code" : "Send")
     alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
     let region = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: saving ? 72 : 32))

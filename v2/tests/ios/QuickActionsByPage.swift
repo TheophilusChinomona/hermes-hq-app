@@ -50,6 +50,7 @@ extension PhoneDock {
         XCTAssertTrue(settings.waitForExistence(timeout: 6))
         tab("sessions", "Sessions")
         XCTAssertFalse(all["sessions.search.field"].firstMatch.exists)
+        checkDockRim(app, visible: false)
         choose("sessions.search")
         choose("sessions.search.cancel")
         tab("jobs", "Jobs")

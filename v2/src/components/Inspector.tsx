@@ -592,7 +592,7 @@ export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; 
   const panels = {
     activity: info==='helpers'&&!bot.members?<div className="inspector-helpers">
       <Row action={()=>chooseInfo('activity')}>{uiText("Back to activity")}</Row>
-      {t.sid&&t.helpers?.length?<Helpers key={chatKey} threadKey={chatKey} t={t} sid={t.sid} panel/>:<p>{uiText("No helpers in this chat.")}</p>}
+      {t.sid&&t.helpers?.length?<Helpers key={chatKey} threadKey={chatKey} t={t} sid={t.sid}/>:<p>{uiText("No helpers in this chat.")}</p>}
     </div>:<Activity bot={bot} t={t} />,
     library: <Library key={chatKey} t={t} />,
     tools: <ToolCalls key={chatKey} t={t} />,

@@ -1,0 +1,33 @@
+{
+  "build": "1749",
+  "platform": "ios",
+  "version": "2.0",
+  "date": "2026-12-22",
+  "summary": "Hide task chats you don’t want in your bot list, plus a lighter dark mode.",
+  "new": [
+    {
+      "title": "Hide task chats",
+      "detail": "Set Chats under Bots to Off to hide automatic task chats and their count. Your own shortcuts stay, and search still finds the rest."
+    }
+  ],
+  "improved": [
+    {
+      "title": "Lighter tab bar in dark mode",
+      "detail": "The floating bar on iPhone has a softer graphite tint in the standard look."
+    },
+    {
+      "title": "Less distraction behind sheets",
+      "detail": "The screen behind an open sheet is blurred."
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Voice memo spacing",
+      "detail": "Several memos in a row keep their spacing in thread previews."
+    }
+  ],
+  "test": [
+    "Set Chats under Bots to Off. Do your task chats disappear while your own shortcuts stay?",
+    "Search for a hidden task chat by its title. Does it open?"
+  ]
+}

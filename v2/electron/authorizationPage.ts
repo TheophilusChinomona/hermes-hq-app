@@ -11,14 +11,15 @@ export function authorizationPage(raw: unknown) {
   } catch {
     throw Error('The sign-in address is invalid.')
   }
+  const host = url.hostname.replace(/^\[|\]$/g, '')
   if (
     url.protocol !== 'https:' ||
     url.username ||
     url.password ||
     url.port ||
-    isIP(url.hostname) ||
-    !url.hostname.includes('.') ||
-    /\.(localhost|internal|local|lan|home|invalid|)$/i.test(url.hostname)
+    isIP(host) ||
+    !host.includes('.') ||
+    /\.(localhost|internal|local|lan|home|home\.arpa|arpa|ts\.net|onion|invalid|)$/i.test(host)
   )
     throw Error('A public HTTPS sign-in address is required.')
   return { host: url.hostname, url: url.href }

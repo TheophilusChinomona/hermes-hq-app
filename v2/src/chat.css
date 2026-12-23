@@ -673,10 +673,8 @@ button.working-indicator:hover,
 }
 .composer-dock .jump {
   --control-size: var(--control-compact);
-  position: absolute;
-  left: 50%;
-  margin-left: calc(var(--control-size) / -2);
-  bottom: calc(100% + 10px);
+  position: relative;
+  flex: none;
   border: 0;
   background: color-mix(in srgb, var(--pane) 74%, transparent);
   backdrop-filter: blur(15px);

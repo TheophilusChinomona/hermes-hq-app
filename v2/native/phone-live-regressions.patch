@@ -969,7 +969,7 @@ diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/Web
                          reloadNonce: reloadNonce,
                          onLoadingChanged: { loading = $0 },
                          onError: { loadError = $0 }
-@@ -1040,20 +1041,28 @@
+@@ -1040,20 +1041,30 @@
  
  private struct OpenClawAuthURLWKRepresentable: UIViewRepresentable {
      let url: URL
@@ -989,18 +989,20 @@ diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/Web
      func makeUIView(context: Context) -> WKWebView {
          let config = WKWebViewConfiguration()
          config.websiteDataStore = .nonPersistent()
++        config.preferences.javaScriptCanOpenWindowsAutomatically = false
 +        if isPortal {
 +            // Allow the app's own resources without giving a private preview third-party network access.
 +            let policy = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; " +
 +                "img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
 +            config.userContentController.addUserScript(WebSandboxPolicy.cspMetaUserScript(csp: policy))
++            config.userContentController.addUserScript(WebSandboxPolicy.privacyBlockUserScript())
 +        }
          let web = WKWebView(frame: .zero, configuration: config)
 +        web.allowsLinkPreview = !isPortal
          web.navigationDelegate = context.coordinator
          web.uiDelegate = context.coordinator
          web.allowsBackForwardNavigationGestures = true
-@@ -1071,15 +1080,17 @@
+@@ -1071,15 +1082,17 @@
  
      @MainActor
      final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
@@ -1021,7 +1023,7 @@ diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/Web
              self.onLoadingChanged = onLoadingChanged
              self.onError = onError
          }
-@@ -1088,9 +1099,8 @@
+@@ -1088,9 +1101,8 @@
              let key = "\(url.absoluteString)#\(nonce)"
              guard key != lastKey else { return }
              lastKey = key
@@ -1033,7 +1035,7 @@ diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/Web
                  onLoadingChanged(false)
                  onError("Surface URL is outside the active gateway origin.")
                  return
-@@ -1104,7 +1114,7 @@
+@@ -1104,7 +1116,7 @@
  
          func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                       decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
@@ -1042,7 +1044,7 @@ diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/Web
                  decisionHandler(.cancel)
                  return
              }
-@@ -1114,11 +1124,11 @@
+@@ -1114,11 +1126,11 @@
                  return
              }
              let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
@@ -1056,7 +1058,7 @@ diff --git a/App/OpenClaw/WebSurface/OpenClawWebSurface.swift b/App/OpenClaw/Web
                 navigationAction.navigationType == .linkActivated,
                 scheme == "https" {
                  OpenClawWebSurfacePolicy.openExternalLink(target)
-@@ -1146,7 +1156,7 @@
+@@ -1146,7 +1158,7 @@
  
          func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                       for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

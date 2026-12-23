@@ -30,6 +30,105 @@ HELPER = NAME + ' Workspace ' + VERSION
 SCHEME = 'hqbot-preview2-workspace'
 PROFILE = Path(os.getenv('HQ_PREVIEW_WORKSPACE_PROFILE', PREVIEW / 'workspace.provisionprofile')).expanduser()
 APS = 'com.apple.developer.aps-environment'
+FUSE_SENTINEL = b'dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX'
+EXPECTED_FUSES = {
+    0: ('RunAsNode', False),
+    1: ('EnableCookieEncryption', True),
+    2: ('EnableNodeOptionsEnvironmentVariable', False),
+    3: ('EnableNodeCliInspectArguments', False),
+    4: ('EnableEmbeddedAsarIntegrityValidation', True),
+    5: ('OnlyLoadAppFromAsar', True),
+    6: ('LoadBrowserProcessSpecificV8Snapshot', False),
+    7: ('GrantFileProtocolExtraPrivileges', True),
+}
+FORBIDDEN_ENTITLEMENTS = frozenset({
+    'com.apple.security.cs.disable-library-validation',
+    'com.apple.security.cs.allow-unsigned-executable-memory',
+    'com.apple.security.cs.allow-dyld-environment-variables',
+    'com.apple.security.get-task-allow',
+    'get-task-allow',
+    'com.apple.security.device.camera',
+    'com.apple.security.device.bluetooth',
+    'com.apple.security.device.usb',
+    'com.apple.security.device.print',
+})
+MAIN_APP_ALLOWED_ENTITLEMENTS = frozenset({
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.automation.apple-events',
+    'com.apple.security.device.audio-input',
+    'com.apple.security.personal-information.addressbook',
+    'com.apple.security.personal-information.calendars',
+    'com.apple.security.personal-information.location',
+    'com.apple.security.personal-information.photos-library',
+})
+PUSH_ENTITLEMENTS = frozenset({
+    'com.apple.application-identifier',
+    'com.apple.developer.team-identifier',
+    APS,
+})
+ELECTRON_HELPER_ALLOWED_ENTITLEMENTS = frozenset({
+    'com.apple.security.cs.allow-jit',
+})
+NATIVE_RESOURCE_ALLOWED_ENTITLEMENTS = frozenset()
+NATIVE_RESOURCE_BINARIES = ('HQTerminalUnlock', 'HQLiveWords', 'HQMacAccess.node', 'HQReminders.node')
+
+
+def read_electron_fuses(binary_path):
+    """Read Electron V1 fuse wire flags from an Electron Framework binary."""
+    data = Path(binary_path).read_bytes()
+    idx = data.find(FUSE_SENTINEL)
+    if idx < 0:
+        raise ValueError('Electron fuse sentinel not found in ' + str(binary_path))
+    if data.find(FUSE_SENTINEL, idx + 1) >= 0:
+        raise ValueError('Unexpected duplicate Electron fuse sentinel in ' + str(binary_path))
+    header_pos = idx + len(FUSE_SENTINEL)
+    if header_pos + 2 > len(data):
+        raise ValueError('Truncated Electron fuse header')
+    version = data[header_pos]
+    length = data[header_pos + 1]
+    if version != 1 or header_pos + 2 + length > len(data):
+        raise ValueError(f'Unsupported Electron fuse wire version {version} (length {length})')
+    raw_flags = data[header_pos + 2:header_pos + 2 + length]
+    result = {}
+    for index, byte in enumerate(raw_flags):
+        if byte == ord('0'):
+            result[index] = False
+        elif byte == ord('1'):
+            result[index] = True
+        else:
+            raise ValueError(f'Unexpected Electron fuse byte {byte!r} at index {index}')
+    return result
+
+
+def verify_electron_fuses(bundle):
+    framework = bundle / 'Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework'
+    if not framework.is_file():
+        framework = bundle / 'Contents/Frameworks/Electron Framework.framework/Electron Framework'
+    fuses = read_electron_fuses(framework)
+    for index, (name, expected) in EXPECTED_FUSES.items():
+        if fuses.get(index) is not expected:
+            raise ValueError(f'Electron fuse {name} must be {expected}, got {fuses.get(index)}')
+    info = plistlib.loads((bundle / 'Contents/Info.plist').read_bytes())
+    integrity = info.get('ElectronAsarIntegrity', {}).get('Resources/app.asar')
+    if (not isinstance(integrity, dict) or integrity.get('algorithm') != 'SHA256'
+            or not re.fullmatch(r'[0-9a-f]{64}', str(integrity.get('hash', '')))):
+        raise ValueError('Missing or invalid ElectronAsarIntegrity digest in Info.plist')
+    return fuses
+
+
+def check_entitlements_policy(permissions, *, allowed, label):
+    forbidden = sorted(key for key, value in permissions.items() if key in FORBIDDEN_ENTITLEMENTS and value)
+    if forbidden:
+        raise ValueError(f'{label} carries forbidden entitlement(s): {", ".join(forbidden)}')
+    unexpected = sorted(key for key in permissions if key not in allowed)
+    if unexpected:
+        raise ValueError(f'{label} carries unexpected entitlement(s): {", ".join(unexpected)}')
+
+
+def entitlements(app):
+    raw = subprocess.check_output(
+        ['codesign', '-d', '--entitlements', '-', '--xml', app], stderr=subprocess.DEVNULL)
+    return plistlib.loads(raw) if raw.strip() else {}
 
 
 def push_permissions(profile, certificate):
@@ -57,11 +156,6 @@ def push_grant(path, identity):
         raise ValueError('HQ_MAC_PUSH_PROFILE must point to a Mac Developer ID profile.')
     profile = plistlib.loads(subprocess.check_output(['security', 'cms', '-D', '-i', path]))
     return push_permissions(profile, identity)
-
-
-def entitlements(app):
-    return plistlib.loads(subprocess.check_output(
-        ['codesign', '-d', '--entitlements', '-', '--xml', app], stderr=subprocess.DEVNULL))
 
 
 def vault_permissions(profile_path, certificate):
@@ -196,8 +290,15 @@ def prepare_desktop(stage, identity):
     return product.rename(scratch / product.name)
 
 
+def verify_signature_hardened(target, label):
+    signature = subprocess.check_output(['codesign', '-dvvv', target], stderr=subprocess.STDOUT, text=True)
+    if not all(s in signature for s in ('Authority=Developer ID Application:', 'Timestamp=', '(runtime)')):
+        raise ValueError(f'{label} is missing a hardened Developer ID signature or secure timestamp')
+
+
 def verify(bundle):
     run('codesign', '--verify', '--deep', '--strict', bundle)
+    verify_electron_fuses(bundle)
     helper = bundle / 'Contents/Helpers' / (HELPER + '.app')
     for app, identifier in ((bundle, APP_ID), (helper, APP_ID + '.workspace')):
         info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
@@ -213,12 +314,15 @@ def verify(bundle):
             raise ValueError('Only the outer Mac app may register for Apple push.')
         if app == bundle:
             embedded = app / 'Contents/embedded.provisionprofile'
+            allowed = set(MAIN_APP_ALLOWED_ENTITLEMENTS)
             if APS in permissions:
                 required = push_grant(embedded, developer_id())
                 if any(permissions.get(k) != v for k, v in required.items()):
                     raise ValueError('The signed Mac push grant does not match this preview.')
+                allowed.update(PUSH_ENTITLEMENTS)
             elif os.getenv('HQ_MAC_PUSH_PROFILE') or embedded.exists():
                 raise ValueError('The Mac push entitlement is missing.')
+            check_entitlements_policy(permissions, allowed=allowed, label=bundle.name)
         if app == helper:
             required = vault_permissions(app / 'Contents/embedded.provisionprofile', developer_id())
             if info.get('HQPreviewVaultGroup') != required['com.apple.application-identifier']:
@@ -232,11 +336,63 @@ def verify(bundle):
             if (not permissions.get('com.apple.security.app-sandbox')
                     or routes != (BASE / 'native/places.json').read_bytes()):
                 raise ValueError('Workspace must be sandboxed and match the desktop menu')
-        signature = subprocess.check_output(['codesign', '-dvvv', app], stderr=subprocess.STDOUT, text=True)
-        if not all(s in signature for s in ('Authority=Developer ID Application:', 'Timestamp=', '(runtime)')):
-            raise ValueError('Missing hardened Developer ID signature or secure timestamp')
+        verify_signature_hardened(app, app.name)
+    electron_helpers = sorted((bundle / 'Contents/Frameworks').glob('*.app'))
+    if not electron_helpers:
+        raise ValueError('Missing Electron helper app bundles under Contents/Frameworks')
+    for electron_helper in electron_helpers:
+        verify_signature_hardened(electron_helper, electron_helper.name)
+        check_entitlements_policy(
+            entitlements(electron_helper),
+            allowed=ELECTRON_HELPER_ALLOWED_ENTITLEMENTS,
+            label=electron_helper.name,
+        )
+    for resource_name in NATIVE_RESOURCE_BINARIES:
+        binary = bundle / 'Contents/Resources' / resource_name
+        if not binary.is_file():
+            raise ValueError(f'Missing native helper binary {resource_name}')
+        verify_signature_hardened(binary, resource_name)
+        check_entitlements_policy(
+            entitlements(binary),
+            allowed=NATIVE_RESOURCE_ALLOWED_ENTITLEMENTS,
+            label=resource_name,
+        )
     if list(bundle.rglob('app-update.yml')) or list(bundle.rglob('appcast.xml')):
         raise ValueError('Unexpected updater configuration in the preview')
+
+
+def run_smoke_on_copy(stage, app):
+    """Run Playwright smoke checks on a throwaway copy with only CLI inspect enabled,
+    keeping the signed release bundle untouched with EnableNodeCliInspectArguments=False."""
+    with tempfile.TemporaryDirectory(dir=stage) as tmp:
+        smoke_stage = Path(tmp)
+        for name in ('scripts', 'native', 'node_modules'):
+            (smoke_stage / name).symlink_to(stage / name, target_is_directory=True)
+        smoke_release = smoke_stage / 'release/mac-preview'
+        smoke_release.mkdir(parents=True)
+        smoke_app = smoke_release / app.name
+        run('/usr/bin/ditto', app, smoke_app)
+        framework = smoke_app / 'Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework'
+        if not framework.is_file():
+            framework = smoke_app / 'Contents/Frameworks/Electron Framework.framework/Electron Framework'
+        raw = bytearray(framework.read_bytes())
+        idx = raw.find(FUSE_SENTINEL)
+        if idx < 0:
+            raise ValueError('Electron fuse sentinel not found in smoke copy')
+        inspect_offset = idx + len(FUSE_SENTINEL) + 2 + 3
+        raw[inspect_offset] = ord('1')
+        framework.write_bytes(raw)
+        run('codesign', '--force', '--sign', '-', '--timestamp=none',
+            '--preserve-metadata=entitlements', smoke_app / 'Contents/Frameworks/Electron Framework.framework')
+        # Hardened helpers cannot load a framework signed by another identity.
+        # Keep the entire test-only Electron runtime on the same ad-hoc identity.
+        for helper in (smoke_app / 'Contents/Frameworks').glob('* Helper*.app'):
+            run('codesign', '--force', '--sign', '-', '--timestamp=none',
+                '--preserve-metadata=entitlements', helper)
+        run('codesign', '--force', '--sign', '-', '--timestamp=none',
+            '--preserve-metadata=entitlements', smoke_app)
+        run('node', 'scripts/workspace-smoke.mjs', '--mac-preview',
+            *(['--beta'] if BETA else ['--private'] if PRIVATE else []), cwd=smoke_stage)
 
 
 def package(stage, app, identity):
@@ -253,8 +409,9 @@ def package(stage, app, identity):
     run('codesign', '--force', '--sign', identity, '--options', 'runtime', '--timestamp',
         *signing, app)
     verify(app)
-    run('node', 'scripts/workspace-smoke.mjs', '--mac-preview', *(['--beta'] if BETA else ['--private'] if PRIVATE else []), cwd=stage)
+    run_smoke_on_copy(stage, app)
     run('bash', 'scripts/check-preview-vault.sh', app, cwd=stage)
+    verify(app)
     archive = app.parent / f'HQ-2-Preview-{VERSION}-arm64.zip'
     run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, archive)
     dest = OUT / app.name

@@ -405,10 +405,10 @@ final class PhoneDock: UIView, UIGestureRecognizerDelegate {
         return ChatPalette.promptCard.resolvedColor(with: traits).withAlphaComponent(0.56)
     }
 
-    // Chat owns a permanent input area. On other pages, search or Quick Add
-    // can appear on demand and a page can hide its normally visible field.
+    // Keep the row unframed across pages when quick actions are enabled.
+    // With them off, chat and on-demand fields still need the footer.
     private func updatePlatter(on page: UIViewController?, solid: Bool) {
-        guard !(page is ChatViewController),
+        guard !PageInputPreference.showsInputs, !(page is ChatViewController),
               page?.viewIfLoaded?.subviews.contains(where: { $0 is PhonePageInput && !$0.isHidden }) != true else {
             platter.removeFromSuperview()
             return

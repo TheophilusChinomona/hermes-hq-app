@@ -11,7 +11,12 @@ import {pageRequest,pageScript} from './browserPage'
 import {dialog, BaseWindow, session, WebContentsView, type BrowserWindow, type Session } from 'electron'
 import {join} from 'node:path'
 import type { PageOwner } from '../src/shared/browser'
-import { savedURL, browserBounds, browserURL, type BrowserCommand, type BrowserEvent } from '../src/shared/browser'
+import { savedURL, browserBounds, browserURL, isLoopbackHost, type BrowserCommand, type BrowserEvent } from '../src/shared/browser'
+
+export function sanitizeApprovalText(raw: string, max = 240) {
+  const clean = raw.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
+  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean
+}
 
 type Tab = PageActivity & {
   find?: { request: number; ticket: string }
@@ -154,6 +159,7 @@ export class ChatBrowser {
       tab.playing = false
       this.scheduleTrim()
     })
+    web.on('will-attach-webview', (event) => event.preventDefault())
     web.on('will-frame-navigate', (event) => {
       if (event.isMainFrame && !displayURL(event.url)) event.preventDefault()
     })
@@ -380,11 +386,14 @@ export class ChatBrowser {
     try{
       if(['click','type','press','hover','back','forward','reload'].includes(q.action)){
         const start=Date.now()
-        const target=q.ref||q.selector||''
-        const detail=(q.action==='type'?'Type “'+q.text+'”'+(q.submit?' and submit':''):
-          q.action==='press'?'Press '+q.key:q.action)+(target?' on '+target:'')
+        const target=sanitizeApprovalText(q.ref||q.selector||'')
+        const text=sanitizeApprovalText(q.text||'')
+        const key=sanitizeApprovalText(q.key||'',64)
+        const host=sanitizeApprovalText(new URL(url).host)
+        const detail=(q.action==='type'?'Type “'+text+'”'+(q.submit?' and submit':''):
+          q.action==='press'?'Press '+key:q.action)+(target?' on '+target:'')
         const {response}=await dialog.showMessageBox(win,{type:'question',defaultId:0,cancelId:0,buttons:['Cancel','Allow once'],
-          message:'Allow this Bot to interact with '+new URL(url).host+'?',detail:detail+'\n\nThis may change the page or send information to this site.',noLink:true})
+          message:'Allow this Bot to interact with '+host+'?',detail:detail+'\n\nThis may change the page or send information to this site.',noLink:true})
         if(response!==1||Date.now()-start>40000||!live()){fail('The action was canceled or expired.');return}
       }
       if(q.action==='back'||q.action==='forward'||q.action==='reload'){
@@ -464,7 +473,7 @@ export class ChatBrowser {
       const url = browserURL(q.url)
       if (!url) throw new Error('Enter an HTTP or HTTPS address without a username or password.')
       if (!q.scope || (tab && tab.scope !== q.scope) || (sleeping && sleeping.scope !== q.scope)) throw new Error('This tab belongs to another chat.')
-      const local=/^(?:127\.|0\.|localhost$|\[::1\]$)/i.test(new URL(url).hostname)
+      const local=isLoopbackHost(new URL(url).hostname)
       const targetOrigin=this.ssh&&sshPreviewTarget(url)?.origin
       if(this.ssh&&local&&!targetOrigin)throw Error('Use an HTTP development URL with an explicit port.')
       let reuse=tab

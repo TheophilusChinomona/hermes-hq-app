@@ -37,9 +37,9 @@ extension PhoneDock {
         let rim = CGRect(x: tab.midX - 4, y: tab.minY - 2, width: 8, height: 7)
         let contrast = brightnessRange(app, in: rim)
         if visible {
-            XCTAssertGreaterThan(contrast, 5, "Missing glass around the tabs when the field is hidden")
+            XCTAssertGreaterThan(contrast, 5, "Expected a glass rim around the tabs")
         } else {
-            XCTAssertLessThanOrEqual(contrast, 5, "Glass surrounds the tabs while the field is visible")
+            XCTAssertLessThanOrEqual(contrast, 5, "Expected unframed tabs")
         }
     }
 

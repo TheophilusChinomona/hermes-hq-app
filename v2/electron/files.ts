@@ -9,6 +9,7 @@ import { safeName } from '../src/shared/identity'
 import { attachmentLimitError, chatFileLimitMessage, defaultAttachmentMB, maxChatFiles } from '../src/shared/attachmentLimit'
 import { groupFileError } from '../src/shared/room-files'
 import { generatedImage } from '../src/shared/generatedImage'
+import { safeArtifactPath } from '../src/shared/artifacts'
 import type { Attachment, FilePreview, Message, Outgoing, RoomFile } from '../src/shared/types'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import type {
@@ -54,8 +55,54 @@ export class Files {
   // Keep the original fingerprint for a missing draft item. It can be saved
   // again, but never picked or uploaded until a subsequent validation succeeds.
   private unavailable=new Map<string,FileGrant>()
-  private known = new Set<string>()
+  private known = new Map<string, { profile: string; sid: string; path: string }>()
+  private knownPaths = new Map<string, number>()
   private stamps=new Map<string,string>()
+  private remember(profile: string, sid: string, path: string) {
+    const key = JSON.stringify([profile, sid, path])
+    const existing = this.known.get(key)
+    if (existing) {
+      this.known.delete(key)
+      this.known.set(key, existing)
+      return
+    }
+    this.known.set(key, { profile, sid, path })
+    this.knownPaths.set(path, (this.knownPaths.get(path) ?? 0) + 1)
+    while (this.known.size > 5000) {
+      const oldestKey = this.known.keys().next().value!
+      const oldest = this.known.get(oldestKey)!
+      this.known.delete(oldestKey)
+      const count = (this.knownPaths.get(oldest.path) ?? 1) - 1
+      if (count <= 0) this.knownPaths.delete(oldest.path)
+      else this.knownPaths.set(oldest.path, count)
+    }
+  }
+  private hasKnown(path: string, profile?: string, sid?: string) {
+    if (profile !== undefined && sid !== undefined) {
+      return this.known.has(JSON.stringify([profile, sid, path]))
+    }
+    if (profile !== undefined) {
+      for (const entry of this.known.values()) {
+        if (entry.profile === profile && entry.path === path) return true
+      }
+      return false
+    }
+    return (this.knownPaths.get(path) ?? 0) > 0
+  }
+  forget(profile?: string) {
+    if (profile === undefined) {
+      this.known.clear()
+      this.knownPaths.clear()
+      return
+    }
+    for (const [key, entry] of this.known) {
+      if (entry.profile !== profile) continue
+      this.known.delete(key)
+      const count = (this.knownPaths.get(entry.path) ?? 1) - 1
+      if (count <= 0) this.knownPaths.delete(entry.path)
+      else this.knownPaths.set(entry.path, count)
+    }
+  }
   private completed=new WeakMap<GatewayClient,Map<string,unknown>>()
   draftGrant(id:string):FileGrant {
     return this.unavailable.get(id)??this.grant(id)
@@ -220,32 +267,53 @@ export class Files {
     await writeFile(file, new Uint8Array(data), { mode: 0o600, flag: 'wx' })
     return this.pick(file)
   }
-  track(rows: Message[], cwd?: string, profile?:string,sid?:string) {
+  track(rows: Message[], cwd?: string, profile = '', sid = '') {
     if (this.remote) {
       if(profile&&sid)this.trackRemote?.(profile,sid,rows,cwd)
       return
     }
     for (const row of rows) {
-      const generated = generatedImage(row)?.source ?? (!row.name && !row.toolFailed ? row.imagePath : undefined)
-      if (generated && (isAbsolute(generated) || generated.startsWith('~/'))) this.known.add(generated)
+      if (row.toolFailed || row.commentary || row.delivery) continue
+      const generated = generatedImage(row)?.source ?? (!row.name ? row.imagePath : undefined)
+      if (
+        generated &&
+        (isAbsolute(generated) || generated.startsWith('~/')) &&
+        !generated.split(/[\\/]/).includes('..') &&
+        safeArtifactPath(generated)
+      ) {
+        this.remember(profile, sid, generated)
+      }
+      if (row.role !== 'assistant' && row.role !== 'user') continue
       for (const file of [...(row.files ?? []), ...fileLinks(row.text)]) {
-        if (!file.path) continue
+        if (!file.path || !safeArtifactPath(file.path)) continue
         if (!isAbsolute(file.path) && !file.path.startsWith('~/')) {
-          if (!cwd || !isAbsolute(cwd)) continue
-          file.path = resolve(cwd, file.path)
-          file.id = 'path:' + file.path
+          if (
+            !cwd ||
+            !isAbsolute(cwd) ||
+            !safeArtifactPath(cwd) ||
+            /^[~\\/]|:/.test(file.path) ||
+            file.path.includes('\\') ||
+            file.path.split('/').includes('..')
+          )
+            continue
+          const resolved = resolve(cwd, file.path)
+          if (!inside(cwd, resolved) || !safeArtifactPath(resolved)) continue
+          file.path = resolved
+          file.id = 'path:' + resolved
+        } else if (file.path.split(/[\\/]/).includes('..') || !safeArtifactPath(file.path)) {
+          continue
         }
-        this.known.add(file.path)
+        this.remember(profile, sid, file.path)
       }
     }
   }
   // Show a picture the Bot delivered from its own folder or this chat's
   // workspace. A path to anywhere else on this Mac still needs a click, so a
   // reply can't surface a private photo or trigger a folder permission prompt.
-  async replyImage(path: string, roots: (string | undefined)[]): Promise<FilePreview | undefined> {
-    if (this.remote || !replyImageType(path) || !this.known.has(path)) return
+  async replyImage(path: string, roots: (string | undefined)[], profile?: string, sid?: string): Promise<FilePreview | undefined> {
+    if (this.remote || !replyImageType(path) || !safeArtifactPath(path) || !this.hasKnown(path, profile, sid)) return
     try {
-      const file = await this.validate(path)
+      const file = await this.validate(path, profile, sid)
       const home = await realpath(homedir())
       let allowed = false
       for (const root of roots) {
@@ -269,29 +337,36 @@ export class Files {
       // The file chip stays and explains the problem when opened.
     }
   }
-  async validate(path: string) {
+  async validate(path: string, profile?: string, sid?: string) {
     // A draft pick grants the selected version only. A chat may also
     // independently reference this path, even after a draft is repaired.
-    if (!this.known.has(path)) {
+    if (!this.hasKnown(path, profile, sid)) {
       const pick = [...this.picks.values()].findLast(file => file.path === path)
       if (!pick) throw new Error('Select the file from a conversation or the file picker first.')
       return this.checked(this.grant(pick.id))
     }
+    if (!safeArtifactPath(path) || path.split(/[\\/]/).includes('..'))
+      throw new Error('Select the file from a conversation or the file picker first.')
     if (!isAbsolute(path) && !path.startsWith('~/'))
       throw new Error('Hermes didn’t provide a workspace for this file.')
     const file = await realpath(path.startsWith('~/') ? join(homedir(), path.slice(2)) : resolve(path))
+    if (!safeArtifactPath(file))
+      throw new Error('Select the file from a conversation or the file picker first.')
     return file
   }
-  async inspect(path: string,stream=true): Promise<FilePreview> {
-    const file = await this.validate(path)
+  async inspect(path: string, stream = true, profile?: string, sid?: string): Promise<FilePreview> {
+    const file = await this.validate(path, profile, sid)
     if (this.hasCustomLimit()) this.checkSize((await stat(file)).size)
     return this.inspectTile(file,stream)
   }
   // Only internal callers may supply a validated local path. Normal previews
   // require a picked/chat file, and a tile must belong to the saved dashboard.
   async inspectTile(file:string,stream=true,root?:string):Promise<FilePreview>{
-    const preview=await this.readPreview(file,stream)
-    return stream&&this.opened?this.opened.local(preview,file,root):preview
+    if (!safeArtifactPath(file)) throw new Error('This file cannot be previewed here.')
+    const real = await realpath(file)
+    if (!safeArtifactPath(real)) throw new Error('This file cannot be previewed here.')
+    const preview=await this.readPreview(real,stream)
+    return stream&&this.opened?this.opened.local(preview,real,root):preview
   }
   private async readPreview(file: string,stream=true): Promise<FilePreview> {
     const info = await stat(file)

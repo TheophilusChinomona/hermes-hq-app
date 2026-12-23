@@ -12,7 +12,11 @@ import re, subprocess, sys
 PATTERNS = {
     'API key or token': re.compile(r'\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|'
                                    r'AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abprs]-[A-Za-z0-9-]{20,}|tskey-[A-Za-z0-9-]{20,})'),
-    'private key': re.compile(r'-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----\n[A-Za-z0-9+/]{60,}'),
+    'private key': re.compile(
+        r"(?<!startsWith\(')-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"  # leak-check: ok
+        r'(?!\\nb3BlbnNzaC1rZXktdjEAAAAA\\n-----END OPENSSH PRIVATE KEY-----'  # leak-check: ok
+        r'|\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\\n-----END PRIVATE KEY-----)'  # leak-check: ok
+    ),
     'email address': re.compile(r'\b[A-Za-z0-9._%+-]+@(?!example\.|[a-z0-9.-]*\.(?:test|invalid|example)\b|users\.noreply\.github\.com)'
                                 r'(?:gmail|icloud|me|mac|outlook|hotmail|yahoo|proton(?:mail)?)\.(?:com|me)\b', re.I),
     'home folder': re.compile(r'/Users/(?!(?:me|you|x|a|demo|fixture|owner|someone|example|ivy|sam|bot|bots|mex|runner|Shared)\b)[a-z][a-z0-9._-]{2,}/'),

@@ -74,15 +74,56 @@ function title(raw:string){
     return n<=0x10ffff?String.fromCodePoint(n):''
   }).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,' ').replace(/\s+/g,' ').trim().slice(0,240)
 }
+function stripScripts(raw:string){
+  const lower=raw.toLowerCase()
+  let out=''
+  let pos=0
+  while(pos<raw.length){
+    const start=lower.indexOf('<script',pos)
+    if(start===-1){
+      out+=raw.slice(pos)
+      break
+    }
+    const next=lower[start+7]
+    if(next&&!/[\s/>]/.test(next)){
+      out+=raw.slice(pos,start+7)
+      pos=start+7
+      continue
+    }
+    const openEnd=raw.indexOf('>',start+7)
+    if(openEnd===-1){
+      out+=raw.slice(pos)
+      break
+    }
+    let closeSearch=openEnd+1
+    let closeEnd=-1
+    while(closeSearch<raw.length){
+      const closeStart=lower.indexOf('</script',closeSearch)
+      if(closeStart===-1)break
+      let cursor=closeStart+8
+      while(cursor<raw.length&&/\s/.test(raw[cursor]))cursor++
+      if(raw[cursor]==='>'){
+        closeEnd=cursor+1
+        break
+      }
+      closeSearch=cursor
+    }
+    out+=raw.slice(pos,start)
+    if(closeEnd===-1)break
+    pos=closeEnd
+  }
+  return out
+}
 export function pageMetadata(html:string){
-  const head=html.split(/<\/head\s*>/i,1)[0].replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi,'')
+  const bounded=html.length>256000?html.slice(0,256000):html
+  const head=stripScripts(bounded.split(/<\/head\s*>/i,1)[0])
   let name='',icon=''
-  for (const item of head.matchAll(/<(?:link|meta)\s[^>]{1,4096}>/ig)){
+  for (const item of head.matchAll(/<(?:link|meta)\s[^<>]{1,4096}>/ig)){
     const tag=item[0]
     if(attribute(tag,'property').toLowerCase()==='og:title')name=attribute(tag,'content')
     if(!icon&&/\bicon\b/i.test(attribute(tag,'rel')))icon=attribute(tag,'href')
   }
-  return {title:title(name||head.match(/<title\b[^>]*>([^<]{1,2048})<\/title\s*>/i)?.[1]||''),icon}
+  return {title:title(name||head.match(/<title\b[^<>]{0,512}>([^<]{1,2048})<\/title\s*>/i)?.[1]||''),icon}
 }
 
 function iconURL(icon:Result){

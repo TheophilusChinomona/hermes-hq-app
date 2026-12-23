@@ -46,6 +46,7 @@ export type HostOps = {
   qr?: (title: string, source: string) => Promise<CodeWindow>
   nostr?: (accountId: string, fields: Data | undefined, signal: AbortSignal) => Promise<Data>
   approve: () => Promise<void>
+  confirmExternal?: (url: string, host: string) => Promise<boolean>
   copy?: (value: string) => Promise<void>
   open: (url: string) => Promise<void>
   reveal?: (title: string, detail: string, qr?: string) => Promise<void>
@@ -64,7 +65,7 @@ export type Edit = {
   reason: string
   danger?: boolean
   stoppable?: boolean
-  sensitive?: boolean
+  sensitive?: boolean | ((v: Values) => boolean)
   summarize?: (v: Values) => [string, string][]
   complete: Finish
   validate?: (v: Values) => void
@@ -247,7 +248,7 @@ export class Page {
       grant?: Grant
       danger?: boolean
       stoppable?: boolean
-      sensitive?: boolean
+      sensitive?: boolean | ((v: Values) => boolean)
       summarize?: (v: Values) => [string, string][]
       validate?: (v: Values) => void
       hint?: string
@@ -266,7 +267,13 @@ export class Page {
         reason: safe(reason),
         complete,
         sensitive:
-          options.sensitive || options.danger || fields.some((f) => f.kind === 'secret' || f.private),
+          options.danger ||
+          fields.some((f) => f.kind === 'secret' || f.private) ||
+          options.sensitive === true
+            ? true
+            : typeof options.sensitive === 'function'
+              ? options.sensitive
+              : false,
       },
       options.hint,
     )

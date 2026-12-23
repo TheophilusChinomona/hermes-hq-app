@@ -524,7 +524,7 @@ diff --git a/App/Pages/More/MoreLauncher.swift b/App/Pages/More/MoreLauncher.swi
              }.margins(.leading, 0).margins(.trailing, 12).margins(.vertical, 0)
 --- a/Tests/Theme/MacTabBarTests.swift
 +++ b/Tests/Theme/MacTabBarTests.swift
-@@ -87,6 +87,206 @@
+@@ -87,6 +87,230 @@
          tabs.loadViewIfNeeded()
          tabs.view.frame = CGRect(x: 0, y: 0, width: 440, height: 900)
          return tabs
@@ -605,7 +605,15 @@ diff --git a/App/Pages/More/MoreLauncher.swift b/App/Pages/More/MoreLauncher.swi
 +        #expect(shade(dark: true) > 0)
 +    }
 +
-+    @Test func phoneDockSwapsGlassForTheFooterWhileAFieldIsVisible() throws {
++    @Test func phoneDockKeepsTheFooterAcrossPagesWhenQuickActionsAreEnabled() throws {
++        let defaults = UserDefaults.standard
++        let previous = defaults.object(forKey: PageInputPreference.key)
++        func inputs(_ value: Any?) {
++            defaults.set(value, forKey: PageInputPreference.key)
++            NotificationCenter.default.post(name: PageInputPreference.didChange, object: nil)
++        }
++        defer { inputs(previous) }
++        inputs(true)
 +        let tabs = host()
 +        let navigation = try #require(tabs.selectedViewController as? UINavigationController)
 +        let page = try #require(navigation.topViewController)
@@ -618,6 +626,22 @@ diff --git a/App/Pages/More/MoreLauncher.swift b/App/Pages/More/MoreLauncher.swi
 +        let frame = buttons(dock).reduce(CGRect.null) { $0.union($1.frame) }
 +        let input = PhonePageInput(id: "more.search", placeholder: "Search", action: "Open", search: true)
 +        page.view.addSubview(input)
++        // Start on a page with a field, visit one without, then hide the original field.
++        for index in [0, 1, 0] {
++            tabs.selectedIndex = index
++            dock.settle()
++            #expect(!footer.isHidden)
++            #expect(!dock.subviews.contains { $0.accessibilityIdentifier == "hq-phone-dock-capsule" })
++        }
++        input.isHidden = true
++        dock.updateBackdrop()
++        #expect(!footer.isHidden)
++        #expect(!dock.subviews.contains { $0.accessibilityIdentifier == "hq-phone-dock-capsule" })
++
++        // Turning the switch off restores floating tabs except during on-demand input.
++        inputs(false)
++        dock.layoutIfNeeded()
++        #expect(footer.isHidden)
 +        for hidden in [true, false, true] {
 +            input.isHidden = hidden
 +            dock.updateBackdrop()

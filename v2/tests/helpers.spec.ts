@@ -8,8 +8,13 @@ test('in-chat helpers keep guidance and reports separate from the parent convers
   const chat = page.locator('.chat')
   const draft = chat.getByLabel('Prompt', { exact: true })
   await draft.fill('Keep the samples together')
-  const shelf = chat.getByRole('region', { name: 'Helpers' })
-  await expect(shelf).toHaveCount(0)
+  const pill = chat.locator('.activity-pill')
+  const shelf = chat.getByRole('region', { name: 'Activity', exact: true })
+  const openHelpers = async () => {
+    await pill.press('Enter')
+    await shelf.locator('[data-kind=helpers]').press('Enter')
+  }
+  await expect(pill).toHaveCount(0)
   const emit = (type: string, p: Record<string, unknown>) =>
     server.send('jasper', 'jasper-main', 'subagent.' + type, { subagent_id: 'helper-1', ...p }, 'studio')
   server.child = true
@@ -18,9 +23,9 @@ test('in-chat helpers keep guidance and reports separate from the parent convers
   emit('tool', { tool_name: 'read_file', tool_preview: 'floor-plan.md', tool_count: 1 })
   emit('tool', { tool_name: 'search_files', tool_preview: 'Lighting options', tool_count: 2 })
   emit('progress', { text: 'Comparing the two finishes' })
+  await expect(pill).toHaveText('1 helper')
+  await openHelpers()
   await expect(shelf).toContainText('1 running')
-  const expand = shelf.getByRole('button', { name: 'Expand helper activity' })
-  await expand.press('Enter')
   await expect(shelf.locator('.helper-row')).toContainText('Studio')
   await chat.screenshot({ path: 'test-results/helpers-list.png' })
   const row = shelf.locator('.helper-row').first()
@@ -42,7 +47,7 @@ test('in-chat helpers keep guidance and reports separate from the parent convers
       await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
       await expect(field).toBeInViewport({ ratio: 1 })
       await expect(draft).toBeInViewport({ ratio: 1 })
-      expect(await shelf.locator('.helper-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+      expect(await shelf.locator('.activity-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
       await page.mouse.move(1, 1)
       await chat.screenshot({
         path: 'test-results/helpers-' + width + '-' + colorScheme + '.png',
@@ -70,8 +75,11 @@ test('in-chat helpers keep guidance and reports separate from the parent convers
   await expect(shelf).toContainText('Reviewed the lighting plan.')
   await expect(shelf).toContainText('Files · 1')
   await shelf.getByText('All helpers').press('Escape')
-  await shelf.getByLabel('Collapse helper activity').press('Escape')
-  await expect(expand).toBeFocused()
+  await expect(shelf.locator('.helper-row')).toBeFocused()
+  // Finished helpers leave the pill with the card. The Inspector keeps their reports.
+  await page.keyboard.press('Escape')
+  await expect(shelf).toHaveCount(0)
+  await expect(pill).toHaveCount(0)
   await expect(draft).toHaveValue('Keep the samples together')
   const actions = server.calls.filter((c) => ['subagent.steer', 'subagent.interrupt'].includes(c.method))
   expect(actions).toHaveLength(2)
@@ -102,8 +110,9 @@ test('hidden and workspace-covered helpers pause clocks and reads without droppi
   const emit = (type: string, payload: Record<string, unknown>) =>
     server.send('jasper', 'jasper-main', type, payload)
   emit('subagent.start', { subagent_id: 'helper-1', goal: 'Compare samples' })
-  const shelf = page.locator('.chat .helpers')
-  await shelf.locator('.helper-toggle').click()
+  const shelf = page.locator('.chat .activity-card')
+  await page.locator('.chat .activity-pill').click()
+  await shelf.locator('[data-kind=helpers]').click()
   await shelf.locator('.helper-row').click()
   await expect(shelf).toContainText('Reviewing the Friday drawings.')
   const clock = shelf.locator('.helper-status time')
@@ -164,7 +173,7 @@ test('a terminal completion retires a job even when an older list arrives last',
     { session_id: 'old-job', status: 'running' },
     { session_id: 'still-running', status: 'running' },
   ] })
-  await expect(page.getByRole('button', { name: 'Background tasks, 1' })).toBeVisible()
+  await expect(page.locator('.chat .activity-pill')).toHaveText('1 background')
   expect(reads).toBe(2)
 })
 
@@ -194,6 +203,32 @@ test('a failing process list backs off and a terminal event wakes the matching c
     tool_id: 'render',
     result_text: 'Started',
   })
-  await expect(page.getByRole('button', { name: 'Background tasks, 1' })).toBeVisible()
+  await expect(page.locator('.chat .activity-pill')).toHaveText('1 background')
   expect(attempts).toBe(3)
+})
+
+test('a failed helper asks for attention until its report has been read', async ({ hq: { page, server } }) => {
+  await jasper(page)
+  const pill = page.locator('.chat .activity-pill')
+  const card = page.locator('.chat .activity-card')
+  const emit = (id: string, type: string, payload: Record<string, unknown> = {}) =>
+    server.send('jasper', 'jasper-main', 'subagent.' + type, { subagent_id: id, goal: 'Compare ' + id, ...payload })
+  emit('paper', 'start')
+  emit('ink', 'start')
+  await expect(pill).toHaveText('2 helpers')
+  emit('paper', 'complete', { status: 'completed' })
+  emit('ink', 'complete', { status: 'failed', summary: 'The ink sample is missing.' })
+  await expect(pill).toHaveText('1 helper failed')
+  await pill.click()
+  await expect(card).toContainText('The ink sample is missing.')
+  emit('ribbon', 'start')
+  emit('ribbon', 'complete', { status: 'failed', summary: 'The ribbon is torn.' })
+  await expect(card).toContainText('1 failed')
+  await card.getByRole('button', { name: 'Collapse activity' }).click()
+  await expect(pill).toHaveText('1 helper failed')
+  await pill.click()
+  await expect(card).toContainText('The ribbon is torn.')
+  await card.getByRole('button', { name: 'Collapse activity' }).click()
+  await expect(card).toHaveCount(0)
+  await expect(pill).toHaveCount(0)
 })

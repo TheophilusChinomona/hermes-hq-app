@@ -1,0 +1,93 @@
+{
+  "build": "1748",
+  "platform": "ios",
+  "version": "2.0",
+  "date": "2026-12-21",
+  "summary": "HQ in Chinese, chats from all your gateways in one list, and more voice choices.",
+  "new": [
+    {
+      "title": "Simplified and Traditional Chinese",
+      "detail": "HQ follows your device language. Search More and Settings in Chinese or English."
+    },
+    {
+      "title": "Sessions from every gateway",
+      "detail": "See chats from all your signed-in Hermes gateways together, and filter by gateway or bot. Projects still show one gateway at a time.",
+      "prs": [
+        {
+          "number": 1295,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Task chats under their bots",
+      "detail": "They also appear in the chat drawer, and stay unread until you open them."
+    },
+    {
+      "title": "Completion volume",
+      "detail": "Set how loud the reply chime is in Settings › Sounds & Haptics."
+    },
+    {
+      "title": "More live voices",
+      "detail": "Talk can use GPT-Live, Grok Live or ElevenLabs Live on Hermes 1.0 or later, with that provider set up on your gateway. Your audio goes to that provider.",
+      "prs": [
+        {
+          "number": 1227,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "improved": [
+    {
+      "title": "Smoother standard Talk",
+      "detail": "It can show words as you speak, and adapts to pauses in English and Polish.",
+      "prs": [
+        {
+          "number": 1226,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Safer undo and retry",
+      "detail": "HQ checks the saved chat first. Rewinding a chat doesn’t undo changes to files.",
+      "prs": [
+        {
+          "number": 1150,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Threads that looked busy forever",
+      "detail": "Idle threads stop showing as working, and long timers now show hours.",
+      "prs": [
+        {
+          "number": 1329,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Usage and GBrain checks",
+      "detail": "Usage stops retrying services it can’t reach, and GBrain actions wait until it’s installed.",
+      "prs": [
+        {
+          "number": 1327,
+          "by": "krzysztofwojt"
+        },
+        {
+          "number": 1328,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "test": [
+    "Set your device to Chinese. Are any screens still in English?",
+    "Filter Sessions by gateway. Is every chat under the right one?"
+  ]
+}

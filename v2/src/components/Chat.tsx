@@ -54,9 +54,7 @@ import { foldVoiceTurns } from '../shared/voiceRecord'
 import { viewingActions } from './chatViewing'
 import {folderActions} from './ChangedFiles'
 import { ResultCards } from './ResultCards'
-import { KanbanCards } from './KanbanCards'
 import { cardsFor, cardRunning } from '../shared/kanbanCards'
-import { Helpers } from './Helpers'
 import {WorkShelf} from './WorkShelf'
 import { TypingRow } from './TypingRow'
 import { GroupFace, botInfoActions, botStatusActions } from './Sidebar'
@@ -342,6 +340,15 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       onOpen={replyOpen ? undefined : () => openInspectorTab('tools')}
     />
   )
+  const jumpButton = jump && (
+    <Button
+      className="jump"
+      icon={ArrowDown}
+      label={uiText("Scroll to bottom")}
+      size={16}
+      onClick={() => scroller.current && scroll.bottom(scroller.current)}
+    />
+  )
   const detail = model && 'Model · ' + model.id
   return (
     <main
@@ -445,7 +452,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         </div>
         {inHeader && <div className="header-activity">{indicator}</div>}
       </header>
-      {!starting&&!bot.members&&prefs.sessionStrip&&!find&&<ChatTabs bot={bot} t={t}/>}
+      {!starting&&!bot.members&&prefs.sessionStrip&&!find&&<ChatTabs bot={bot} sid={t.sid}/>}
       {at && botActions && (
         <Menu
           at={at}
@@ -574,22 +581,9 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       <ChatNotices thread={t} chatKey={key}/>
       {atBottom && <div className="bottom-activity">{indicator}</div>}
       <div className="composer-dock">
-        {jump && (
-          <Button
-            className="jump"
-            icon={ArrowDown}
-            label={uiText("Scroll to bottom")}
-            size={16}
-            onClick={() => scroller.current && scroll.bottom(scroller.current)}
-          />
-        )}
-        {!bot.members && t.sid && !t.profile.startsWith('room:') && !t.loading && (
-          <>
-             {!claw && <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key}/>}
-             {!!cards.length && <KanbanCards key={'cards:' + t.sid} cards={cards} profile={t.profile} threadKey={key} />}
-             {!claw && <Helpers key={JSON.stringify([key, t.profile, t.sid])} threadKey={key} t={t} sid={t.sid} />}
-          </>
-        )}
+        {!bot.members && t.sid && !t.profile.startsWith('room:') && !t.loading
+          ? <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key} cards={cards} claw={claw}>{jumpButton}</WorkShelf>
+          : jumpButton && <div className="dock-float">{jumpButton}</div>}
         <div id="paused-voice" />
         {starting && <SessionHeading bot={bot} />}
         <Composer t={t} bot={bot} starting={starting} />

@@ -1,6 +1,30 @@
 import XCTest
 
 extension PhoneDock {
+    /// The newest build is open, older ones expand, and every build says what to try.
+    @MainActor
+    func checkBuildNotes(_ app: XCUIApplication, shot: (String) -> Void) {
+        let builds = app.buttons.matching(NSPredicate(format: "identifier MATCHES %@", "build-notes\\.[0-9]+"))
+        let newest = builds.firstMatch
+        XCTAssertTrue(newest.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.navigationBars["What Changed"].exists)
+        XCTAssertEqual(newest.value as? String, "Expanded")
+        XCTAssertGreaterThanOrEqual(newest.frame.height, 44)
+        XCTAssertTrue(app.staticTexts["Try this"].waitForExistence(timeout: 5))
+        shot("What Changed")
+        newest.tap()
+        let collapsed = expectation(for: NSPredicate(format: "value == 'Collapsed'"), evaluatedWith: newest)
+        wait(for: [collapsed], timeout: 5)
+        XCTAssertFalse(app.staticTexts["Try this"].exists)
+        let older = app.buttons["build-notes.1749"]
+        for _ in 0..<6 where !older.isHittable { app.swipeUp(velocity: .slow) }
+        older.tap()
+        XCTAssertTrue(app.staticTexts["New features"].waitForExistence(timeout: 5))
+        shot("What Changed older build")
+        app.buttons["build-notes.close"].tap()
+        XCTAssertTrue(newest.waitForNonExistence(timeout: 5))
+    }
+
     @MainActor
     func checkWelcomeGuide(_ app: XCUIApplication, shot: (String) -> Void) {
         let link = app.buttons["hq2.open"].firstMatch
@@ -68,6 +92,11 @@ extension PhoneDock {
         tap(next)
         XCTAssertTrue(next.waitForNonExistence(timeout: 6))
 
+        let changes = all["more-row-build-notes"].firstMatch
+        for _ in 0..<10 where !changes.isHittable { list.swipeUp(velocity: .fast) }
+        tap(changes)
+        checkBuildNotes(app, shot: shot)
+
         let field = all["more.search.field"].firstMatch
         for _ in 0..<8 where !field.isHittable { list.swipeDown(velocity: .fast) }
         tap(field)
@@ -76,6 +105,12 @@ extension PhoneDock {
         XCTAssertTrue(next.waitForExistence(timeout: 6))
         XCTAssertEqual(next.label, "Start guide")
         tap(app.buttons["hq2.close"])
+        tap(app.buttons["more.search.cancel"])
+        for _ in 0..<8 where !field.isHittable { list.swipeDown(velocity: .fast) }
+        tap(field)
+        field.typeText("changelog")
+        tap(all["more.result.goTo.build-notes"].firstMatch)
+        tap(app.buttons["build-notes.close"])
         tap(app.buttons["more.search.cancel"])
         tap(app.buttons["more.settings"])
         let about = app.buttons["settings.about"]
@@ -86,6 +121,8 @@ extension PhoneDock {
         tap(app.buttons["hq2.open"])
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         tap(app.buttons["hq2.close"])
+        tap(app.buttons["build-notes.open"])
+        tap(app.buttons["build-notes.close"])
         tap(app.buttons["whats-new.close"])
         tap(app.buttons["settings.close"])
         tap(phone ? app.buttons["tab-bots"] : app.buttons["Bots"].firstMatch)

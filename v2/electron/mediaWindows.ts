@@ -17,24 +17,29 @@ export class MediaWindows extends MediaStreams {
     if(existing){existing.show();return}
     const video=entry.mime.startsWith('video/')
     const tag=video?'video':'audio'
-    const win=new BrowserWindow({title:entry.name,width:video?820:480,height:video?540:148,minHeight:130,minWidth:340,
-      backgroundColor:'#121212',show:false,autoHideMenuBar:true,
-      webPreferences:{session:this.session,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,
-        autoplayPolicy:'no-user-gesture-required'}})
-    entry.players++
-    this.players.set(ticket,win)
-    win.on('page-title-updated',event=>event.preventDefault())
-    win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
-    win.webContents.on('will-navigate',e=>e.preventDefault())
-    win.once('closed',()=>{this.players.delete(ticket);this.release(ticket,true)})
     // An opaque document with no preload, network access or chat bridge.
     // Only generated IDs and finite numbers enter its media controls.
     const html=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src hq-media:; style-src 'unsafe-inline'; base-uri 'none'">
       <style>html{color-scheme:dark;background:#121212}body{margin:0;height:100vh;display:grid;place-items:center}
       video{width:100%;height:100%;position:absolute}audio{width:95%}</style>
       <${tag} controls preload="auto" src="hq-media://preview/${ticket}"></${tag}>`
+    const documentURL='data:text/html;charset=utf-8,'+encodeURIComponent(html)
+    const win=new BrowserWindow({title:entry.name,width:video?820:480,height:video?540:148,minHeight:130,minWidth:340,
+      backgroundColor:'#121212',show:false,autoHideMenuBar:true,
+      webPreferences:{session:this.session,sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,webviewTag:false,
+        disableDialogs:true,devTools:false,spellcheck:false,
+        autoplayPolicy:'no-user-gesture-required'}})
+    entry.players++
+    this.players.set(ticket,win)
+    win.on('page-title-updated',event=>event.preventDefault())
+    win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+    win.webContents.on('will-attach-webview',e=>e.preventDefault())
+    win.webContents.on('will-navigate',e=>e.preventDefault())
+    win.webContents.on('will-redirect',e=>e.preventDefault())
+    win.webContents.on('will-frame-navigate',e=>{if(!e.isMainFrame||e.url!==documentURL)e.preventDefault()})
+    win.once('closed',()=>{this.players.delete(ticket);this.release(ticket,true)})
     try{
-      await win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html))
+      await win.loadURL(documentURL)
       await win.webContents.executeJavaScript(`(async () => {
         const p=document.querySelector('${tag}')
         if(!p.readyState)await new Promise((resolve,reject)=>{

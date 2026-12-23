@@ -1,0 +1,121 @@
+{
+  "build": "1742",
+  "platform": "ios",
+  "version": "2.0",
+  "date": "2026-12-20",
+  "summary": "Interactive HTML replies in chat, and a big round of fixes for sending, alerts and approvals.",
+  "new": [
+    {
+      "title": "Run HTML replies in chat",
+      "detail": "Tap Run in chat on an HTML reply to use it right there. Expand it, collapse it or stop it."
+    },
+    {
+      "title": "Open linked chats",
+      "detail": "Tap a Hermes chat link in a reply to open that chat. Your draft stays where you left it."
+    },
+    {
+      "title": "Dismiss the plugin update badge",
+      "detail": "Hide it from the update row in Settings until you next check for updates yourself."
+    }
+  ],
+  "improved": [
+    {
+      "title": "Jobs puts your schedules first",
+      "detail": "Blueprints now appear when you have no jobs, or when you choose Browse Blueprints."
+    },
+    {
+      "title": "Tidier All Chats drawer",
+      "detail": "Rows line up and the filter counts match each bot’s main chat."
+    },
+    {
+      "title": "Check a login before it’s used",
+      "detail": "A username and password filled by 1Password or another manager stay visible until you tap Save and Sign In."
+    },
+    {
+      "title": "Approvals stay with the right request",
+      "detail": "Each answer goes once, to the exact request and gateway you reviewed.",
+      "prs": [
+        {
+          "number": 1286,
+          "by": "krzysztofwojt"
+        },
+        {
+          "number": 1287,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "All Gateways keeps its order",
+      "detail": "Filters and sections stay put when you switch gateways, and every gateway’s bots show their chats.",
+      "prs": [
+        {
+          "number": 1272,
+          "by": "krzysztofwojt"
+        },
+        {
+          "number": 1280,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Duplicate messages",
+      "detail": "A message is no longer sent again when the connection drops before HQ gets confirmation.",
+      "prs": [
+        {
+          "number": 1239,
+          "by": "krzysztofwojt"
+        },
+        {
+          "number": 1273,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Crash opening some chats",
+      "detail": "Chats with folded threads and attachments open normally.",
+      "prs": [
+        {
+          "number": 1298,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Missing reply alerts",
+      "detail": "You’re alerted again when another screen is covering the chat.",
+      "prs": [
+        {
+          "number": 1307,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Unread counts",
+      "detail": "Silent background work no longer marks a bot unread.",
+      "prs": [
+        {
+          "number": 977,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Renaming chats",
+      "detail": "If a name is already taken, HQ says so and lets you choose another."
+    },
+    {
+      "title": "Faces on linked OpenClaw bots",
+      "detail": "A new face now saves and stays after you reopen HQ."
+    }
+  ],
+  "test": [
+    "Ask a bot for a small HTML page, then tap Run in chat.",
+    "Turn on Airplane Mode just after sending a message, then reconnect. Does it appear once?"
+  ]
+}

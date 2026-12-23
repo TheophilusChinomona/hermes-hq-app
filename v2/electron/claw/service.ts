@@ -8,7 +8,7 @@ import {
   type ClawTool,
 } from '../../src/shared/clawTools'
 import { label, readFields, rows, safe, selected, type Values } from './fields'
-import { controlUi } from './frames'
+import { controlUi, webBase } from './frames'
 import { expired, Page, screen, type Screen, type HostOps, type ClawWire, type Edit } from './page'
 
 type Route = Screen & { parent?: Route }
@@ -155,7 +155,16 @@ export class ClawService {
     if (q.action === 'controlUi') {
       const wire = this.wire(profile)
       if (!this.host.gateway || !wire.valid()) throw Error(expired)
-      await this.host.open(controlUi(this.host.gateway(), wire.controlUi))
+      const gateway = this.host.gateway()
+      const target = new URL(controlUi(gateway, wire.controlUi))
+      const baseOrigin = new URL(webBase(gateway)).origin
+      if (target.origin !== baseOrigin) {
+        if (!this.host.confirmExternal)
+          throw Error('Confirm external gateway addresses before opening them.')
+        const confirmed = await this.host.confirmExternal(target.href, target.host)
+        if (!confirmed || !wire.valid()) return {}
+      }
+      await this.host.open(target.href)
       return {}
     }
     if (q.action === 'botModel') return this.draw(profile, screen('Default model', botModel), 0)
@@ -239,6 +248,7 @@ export class ClawService {
         ]
       })
       if (op.summarize) items.push(...op.summarize(values))
+      const sensitive = typeof op.sensitive === 'function' ? op.sensitive(values) : !!op.sensitive
       return {
         review: {
           token,
@@ -246,7 +256,7 @@ export class ClawService {
           explanation: op.reason,
           items,
           stoppable: op.stoppable,
-          sensitive: !!op.sensitive,
+          sensitive,
           danger: !!op.danger,
         },
       }
@@ -262,7 +272,8 @@ export class ClawService {
     page.stopRequested = false
     this.applying.add(page.wire.epoch)
     try {
-      if (op.sensitive) await this.host.approve()
+      const sensitive = typeof op.sensitive === 'function' ? op.sensitive(values) : !!op.sensitive
+      if (sensitive) await this.host.approve()
       if (this.pages.get(q.page) !== current || Date.now() > review.expires) throw Error(expired)
       page.assert(op.method, op.grant)
       const result = await op.complete(values)

@@ -56,6 +56,20 @@ static napi_value syncTasks(napi_env env,napi_callback_info info) {
             ![input[@"schedule"] isKindOfClass:NSArray.class]) {
             napi_throw_type_error(env,NULL,"Invalid reminder request");return NULL;
         }
+        for (id key in (NSArray *)input[@"keep"]) {
+            if (![key isKindOfClass:NSString.class]) {
+                napi_throw_type_error(env,NULL,"Invalid reminder request");return NULL;
+            }
+        }
+        for (id item in (NSArray *)input[@"schedule"]) {
+            if (![item isKindOfClass:NSDictionary.class] ||
+                ![item[@"at"] isKindOfClass:NSNumber.class] ||
+                CFGetTypeID((__bridge CFTypeRef)item[@"at"]) == CFBooleanGetTypeID() ||
+                ![item[@"key"] isKindOfClass:NSString.class] ||
+                ![item[@"body"] isKindOfClass:NSString.class]) {
+                napi_throw_type_error(env,NULL,"Invalid reminder request");return NULL;
+            }
+        }
         Sync *job=calloc(1,sizeof(Sync));
         job->input=(__bridge_retained void *)input;
         napi_create_promise(env,&job->deferred,&promise);

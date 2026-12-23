@@ -30,33 +30,35 @@ import {
   usePhoneHistory,
 } from './PhoneControls'
 
-export function PhoneChip(scope: PhoneScope) {
-  const visible = useHQ((s) => s.modal !== 'phone')
+/** A live call belongs in this chat's Activity. Keep the existing shortcuts for
+ * call history and for returning to a different chat without exposing its details. */
+export function useChatPhone(scope: PhoneScope, enabled: boolean) {
+  const visible = useHQ((s) => enabled && s.modal !== 'phone')
   const { data } = usePhoneHistory(scope, visible)
   const latest = data?.calls?.[0]
   const other = data?.current
-  const question = latest?.question?.id
+  const live = data?.calls?.find(call => activeCall(call.state))
+  const question = live?.question?.id
   useEffect(() => {
     if (visible && question) toast('The phone assistant needs your answer. Open the call to respond.')
   }, [visible, question])
   if (!visible) return null
   if (other && (scope.profile !== other.profile || scope.sid !== other.sid))
-    return (
+    return { shortcut: (
       <button className="phone-chip" onClick={() => void returnToCall(other, other.id)}>
         <Phone size={14} />
         {uiText("Return to active call")}
       </button>
-    )
+    ) }
+  if (live) return { live }
   if (!latest) return null
-  return (
+  return { shortcut: (
     <button className="phone-chip" onClick={() => openPhone(get().key, undefined, latest.id)}>
       <Phone size={14} />
-      <span role={latest.question ? 'alert' : undefined}>
-        {latest.question ? 'Answer a question' : phoneLabels[latest.state]} · {latest.name || latest.to}
-      </span>
-      <small>{activeCall(latest.state) ? 'View call' : uiText("Call history")}</small>
+      <span>{phoneLabels[latest.state]} · {latest.name || latest.to}</span>
+      <small>{uiText("Call history")}</small>
     </button>
-  )
+  ) }
 }
 
 function CallDetails({

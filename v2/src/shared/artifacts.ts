@@ -16,7 +16,7 @@ export const artifactKey=(ref:ArtifactRef)=>JSON.stringify([ref.profile,ref.sid,
 const picture=/\.(png|jpe?g|avif|gif|webp|heic|bmp|tiff?|svg)$/i
 const useful=/\.(png|jpe?g|gif|webp|avif|svg|heic|bmp|tiff?|mp[34]|m4[av]|aac|wav|flac|ogg|opus|webm|mov|pdf|md|txt|html?|json|csv|tsv|docx?|xlsx?|pptx?|rtf|zip|tar\.gz|pages|key|numbers)$/i
 const isProducer=/(?:^|_)(?:creat(?:e|ion)|write|render|produc(?:e|tion)|generat(?:e|ion)|save|export|download|build|record|synthesize|text_to_speech|bfl_flux3)(?:_|$)/i
-const privatePath=/(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.netrc|\.npmrc|\.env(?:\.[^/]*)?|id_(?:rsa|ed25519)|credentials(?:\.json)?|\.hermes\/(?:[^/]+\/)*(?:auth\.json|config\.yaml|state\.db|secrets|keys))(?:\/|$)/i
+const privatePath=/(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.netrc|\.npmrc|\.git-credentials|\.(?:(?:zsh|bash|sh)_history|history)|\.env(?:\.[^/]*)?|id_(?:rsa|ed25519|ecdsa|dsa)|credentials(?:\.json)?|webhooks\.json|[^/]+\.(?:pem|key)|gh\/hosts\.yml|proc\/(?:self|thread-self|\d+)\/environ|\.hermes\/(?:[^/]+\/)*(?:auth\.json|config\.yaml|state\.db|webhooks\.json|secrets|keys))(?:\/|$)/i
 const noise=/(?:\.hermes\/(?:[^/]+\/)*(?:[^/]*_state|state|cache\/(?:images|screenshots))|\.cache\/pip|library\/caches\/pip|[^/]*email[_-]?evidence[^/]*)\/|(?:mail|outlook|inbox|icloud)[^/]*\/.*(?:part-?\d+|image\d\d\d)\.[a-z]+$|(?:^|\/)(?:favicon|apple-touch-icon)[^/]*\.(?:png|ico|svg)$/i
 export function safeArtifactPath(value:string){
   return !!value&&value.length<=4096&&!/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)&&

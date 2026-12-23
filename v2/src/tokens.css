@@ -228,6 +228,40 @@
   --rail: light-dark(#e8eef5, #101419);
   --bubble: light-dark(#e9eff8, #25303e);
 }
+:root[data-ui-font='system'] { --font: system-ui, sans-serif; }
+:root[data-ui-font='mono'] { --font: var(--mono); }
+:root[data-ui-font='avenir'] { --font: 'Avenir Next', Avenir, 'Century Gothic', sans-serif; }
+:root[data-ui-font='barlowCondensed'] { --font: 'Barlow Condensed', system-ui, sans-serif; }
+:root[data-ui-font='baskerville'] { --font: Baskerville, 'Baskerville Old Face', 'Times New Roman', serif; }
+:root[data-ui-font='bebasNeue'] { --font: 'Bebas Neue', system-ui, sans-serif; }
+:root[data-ui-font='charter'] { --font: Charter, 'Bitstream Charter', Cambria, serif; }
+:root[data-ui-font='courier'] { --font: 'Courier New', Courier, monospace; }
+:root[data-ui-font='georgia'] { --font: Georgia, serif; }
+:root[data-ui-font='gillSans'] { --font: 'Gill Sans', 'Gill Sans MT', Calibri, sans-serif; }
+:root[data-ui-font='manrope'] { --font: Manrope, system-ui, sans-serif; }
+:root[data-ui-font='optima'] { --font: Optima, Candara, sans-serif; }
+:root[data-ui-font='outfit'] { --font: Outfit, system-ui, sans-serif; }
+:root[data-ui-font='palatino'] { --font: Palatino, 'Palatino Linotype', 'Book Antiqua', serif; }
+:root[data-ui-font='sora'] { --font: Sora, system-ui, sans-serif; }
+:root[data-ui-font='spaceGrotesk'] { --font: 'Space Grotesk', system-ui, sans-serif; }
+:root[data-ui-font='trebuchet'] { --font: 'Trebuchet MS', sans-serif; }
+:root[data-ui-font='verdana'] { --font: Verdana, Geneva, sans-serif; }
+:root[data-ui-font='nous'] {
+  --font: 'Mona Sans', system-ui, sans-serif;
+  --font-display: Oswald, var(--font);
+  /* The native Nous text face uses weight 500 for regular text. */
+  font-weight: 500;
+}
+:root[data-ui-font='nous'] :is(h1, .agent-top h2, .page-heading h2, .dialog-header h2) {
+  font-family: var(--font-display);
+  font-weight: 400;
+  letter-spacing: -0.04em;
+}
+:root[data-ui-font='nous'] :is(.agent-top h2, .page-heading h2, .dialog-header h2) {
+  font-size: var(--type-search);
+  line-height: 1.3;
+}
+
 :root[data-ui-scale='small'] { --ui-step: -1px; }
 :root[data-ui-scale='large'] { --ui-step: 1px; }
 :root[data-ui-scale='larger'] { --ui-step: 2px; }

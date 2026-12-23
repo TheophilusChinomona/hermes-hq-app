@@ -1,6 +1,26 @@
-import { BrowserWindow } from 'electron'
-import { join } from 'node:path'
+import { BrowserWindow, session } from 'electron'
+import { randomUUID } from 'node:crypto'
+import { dirname, join, resolve, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { TileWindowEvent, WindowRequest } from '../src/shared/tileWindow'
+
+export function allowedTileRequest(raw: string, rootDir: string) {
+  const url = URL.parse(raw)
+  if (!url || url.protocol !== 'file:') return false
+  try {
+    const filePath = resolve(fileURLToPath(url))
+    const root = resolve(rootDir)
+    return filePath === root || filePath.startsWith(root + sep)
+  } catch {
+    return false
+  }
+}
+
+export function allowedDesktopFile(url: string, type: string, entry: string) {
+  if (type === 'mainFrame') return url === pathToFileURL(entry).href
+  if (type === 'subFrame') return false
+  return allowedTileRequest(url, dirname(entry))
+}
 
 export class TileWindow {
   private current?: { id: string; window: BrowserWindow; generation: number; visible: boolean }
@@ -20,7 +40,20 @@ export class TileWindow {
   async apply(request: WindowRequest) {
     if (request.action === 'open') {
       this.clear()
+      const rendererDir = resolve(__dirname, '../renderer')
+      const entryFile = join(rendererDir, 'tiles.html')
+      const entryURL = pathToFileURL(entryFile).href
+      const isolated = session.fromPartition('hq-tile-window-' + randomUUID(), { cache: false })
+      isolated.setPermissionCheckHandler(() => false)
+      isolated.setPermissionRequestHandler((_web, _permission, reply) => reply(false))
+      isolated.setDevicePermissionHandler(() => false)
+      isolated.setDisplayMediaRequestHandler((_request, reply) => reply(null))
+      isolated.on('will-download', (event) => event.preventDefault())
+      isolated.webRequest.onBeforeRequest((details, done) => {
+        done({ cancel: !allowedTileRequest(details.url, rendererDir) })
+      })
       const window = new BrowserWindow({
+        title: 'Tiles',
         width: 960,
         height: 720,
         minWidth: 380,
@@ -28,11 +61,16 @@ export class TileWindow {
         show: false,
         autoHideMenuBar: true,
         webPreferences: {
+          session: isolated,
           preload: join(__dirname, 'tile-feed.cjs'),
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
+          webSecurity: true,
           webviewTag: false,
+          disableDialogs: true,
+          devTools: false,
+          spellcheck: false,
         },
       })
       const child = { id: request.id, window, generation: 0, visible: false }
@@ -74,15 +112,27 @@ export class TileWindow {
       window.webContents.on('render-process-gone', () => {
         if (!window.isDestroyed()) window.destroy()
       })
+      window.on('page-title-updated', (e) => e.preventDefault())
       window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      window.webContents.on('will-attach-webview', (e) => e.preventDefault())
       window.webContents.on('will-navigate', (e) => e.preventDefault())
+      window.webContents.on('will-redirect', (e) => e.preventDefault())
+      window.webContents.on('will-frame-navigate', (e) => {
+        if (e.isMainFrame) {
+          if (e.url !== entryURL) e.preventDefault()
+        } else if (e.url !== 'about:srcdoc' && e.url !== 'about:blank') {
+          e.preventDefault()
+        }
+      })
       window.once('closed', () => {
         clearInterval(visibilityCheck)
+        isolated.webRequest.onBeforeRequest(null)
+        void isolated.clearStorageData().catch(() => {})
         if (this.current === child) this.current = undefined
         this.emit({ id: child.id, state: 'closed', generation: child.generation })
       })
       try {
-        await window.loadFile(join(__dirname, '../renderer/tiles.html'))
+        await window.loadFile(entryFile)
         if (window.isDestroyed()) return false
         window.show()
         shown = window.isVisible()

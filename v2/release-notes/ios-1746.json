@@ -1,0 +1,101 @@
+{
+  "build": "1746",
+  "platform": "ios",
+  "version": "2.0",
+  "date": "2026-12-21",
+  "summary": "A Limits tile, clearer usage, and queued messages that stay where they belong.",
+  "new": [
+    {
+      "title": "Limits tile",
+      "detail": "Add it to Favorites to see how much of your plan is left and when it resets.",
+      "prs": [
+        {
+          "number": 1247,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Email tile",
+      "detail": "Pick messages to trash or file. HQ drafts the request, and nothing happens until you send it."
+    },
+    {
+      "title": "More usage detail",
+      "detail": "See OpenRouter credits and API key spending. Settings › Appearance › Usage Bars shows what’s left or what’s used.",
+      "prs": [
+        {
+          "number": 1245,
+          "by": "krzysztofwojt"
+        },
+        {
+          "number": 1277,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Get help on a task",
+      "detail": "Add and send saves a shared task and asks the bot for help in one step."
+    }
+  ],
+  "improved": [
+    {
+      "title": "Queued messages stay together",
+      "detail": "They wait in the queue instead of showing up in the chat early. Where your gateway allows it, send one now, edit it or delete it.",
+      "prs": [
+        {
+          "number": 1255,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Faster Talk replies",
+      "detail": "HQ gets the bot’s voice ready while it thinks.",
+      "prs": [
+        {
+          "number": 1225,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Clearer status for helpers",
+      "detail": "A bot whose helpers are still running now says so.",
+      "prs": [
+        {
+          "number": 1265,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Fewer link suggestions",
+      "detail": "They appear only for pages your bot meant to open or make. Turn them off with Suggest Previews in Settings › Chat.",
+      "prs": [
+        {
+          "number": 1294,
+          "by": "krzysztofwojt"
+        },
+        {
+          "number": 1310,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Blank HTML tiles",
+      "detail": "They show their saved values again. If one needs a script, open it, choose Run Interactive Tile, then Use as Preview."
+    },
+    {
+      "title": "Alerts with several gateways",
+      "detail": "Every signed-in gateway stays registered, and alerts open under the right account."
+    }
+  ],
+  "test": [
+    "Open Tiles. Do your HTML tiles show their saved values?",
+    "Send two messages while a bot is replying. Do both wait in the queue?"
+  ]
+}

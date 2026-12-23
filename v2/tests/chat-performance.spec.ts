@@ -45,6 +45,8 @@ test('the draft stays recoverable without rescanning metadata with Sessions dock
 
 test('a delayed session resume exposes only inert text and never authorizes Send', async ({ hq: { app, page, server } }) => {
   await isolateTestPointer(app, page)
+  // Make the shorter preview deterministic before holding the attach.
+  await page.evaluate(() => window.hq.call('preview', { profile: 'jasper' }))
   const old=server.answer.bind(server)
   let release!: () => void
   const resume=new Promise<void>(resolve=>{release=resolve})

@@ -12,11 +12,16 @@ const unavailable='Reopen the original file before continuing.'
 const invalid='This note is outside the selected folder or is no longer linked.'
 const style=(path:string)=>/^[A-Za-z]:[\\/]|^\\\\/.test(path)?win32:posix
 const stamp=(info:{dev:number;ino:number;size:number;mtimeMs:number;ctimeMs:number})=>JSON.stringify([info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs])
+const maxNoteScan = 2 * 1024 * 1024
+const maxNoteLine = 65536
 export function noteLinks(text:string,path:string,root:string){
   const paths=new Map<string,string>()
   const os=style(path)
+  const bounded=text.length>maxNoteScan?text.slice(0,maxNoteScan):text
+  const source=bounded.length>maxNoteLine?bounded.split('\n').map(l=>l.length>maxNoteLine?l.slice(0,maxNoteLine):l).join('\n'):bounded
   // The note gives permission to follow its relative Markdown links only.
-  for(const match of text.matchAll(/(?:\[[^\]\n]*\]\(\s*|\[[^\]\n]+\]:\s*)(?:<([^>\n]+)>|([^\s)\n]+))/g)){
+  const pattern=/(?:\[[^\[\]\n]{0,2048}\]\([ \t]{0,64}|\[[^\[\]\n]{1,2048}\]:[ \t]{0,64}(?:\r?\n[ \t]{0,64})?)(?:<([^>\n]{1,2048})>|([^\s)\n]{1,2048}))/g
+  for(const match of source.matchAll(pattern)){
     if(paths.size>=2000)break
     const raw=(match[1]||match[2]).split('#')[0]
     try{

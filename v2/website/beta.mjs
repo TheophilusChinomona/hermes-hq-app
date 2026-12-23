@@ -1,7 +1,14 @@
 // Called only for /beta and its children, after canonical host redirects.
 const versionPattern = /^2\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 const robots = 'noindex, nofollow, noarchive'
-const headers = { 'X-Robots-Tag': robots, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
+const headers = {
+  'X-Robots-Tag': robots,
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+}
 
 function page(version, size, path) {
   return `<!doctype html>
@@ -66,7 +73,7 @@ export async function beta(request, bucket, serveFile) {
   const zip = /^\/beta\/HQ-2-Preview-([0-9.]+)-arm64\.zip$/.exec(pathname)
   if (zip && versionPattern.test(zip[1])) {
     const result = await serveFile({ key: pathname.slice(1), type: 'application/zip' })
-    result.headers.set('X-Robots-Tag', robots)
+    for (const [name, value] of Object.entries(headers)) result.headers.set(name, value)
     result.headers.set('Content-Disposition', 'attachment; filename="' + pathname.slice(6) + '"')
     return result
   }
@@ -77,7 +84,18 @@ export async function beta(request, bucket, serveFile) {
 
   // One pointer switches the page and Squirrel feed after a verified upload.
   const manifest = await bucket.get('beta/latest.json')
-  const { version, sha256, size } = manifest ? await manifest.json() : {}
+  let parsed = null
+  if (manifest) {
+    try {
+      parsed = await manifest.json()
+    } catch {
+      return new Response(null, { status: 503, headers })
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return new Response(null, { status: 503, headers })
+  }
+  const { version, sha256, size } = parsed
   if (typeof version !== 'string' || !versionPattern.test(version) || !Number.isSafeInteger(size) ||
       size <= 0 || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
     return new Response(null, { status: 503, headers })
@@ -88,7 +106,6 @@ export async function beta(request, bucket, serveFile) {
       headers: {
         ...headers,
         'Content-Type': 'text/html; charset=utf-8',
-        'Referrer-Policy': 'no-referrer',
         'Content-Security-Policy': "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       },
     })

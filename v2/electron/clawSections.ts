@@ -1,11 +1,13 @@
 import { jobList, scheduleWords, turnedOff } from './claw/cron'
+import { formatLog } from './claw/diagnostics'
+import { safe } from './claw/fields'
 import { millis, record, string } from '../src/shared/identity'
 import type { ProviderLimits } from '../src/shared/usageLimits'
 import { maskSecrets } from '../src/shared/maskSecrets'
 import type { ClawItem, ClawRead } from '../src/shared/clawSections'
 type Fields = Record<string, unknown>
 type Read = (method: string, params?: Fields) => Promise<Fields>
-const clean = (v: unknown) => maskSecrets(string(v)).trim().slice(0, 4000)
+const clean = (v: unknown) => safe(string(v), 4000).trim()
 const rows = (v: unknown) => (Array.isArray(v) ? v.slice(0, 500).map(record) : [])
 const line = (...v: unknown[]) => v.map(clean).filter(Boolean).join(' · ')
 const flag = (v: unknown, on: string, off: string) => (typeof v === 'boolean' ? (v ? on : off) : '')
@@ -87,13 +89,10 @@ export async function clawSection(
     case 'logs': {
       const data = await request('logs.tail', { limit: 100 })
       if (!Array.isArray(data.lines)) return []
-      return maskSecrets(
-        data.lines
-          .slice(-100)
-          .filter((x) => typeof x === 'string')
-          .join('\n'),
-      )
-        .split('\n')
+      return data.lines
+        .slice(-100)
+        .filter((x): x is string => typeof x === 'string')
+        .map(formatLog)
         .reverse()
         .map((s, i) => detail('Log ' + (i + 1), s))
     }
@@ -153,7 +152,7 @@ export async function clawSection(
       if (wrongAgent(diary.agentId, agentId)) throw Error(agentChanged)
       return diary.found === false
         ? []
-        : [{ name: 'Dream diary', detail: maskSecrets(string(diary.content)).slice(0, 64000) }]
+        : [{ name: 'Dream diary', detail: safe(string(diary.content), 64000) }]
     }
     case 'board':
       return rows((await request('workboard.cards.list')).cards).map((c) =>
@@ -188,7 +187,7 @@ export async function clawSection(
           typeof f.content !== 'string'
         )
           throw Error('This file changed. Refresh the list.')
-        return [{ name: query, detail: maskSecrets(f.content).slice(0, 128000) }]
+        return [{ name: query, detail: safe(f.content, 128000) }]
       }
       return files.map((f) => ({
         name: string(f.name),

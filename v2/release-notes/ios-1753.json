@@ -1,0 +1,19 @@
+{
+  "build": "1753",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-22",
+  "summary": "Take over a cloud browser from chat and hand it back to your bot.",
+  "improved": [
+    {"title": "OpenClaw connections", "detail": "Pairing, approvals and returning from Settings are easier to follow."},
+    {"title": "App security", "detail": "HQ checks access more carefully when opening links and handling requests from connected tools."}
+  ],
+  "fixed": [
+    {"title": "Cloud browser handoff", "detail": "HQ offers browser add-on 3.13.2 so your bot can ask you to take over an open Browser Use page."},
+    {"title": "Favorites and tabs", "detail": "Tile previews stay steady in Favorites, and the iPhone tab bar keeps its appearance on pages without quick actions."}
+  ],
+  "test": [
+    "Update the browser add-on to 3.13.2. Ask your bot to open an example page in Browser Use and hand it to you. Give it back and check that the bot can continue.",
+    "Check your Favorites previews and switch between tabs with and without quick actions."
+  ]
+}

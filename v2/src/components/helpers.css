@@ -1,9 +1,11 @@
 .helpers {
+  font-size: var(--type-control);
+}
+.helpers.panel {
   margin-bottom: var(--gap-compact);
   border-radius: var(--radius-workspace);
   background: var(--bubble);
   border: 1px solid var(--stroke);
-  font-size: var(--type-control);
   overflow: hidden;
   animation: enter-up var(--motion-menu) var(--ease-snap);
   transition:
@@ -11,7 +13,7 @@
     border-color var(--motion-fade) var(--ease-out),
     box-shadow var(--motion-fade) var(--ease-out);
 }
-.helpers.expanded {
+.helpers.panel.expanded {
   background: var(--surface);
   border-color: var(--line);
   box-shadow: var(--composer-shadow);
@@ -80,12 +82,13 @@
   border-left: 1px solid var(--line);
 }
 .helper-scroll {
-  max-height: min(42vh, 430px);
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.helpers.panel .helper-scroll {
   overflow: auto;
   overscroll-behavior: contain;
   border-top: 1px solid var(--stroke);
-  padding: 4px;
-  overflow-wrap: anywhere;
   animation: enter-up var(--motion-menu) var(--ease-snap);
 }
 .helper-scroll > small,
@@ -93,7 +96,7 @@
   display: block;
   margin: var(--gap-standard);
 }
-.helper-scroll .helper-row {
+.helpers .helper-row {
   width: 100%;
   padding: var(--inset-row);
   gap: 12px;
@@ -296,14 +299,3 @@
 .inspector-helpers .helper-bar .helper-toggle { flex-basis: 100% }
 .inspector-helpers .helper-scroll { max-height: none }
 .inspector-helpers .helper-scroll > *, .inspector-helpers .helpers textarea { min-width: 0 }
-
-.kanban-cards .helper-toggle > svg:last-child {
-  margin-inline-start: auto;
-}
-.kanban-cards .helper-toggle span[aria-live] {
-  display: block;
-  overflow-wrap: anywhere;
-}
-.composer-dock:has(.kanban-cards.expanded):has(.helpers.expanded:not(.kanban-cards)) .helper-scroll {
-  max-height: min(18vh, 210px);
-}

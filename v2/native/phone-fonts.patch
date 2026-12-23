@@ -1,0 +1,607 @@
+--- a/App/Chat/ChatStyle.swift
++++ b/App/Chat/ChatStyle.swift
+@@ -58,7 +58,9 @@
+         if let made = HQFont.portalWeighted(f, weight) { return made }
+         let italic = f.fontDescriptor.symbolicTraits.contains(.traitItalic)
+         var made: UIFont
+-        if f.familyName.hasPrefix(".") {   // a system face: monospaced in a mono skin, else SF
++        if HQFont.variableFamilies.contains(f.familyName) {
++            made = HQFont.face(size: f.pointSize, weight: weight, family: f.familyName, tabular: HQFont.hasFixedFigures(f))
++        } else if f.familyName.hasPrefix(".") {   // a system face: monospaced in a mono skin, else SF
+             let mono = f.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+             made = HQFont.face(size: f.pointSize, weight: weight, family: mono ? Skin.monospacedFamily : nil)
+         } else {
+--- a/App/Kit/Accessibility/HQFont.swift
++++ b/App/Kit/Accessibility/HQFont.swift
+@@ -18,8 +18,9 @@
+                                    category: UIContentSizeCategory? = nil) -> UIFont {
+         let size = legible(size)   // [mac] never under 10 pt on the Mac's screen (ThemeFonts.swift)
+         // [portal] Only the default design: rounded, serif and monospaced are asked of the system by name.
+-        if design == .default, sansStepsItself {
+-            return MacTypeSteps.font(metricScaled(portalSans(size: size * scale, weight: weight), like: style, cap: cap, category: category))
++        if design == .default, sansStepsItself || ThemeTable.current.state.hasCustomFont {
++            let base = face(size: size * scale, weight: weight, family: ThemeTable.current.state.effectiveSansFamily)
++            return MacTypeSteps.font(metricScaled(base, like: style, cap: cap, category: category))
+         }
+         if design == .monospaced, sansStepsItself {   // [portal] the desktop's mono (`monoBase`)
+             return MacTypeSteps.font(metricScaled(monoBase(ofSize: size * scale, weight: weight), like: style, cap: cap, category: category))
+@@ -39,9 +40,11 @@
+     /// Digits that do not jiggle (counters, timers).
+     static func digits(_ size: CGFloat, weight: UIFont.Weight = .regular, like style: UIFont.TextStyle,
+                                    cap: CGFloat? = nil, category: UIContentSizeCategory? = nil) -> UIFont {
+-        // [portal] Mona Sans's figures, fixed (as `monoDigit`).
+-        let base: UIFont = sansStepsItself ? portalSans(size: legible(size) * scale, weight: weight, tabular: true)
+-                                           : .monospacedDigitSystemFont(ofSize: legible(size) * scale, weight: weight)
++        let state = ThemeTable.current.state
++        let points = legible(size) * scale
++        let base = sansStepsItself || state.hasCustomFont
++            ? face(size: points, weight: weight, family: state.effectiveSansFamily, tabular: true)
++            : UIFont.monospacedDigitSystemFont(ofSize: points, weight: weight)
+         return MacTypeSteps.font(metricScaled(base, like: style, cap: cap, category: category))
+     }
+ 
+@@ -54,8 +57,8 @@
+         // [portal] The system's size for the style, in Mona Sans. With no weight asked, the style's own: Headline is
+         // semibold and the rest regular (not read back from `preferred`, which Bold Text has already made heavier,
+         // and Mona Sans takes that step itself).
+-        if sansStepsItself {
+-            return MacTypeSteps.font(portalSans(size: size, weight: weight ?? (style == .headline ? .semibold : .regular)))
++        if sansStepsItself || ThemeTable.current.state.hasCustomFont {
++            return face(ofSize: size, weight: weight ?? (style == .headline ? .semibold : .regular))
+         }
+         guard let weight else { return cap == nil && scale == 1 ? preferred : MacTypeSteps.font(preferred.withSize(size)) }
+         return MacTypeSteps.font(.systemFont(ofSize: size, weight: weight))
+--- a/App/Root/HQPalette.swift
++++ b/App/Root/HQPalette.swift
+@@ -454,6 +454,12 @@
+             // [Mac UI check 2026-11-13] The label colour, as `MacPlaceTitle`'s titles (the look's own ink).
+             appearance.titleTextAttributes[.foregroundColor] = HQPalette.label
+             appearance.largeTitleTextAttributes[.foregroundColor] = HQPalette.label
++        }
++        #else
++        guard let title = ThemeChrome.interfaceTitle(large: false) else { return }
++        for appearance in appearances {
++            appearance.titleTextAttributes = title
++            appearance.largeTitleTextAttributes = ThemeChrome.interfaceTitle(large: true) ?? title
+         }
+         #endif
+     }
+--- a/App/Settings/Appearance/AppearancePage.swift
++++ b/App/Settings/Appearance/AppearancePage.swift
+@@ -13,6 +13,7 @@
+     static let highContrast = "row:high-contrast"
+     static let desktopRadius = "row:desktop-radius"
+     static let windowTransparency = "row:window-transparency"
++    static let interfaceFont = "row:interface-font"
+     static let uiScale = "row:ui-scale"
+     static let density = "row:density"
+     static let workingRing = "row:working-ring"
+@@ -25,7 +26,7 @@
+     /// Whether Appearance draws `row` on this device (Thinking Bar lives in Appearance › Chats on both iOS and Mac).
+     static func contains(_ row: String) -> Bool {
+         switch row {
+-        case lightOrDark, desktopLook, highContrast, desktopRadius, uiScale, density, workingRing, usageBars, thinkingBar, chatBackground: true
++        case lightOrDark, desktopLook, highContrast, desktopRadius, interfaceFont, uiScale, density, workingRing, usageBars, thinkingBar, chatBackground: true
+         case pageInput, backgrounds, introSplash, fileBrowser, sessionStrip: true
+         case usagePlacement: true
+         case windowTransparency: DeviceWord.isMac
+@@ -83,7 +84,7 @@
+         var title: String {
+             switch self {
+             case .look: "Look"
+-            case .size: "Text Size"
++            case .size: hqText("Font & Size")
+             case .chats: "Chat Layout"
+             case .lists: "Bots & Sessions"
+             case .usage: "Usage"
+@@ -284,13 +285,36 @@
+         }
+     }
+ 
+-    // MARK: Text Size
++    // MARK: Font & Size
+ 
+     @ViewBuilder private func size(_ state: ThemeState) -> some View {
+         Section {
++            SettingsMenuRowFace(title: hqText("Interface Font"), systemImage: "textformat", value: hqText(state.interfaceFont.title))
++                .overlay {
++                    Menu {
++                        Picker("Interface Font", selection: Binding(
++                            get: { Theme.shared.state.interfaceFont },
++                            set: { Theme.shared.setInterfaceFont($0) }
++                        )) {
++                            ForEach(InterfaceFont.allCases, id: \.self) { choice in
++                                Text(hqText(choice.title)).tag(choice)
++                            }
++                        }
++                    } label: {
++                        Color.clear.frame(minHeight: 44).contentShape(Rectangle())
++                    }
++                    .accessibilityLabel("Interface Font")
++                    .accessibilityValue(hqText(state.interfaceFont.title))
++                    .accessibilityIdentifier("settings.interface-font")
++                }
++                .revealRow(AppearanceRows.interfaceFont, revealed)
+             UIScaleRow(state: state, symbol: "textformat.size")
+                 .revealRow(AppearanceRows.uiScale, revealed)
+-        } header: { header(.size) } footer: { HQSectionFooter { Text(ThemeSettingsView.conciseScaleNote) } }
++        } header: { header(.size) } footer: {
++            HQSectionFooter {
++                Text("Nous pairs Mona Sans with Oswald titles. UI Scale adjusts text, faces and rows relative to the text size in \(DeviceWord.settingsApp).")
++            }
++        }
+     }
+ 
+     @ViewBuilder private func backgrounds(_ state: ThemeState) -> some View {
+@@ -506,11 +530,11 @@
+                 }
+                 Button("Cancel", role: .cancel) {}
+             } message: {
+-                Text("Resets both themes, Light or Dark, text size, chat bubbles, backgrounds, Thinking Bar, Usage Bars, and list appearance. Keeps your tabs and app icon.")
++                Text("Resets both themes, Light or Dark, font, text size, chat bubbles, backgrounds, Thinking Bar, Usage Bars, and list appearance. Keeps your tabs and app icon.")
+             }
+         } footer: {
+             HQSectionFooter {
+-                Text("UI Scale and backgrounds stay on this \(DeviceWord.name).")
++                Text("Font, UI Scale and backgrounds stay on this \(DeviceWord.name).")
+             }
+         }
+     }
+--- a/App/Theme/Theme.swift
++++ b/App/Theme/Theme.swift
+@@ -28,12 +28,15 @@
+         state = loaded
+         generation = ThemeTable.install(ThemeResolver.resolve(loaded))
+         if loaded.desktopLook { ThemeChrome.prepareSolidChrome() }
++        if loaded.hasCustomFont {
++            ThemeChrome.setInterfaceTitles(on: UINavigationBar.appearance())
++        }
+         if Self.solidChrome { ThemeChrome.preparePanelHook() }   // [paper-solid]
+         textSizeWatch = NotificationCenter.default.addObserver(forName: UIContentSizeCategory.didChangeNotification, object: nil,
+                                                                queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated {
+                 // [density] The iOS look at a UI Scale makes its fonts at a fixed size too (`HQFont.preferred`).
+-                guard let self, self.state.desktopLook || self.state.scale != 1 else { return }
++                guard let self, self.state.desktopLook || self.state.hasCustomFont || self.state.scale != 1 else { return }
+                 self.textSizeTick &+= 1
+             }
+         }
+@@ -229,6 +232,13 @@
+         reload()
+     }
+ 
++    func setInterfaceFont(_ choice: InterfaceFont) {
++        guard choice != state.interfaceFont else { return }
++        Haptics.play(.selection)
++        store.setInterfaceFont(choice)
++        reload()
++    }
++
+     func setUIScale(_ percent: Int) {
+         store.setUIScale(percent)
+         reload()
+@@ -306,6 +316,7 @@
+         let next = store.load()
+         guard next != state else { return }
+         let layoutChanged = next.layoutSignature != state.layoutSignature
++        let fontChanged = next.interfaceFont != state.interfaceFont
+         let lookChanged = next.desktopLook != state.desktopLook
+         let solidBefore = Self.solidChrome   // [paper-solid] Paper's solid chrome came or went: restyle as a look change
+         let apply = { [self] in
+@@ -319,7 +330,7 @@
+                     adopt(window)
+                     window.updateTraitsIfNeeded()
+                     // [mac] A UI Scale step in the iOS look (the Mac's text size) re-lays the screens too.
+-                    if lookChanged || next.desktopLook || layoutChanged || solidChanged { ThemeChrome.restyle(window, layoutChanged: layoutChanged) }
++                    if lookChanged || next.desktopLook || layoutChanged || solidChanged { ThemeChrome.restyle(window, layoutChanged: layoutChanged, fontChanged: fontChanged) }
+                 }
+                 NotificationCenter.default.post(name: Theme.didChange, object: self,
+                                                 userInfo: ["layout": layoutChanged, "look": lookChanged])
+--- a/App/Theme/ThemeChrome.swift
++++ b/App/Theme/ThemeChrome.swift
+@@ -15,6 +15,22 @@
+ 
+ enum ThemeChrome {
+     // MARK: Navigation bars
++
++    // Change only title typography. Native bars keep their glass, tint and backdrop.
++    static func interfaceTitle(large: Bool) -> [NSAttributedString.Key: Any]? {
++        switch ThemeTable.current.state.interfaceFont {
++        case .nous:
++            let title = large ? HQFont.displayTitle(34, most: 40) : HQFont.barDisplayTitle()
++            return title.map(titleAttributes)
++        case .standard, .system: return nil
++        default: return [.font: HQFont.system(ofSize: large ? 34 : 17, weight: .semibold)]
++        }
++    }
++
++    static func setInterfaceTitles(on bar: UINavigationBar) {
++        bar.titleTextAttributes = interfaceTitle(large: false)
++        bar.largeTitleTextAttributes = interfaceTitle(large: true)
++    }
+ 
+     /// The look's bar: see-through like the normal look (owner 2026-10-13: the solid band across the top should be
+     /// transparent "similar to the normal theming"), no hairline (owner 2026-10-03: "lines at top/bottom/above composer
+@@ -139,10 +155,12 @@
+     // MARK: The whole window
+ 
+     /// Walks the window after a theme change: bars, list headers, sheets, and every glass panel the app made.
+-    static func restyle(_ window: UIWindow, layoutChanged: Bool = true) {
++    static func restyle(_ window: UIWindow, layoutChanged: Bool = true, fontChanged: Bool = false) {
+         let desktop = Theme.isDesktop
+         // Bars made after this (a new sheet's stack) start in the look.
+         let proxy = UINavigationBar.appearance()
++        let updateTitles = !desktop && (ThemeTable.current.state.hasCustomFont || fontChanged)
++        if updateTitles { setInterfaceTitles(on: proxy) }
+         if desktop {
+             if proxyStash == nil { proxyStash = snapshot(proxy) }
+             proxy.standardAppearance = solidBar(frosted: true)
+@@ -159,6 +177,7 @@
+             guard let controller, seen.insert(ObjectIdentifier(controller)).inserted else { return }
+             if let navigation = controller as? UINavigationController {
+                 apply(to: navigation.navigationBar, desktop: desktop)
++                if updateTitles { setInterfaceTitles(on: navigation.navigationBar) }
+                 // [mac-audit #5] Not a chat: it sets its own bar (`ChatViewController.applyChatLook`, on the same
+                 // theme change), which this replaced with a list's.
+                 for page in navigation.viewControllers where page.navigationItem.standardAppearance != nil
+--- a/App/Theme/ThemeFonts.swift
++++ b/App/Theme/ThemeFonts.swift
+@@ -370,17 +370,37 @@
+         return font.familyName == portalMonoFamily ? font : system
+     }
+ 
++    // The bundled variable faces have different default weights. Request the same axis as CSS,
++    // including when a chat run changes weight after the body font has been made.
++    static let variableFamilies: Set<String> = [InterfaceFont.manrope.title, InterfaceFont.outfit.title,
++                                                 InterfaceFont.sora.title, InterfaceFont.spaceGrotesk.title]
++
+     /// A typeface by family: nil is the system font, `Skin.monospacedFamily` the system monospace, [portal]
+-    /// `Skin.portalSansFamily` Mona Sans at the desktop's weights (`tabular` is its alone: a family iOS ships is asked
+-    /// for by name and takes what it gives).
++    /// `Skin.portalSansFamily` Mona Sans at the desktop's weights. Request fixed figures where supported.
+     static func face(size: CGFloat, weight: UIFont.Weight, family: String?, tabular: Bool = false) -> UIFont {
+         guard let family else { return UIFont.systemFont(ofSize: size, weight: weight) }
+         if family == Skin.monospacedFamily { return UIFont.monospacedSystemFont(ofSize: size, weight: weight) }
+         if family == Skin.portalSansFamily { return portalSans(size: size, weight: weight, tabular: tabular) }
+         let bold = weight.rawValue >= UIFont.Weight.semibold.rawValue
+         var descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+-        if bold, let heavier = descriptor.withSymbolicTraits(.traitBold) { descriptor = heavier }
+-        let font = UIFont(descriptor: descriptor, size: size)
++        if variableFamilies.contains(family) {
++            let axis = weight.rawValue >= UIFont.Weight.bold.rawValue ? 700 : bold ? 600
++                : weight.rawValue >= UIFont.Weight.medium.rawValue ? 500 : 400
++            descriptor = descriptor.addingAttributes([
++                UIFontDescriptor.AttributeName(rawValue: kCTFontVariationAttribute as String): [weightAxis: axis]
++            ])
++        } else if family == InterfaceFont.barlowCondensed.title {
++            descriptor = descriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight.rawValue]])
++        } else if family != InterfaceFont.bebasNeue.title, bold, let heavier = descriptor.withSymbolicTraits(.traitBold) {
++            descriptor = heavier
++        }
++        if tabular {
++            descriptor = descriptor.addingAttributes([.featureSettings: [[
++                UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
++                UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector
++            ]]])
++        }
++        let font = CTFontCreateWithFontDescriptor(descriptor as CTFontDescriptor, size, nil) as UIFont
+         return font.familyName == family ? font : UIFont.systemFont(ofSize: size, weight: weight)
+     }
+ 
+@@ -414,9 +434,10 @@
+             let factor = iosFactor(traits, state: state)
+             let scaled = factor == 1 ? font.pointSize : (font.pointSize * factor * 2).rounded() / 2
+             let size = factor == 1 ? scaled : MacTypeSteps.style(legibleStyle(style), size: DeviceWord.isMac ? legible(scaled) : scaled, state: state)
+-            if state.skin.usesMonospacedUI {
+-                let weight: UIFont.Weight = style == .headline || style == .largeTitle || style == .title1 || style == .title2 || style == .title3 ? .semibold : .regular
+-                return UIFont.monospacedSystemFont(ofSize: size, weight: weight)
++            if let family = state.nativeFontFamily {
++                let title = style == .largeTitle || style == .title1 || style == .title2 || style == .title3
++                let emphasized = style == .headline || (title && state.interfaceFont != .nous)
++                return face(size: size, weight: emphasized ? .semibold : .regular, family: family)
+             }
+             return factor == 1 ? font : font.withSize(size)
+         }
+@@ -435,8 +456,7 @@
+             let state = ThemeTable.current.state
+             let size = MacTypeSteps.whole(size * CGFloat(state.scale))
+             guard state.desktopLook else {
+-                if state.skin.usesMonospacedUI { return UIFont.monospacedSystemFont(ofSize: size, weight: weight) }
+-                return UIFont.systemFont(ofSize: size, weight: weight)
++                return face(size: size, weight: weight, family: state.nativeFontFamily)
+             }
+             let capped = weight.rawValue > UIFont.Weight.semibold.rawValue ? UIFont.Weight.semibold : weight
+             return face(size: size, weight: capped, family: state.effectiveSansFamily)
+@@ -456,8 +476,7 @@
+         cachedSized(kind: 2, size: size, weight: weight) {
+             let state = ThemeTable.current.state
+             let size = MacTypeSteps.whole(size * CGFloat(state.scale))
+-            let family = state.effectiveSansFamily
+-            guard (state.desktopLook && family != nil) || state.skin.usesMonospacedUI else {
++            guard let family = state.desktopLook ? state.effectiveSansFamily : state.nativeFontFamily else {
+                 return UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+             }
+             return face(size: size, weight: weight, family: family, tabular: true)   // [portal] Mona Sans's figures, fixed
+@@ -472,8 +491,7 @@
+             let state = ThemeTable.current.state
+             let size = MacTypeSteps.whole(size)
+             guard state.desktopLook else {
+-                if state.skin.usesMonospacedUI { return UIFont.monospacedSystemFont(ofSize: size, weight: weight) }
+-                return UIFont.systemFont(ofSize: size, weight: weight)
++                return face(size: size, weight: weight, family: state.nativeFontFamily)
+             }
+             let capped = weight.rawValue > UIFont.Weight.semibold.rawValue ? UIFont.Weight.semibold : weight
+             return face(size: size, weight: capped, family: state.effectiveSansFamily)
+@@ -490,8 +508,7 @@
+         cachedSized(kind: 5, size: size, weight: weight) {
+             let state = ThemeTable.current.state
+             let size = MacTypeSteps.whole(size)
+-            let family = state.effectiveSansFamily
+-            guard (state.desktopLook && family != nil) || state.skin.usesMonospacedUI else {
++            guard let family = state.desktopLook ? state.effectiveSansFamily : state.nativeFontFamily else {
+                 return UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+             }
+             return face(size: size, weight: weight, family: family, tabular: true)   // [portal] as `monoDigit`
+@@ -552,7 +569,8 @@
+         Theme.touch()
+         let state = ThemeTable.current.state
+         guard state.desktopLook else {
+-            if state.skin.usesMonospacedUI {
++            if state.hasCustomFont { return Font(HQFont.preferred(uiStyle(style)) as CTFont) }
++            if state.usesMonospacedUI {
+                 return state.scale == 1
+                     ? Font.system(legible(style), design: .monospaced)
+                     : Font(HQFont.preferred(uiStyle(style)) as CTFont)
+@@ -563,18 +581,18 @@
+         let spec = HQFont.desktopSpec(uiStyle(style))
+         let size = MacTypeSteps.style(uiStyle(style), size: HQFont.legible((spec.size * HQFont.factor(nil, state: state) * 2).rounded() / 2), state: state)
+         let weight: Font.Weight = spec.weight == .semibold ? .semibold : .regular
+-        if state.skin.usesMonospacedUI { return Font.system(size: size, weight: weight, design: .monospaced) }
++        if state.usesMonospacedUI { return Font.system(size: size, weight: weight, design: .monospaced) }
+         // [portal] The very face UIKit text gets: `Font.custom` can carry neither the desktop's weights nor the
+         // fallback to the system font for the scripts Mona Sans lacks.
+         if state.effectiveSansFamily == Skin.portalSansFamily { return Font(HQFont.portalSans(size: size, weight: spec.weight) as CTFont) }
+-        if let family = state.skin.sansFamily { return Font.custom(family, fixedSize: size).weight(weight) }
++        if let family = state.effectiveSansFamily { return Font.custom(family, fixedSize: size).weight(weight) }
+         return Font.system(size: size, weight: weight)
+     }
+ 
+     /// [portal] SwiftUI text is set in Mona Sans (`hq`'s own test for it).
+     static var hqPortalSans: Bool {
+         let state = ThemeTable.current.state
+-        return state.desktopLook && !state.skin.usesMonospacedUI && state.effectiveSansFamily == Skin.portalSansFamily
++        return state.effectiveSansFamily == Skin.portalSansFamily
+     }
+ 
+     /// A style at a weight: `Font.hq(style).weight(weight)`, and that very font in every state but Portal.
+@@ -582,9 +600,13 @@
+     /// axis is set when the font is made, and `.weight`, `.bold()` and `.fontWeight` on the finished font do not move
+     /// it, so a weight is asked for here and never chained on.
+     static func hq(_ style: Font.TextStyle, weight: Font.Weight) -> Font {
+-        guard hqPortalSans else { return hq(style).weight(weight) }
+         Theme.touch()
+         let state = ThemeTable.current.state
++        if !state.desktopLook, state.hasCustomFont {
++            let size = HQFont.preferred(uiStyle(style)).pointSize
++            return Font(HQFont.face(ofSize: size, weight: uiWeight(weight)) as CTFont)
++        }
++        guard hqPortalSans else { return hq(style).weight(weight) }
+         let spec = HQFont.desktopSpec(uiStyle(style))
+         let size = MacTypeSteps.style(uiStyle(style), size: HQFont.legible((spec.size * HQFont.factor(nil, state: state) * 2).rounded() / 2), state: state)
+         return Font(HQFont.portalSans(size: size, weight: uiWeight(weight)) as CTFont)
+@@ -633,12 +655,11 @@
+         Theme.touch()
+         let state = ThemeTable.current.state
+         let size = MacTypeSteps.whole(size * CGFloat(state.scale))
+-        let effectiveDesign: Font.Design = design == .default && state.skin.usesMonospacedUI ? .monospaced : design
+-        guard state.desktopLook else { return Font.system(size: size, weight: weight, design: effectiveDesign) }
+-        if design == .default, !state.skin.usesMonospacedUI, state.effectiveSansFamily == Skin.portalSansFamily {
+-            return Font(HQFont.portalSans(size: size, weight: uiWeight(weight)) as CTFont)   // [portal] as `hq`
+-        }
+-        if design == .default, !state.skin.usesMonospacedUI, let family = state.skin.sansFamily {
++        let effectiveDesign: Font.Design = design == .default && state.usesMonospacedUI ? .monospaced : design
++        if design == .default, state.hasCustomFont || hqPortalSans {
++            return Font(HQFont.face(size: size, weight: uiWeight(weight), family: state.effectiveSansFamily) as CTFont)
++        }
++        if state.desktopLook, design == .default, !state.usesMonospacedUI, let family = state.effectiveSansFamily {
+             return Font.custom(family, fixedSize: size).weight(weight)
+         }
+         // [portal] Monospaced in Portal is the desktop's mono, as UIKit's (`HQFont.monoBase`).
+@@ -649,9 +670,12 @@
+     static func hqSystem(_ style: Font.TextStyle, design: Font.Design? = nil, weight: Font.Weight? = nil) -> Font {
+         Theme.touch()
+         let state = ThemeTable.current.state
+-        let effectiveDesign = design ?? (state.skin.usesMonospacedUI ? .monospaced : .default)
++        let effectiveDesign = design ?? (state.usesMonospacedUI ? .monospaced : .default)
+         guard state.desktopLook else {
+-            guard state.scale != 1 else { return Font.system(legible(style), design: design ?? (state.skin.usesMonospacedUI ? .monospaced : nil), weight: weight) }
++            if state.hasCustomFont, design == nil || design == .default {
++                return weight.map { hq(style, weight: $0) } ?? hq(style)
++            }
++            guard state.scale != 1 else { return Font.system(legible(style), design: design ?? (state.usesMonospacedUI ? .monospaced : nil), weight: weight) }
+             // [mac] The iOS look at a UI Scale: the style's own size, scaled.
+             let size = HQFont.preferred(uiStyle(style)).pointSize
+             return Font.system(size: size, weight: weight ?? (style == .headline ? .semibold : .regular), design: effectiveDesign)
+@@ -659,7 +683,7 @@
+         let spec = HQFont.desktopSpec(uiStyle(style))
+         let size = MacTypeSteps.style(uiStyle(style), size: HQFont.legible((spec.size * HQFont.factor(nil, state: state) * 2).rounded() / 2), state: state)
+         // [portal] A style asked for with no design of its own is the look's text: Mona Sans beside `hq`'s.
+-        if design == nil, !state.skin.usesMonospacedUI, state.effectiveSansFamily == Skin.portalSansFamily {
++        if design == nil, !state.usesMonospacedUI, state.effectiveSansFamily == Skin.portalSansFamily {
+             return Font(HQFont.portalSans(size: size, weight: weight.map(uiWeight) ?? spec.weight) as CTFont)
+         }
+         if design == .monospaced, HQFont.sansStepsItself {   // [portal] as `hqSystem(size:weight:design:)`
+@@ -723,7 +747,7 @@
+     static var scaledRoot: Bool {
+         Theme.touch()
+         let state = ThemeTable.current.state
+-        return state.desktopLook || state.scale != 1
++        return state.desktopLook || state.hasCustomFont || state.scale != 1
+     }
+ 
+     /// iOS's list header and footer, × UI Scale (the iOS look; nil when nothing is set and iOS draws its own).
+@@ -733,7 +757,9 @@
+     private static func iosLook(_ font: UIFont) -> Font? {
+         guard scaledRoot, !Theme.isDesktop else { return nil }
+         let scale = HQFont.iosFactor(nil)
+-        return Font(font.withSize(MacTypeSteps.whole((font.pointSize * scale * 2).rounded() / 2)) as CTFont)
++        let size = MacTypeSteps.whole((font.pointSize * scale * 2).rounded() / 2)
++        let face = ThemeTable.current.state.hasCustomFont ? HQFont.face(ofSize: size) : font.withSize(size)
++        return Font(face as CTFont)
+     }
+ }
+ 
+@@ -822,11 +848,16 @@
+ 
+     func hqScaled() -> UIListContentConfiguration {
+         let scale = HQFont.iosFactor(nil)
+-        guard scale != 1 else { return self }
++        let custom = ThemeTable.current.state.hasCustomFont
++        guard scale != 1 || custom else { return self }
++        func resized(_ font: UIFont) -> UIFont {
++            let size = MacTypeSteps.whole((Self.iPadPointSize(font) * scale * 2).rounded() / 2)
++            return custom ? HQFont.face(ofSize: size) : font.withSize(size)
++        }
+         var copy = self
+         let text = copy.textProperties.font, secondary = copy.secondaryTextProperties.font
+-        copy.textProperties.font = text.withSize(MacTypeSteps.whole((Self.iPadPointSize(text) * scale * 2).rounded() / 2))
+-        copy.secondaryTextProperties.font = secondary.withSize(MacTypeSteps.whole((Self.iPadPointSize(secondary) * scale * 2).rounded() / 2))
++        copy.textProperties.font = resized(text)
++        copy.secondaryTextProperties.font = resized(secondary)
+         return copy
+     }
+ }
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -187,6 +187,7 @@
+         .init(id: "app:usage-bars", label: usageBarsLabel, context: "Appearance", keywords: ["usage limits", "limits", "allowance", "quota", "used", "remaining", "show used"], target: .root("row:usage-bars")),
+         .init(id: "app:density", label: "Density", context: "Appearance", keywords: ["compact", "dense", "smaller rows", "fit more", "ui scale", "zoom", "smaller text"], target: .root("row:density")),
+         // [macpass-settings] The control's own name: "scale" found only Density and Desktop Look.
++        .init(id: "app:interface-font", label: "Interface Font", context: "Appearance", keywords: ["font family", "typeface", "typography", "system font", "mona sans", "oswald", "serif"] + InterfaceFont.allCases.map(\.title), target: .root("row:interface-font")),
+         .init(id: "app:ui-scale", label: "UI Scale", context: "Appearance", keywords: ["text size", "bigger text", "smaller text", "larger", "zoom", "make text bigger", "font", "font size", "type size"], target: .root("row:ui-scale")),
+         // [theme-pages] Rows of their own beside Theme (they were its tabs); a background opens its own page.
+         .init(id: "app:chat-bubbles", label: "Chat Bubbles", context: "Appearance", keywords: ["bubble corners", "rounded corners", "message corners", "glass bubbles", "tinted bubbles", "reply bubbles", "plain replies"], target: .root("chat-bubbles")),
+@@ -420,7 +421,7 @@
+         "appearance", "chat", "sounds", "theme", "chat-bubbles", "backgrounds", "background:app", "background:chats",
+         "tab-order", "app-icon", "tool-calls", "sound-picker", "attachment-limit",
+         "row:desktop-look", "row:high-contrast", "row:desktop-radius", "row:chat-background",
+-        "row:usage-placement", "row:page-input", "row:working-ring", "row:usage-bars", "row:density", "row:ui-scale", "row:appearance",
++        "row:usage-placement", "row:page-input", "row:working-ring", "row:usage-bars", "row:density", "row:interface-font", "row:ui-scale", "row:appearance",
+         "row:haptics", "row:completion-sound", "row:completion-volume", "row:thinking-drive",
+         "row:dictation-shortcut", "row:wait-for-models", "row:send-while-busy", "row:quick-thinking-swipe",
+         "row:open-links-in", "row:new-chat-mode", "row:new-chat-key", "row:shortcut-default-bot",
+--- a/HermesKit/Theme/ThemeState.swift
++++ b/HermesKit/Theme/ThemeState.swift
+@@ -2,6 +2,37 @@
+ // (`UserDefaults`), with cross-device choices listed in SyncedSettingKeys.
+ 
+ import Foundation
++
++nonisolated enum InterfaceFont: String, CaseIterable, Sendable {
++    case standard, nous, system, mono
++    case avenir, barlowCondensed, baskerville, bebasNeue, charter, courier, georgia, gillSans
++    case manrope, optima, outfit, palatino, sora, spaceGrotesk, trebuchet, verdana
++
++    var title: String {
++        switch self {
++        case .standard: "Default"
++        case .nous: "Nous"
++        case .system: "System"
++        case .mono: "Monospaced"
++        case .avenir: "Avenir Next"
++        case .barlowCondensed: "Barlow Condensed"
++        case .baskerville: "Baskerville"
++        case .bebasNeue: "Bebas Neue"
++        case .charter: "Charter"
++        case .courier: "Courier New"
++        case .georgia: "Georgia"
++        case .gillSans: "Gill Sans"
++        case .manrope: "Manrope"
++        case .optima: "Optima"
++        case .outfit: "Outfit"
++        case .palatino: "Palatino"
++        case .sora: "Sora"
++        case .spaceGrotesk: "Space Grotesk"
++        case .trebuchet: "Trebuchet MS"
++        case .verdana: "Verdana"
++        }
++    }
++}
+ 
+ nonisolated struct ThemeState: Sendable, Hashable {
+     /// The stored skin id resolved against the catalog.
+@@ -12,6 +43,7 @@
+     /// The stored choice (percent), in both looks ([density] on the iPhone and iPad too since 2026-11-09; the Mac's
+     /// iOS look had it already).
+     var uiScalePercent = 100
++    var interfaceFont: InterfaceFont = .standard
+     /// The stored choice (points); it only applies with the Desktop Look off (the look has `desktopCorners`).
+     var bubbleCorners = ThemeState.defaultBubbleCorners
+     /// [desktop-corners] The Desktop Look's own corner for your messages and its text box (owner 2026-11-08: "I want to
+@@ -143,7 +175,20 @@
+     /// and Hermes Portal alike, else the skin's own (nil is the system font). The desktop's redesigned shell draws
+     /// every one of its themes in Mona Sans (app/redesign/portal-typography.css:2-18); the app's other Hermes Look
+     /// skins are its classic shell's, where none does, so they keep the fonts they had.
+-    var effectiveSansFamily: String? { isPortalDesktop ? Skin.portalSansFamily : skin.sansFamily }
++    var effectiveSansFamily: String? {
++        switch interfaceFont {
++        case .standard: isPortalDesktop ? Skin.portalSansFamily : skin.sansFamily
++        case .nous: Skin.portalSansFamily
++        case .system: nil
++        case .mono: Skin.monospacedFamily
++        default: interfaceFont.title
++        }
++    }
++
++    var usesMonospacedUI: Bool { effectiveSansFamily == Skin.monospacedFamily }
++    var hasCustomFont: Bool { interfaceFont != .standard && interfaceFont != .system }
++    // Without an override, the native layout honors only a skin’s monospaced face.
++    var nativeFontFamily: String? { hasCustomFont || usesMonospacedUI ? effectiveSansFamily : nil }
+     /// [portal] Appearance › Corners was moved off its default. A value is stored only then (`setDesktopRadius` removes
+     /// the key at the default), so the default and "never chosen" are one state.
+     var radiusChosen: Bool { desktopRadius != Self.defaultDesktopRadius }
+@@ -218,6 +263,7 @@
+         hasher.combine(desktopRoomy)
+         // [portal] The face drawn, not the skin's own: Portal's comes and goes with the look and the account's side.
+         hasher.combine(effectiveSansFamily)
++        hasher.combine(interfaceFont)
+         hasher.combine(skin.accentReadsAsText)   // [paper-links] its replies' links are underlined
+         // Photo albums and voice memos inside a bubble keep its corner in their layouts.
+         hasher.combine(appliedBubbleCorners)
+@@ -345,6 +391,7 @@
+         static let skinBeforeLook = "hqn.theme.skinBeforeLook"
+         static let highContrast = "hqn.theme.highContrast"
+         static let uiScale = "hqn.theme.uiScale"
++        static let interfaceFont = "hqn.theme.interfaceFont"
+         static let bubbleCorners = "hqn.theme.bubbleCorners"
+         /// [glass-bubbles] Stored only when off (`false`): kept beside `bubbleStyle`, so a build from before Tinted
+         /// draws solid bubbles rather than glass for Solid and Tinted. No longer read.
+@@ -368,7 +415,7 @@
+         static let messageColour = "hqn.theme.messageColour"
+         /// [plain-replies] Stored only when on (`true`).
+         static let plainReplies = "hqn.theme.plainReplies"
+-        static let all = [skin, openClawSkin, chosen, desktopLook, skinBeforeLook, highContrast, uiScale, bubbleCorners, glassBubbles, bubbleStyle, topEdge,
++        static let all = [skin, openClawSkin, chosen, desktopLook, skinBeforeLook, highContrast, uiScale, interfaceFont, bubbleCorners, glassBubbles, bubbleStyle, topEdge,
+                           desktopCorners, desktopRadius, desktopComposer, density, desktopDensity, messageColour, plainReplies]
+     }
+ 
+@@ -437,6 +484,7 @@
+             state.skinID = Self.hermesSkin(state.skinID, desktopLook: false, skinBeforeLook: defaults.string(forKey: Key.skinBeforeLook))
+         }
+         state.highContrast = flag(Key.highContrast)
++        state.interfaceFont = defaults.string(forKey: Key.interfaceFont).flatMap(InterfaceFont.init(rawValue:)) ?? .standard
+         let stored = defaults.object(forKey: Key.uiScale)
+         state.uiScalePercent = stored == nil ? Self.defaultScale : ThemeStore.clampedScale(stored)
+         state.bubbleCorners = ThemeStore.clampedBubbleCorners(defaults.object(forKey: Key.bubbleCorners))
+@@ -531,6 +579,11 @@
+     /// at 110 % (body 14.5 pt on the screen) after the owner found 100 % "too small" (2026-10-25).
+     static var defaultScale: Int { 100 }
+ 
++    func setInterfaceFont(_ choice: InterfaceFont) {
++        if choice == .standard { defaults.removeObject(forKey: Key.interfaceFont) }
++        else { defaults.set(choice.rawValue, forKey: Key.interfaceFont) }
++    }
++
+     /// Stored only when it is not the default (ui-scale.ts:31-33).
+     func setUIScale(_ percent: Int) {
+         if percent == Self.defaultScale { defaults.removeObject(forKey: Key.uiScale) } else { defaults.set(percent, forKey: Key.uiScale) }

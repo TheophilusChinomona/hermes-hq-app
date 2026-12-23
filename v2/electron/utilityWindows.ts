@@ -1,5 +1,7 @@
 import { BrowserWindow, dialog, nativeTheme, systemPreferences, type WebContents } from 'electron'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { inlinePageURL } from '../src/shared/inlinePage'
 import { titleAction } from './desktopMenu'
 
 import {
@@ -233,6 +235,7 @@ export class UtilityWindows {
         contextIsolation: true,
         nodeIntegration: false,
         webviewTag: false,
+        disableDialogs: true,
         additionalArguments: ['--hq-utility=' + view.kind],
       },
     })
@@ -240,8 +243,21 @@ export class UtilityWindows {
       child = { win, view, dirty: false, tools: new Set<string>() }
     this.children.set(web, child)
     const presented = publishWindowVisibility(win)
+    const indexURL = pathToFileURL(resolve(this.index)).href
     web.setWindowOpenHandler(() => ({ action: 'deny' }))
     web.on('will-navigate', (e) => e.preventDefault())
+    web.on('will-redirect', (e) => e.preventDefault())
+    web.on('will-frame-navigate', (event) => {
+      if (event.isMainFrame) {
+        if (event.url !== indexURL) event.preventDefault()
+      } else if (
+        event.url !== inlinePageURL &&
+        event.url !== 'about:srcdoc' &&
+        event.url !== 'about:blank'
+      ) {
+        event.preventDefault()
+      }
+    })
     web.on('will-attach-webview', (e) => e.preventDefault())
     win.on('page-title-updated', (e) => e.preventDefault())
     win.on('close', (e) => {

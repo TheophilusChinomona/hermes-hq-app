@@ -3,6 +3,79 @@ import type { HostInfo } from '../src/shared/types'
 
 const itemId = 'beta-updates'
 const idleLabel = 'Check for Updates…'
+const feedOrigin = 'https://gethqapp.com'
+const versionPattern = /^2\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
+const maxManifestBytes = 64 * 1024
+const maxUpdateBytes = 512 * 1024 * 1024
+
+export function parseBetaVersion(raw: unknown): [number, number, number] | undefined {
+  if (typeof raw !== 'string') return
+  const match = versionPattern.exec(raw.trim())
+  if (!match) return
+  return [2, Number(match[1]), Number(match[2])]
+}
+
+export function isNewerBetaVersion(candidate: unknown, current: unknown): boolean {
+  const next = parseBetaVersion(candidate)
+  const base = parseBetaVersion(current)
+  if (!next || !base) return false
+  return next[1] > base[1] || (next[1] === base[1] && next[2] > base[2])
+}
+
+export function validateBetaManifest(raw: unknown, currentVersion: string) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Invalid update manifest.')
+  const data = raw as Record<string, unknown>
+  const name = typeof data.name === 'string' ? data.name : ''
+  if (!versionPattern.test(name) || !isNewerBetaVersion(name, currentVersion))
+    throw Error('Unexpected update version.')
+  const expectedUrl = feedOrigin + '/beta/HQ-2-Preview-' + name + '-arm64.zip'
+  if (data.url !== expectedUrl) throw Error('Unexpected update download location.')
+  if (data.sha256 !== undefined && (typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)))
+    throw Error('Invalid update digest.')
+  if (
+    data.size !== undefined &&
+    (typeof data.size !== 'number' || !Number.isSafeInteger(data.size) || data.size <= 0 || data.size > maxUpdateBytes)
+  )
+    throw Error('Invalid update size.')
+  return { name, url: expectedUrl, sha256: data.sha256, size: data.size }
+}
+
+const cleanCopy = (value: string) =>
+  value
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+    .trim()
+    .slice(0, 64)
+
+async function readBoundedText(response: Response, limit: number) {
+  const length = Number(response.headers.get('content-length'))
+  if (Number.isFinite(length) && length > limit) {
+    void response.body?.cancel().catch(() => {})
+    throw Error('Update manifest is too large.')
+  }
+  if (!response.body) {
+    const text = await response.text()
+    if (Buffer.byteLength(text) > limit) throw Error('Update manifest is too large.')
+    return text
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > limit) {
+        await reader.cancel().catch(() => {})
+        throw Error('Update manifest is too large.')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, total).toString('utf8')
+}
 
 // Squirrel verifies the replacement against the running app's signing requirement.
 // Only the signed beta build includes this code. The renderer cannot choose a feed.
@@ -12,14 +85,17 @@ export function betaUpdates(
   version: string,
   item: (id: string) => Pick<MenuItem, 'label' | 'enabled'> | null | undefined,
   notify?: (phase: HostInfo['appUpdate']) => void,
+  load: typeof fetch = fetch,
 ) {
   // Focus, pins and active gateways can all replace the native application menu.
   // Keep the state here so a new item starts in the same phase as the old one.
   let state = { label: idleLabel, enabled: true }
   let manual = false
   let ready = ''
+  let expectedVersion = ''
   let prompting = false
   let phase: HostInfo['appUpdate']
+  let flight = 0
 
   function status(label: string, working = false, next?: HostInfo['appUpdate']) {
     state = { label, enabled: !working }
@@ -31,11 +107,27 @@ export function betaUpdates(
     }
   }
 
+  function upToDate() {
+    expectedVersion = ''
+    status(idleLabel)
+    if (manual) {
+      void dialog.showMessageBox({
+        type: 'info',
+        noLink: true,
+        message: 'You’re up to date',
+        detail: 'HQ 2 Preview ' + cleanCopy(version) + ' is the latest beta.',
+      })
+    }
+    manual = false
+  }
+
   function failed() {
+    expectedVersion = ''
     status(idleLabel)
     if (manual) {
       void dialog.showMessageBox({
         type: 'warning',
+        noLink: true,
         message: 'Couldn’t update HQ 2 Preview',
         detail:
           'Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.',
@@ -50,7 +142,8 @@ export function betaUpdates(
     try {
       const { response } = await dialog.showMessageBox({
         type: 'info',
-        message: 'HQ 2 Preview ' + ready + ' is ready',
+        noLink: true,
+        message: 'HQ 2 Preview ' + cleanCopy(ready) + ' is ready',
         detail:
           'Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.',
         buttons: ['Restart and Install', 'Later'],
@@ -64,42 +157,65 @@ export function betaUpdates(
   }
 
   updater.on('error', failed)
-  updater.on('update-not-available', () => {
-    status(idleLabel)
-    if (manual) {
-      void dialog.showMessageBox({
-        type: 'info',
-        message: 'You’re up to date',
-        detail: 'HQ 2 Preview ' + version + ' is the latest beta.',
-      })
-    }
-    manual = false
-  })
+  updater.on('update-not-available', upToDate)
   updater.on('update-available', () => status('Downloading Update…', true, 'downloading'))
   updater.on('update-downloaded', (_event, _notes, name) => {
-    ready = name || 'update'
+    const label = typeof name === 'string' ? name.trim() : ''
+    if (!expectedVersion || !versionPattern.test(label) || !isNewerBetaVersion(label, version) || label !== expectedVersion) {
+      failed()
+      return
+    }
+    ready = label
+    expectedVersion = ''
     manual = false
     status('Restart to Update…', false, 'ready')
     void restart()
   })
 
   let configured = false
-  function check(interactive = true) {
+  async function check(interactive = true) {
     if (!state.enabled) return
     if (ready) {
       if (interactive) void restart()
       return
     }
     manual = interactive
+    if (!parseBetaVersion(version)) {
+      failed()
+      return
+    }
+    const feedUrl = 'https://gethqapp.com/beta/mac/arm64/' + version
+    const current = ++flight
     status('Checking for Updates…', true)
     try {
+      const response = await load(feedUrl, {
+        redirect: 'error',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: AbortSignal.timeout(20_000),
+      })
+      if (flight !== current) return
+      if (response.status === 204) {
+        void response.body?.cancel().catch(() => {})
+        upToDate()
+        return
+      }
+      if (!response.ok || response.redirected) {
+        void response.body?.cancel().catch(() => {})
+        failed()
+        return
+      }
+      const text = await readBoundedText(response, maxManifestBytes)
+      if (flight !== current) return
+      const manifest = validateBetaManifest(JSON.parse(text), version)
+      expectedVersion = manifest.name
       if (!configured) {
-        updater.setFeedURL({ url: 'https://gethqapp.com/beta/mac/arm64/' + version })
+        updater.setFeedURL({ url: feedUrl })
         configured = true
       }
       updater.checkForUpdates()
     } catch {
-      failed()
+      if (flight === current) failed()
     }
   }
 
@@ -107,6 +223,6 @@ export function betaUpdates(
     check,
     get phase() { return phase },
     review: () => phase === 'ready' ? restart() : undefined,
-    menuItem: () => ({ id: itemId, ...state, click: () => check() }),
+    menuItem: () => ({ id: itemId, ...state, click: () => void check() }),
   }
 }

@@ -26,6 +26,14 @@ function fixture() {
     '2.0.5',
     () => menu,
     (phase) => phases.push(phase),
+    async () =>
+      new Response(
+        JSON.stringify({
+          name: '2.0.6',
+          url: 'https://gethqapp.com/beta/HQ-2-Preview-2.0.6-arm64.zip',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
   )
   function rebuild() {
     const next = updates.menuItem()
@@ -39,14 +47,14 @@ test('More reflects a download, clears failures and can reopen only the ready re
   const { calls, prompts, updater, updates, phases } = fixture()
   await updates.review()
   assert.deepEqual(calls, [])
-  updates.check(false)
+  await updates.check(false)
   assert.equal(updates.phase, undefined)
   updater.emit('update-available')
   await updates.review()
   assert.equal(prompts.length, 0)
   updater.emit('error', new Error())
   assert.equal(updates.phase, undefined)
-  updates.check(false)
+  await updates.check(false)
   updater.emit('update-available')
   updater.emit('update-downloaded', {}, '', '2.0.6')
   await updates.review() // The first prompt is still visible.
@@ -62,7 +70,7 @@ test('More reflects a download, clears failures and can reopen only the ready re
 test('rebuilding the Mac menu preserves progress, retry and the pending restart after Later', async () => {
   const { menu, calls, prompts, updater, check, rebuild } = fixture()
   assert.equal(menu.id, 'beta-updates')
-  check(false)
+  await check(false)
   const checking = rebuild()
   assert.equal(checking.label, 'Checking for Updates…')
   assert.equal(checking.enabled, false)
@@ -71,6 +79,7 @@ test('rebuilding the Mac menu preserves progress, retry and the pending restart 
   assert.equal(retry.label, 'Check for Updates…')
   assert.equal(retry.enabled, true)
   retry.click()
+  await new Promise((r) => setTimeout(r, 10))
   updater.emit('update-available')
   const downloading = rebuild()
   assert.equal(downloading.label, 'Downloading Update…')
@@ -92,21 +101,22 @@ test('rebuilding the Mac menu preserves progress, retry and the pending restart 
   assert.deepEqual(calls.slice(1), ['check', 'check', 'install'])
 })
 
-test('beta checks coalesce and a background failure stays quiet', () => {
+test('beta checks coalesce and a background failure stays quiet', async () => {
   const { check, updater, menu, calls, prompts } = fixture()
-  check(false)
-  check()
+  const pending = check(false)
+  await check()
+  await pending
   assert.equal(menu.enabled, false)
   assert.deepEqual(calls, ['https://gethqapp.com/beta/mac/arm64/2.0.5', 'check'])
   updater.emit('error', new Error())
   assert.equal(menu.enabled, true)
-  check(false)
+  await check(false)
   updater.emit('update-not-available')
   assert.equal(prompts.length, 0)
-  check()
+  await check()
   updater.emit('update-not-available')
   assert.match(prompts[0].detail!, /2\.0\.5/)
-  check()
+  await check()
   updater.emit('error', new Error())
   assert.equal(prompts[1].type, 'warning')
   assert.equal(menu.enabled, true)
@@ -114,7 +124,7 @@ test('beta checks coalesce and a background failure stays quiet', () => {
 
 test('a downloaded update waits for restart, including after choosing Later', async () => {
   const { check, updater, menu, calls, prompts } = fixture()
-  check(false)
+  await check(false)
   updater.emit('update-available')
   assert.equal(menu.enabled, false)
   updater.emit('update-downloaded', {}, '', '2.0.6')
@@ -122,10 +132,10 @@ test('a downloaded update waits for restart, including after choosing Later', as
   assert.equal(menu.label, 'Restart to Update…')
   assert.equal(prompts[0].cancelId, 1)
   assert.match(prompts[0].message, /2\.0\.6/)
-  check(false)
+  await check(false)
   assert.equal(prompts.length, 1)
   assert.equal(calls.at(-1), 'check')
-  check()
+  await check()
   await Promise.resolve()
   assert.deepEqual(calls.slice(1), ['check', 'install'])
 })

@@ -181,39 +181,100 @@ async function observe(p: Page, source: Source, name: string, v: Values) {
 }
 
 // The gateway handles authentication before exposing RFB. While viewing, only
-// allow complete negotiation, encoding and repaint messages from noVNC.
+// allow complete negotiation during handshake, then encoding, repaint and
+// capability messages from noVNC.
+export type ViewerState = 'version' | 'security' | 'clientInit' | 'running'
+
+const extendedClipboardEncoding = 0xc0a1e5ce
+
 export function viewerPacket(data: Buffer) {
-  if (data.length === 1) return data[0] === 1
+  if (!data.length) return false
   switch (data[0]) {
-    case 82:
-      return data.length === 12 && /^RFB 003\.00[378]\n$/.test(data.toString('latin1'))
     case 0:
-      return data.length === 20
+      return data.length === 20 && data[1] === 0 && data[2] === 0 && data[3] === 0
     case 2:
-      return data.length >= 4 && data.length === 4 + data.readUInt16BE(2) * 4
+      return data.length >= 4 && data[1] === 0 && data.length === 4 + data.readUInt16BE(2) * 4
     case 3:
     case 150:
-      return data.length === 10
+      return data.length === 10 && data[1] <= 1
     case 6: {
       if (data.length < 12 || data[1] !== 0 || data[2] !== 0 || data[3] !== 0) return false
       const len = data.readInt32BE(4)
       if (len >= 0 || -len < 4 || -len > 64 || data.length !== 8 - len) return false
       const flags = data.readUInt32BE(8)
-      if ((flags & 0x01000000) === 0 || (flags & 0x00ffff00) !== 0) return false
+      if (flags >>> 8 !== 0x010000) return false
       let formats = 0
       for (let bits = flags & 0xff; bits; bits &= bits - 1) formats++
       return -len === 4 + formats * 4
     }
     case 248:
-      return data.length >= 9 && data.length === 9 + data[8]
+      return (
+        data.length >= 9 &&
+        data[1] === 0 &&
+        data[2] === 0 &&
+        data[3] === 0 &&
+        data[8] <= 64 &&
+        data.length === 9 + data[8]
+      )
     default:
       return false
   }
 }
+
+export function stripExtendedClipboard(data: Buffer): Buffer {
+  if (data.length < 4 || data[0] !== 2) return data
+  const count = data.readUInt16BE(2)
+  if (data.length !== 4 + count * 4) return data
+  const kept: number[] = []
+  let removed = false
+  for (let i = 0; i < count; i++) {
+    const encoding = data.readUInt32BE(4 + i * 4)
+    if (encoding === extendedClipboardEncoding) removed = true
+    else kept.push(encoding)
+  }
+  if (!removed) return data
+  const out = Buffer.alloc(4 + kept.length * 4)
+  out[0] = 2
+  out[1] = 0
+  out.writeUInt16BE(kept.length, 2)
+  for (let i = 0; i < kept.length; i++) out.writeUInt32BE(kept[i], 4 + i * 4)
+  return out
+}
+
+export function createViewerFilter() {
+  let phase: ViewerState = 'version'
+  return {
+    state: () => phase,
+    accept(data: Buffer): boolean {
+      if (!data.length) return false
+      switch (phase) {
+        case 'version': {
+          if (data.length !== 12) return false
+          const version = data.toString('latin1')
+          if (!/^RFB 003\.00[378]\n$/.test(version)) return false
+          phase = version === 'RFB 003.003\n' ? 'clientInit' : 'security'
+          return true
+        }
+        case 'security':
+          if (data.length !== 1 || data[0] !== 1) return false
+          phase = 'clientInit'
+          return true
+        case 'clientInit':
+          if (data.length !== 1 || data[0] !== 1) return false
+          phase = 'running'
+          return true
+        case 'running':
+          return viewerPacket(data)
+      }
+    },
+  }
+}
+
 function attach(p: Page, url: URL, name: string, control: boolean, release: () => void) {
   let ws: WebSocket | undefined,
     stopped = false,
     pending = 0
+  const filter = createViewerFilter()
   const end = () => {
     if (stopped) return
     stopped = true
@@ -262,9 +323,10 @@ function attach(p: Page, url: URL, name: string, control: boolean, release: () =
       )
         throw Error('Invalid desktop input.')
       const data = Buffer.from(event.bytes)
-      if (!control && !viewerPacket(data)) throw Error('This desktop is view only.')
+      if (!control && !filter.accept(data)) throw Error('This desktop is view only.')
+      const outgoing = !control && filter.state() === 'running' && data[0] === 2 ? stripExtendedClipboard(data) : data
       if (ws?.readyState !== WebSocket.OPEN || ws.bufferedAmount > 2 * 1024 * 1024) return end()
-      ws.send(data)
+      ws.send(outgoing)
     },
   })
 }

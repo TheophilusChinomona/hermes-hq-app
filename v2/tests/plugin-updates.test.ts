@@ -168,7 +168,9 @@ test('an update review cannot be confirmed for the same Bot name on another acco
 test('HQ add-on minimums follow the main Bot and ignore unrelated plugins', () => {
   assert.equal(addOnTarget('dispatch-push', '0.9.93', true), '0.9.94')
   assert.equal(addOnTarget('dispatch-push', '0.9.93', false), undefined)
-  assert.equal(addOnTarget('hermes-hq-browser', '3.9.1', false), '3.13.1')
+  assert.equal(addOnTarget('hermes-hq-browser', '3.9.1', false), '3.13.2')
+  assert.equal(addOnTarget('hermes-hq-browser', '3.13.1', true), '3.13.2')
+  assert.equal(addOnTarget('hermes-hq-browser', '3.13.2', true), undefined)
   assert.equal(addOnTarget('hermes-hq-browser', '3.14.0', false), undefined)
   assert.equal(addOnTarget('browser', '1.0.0', true), undefined)
 })

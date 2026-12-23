@@ -2,12 +2,19 @@ import { integer, label, numberField, parts, rows, safe, text, textField, type D
 import { resolvePortal, webBase } from './frames'
 import { row, type Page } from './page'
 
+const local = (url: URL) => ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname.toLowerCase())
+
 /** Keep the gateway's authenticated URL out of renderer state and external navigation. */
 export function publicPortalURL(d: Data, gateway?: string) {
   const raw = label(d, 'publicUrl', 'url')
-  if (!raw || raw.length > 16384 || /[\\\x00-\x1f]/.test(raw)) return
-  const url = URL.parse(raw, gateway ? webBase(gateway) : undefined)
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) return
+  if (!raw || raw.length > 16384 || /[\\\x00-\x1f\x7f]/.test(raw)) return
+  const base = gateway ? new URL(webBase(gateway)) : undefined
+  const url = URL.parse(raw, base)
+  if (!url || url.username || url.password) return
+  const allowed =
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' && local(url) && (!base || (base.protocol === 'http:' && local(base))))
+  if (!allowed) return
   url.hash = ''
   url.search = ''
   if (safe(url.href) !== url.href) return
@@ -18,7 +25,13 @@ function entry(p: Page, d: Data) {
   const title = label(d, 'title', 'id')
   const gateway = p.host.gateway?.()
   const address = publicPortalURL(d, gateway)
-  const authenticated = gateway && text(d.tokenQuery) && resolvePortal(gateway, d.url)
+  const originMatches = (item: Data, auth: URL) => {
+    if (!text(item.publicUrl)) return true
+    const pub = publicPortalURL({ publicUrl: item.publicUrl }, gateway)
+    return !!pub && new URL(pub).origin === auth.origin
+  }
+  const resolved = gateway && text(d.tokenQuery) && resolvePortal(gateway, d.url)
+  const authenticated = resolved && originMatches(d, resolved) ? resolved : undefined
   const verify = async () => {
     const results = rows((await p.call('portal.list')).portals).filter((item) => item.id === id)
     const item = results[0]
@@ -51,11 +64,20 @@ function entry(p: Page, d: Data) {
         'Preview portal',
         'portal.list',
         [],
-        'Open ' + title + ' in an isolated gateway window. The private address stays in HQ Bot.',
+        'Open ' +
+          title +
+          ' on ' +
+          authenticated.host +
+          ' in an isolated gateway window. The private address stays in HQ Bot.',
         async () => {
           const current = await verify()
           const next = text(current.tokenQuery) && resolvePortal(gateway!, current.url)
-          if (!next || next.origin !== authenticated.origin || next.pathname !== authenticated.pathname)
+          if (
+            !next ||
+            !originMatches(current, next) ||
+            next.origin !== authenticated.origin ||
+            next.pathname !== authenticated.pathname
+          )
             throw Error('Refresh to get the latest private portal address.')
           p.assert('portal.list', 'write')
           await p.host.view!(next.href, safe(title, 90), true)

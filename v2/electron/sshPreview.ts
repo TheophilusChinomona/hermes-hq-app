@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -7,6 +7,12 @@ import type { SSHGateway } from './sshGateway'
 
 const header = 'x-hq-preview'
 const unavailable = 'This private preview closed. Open it again from its SSH gateway.'
+function sameSecret(actual: string | string[] | undefined, expected: string) {
+  if (typeof actual !== 'string') return false
+  const a = Buffer.from(actual)
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
 // A development site needs a real origin for relative navigation and sockets.
 // Only one isolated tab can add the random header. Never send it to the site.
 export class SSHPreview {
@@ -103,7 +109,7 @@ export class SSHPreview {
     }
     if (
       this.closed ||
-      req.headers[header] !== this.secret ||
+      !sameSecret(req.headers[header], this.secret) ||
       'http://' + req.headers.host !== this.local ||
       !req.url?.startsWith('/') ||
       req.url.startsWith('//') ||

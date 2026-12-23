@@ -48,7 +48,7 @@ try {
     ],
     env,
   })
-  const page = await app.firstWindow()
+  const page = await app.firstWindow({ timeout: 30000 })
   const state = await app.evaluate(({ app, Menu }) => {
     const launcher = Menu.getApplicationMenu()?.items.find((i) => i.label === 'HQ Workspace')
     const groups = launcher?.submenu?.items.map((group) => [

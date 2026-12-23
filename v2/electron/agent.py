@@ -348,36 +348,123 @@ def memories(request):
             for target in ("memory", "user")}
 
 
+CONSOLE_SHORT_PROFILE_FLAG = re.compile(r"^-(?!-)[A-Za-z0-9]*p")
+CONSOLE_LONG_PROFILE_FLAG = re.compile(r"^--p(?:r(?:o(?:f(?:i(?:l(?:e)?)?)?)?)?)?(?:=|$)", re.I)
+CONSOLE_SHORT_CRED_FLAG = re.compile(r"^-(?!-)[A-Za-z0-9]*(?:e|H)")
+CONSOLE_LONG_CRED_FLAG = re.compile(
+    r"^--(?:"
+    r"api(?:[-_](?:k(?:e(?:y)?)?)?)?"
+    r"|k(?:e(?:y)?)?"
+    r"|sec(?:r(?:e(?:t)?)?)?"
+    r"|to(?:k(?:e(?:n)?)?)?"
+    r"|pas(?:s(?:w(?:o(?:r(?:d)?)?)?|p(?:h(?:r(?:a(?:s(?:e)?)?)?)?)?)?)?"
+    r"|env(?:[-_](?:f(?:i(?:l(?:e)?)?)?|v(?:a(?:r)?)?)?)?"
+    r"|hea(?:d(?:e(?:r)?)?)?"
+    r"|bear(?:e(?:r)?)?(?:[-_](?:t(?:o(?:k(?:e(?:n)?)?)?)?)?)?"
+    r"|auth(?:o(?:r(?:i(?:z(?:a(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?)?)?"
+    r"|cred(?:e(?:n(?:t(?:i(?:a(?:l(?:s)?)?)?)?)?)?)?"
+    r"|cook(?:i(?:e(?:s)?)?)?"
+    r")(?:=|$)",
+    re.I,
+)
+CONSOLE_CRED_NAME_SUBSTR = re.compile(
+    r"(?:secret|token|passw|passphrase|api[-_]?key|private[-_]?key|credential|authorization|bearer|cookie)",
+    re.I,
+)
+
+
+def validate_console_tokens(tokens, is_secret_key=None):
+    if tokens and tokens[0] == "hermes":
+        tokens = tokens[1:]
+    # Do not let a command switch out of the profile whose name is on the confirmation.
+    for t in tokens:
+        if CONSOLE_SHORT_PROFILE_FLAG.match(t) or CONSOLE_LONG_PROFILE_FLAG.match(t):
+            raise Refusal("Select the Bot in HQ Bot before running a command.")
+        if CONSOLE_SHORT_CRED_FLAG.match(t) or CONSOLE_LONG_CRED_FLAG.match(t):
+            raise Refusal("Use interactive setup for credentials.")
+        if t.startswith("--") and len(t) > 2:
+            flag_name = t[2:].split("=", 1)[0]
+            if CONSOLE_CRED_NAME_SUBSTR.search(flag_name):
+                raise Refusal("Use interactive setup for credentials.")
+    # Inspect `config set` even when options precede `config`, `set`, or the target key.
+    config_idx = None
+    set_idx = None
+    after_sep = False
+    for idx, t in enumerate(tokens):
+        if not after_sep and t == "--":
+            after_sep = True
+            continue
+        if not after_sep and t.startswith("-"):
+            continue
+        if config_idx is None:
+            if t == "config":
+                config_idx = idx
+        elif set_idx is None:
+            if t == "set":
+                set_idx = idx
+                break
+    if set_idx is not None:
+        if is_secret_key is None:
+            from hermes_cli import config as cfg
+            is_secret_key = cfg._is_secret_config_key
+        after_sep = False
+        for t in tokens[set_idx + 1:]:
+            if not after_sep and t == "--":
+                after_sep = True
+                continue
+            if not after_sep and t.startswith("-"):
+                continue
+            candidate = t.lower().split("=", 1)[0]
+            require(not is_secret_key(candidate) and not SECRET_LEAF.search(candidate.split(".")[-1]),
+                    "Set credentials through the matching Hermes wizard.")
+
+
+@contextlib.contextmanager
+def _pinned_console_parser():
+    import argparse
+    orig_init = argparse.ArgumentParser.__init__
+
+    def strict_init(self, *args, **kwargs):
+        kwargs["allow_abbrev"] = False
+        return orig_init(self, *args, **kwargs)
+
+    pinned_home = os.environ.get("HERMES_HOME")
+    pinned_profile = os.environ.get("HERMES_PROFILE")
+    argparse.ArgumentParser.__init__ = strict_init
+    try:
+        yield
+    finally:
+        argparse.ArgumentParser.__init__ = orig_init
+        if pinned_home is None:
+            os.environ.pop("HERMES_HOME", None)
+        else:
+            os.environ["HERMES_HOME"] = pinned_home
+        if pinned_profile is None:
+            os.environ.pop("HERMES_PROFILE", None)
+        else:
+            os.environ["HERMES_PROFILE"] = pinned_profile
+
+
 def console(request, catalog):
     from hermes_cli.console_engine import HermesConsoleEngine
     from utils.text import strip_ansi
-    engine = HermesConsoleEngine(output_limit=90000)
-    if catalog:
-        return [{"name": " ".join(k), "usage": c.usage, "summary": c.summary, "mutating": c.mutating}
-                for k, c in sorted(engine.commands.items())]
-    line = request["line"].strip()
-    require(0 < len(line) <= 8000 and not re.search(r"[\x00-\x1f]", line), "Enter a single Hermes command.")
-    require(not contains_secret(line), "Use the dedicated sign-in or provider setup for sensitive values.")
-    # Reject credential input before turning text into a command, including secrets
-    # without a recognizable token prefix. Use Hermes' interactive prompts instead.
-    import shlex
-    try:
-        tokens = shlex.split(line)
-    except ValueError:
-        raise Refusal("Check the quotation marks in the command.")
-    if tokens and tokens[0] == "hermes":
-        tokens = tokens[1:]
-    if tokens[:2] == ["config", "set"] and len(tokens) > 2:
-        from hermes_cli import config as cfg
-        key = tokens[2].lower()
-        require(not cfg._is_secret_config_key(key) and not SECRET_LEAF.search(key.split(".")[-1]),
-                "Set credentials through the matching Hermes wizard.")
-    require(not any(re.match(r"^--(?:api[-_]key|key|secret|token|password|env|header|bearer[-_]token)(?:=|$)", t, re.I)
-                    for t in tokens), "Use interactive setup for credentials.")
-    # Do not let a command switch out of the profile whose name is on the confirmation.
-    require(not any(t == "--profile" or t.startswith("--profile=") or t == "-p" for t in tokens),
-            "Select the Bot in HQ Bot before running a command.")
-    result = engine.execute(line, confirmed=request.get("confirmed") is True)
+    with _pinned_console_parser():
+        engine = HermesConsoleEngine(output_limit=90000)
+        if catalog:
+            return [{"name": " ".join(k), "usage": c.usage, "summary": c.summary, "mutating": c.mutating}
+                    for k, c in sorted(engine.commands.items())]
+        line = request["line"].strip()
+        require(0 < len(line) <= 8000 and not re.search(r"[\x00-\x1f]", line), "Enter a single Hermes command.")
+        require(not contains_secret(line), "Use the dedicated sign-in or provider setup for sensitive values.")
+        # Reject credential input before turning text into a command, including secrets
+        # without a recognizable token prefix. Use Hermes' interactive prompts instead.
+        import shlex
+        try:
+            tokens = shlex.split(line)
+        except ValueError:
+            raise Refusal("Check the quotation marks in the command.")
+        validate_console_tokens(tokens)
+        result = engine.execute(line, confirmed=request.get("confirmed") is True)
     return {"status": result.status, "output": safe_text(strip_ansi(result.output)),
             "confirmation": safe_text(result.confirmation_message)}
 

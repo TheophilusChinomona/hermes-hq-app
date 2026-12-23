@@ -1,57 +1,379 @@
-.work-shelf,
-.work-buttons,
-.work-shelf button {
- display:flex;
- align-items:center;
- gap:var(--gap-compact);
- min-width:0;
+/* What floats just above the composer: the Activity pill and the jump button. The transcript scrolls beneath. */
+.dock-float {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% + 10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-compact);
+  pointer-events: none;
 }
-.work-shelf {
- margin-block-end:var(--gap-compact);
+.dock-float > * {
+  pointer-events: auto;
 }
-.work-shelf button {
- max-width:100%;
- background:var(--bubble);
- color:var(--muted);
- border:1px solid var(--stroke);
- border-radius:var(--radius-workspace);
- padding:4px 9px;
- min-height:var(--control-compact);
- font-size:var(--type-caption);
+/* Leave the last message, notice or live step clear of the pill. */
+.chat:has(.activity-pill, .activity-card) .transcript-inner::after {
+  content: '';
+  flex: none;
+  height: max(0px, 54px - clamp(28px, 6.6vh, 54px));
 }
-.work-shelf button svg { flex:none }
-.work-shelf button:hover {color:var(--text);background:var(--hover)}
-.chat-work .dialog-body { overflow-wrap:anywhere }
-.chat-work .section:first-child { margin-top:0 }
-.chat-work .section + small { display:block; margin-top:12px }
-.chat-work .box > :is(small,button.link,p,pre,details,[role=alertdialog]) {
-  display:block;
-  margin-inline:12px;
-  margin-block-end:10px;
+.chat:has(.activity-pill, .activity-card) > :not(.transcript):has(+ .composer-dock) {
+  margin-bottom: 50px;
 }
-.chat-work .box > :first-child:not(.row) { margin-block-start:10px }
-.chat-work .box > small { line-height:1.5 }
-.chat-work .box > button.link { min-height:var(--control-compact) }
-.chat-work .work-buttons {flex-wrap:wrap}
-.chat-work .dialog-body pre,
-.chat-work .dialog-body p {
- user-select:text;
- white-space:pre-wrap;
- margin-block:8px;
+
+.activity-pill,
+.activity-card {
+  color: var(--text);
+  background: color-mix(in srgb, var(--pop) 80%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 8px var(--shade);
+  animation: enter-up var(--motion-menu) var(--ease-snap);
 }
-.chat-work .dialog-body pre {
- max-height:28vh;
- overflow:auto;
- padding:10px;
- font-size:var(--type-caption);
- background:var(--soft);
- border-radius:var(--radius-small);
+.activity-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding-inline: 14px 12px;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-control);
 }
-.chat-work .dialog-body summary {
- cursor:pointer;
- display:flex;
- gap:var(--gap-compact);
- align-items:center;
- min-height:var(--control-compact);
+.activity-pill:hover {
+  background: color-mix(in srgb, var(--pop) 92%, var(--text));
 }
-.chat-work .dialog-body summary span { color:var(--muted);font-size:var(--type-caption) }
+.activity-pill svg,
+.activity-row svg,
+.activity-back svg {
+  flex: none;
+  color: var(--muted);
+}
+.activity-pill[data-attention] span:not(.activity-spinner) {
+  font-weight: 550;
+}
+
+.activity-card {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 300px);
+  max-height: min(62vh, 560px, calc(100vh - 210px));
+  border-radius: var(--radius-message);
+  background: color-mix(in srgb, var(--pop) 94%, transparent);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    var(--shadow);
+  font-size: var(--type-control);
+  overflow: hidden;
+}
+.activity-card:is([data-view='goal'], [data-view='tasks'], [data-view='previousTasks']) {
+  width: min(100%, 440px);
+}
+.activity-card:is(
+  [data-view='helpers'],
+  [data-view='cards'],
+  [data-view='background'],
+  [data-view='teammates']
+) {
+  width: 100%;
+}
+.activity-head,
+.activity-title,
+.activity-row,
+.activity-back,
+.activity-body header,
+.activity-body footer,
+.work-buttons {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+}
+.activity-head {
+  flex: none;
+  justify-content: space-between;
+  min-height: var(--row-height);
+  padding-inline: 14px 6px;
+  border-bottom: 1px solid var(--stroke);
+}
+.activity-head strong {
+  font-weight: 500;
+}
+.activity-back {
+  min-height: var(--control-compact);
+  margin-inline-start: -6px;
+  padding-inline: 4px 8px;
+  gap: 4px;
+  border-radius: var(--radius-small);
+}
+.activity-back:hover {
+  background: var(--hover);
+}
+.activity-title {
+  flex: none;
+  padding: 10px 14px 4px;
+  color: var(--muted);
+}
+.activity-title h3 {
+  color: var(--text);
+  font-size: var(--type-control);
+  font-weight: 600;
+  flex: none;
+}
+.activity-title .activity-quiet {
+  margin-inline-start: auto;
+  margin-block: -4px;
+}
+.activity-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.activity-row {
+  width: 100%;
+  min-height: var(--row-height);
+  padding-inline: 14px 12px;
+  text-align: start;
+}
+.activity-row + .activity-row {
+  border-top: 1px solid var(--stroke);
+}
+.activity-row:hover {
+  background: var(--hover);
+}
+.activity-row:focus-visible {
+  outline-offset: -2px;
+}
+.activity-row small {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: var(--type-control);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.activity-row[data-attention] small,
+[data-tone='waiting'] :is(.activity-mark, .teammate-state) {
+  color: var(--usage-warning);
+}
+[data-tone='failed'] :is(.activity-mark, .teammate-state) {
+  color: var(--danger);
+}
+
+.activity-spinner {
+  flex: none;
+  width: 1em;
+  text-align: center;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.activity-spinner::before {
+  content: '⠿';
+}
+@media (prefers-reduced-motion: no-preference) {
+  .activity-spinner::before {
+    animation: activity-braille 0.8s step-end infinite;
+  }
+}
+@keyframes activity-braille {
+  0% {
+    content: '⠋';
+  }
+  10% {
+    content: '⠙';
+  }
+  20% {
+    content: '⠹';
+  }
+  30% {
+    content: '⠸';
+  }
+  40% {
+    content: '⠼';
+  }
+  50% {
+    content: '⠴';
+  }
+  60% {
+    content: '⠦';
+  }
+  70% {
+    content: '⠧';
+  }
+  80% {
+    content: '⠇';
+  }
+  90%,
+  100% {
+    content: '⠏';
+  }
+}
+
+.activity-body {
+  padding: 4px 14px 12px;
+  user-select: text;
+}
+.activity-body > :is(p, small, h4) {
+  display: block;
+  margin-block: 8px;
+}
+.activity-body p {
+  white-space: pre-wrap;
+}
+.activity-body h4 {
+  font-weight: 600;
+  font-size: var(--type-control);
+}
+.activity-body small {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  line-height: 1.5;
+}
+.activity-body footer {
+  justify-content: space-between;
+  margin-top: var(--gap-compact);
+}
+.activity-body article + article {
+  border-top: 1px solid var(--stroke);
+}
+.activity-body strong {
+  font-weight: 600;
+}
+.activity-body pre {
+  max-height: 28vh;
+  overflow: auto;
+  margin-block: 8px;
+  padding: 10px;
+  white-space: pre-wrap;
+  font: var(--type-caption)/1.55 var(--mono);
+  background: var(--soft);
+  border-radius: var(--radius-small);
+}
+.activity-body summary {
+  cursor: pointer;
+  display: flex;
+  gap: var(--gap-compact);
+  align-items: center;
+  min-height: var(--control-compact);
+}
+.activity-body summary span {
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.activity-steps {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0;
+}
+.activity-steps li {
+  display: flex;
+  gap: 10px;
+  padding-block: 6px;
+}
+.activity-steps svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--muted);
+}
+.activity-steps small {
+  display: block;
+}
+.activity-steps [data-state='in_progress'] svg {
+  color: var(--accent-ink);
+}
+.activity-steps [data-state='completed'] svg {
+  color: var(--positive);
+}
+.activity-steps :is([data-state='completed'], [data-state='cancelled']) > span {
+  color: var(--muted);
+}
+
+.teammate-row {
+  display: flex;
+  gap: 10px;
+  padding-block: 10px;
+}
+.teammate-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.teammate-row p,
+.teammate-state {
+  color: var(--muted);
+}
+.teammate-row p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.teammate-row header {
+  justify-content: space-between;
+}
+.teammate-row time {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.activity-mark {
+  flex: none;
+  width: 16px;
+  height: 1.4em;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.job-row {
+  padding-block: 10px;
+}
+.work-buttons {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.activity-open,
+.activity-quiet {
+  min-height: var(--control-compact);
+  padding-inline: 12px;
+  border-radius: var(--radius-pill);
+  font-weight: 500;
+  font-size: var(--type-caption);
+}
+.activity-open {
+  background: var(--accent-faint);
+  color: var(--accent-ink);
+}
+.activity-quiet {
+  color: var(--muted);
+  flex: none;
+}
+.activity-quiet.danger {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+:is(.activity-open, .activity-quiet):hover:enabled {
+  background: var(--hover);
+}
+/* Line the helper list up with the other categories. */
+.activity-card .helper-bar {
+  padding-inline: 6px;
+}
+.chat-work .activity-body {
+  padding-top: 8px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .activity-pill,
+  .activity-card {
+    background: var(--pop);
+    backdrop-filter: none;
+  }
+}
+:root[data-contrast='high'] :is(.activity-pill, .activity-card) {
+  background: var(--pop);
+  backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--strong);
+}

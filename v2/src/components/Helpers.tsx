@@ -22,6 +22,7 @@ import { activeDelay, tailDelay, unsupported, watchActivity } from './activityRe
 import { useChatVisibility } from './useChatVisibility'
 import { errorText } from '../shared/identity'
 import { liveHelper, reconcileHelpers, type Helper } from '../shared/helpers'
+import { failedHelper } from '../shared/activityPill'
 import type { Thread } from '../shared/types'
 import { Button } from './ui'
 import './helpers.css'
@@ -134,33 +135,11 @@ function Report({ h }: { h: Helper }) {
   )
 }
 
-export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: string; threadKey: string;panel?:boolean }) {
-  const { profile, running, readonly } = t
-  const rows = t.helpers ?? []
-  const active = rows.filter(liveHelper)
-  const [open, show] = useState(panel)
-  const [target, choose] = useState('')
-  const [reports, viewReports] = useState(false)
-  const [confirm, ask] = useState(false)
-  const [now, tick] = useState(Date.now)
+/** Keep the open chat's helper list current. The shelf reads while it is folded too. */
+export function useHelperList(t: Thread, sid: string, threadKey: string, readList: boolean, canRead: () => boolean) {
+  const { profile, running } = t
+  const live = !!t.helpers?.some(liveHelper)
   const [unavailable, warn] = useState(false)
-  const toggle = useRef<HTMLButtonElement>(null)
-  const back = useRef<HTMLButtonElement>(null)
-  const current = rows.find((h) => h.id === target)
-  const watching = open && current && liveHelper(current) ? current.id : ''
-  const live = active.length > 0
-  const { visible, covered, canRead } = useChatVisibility(threadKey, panel)
-  const online = useHQ(s => s.status === 'online') && !t.cachedAt && !t.error
-  // A narrow Inspector covers the chat shelf and takes over its list read.
-  const readList = visible && online && (!panel || covered)
-  const clock = visible && live && !reports && (!current || liveHelper(current))
-  function change(id: string, fn: (h: Helper) => Partial<Helper>) {
-    update(threadKey, (old) =>
-      old.sid !== sid || old.profile !== profile
-        ? old
-        : { ...old, helpers: old.helpers?.map((h) => (h.id === id ? { ...h, ...fn(h) } : h)) },
-    )
-  }
   useEffect(() => {
     if (!readList) return
     return watchActivity(
@@ -186,6 +165,49 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
       running || live ? 0 : 320,
     ).stop
   }, [threadKey, sid, profile, running, live, readList, canRead])
+  return unavailable
+}
+
+/** `shelf`: the body of the Activity card, which has its own heading and way back. Otherwise the Inspector's panel. */
+export function Helpers({ t, sid, threadKey, shelf=false, initial='', unavailable: listFailed=false }: {
+  t: Thread; sid: string; threadKey: string; shelf?: boolean; initial?: string; unavailable?: boolean
+}) {
+  const panel = !shelf
+  const { profile, readonly } = t
+  const rows = t.helpers ?? []
+  const active = rows.filter(liveHelper)
+  const [open, show] = useState(true)
+  const [target, choose] = useState(initial)
+  const [reports, viewReports] = useState(false)
+  const [confirm, ask] = useState(false)
+  const [now, tick] = useState(Date.now)
+  const toggle = useRef<HTMLButtonElement>(null)
+  const back = useRef<HTMLButtonElement>(null)
+  const root = useRef<HTMLElement>(null)
+  const current = rows.find((h) => h.id === target)
+  const watching = open && current && liveHelper(current) ? current.id : ''
+  const live = active.length > 0
+  const { visible, covered, canRead } = useChatVisibility(threadKey, panel)
+  const online = useHQ(s => s.status === 'online') && !t.cachedAt && !t.error
+  // A narrow Inspector covers the chat shelf and takes over its list read.
+  const readList = visible && online && panel && covered
+  const unavailable = useHelperList(t, sid, threadKey, readList, canRead) || listFailed
+  const clock = visible && live && !reports && (!current || liveHelper(current))
+  useEffect(() => {
+    if (!visible || !open) return
+    const unread = (h: Helper) => (reports || h === current) && failedHelper(h) && !h.failureRead
+    if (!rows.some(unread)) return
+    update(threadKey, (old) => old.sid !== sid || old.profile !== profile || old.helpers !== rows
+      ? old
+      : { ...old, helpers: rows.map(h => unread(h) ? { ...h, failureRead: true } : h) })
+  }, [visible, open, reports, current, rows, threadKey, sid, profile])
+  function change(id: string, fn: (h: Helper) => Partial<Helper>) {
+    update(threadKey, (old) =>
+      old.sid !== sid || old.profile !== profile
+        ? old
+        : { ...old, helpers: old.helpers?.map((h) => (h.id === id ? { ...h, ...fn(h) } : h)) },
+    )
+  }
   useEffect(() => {
     if (!clock) return
     tick(Date.now())
@@ -208,7 +230,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
   }, [threadKey, sid, profile, watching, visible, online, canRead])
   useEffect(() => {
     if (!rows.length) {
-      show(false)
+      show(shelf)
       viewReports(false)
     }
     if (!current) {
@@ -217,13 +239,16 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
     }
   }, [rows.length, current?.id])
   function navigate(id = '', reports = false) {
+    const from = target
     ask(false)
     choose(id)
     viewReports(reports)
     const origin = document.activeElement
     requestAnimationFrame(() => {
       if (document.activeElement === document.body || document.activeElement === origin)
-        (id || reports ? back : toggle).current?.focus()
+        (id || reports ? back.current : shelf
+          ? root.current?.querySelector<HTMLElement>('[data-helper="' + CSS.escape(from) + '"]') ?? root.current?.querySelector<HTMLElement>('.helper-row')
+          : toggle.current)?.focus()
     })
   }
   function collapse() {
@@ -262,10 +287,12 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
   const h = current
   return (
     <section
+      ref={root}
       aria-label={panel?'Chat helpers':uiText("Helpers")}
-      className={'helpers' + (open ? ' expanded' : '')}
+      className={'helpers' + (shelf ? '' : open ? ' panel expanded' : ' panel')}
       onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open || e.nativeEvent.isComposing) return
+        if (shelf && !confirm && !h && !reports) return
         e.preventDefault()
         if (confirm) {
           ask(false)
@@ -281,7 +308,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
             All helpers
           </button>
         ) : null}
-        {(!open || (!h && !reports)) && (
+        {!shelf && (!open || (!h && !reports)) && (
           <button
             ref={toggle}
             aria-expanded={open}
@@ -307,7 +334,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
             Reports &amp; Steps
           </button>
         )}
-        {open && <Button plain icon={ChevronUp} label={uiText("Collapse activity")} size={15} onClick={collapse} />}
+        {!shelf && open && <Button plain icon={ChevronUp} label={uiText("Collapse activity")} size={15} onClick={collapse} />}
       </div>
       {open && (
         <div className="helper-scroll" key={reports ? 'reports' : target}>
@@ -328,7 +355,7 @@ export function Helpers({ t, sid, threadKey, panel=false }: { t: Thread; sid: st
             </>
           ) : !h ? (
             rows.map((item) => (
-              <button className="helper-row" key={item.id} onClick={() => navigate(item.id)}>
+              <button className="helper-row" data-helper={item.id} key={item.id} onClick={() => navigate(item.id)}>
                 <Mark h={item} />
                 <span>
                   <strong>{item.goal}</strong>

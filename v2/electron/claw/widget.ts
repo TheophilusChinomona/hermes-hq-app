@@ -40,6 +40,18 @@ const key = (value: unknown) => {
   if (!validKey(id)) throw Error('Invalid widget field.')
   return id
 }
+function validWidgetParams(value: unknown, depth = 0): boolean {
+  if (depth > 18) return false
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.length <= 500 && value.every((item) => validWidgetParams(item, depth + 1))
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  const entries = Object.entries(value)
+  if (entries.length > 500) return false
+  return entries.every(([k, v]) => validKey(k) && validWidgetParams(v, depth + 1))
+}
 // A widget gets a capability for this window only. Its view ticket and gateway
 // credentials stay in main. No request from the frame selects an RPC method.
 export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
@@ -134,8 +146,11 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
       if (method === 'action.run' || method === 'cron.trigger') {
         const action = method === 'cron.trigger' ? method : key(d.action)
         const params = method === 'cron.trigger' ? { jobId: key(d.jobId) } : { params: record(d.params) }
+        if (!validWidgetParams(params)) throw Error('Check this action on the gateway.')
+        const raw = JSON.stringify(params, null, 2)
         const display = pretty(params)
-        if (display.length > 8000 || safe(action) !== action) throw Error('Check this action on the gateway.')
+        if (!raw || raw.length > 8000 || display !== raw || safe(action) !== action)
+          throw Error('Check this action on the gateway.')
         await confirm('Run ' + action, display)
         await refresh()
         return scrub(await call('board.action', { ticket, action, ...params }))

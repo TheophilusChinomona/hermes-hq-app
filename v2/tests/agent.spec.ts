@@ -177,6 +177,7 @@ test('conversation tools use the selected session and guard each destructive act
   await button(page, 'View checkpoints').click()
   await dialog.getByRole('button', { name: /Before export/ }).click()
   await expect(dialog.getByText('Added one drawing to the export.')).toBeVisible()
+  server.goal = true
   server.child = true
   server.worker = true
   await button(page, 'View activity').click()

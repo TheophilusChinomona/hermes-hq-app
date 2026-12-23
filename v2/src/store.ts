@@ -160,7 +160,7 @@ export type Preferences = NotificationPrefs & {
   recognition?:import('./shared/liveWords').Recognition
   recognitionLanguage?:string
   toolbar?:{dictate?:boolean;voice?:boolean;files?:boolean;model?:boolean}
-  interfaceStyle?:{scale?:string;density?:string;corners?:string;look?:string}
+  interfaceStyle?:{font?:string;scale?:string;density?:string;corners?:string;look?:string}
   wallpapers?: import('./shared/wallpaper').Wallpapers
   chatStyle?:{
     background?:string
@@ -1188,6 +1188,8 @@ export async function changeBotHandle(bot: Bot, confirmation: string, next: stri
   if (renamed.id !== next) throw Error('Refresh Bots to check the changed handle.')
   ++rosterVersion
   ++rosterEpoch
+  retireHandle(profile)
+  retireHandle(next)
   const s = get()
   let warning = cleanupFailed
   try { move() } catch { warning = true } finally { forgetMetadata() }
@@ -1237,6 +1239,7 @@ export async function removeBot(bot:Bot,confirmation:string){
   creditClaims.forget(id)
   ++rosterVersion
   ++rosterEpoch
+  retireHandle(id)
   const {active,bots,threads,prefs}=get()
   const rest=bots.filter(b=>b.id!==id)
   const prefix=keyFor(id)
@@ -1304,6 +1307,9 @@ export function hasUnread(b: Bot, p: Preferences) {
 
 let rosterVersion = 0
 let rosterEpoch = 0
+// A removed or renamed handle can later belong to a different Bot.
+const handleEpochs = new Map<string, number>()
+const retireHandle = (id: string) => handleEpochs.set(id, (handleEpochs.get(id) ?? 0) + 1)
 let setupRequest:string|undefined
 let setupPaused=false
 export function cancelSetup(){
@@ -1648,6 +1654,8 @@ export async function loadRoster(mode: 'boot' | 'refresh' | 'retry' | 'recover' 
         lastActive: Math.max(old?.lastActive||0,b.lastActive||0),
       }
     })
+    const present = new Set(bots.map(b => b.id))
+    for (const b of previousBots) if (!b.members && !present.has(b.id)) retireHandle(b.id)
     if (mode === 'poll') {
       const oldVisible = previousBots.filter((b) => !b.members)
       if (oldVisible.length !== bots.length || bots.some((b, i) => b.id !== oldVisible[i]?.id || b.hidden !== oldVisible[i]?.hidden))
@@ -1936,10 +1944,15 @@ async function historyPage(profile: string, sid: string, cursor: string) {
 let requestN = 0
 const loading = new Map<string, number>()
 const accountChanges = new Map<string, number>()
+// Whose chats these are. A refresh must not change it, or lists blank while they reload.
 export function sessionDirectoryScope(profile: string) {
-  const host = get().host
-  return JSON.stringify([profile, host?.gatewayId, host?.favoriteAccountDigest, host?.account?.provider,
-    host?.account?.user, !!host?.readOnly, rosterEpoch, accountChanges.get(profile), previewEpochs.get(profile)])
+  const { host, gatewayTabs } = get()
+  return JSON.stringify([profile, stableGatewayScope(host, gatewayTabs?.id), !!host?.readOnly,
+    handleEpochs.get(profile), accountChanges.get(profile)])
+}
+// Changes when the same Bot may have newer chats. The rows already shown stay valid.
+export function sessionDirectoryRevision(profile: string) {
+  return JSON.stringify([rosterEpoch, previewEpochs.get(profile)])
 }
 const reloadAfter = new Set<string>()
 const pendingSessionReload = new Map<string, string>()
@@ -3585,7 +3598,9 @@ function showOpeningPage(id: string, profile: string, sid: string, rows: Message
   const s = get()
   if (!entry || s.key !== entry.key || loading.get(entry.key) !== entry.request || s.status !== 'online') return
   const t = s.threads[entry.key]
-  if (!t?.loading || t.profile !== profile || t.rows.length || t.openingRows || !rows.length ||
+  // The exact transcript may arrive after a shorter sidebar preview while
+  // resume is still pending. Both displays remain inert until open finishes.
+  if (!t?.loading || t.profile !== profile || t.rows.length || !rows.length ||
       (t.sid || t.requested) && (t.sid || t.requested) !== sid) return
   update(entry.key, { openingRows: rows })
 }

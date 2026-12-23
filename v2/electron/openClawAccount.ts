@@ -32,20 +32,46 @@ export function openClawClient(
   )
 }
 
+const signInCacheTtlMs = 15 * 60 * 1000
+
 // Keep a pending device key in memory while its pairing request awaits approval.
 // A cancelled or failed attempt never creates a saved gateway.
 export class OpenClawSignIn {
-  private pending?: { base: string; key: string }
-  private approved?: string
+  private pending?: { base: string; tlsFingerprint?: string; key: string; expires: number }
+  private approved?: { hash: string; expires: number }
+  constructor(private now: () => number = Date.now) {}
   clear() {
     this.pending = undefined
     this.approved = undefined
   }
   // The person approved management on this computer for this one waiting
   // request. Checking it again must not ask for their fingerprint each time.
-  confirmed({ address, gateway, method, secret }: OpenClawLogin) {
-    const request = createHash('sha256').update(JSON.stringify([address, gateway, method, secret])).digest('hex')
-    return { already: this.approved === request, keep: () => { this.approved = request } }
+  confirmed({ address, gateway, method, secret, tlsFingerprint }: OpenClawLogin) {
+    let base: string
+    try {
+      base = openClawAddress(address)
+    } catch {
+      base = 'raw:' + String(address ?? '')
+    }
+    let pin: string | undefined
+    if (tlsFingerprint !== undefined) {
+      try {
+        pin = certificatePin(tlsFingerprint)
+      } catch {
+        pin = 'raw:' + String(tlsFingerprint)
+      }
+    }
+    const request = createHash('sha256')
+      .update(JSON.stringify([base, gateway, method, secret, pin]))
+      .digest('hex')
+    const current = this.now()
+    if (this.approved && this.approved.expires <= current) this.approved = undefined
+    return {
+      already: this.approved?.hash === request,
+      keep: () => {
+        this.approved = { hash: request, expires: this.now() + signInCacheTtlMs }
+      },
+    }
   }
   async connect(accounts: GatewayAccounts, input: OpenClawLogin, signal: AbortSignal) {
     const { gateway, method, secret, name } = input
@@ -78,8 +104,13 @@ export class OpenClawSignIn {
     if (previous && previous.base !== base) throw Error('Add a new gateway to change the address.')
     signal.throwIfAborted()
     accounts.prepareSignIn()
+    const now = this.now()
+    if (this.pending && this.pending.expires <= now) this.pending = undefined
     const privateKey =
-      previous?.device.privateKey ?? (this.pending?.base === base ? this.pending.key : undefined)
+      previous?.device.privateKey ??
+      (this.pending?.base === base && this.pending.tlsFingerprint === tlsFingerprint
+        ? this.pending.key
+        : undefined)
     const device = createOpenClawCredentials({
       management:input.management===true,
       privateKey,
@@ -90,7 +121,9 @@ export class OpenClawSignIn {
           ? { password: secret }
           : { token: secret.trim() }),
     })
-    this.pending = gateway ? undefined : { base, key: device.privateKey }
+    this.pending = gateway
+      ? undefined
+      : { base, tlsFingerprint, key: device.privateKey, expires: this.now() + signInCacheTtlMs }
     const client = new OpenClawTransport(base, device)
     const cancel = () => client.close()
     signal.throwIfAborted()

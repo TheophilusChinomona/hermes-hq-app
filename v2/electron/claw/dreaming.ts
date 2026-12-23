@@ -129,6 +129,8 @@ async function preferences(p: Page, base: Config, d: Data) {
     ),
   ])
 }
+const wrongAgent = (value: unknown, agentId: string) => value !== undefined && value !== agentId
+const agentChanged = 'This section changed. Refresh and try again.'
 const amount = (d: Data, key: string, suffix: string) => text(d[key] ?? 0) + ' ' + suffix
 function entries(title: string, list: Data[]) {
   return screen(title, (p) =>
@@ -159,7 +161,14 @@ function entries(title: string, list: Data[]) {
   )
 }
 function stats(p: Page, d: Data) {
-  const link = (key: string, name: string) => p.link(name, entries(name, rows(d[key])))
+  const link = (key: string, name: string) =>
+    p.link(
+      name,
+      entries(
+        name,
+        rows(d[key]).filter((item) => !wrongAgent(item.agentId, p.profile)),
+      ),
+    )
   p.group('Memory signals', [
     row(
       'Short-term memory',
@@ -206,6 +215,7 @@ function stats(p: Page, d: Data) {
 }
 async function diary(p: Page) {
   const data = await p.call('doctor.memory.dreamDiary', { agentId: p.profile })
+  if (wrongAgent(data.agentId, p.profile)) throw Error(agentChanged)
   let content = string(data.content)
   const marker = '<!-- openclaw:dreaming:diary:start -->'
   if (content.includes(marker))
@@ -296,14 +306,16 @@ function maintenance(p: Page) {
 }
 export async function dreaming(p: Page) {
   const status = await memoryHealth(p)
-  const d = record(status.dreaming)
+  const rawDreaming = record(status.dreaming)
+  const d = wrongAgent(rawDreaming.agentId, p.profile) ? {} : rawDreaming
+  const hasDreaming = !!status.dreaming && !wrongAgent(rawDreaming.agentId, p.profile)
   const base = await optionalConfig(p)
   if (base) await p.part('Dreaming preferences', () => preferences(p, base, d))
-  else if (status.dreaming)
+  else if (hasDreaming)
     p.group('All agents', [
       row(d.enabled ? 'Dreaming is on' : 'Dreaming is off', parts(d.timezone, d.storageMode)),
     ])
-  if (status.dreaming) stats(p, d)
+  if (hasDreaming) stats(p, d)
   maintenance(p)
   if (p.can('doctor.memory.dreamDiary')) await p.part('Dream diary', () => diary(p))
 }

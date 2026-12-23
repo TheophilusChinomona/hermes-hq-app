@@ -13,3 +13,7 @@ This repository contains HQ Bot’s Electron app and native iPhone and iPad inte
 ## Desktop and iOS parity
 
 Treat every user-facing feature or behavior change as a desktop, iPhone and iPad change unless the user limits the scope. Inspect both implementations, keep synced formats compatible in both directions, and use the platform’s native controls. Implement and test the corresponding workflow on both before handing off. State any platform limitation explicitly. Keep each device’s approvals and drafts local. For Tiles, include the shared dashboard tests in `npm run check` and run `npm run test:ios-tiles` on a Mac with the simulator toolchain.
+
+## Release notes
+
+Before building an iPhone and iPad release, write `release-notes/ios-BUILD.json`: a one-line summary, short New, Improved and Fixed items, and what to test, in plain English. Copy the shape of an existing note and cover everything since the last public build. A numbered build does not assemble without it. `python3 scripts/release-notes.py testflight ios BUILD` prints the What to Test text, and the same note feeds What Changed in the app, the website and Discord. Never put tester names in it, because this folder is published; pull request authors go in `prs`.

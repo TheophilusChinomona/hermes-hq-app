@@ -16,7 +16,8 @@ function pairs(input: unknown, headers: boolean) {
         !/^(?:host|content-length|proxy-.*|transfer-encoding|connection|upgrade|te|trailer|x-hermes-.*)$/i.test(
           key,
         )
-      : /^[A-Za-z_][A-Za-z0-9_]{0,159}$/.test(key)
+      : /^[A-Za-z_][A-Za-z0-9_]{0,159}$/.test(key) &&
+        !/^(?:DYLD_|LD_|GIT_|PYTHON|NODE_|HERMES_HOME|PATH$|HOME$|SHELL$|BASH_ENV$|ENV$|ZDOTDIR$)/i.test(key)
     if (
       !valid ||
       keys.has(normalized) ||

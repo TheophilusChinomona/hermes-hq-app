@@ -1,24 +1,28 @@
 name: HQ design
-on: pull_request
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: hq-design-${{ github.event.pull_request.number }}
+  group: hq-design-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   desktop:
     name: HQ desktop design and navigation
-    # Match the macOS 27 text renderer used for the Electron screenshot references.
-    runs-on: xcode-27
+    # Run untrusted pull requests only on ephemeral GitHub-hosted macOS runners.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - run: npm ci
@@ -35,7 +39,7 @@ jobs:
         run: node scripts/check-performance.mjs
       - name: Save failed visual comparisons for review
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hq-visual-comparisons
           retention-days: 7
@@ -47,21 +51,37 @@ jobs:
 
   mobile:
     name: HQ iPhone and iPad navigation
+    # Self-hosted Xcode 27 runners must never execute untrusted pull_request code.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
       - name: Fetch the same public source revision as the native build
         run: |
           source_dir="$RUNNER_TEMP/hq-source"
-          rev=$(python3 -Bc 'from scripts.workspace import REV; print(REV)')
+          rev=$(python3 -Bc '
+          import ast, pathlib
+          tree = ast.parse(pathlib.Path("scripts/workspace.py").read_text(encoding="utf-8"))
+          rev = next(
+              ast.literal_eval(node.value)
+              for node in tree.body
+              if isinstance(node, ast.Assign)
+              and any(isinstance(t, ast.Name) and t.id == "REV" for t in node.targets)
+          )
+          print(rev)
+          ')
+          if [[ ! "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid pinned workspace revision: $rev" >&2
+            exit 1
+          fi
           git init -q "$source_dir"
-          git -C "$source_dir" fetch --depth=1 https://github.com/mrcharlesiv/hermes-hq-app.git "$rev"
+          git -C "$source_dir" fetch --depth=1 https://github.com/mrcharlesiv/hermes-hq-app.git -- "$rev"
           echo "HQ_WORKSPACE_SOURCE=$source_dir" >> "$GITHUB_ENV"
       - run: npm run test:ios-tabs
       - name: Select Xcode for the simulator preview
@@ -76,8 +96,8 @@ jobs:
         run: |
           xcodebuild -version
           xcrun simctl list runtimes
+          command -v xcodegen >/dev/null || { echo "xcodegen must be preinstalled and pinned on the runner image." >&2; exit 1; }
           npm ci
-          brew install xcodegen
           npm run build:ios
       - name: Check More, Settings, search and return on iPhone
         run: HQ_SIM_MORE=1 HQ_SIM_APPEARANCE=light npm run test:ios-native

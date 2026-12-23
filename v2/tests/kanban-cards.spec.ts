@@ -13,8 +13,9 @@ test('Cards show this chat’s live work, open the matching board and return to 
   const chat = page.locator('.chat')
   const draft = chat.getByLabel('Prompt', { exact: true })
   await draft.fill('Keep the paper samples together')
-  const shelf = chat.getByRole('region', { name: 'Cards' })
-  await expect(shelf).toHaveCount(0)
+  const pill = chat.locator('.activity-pill')
+  const shelf = chat.getByRole('region', { name: 'Activity', exact: true })
+  await expect(pill).toHaveCount(0)
   const win = await app.browserWindow(page)
   const control = await win.evaluateHandle(({ webContents }) => {
     const base = { sessionId: 'jasper-main', board: 'print', assignee: 'otto' }
@@ -52,9 +53,11 @@ test('Cards show this chat’s live work, open the matching board and return to 
   await win.dispose()
   await page.clock.fastForward(16_000)
   await control.evaluate((s) => s.notify())
-  const toggle = shelf.getByRole('button', { name: /Cards.*2 running · 1 waiting/ })
-  await expect(toggle).toBeVisible()
+  await expect(pill).toHaveText('3 cards')
+  const toggle = shelf.locator('[data-kind=cards]')
   await expect(chat.locator('.chat-title .working')).toHaveCount(1)
+  await pill.press('Enter')
+  await expect(toggle).toContainText('2 running · 1 waiting')
   await toggle.press('Enter')
   const proof = shelf.getByRole('button', { name: /Check the proof Otto/ })
   await expect(proof).toContainText('Otto · Running 4m')
@@ -69,7 +72,7 @@ test('Cards show this chat’s live work, open the matching board and return to 
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
       await expect(proof).toBeInViewport({ ratio: 1 })
       await expect(draft).toBeInViewport({ ratio: 1 })
-      expect(await shelf.locator('.helper-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+      expect(await shelf.locator('.activity-scroll').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
     }
   }
   const visibility = (hidden: boolean) => page.evaluate((value) => {
@@ -106,5 +109,6 @@ test('Cards show this chat’s live work, open the matching board and return to 
     s.notify()
   })
   await expect(shelf).toHaveCount(0)
+  await expect(pill).toHaveCount(0)
   await expect(draft).toHaveValue('Keep the paper samples together')
 })

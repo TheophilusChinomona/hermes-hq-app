@@ -8,8 +8,13 @@ test('a newer helper-row focus choice survives returning from guidance', async (
   const chat = page.locator('.chat')
   const draft = chat.getByLabel('Prompt', { exact: true })
   await draft.fill('Keep the samples together')
-  const shelf = chat.getByRole('region', { name: 'Helpers' })
-  await expect(shelf).toHaveCount(0)
+  const pill = chat.locator('.activity-pill')
+  const shelf = chat.getByRole('region', { name: 'Activity', exact: true })
+  const openHelpers = async () => {
+    await pill.press('Enter')
+    await shelf.locator('[data-kind=helpers]').press('Enter')
+  }
+  await expect(pill).toHaveCount(0)
   const emit = (type: string, p: Record<string, unknown>) =>
     server.send('jasper', 'jasper-main', 'subagent.' + type, { subagent_id: 'helper-1', ...p }, 'studio')
   server.child = true
@@ -18,9 +23,8 @@ test('a newer helper-row focus choice survives returning from guidance', async (
   emit('tool', { tool_name: 'read_file', tool_preview: 'floor-plan.md', tool_count: 1 })
   emit('tool', { tool_name: 'search_files', tool_preview: 'Lighting options', tool_count: 2 })
   emit('progress', { text: 'Comparing the two finishes' })
+  await openHelpers()
   await expect(shelf).toContainText('1 running')
-  const expand = shelf.getByRole('button', { name: 'Expand helper activity' })
-  await expand.press('Enter')
   await expect(shelf.locator('.helper-row')).toContainText('Studio')
   const row = shelf.locator('.helper-row').first()
   await row.press('Enter')
@@ -33,7 +37,7 @@ test('a newer helper-row focus choice survives returning from guidance', async (
   )
   // Focus the row as soon as it returns, before any queued focus restoration.
   await page.evaluate(() => {
-    const shelf = document.querySelector('.helpers')!
+    const shelf = document.querySelector('.activity-card')!
     const observe = new MutationObserver(() => {
       const row = shelf.querySelector<HTMLButtonElement>('.helper-row')
       if (!row) return
@@ -62,10 +66,10 @@ test('a newer helper-row focus choice survives returning from guidance', async (
   console.log('Focus after two frames', JSON.stringify(before))
   expect(before.choice).toEqual('true')
   await page.keyboard.press('Enter')
-  const collapsed = await expand.isVisible()
+  const collapsed = await pill.isVisible()
   console.log('Panel collapsed on Enter', collapsed)
   if (collapsed) {
-    await expand.press('Enter')
+    await openHelpers()
     await row.press('Enter')
   }
   await expect(field).toHaveValue('Check the lighting first')

@@ -67,3 +67,61 @@ test('the beta feed never downgrades or offers updates to other channels', async
   assert.equal((await load('', 'POST')).status, 405)
   assert.equal((await load('', 'GET', { ...latest, version: '2.1.0<script>' })).status, 503)
 })
+
+function assertSecurityHeaders(response) {
+  assert.match(response.headers.get('X-Robots-Tag'), /noindex/)
+  assert.equal(response.headers.get('Cache-Control'), 'no-store')
+  assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff')
+  assert.equal(response.headers.get('Strict-Transport-Security'), 'max-age=31536000; includeSubDomains')
+  assert.equal(response.headers.get('X-Frame-Options'), 'DENY')
+  assert.equal(response.headers.get('Referrer-Policy'), 'no-referrer')
+}
+
+test('malformed or non-object manifests fail closed with 503 and full security headers', async () => {
+  const brokenBucket = {
+    async get(name) {
+      assert.equal(name, 'beta/latest.json')
+      return {
+        async json() {
+          throw new SyntaxError('Unexpected token')
+        },
+      }
+    },
+  }
+  const malformed = await beta(new Request(origin + '/beta'), brokenBucket, () => {
+    throw new Error('should not serve file')
+  })
+  assert.equal(malformed.status, 503)
+  assertSecurityHeaders(malformed)
+
+  const missingBucket = {
+    async get() {
+      return null
+    },
+  }
+  const missing = await beta(new Request(origin + '/beta/mac/arm64/2.1.9'), missingBucket, () => {
+    throw new Error('should not serve file')
+  })
+  assert.equal(missing.status, 503)
+  assertSecurityHeaders(missing)
+
+  for (const invalid of [null, [], '2.1.10', 42]) {
+    const response = await load('', 'GET', invalid)
+    assert.equal(response.status, 503)
+    assertSecurityHeaders(response)
+  }
+})
+
+test('all beta responses carry full security headers including ZIP downloads', async () => {
+  for (const response of [
+    await load(''),
+    await load('', 'HEAD'),
+    await load('/mac/arm64/2.1.9'),
+    await load('/mac/arm64/2.1.10'),
+    await load('/HQ-2-Preview-2.1.10-arm64.zip'),
+    await load('/other.zip'),
+    await load('', 'POST'),
+  ]) {
+    assertSecurityHeaders(response)
+  }
+})

@@ -3,10 +3,12 @@ import { record } from '../../src/shared/identity'
 import { pick, toggle, textField, date, label, parts, pretty, rows, safe, scrub, strings, text } from './fields'
 import { body, row, screen, type Page } from './page'
 
-function formatLog(line: string) {
+export function formatLog(line: string) {
   try {
     const raw = JSON.parse(line)
-    const data = record(scrub(raw))
+    if (!raw || typeof raw !== 'object') return safe(line, 4096)
+    const scrubbed = scrub(raw)
+    const data = record(scrubbed)
     const meta = record(data._meta)
     const description = parts(
       data.time ?? meta.date,
@@ -16,7 +18,7 @@ function formatLog(line: string) {
         .filter((k) => /^\d+$/.test(k))
         .map((k) => (typeof data[k] === 'object' ? JSON.stringify(data[k]) : data[k])),
     )
-    return safe(description || JSON.stringify(scrub(raw)), 4096)
+    return safe(description || JSON.stringify(scrubbed), 4096)
   } catch {
     return safe(line, 4096)
   }

@@ -219,7 +219,7 @@
          // [threads] Reply in Thread, in a bot's own chat: the next message starts a thread hung under this one
          // (the way in when the bot is idle; while it works the thread button stands before Send).
          if delivery == nil, let screen, screen.canThread(under: message) {
-@@ -1674,4 +1779,336 @@
+@@ -1674,4 +1779,354 @@
      func chatCellShowLiveSteps() {
          activity.openStepsSheet(forMessage: nil)
      }
@@ -349,7 +349,7 @@
 +    }
 +}
 +
-+private final class PhoneReadingPage: NSObject, WKNavigationDelegate {
++private final class PhoneReadingPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 +    // Keep at most one untouched, hidden web view. Other chats retain only
 +    // a validated address, with no background reload on dismissal or reopen.
 +    private static weak var idle: PhoneReadingPage?
@@ -377,9 +377,11 @@
 +        if let content { return content }
 +        let config = WKWebViewConfiguration()
 +        config.websiteDataStore = .nonPersistent()
++        config.preferences.javaScriptCanOpenWindowsAutomatically = false
 +        config.mediaTypesRequiringUserActionForPlayback = .all
 +        let web = ReadingWebView(frame: .zero, configuration: config)
 +        web.navigationDelegate = self
++        web.uiDelegate = self
 +        content = web
 +        return web
 +    }
@@ -396,6 +398,7 @@
 +    @objc private func releaseIdle() {
 +        guard browser == nil, let content, !content.interacted else { return }
 +        content.navigationDelegate = nil
++        content.uiDelegate = nil
 +        content.stopLoading()
 +        self.content = nil
 +        failed("This page was closed to free memory.")
@@ -453,6 +456,21 @@
 +        guard webView === content else { return }
 +        failed("The page stopped responding.")
 +    }
++
++    func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
++                 initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision { .deny }
++
++    func webView(_ webView: WKWebView, requestDeviceOrientationAndMotionPermissionFor origin: WKSecurityOrigin,
++                 initiatedByFrame frame: WKFrameInfo, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
++        decisionHandler(.deny)
++    }
++
++    @available(iOS 27.0, *)
++    func webView(_ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin,
++                 initiatedBy frame: WKFrameInfo) async -> WKPermissionDecision { .deny }
++
++    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
++                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { nil }
 +}
 +
 +private final class PhoneBrowser: UIViewController, UITextFieldDelegate {

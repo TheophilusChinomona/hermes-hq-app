@@ -25,6 +25,15 @@ export function placeNumber(index:number,count:number){
  if(index===count-1)return 9
 }
 
+export const interfaceFonts = [
+  ['standard', 'Default (Inter)'], ['nous', 'Nous'], ['system', 'System'], ['mono', 'Monospaced'],
+  ['avenir', 'Avenir Next'], ['barlowCondensed', 'Barlow Condensed'], ['baskerville', 'Baskerville'],
+  ['bebasNeue', 'Bebas Neue'], ['charter', 'Charter'], ['courier', 'Courier New'],
+  ['georgia', 'Georgia'], ['gillSans', 'Gill Sans'], ['manrope', 'Manrope'], ['optima', 'Optima'],
+  ['outfit', 'Outfit'], ['palatino', 'Palatino'], ['sora', 'Sora'], ['spaceGrotesk', 'Space Grotesk'],
+  ['trebuchet', 'Trebuchet MS'], ['verdana', 'Verdana'],
+] as const
+
 export const textSizes = [
   ['small', 'Small'], ['standard', 'Standard'], ['large', 'Large'], ['larger', 'Extra large'], ['largest', 'Largest'],
 ] as const

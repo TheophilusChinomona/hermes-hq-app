@@ -1,0 +1,55 @@
+{
+  "build": "1743",
+  "platform": "ios",
+  "version": "2.0",
+  "date": "2026-12-21",
+  "summary": "Better sync between devices, coding history for projects, and more control over voice, exports and gateways.",
+  "new": [
+    {
+      "title": "Session History in projects",
+      "detail": "See the latest edits, commits and pull requests from a coding chat."
+    },
+    {
+      "title": "Git status on project pages",
+      "detail": "See the current branch and changes, and refresh them."
+    },
+    {
+      "title": "Read-only gateways",
+      "detail": "Turn on Read-only gateway on a gateway’s settings page to prevent changes from this device."
+    },
+    {
+      "title": "Bring over HQ 1 chats",
+      "detail": "In Settings › Backup & Reset, import a copy of your HQ 1.x folder. It imports text only, and you can undo it."
+    },
+    {
+      "title": "Playback speed for voice memos",
+      "detail": "Change the speed while you review a memo, before you send it."
+    },
+    {
+      "title": "Voice model for this device",
+      "detail": "Choose one in Bot Info without changing the bot’s other devices."
+    },
+    {
+      "title": "Soft Tone",
+      "detail": "A gentler sound for finished replies."
+    }
+  ],
+  "improved": [
+    {
+      "title": "Your devices stay in step",
+      "detail": "Read chats, favorites, tasks and settings sync more reliably between iPhone, iPad and Mac."
+    },
+    {
+      "title": "Alerts from every gateway",
+      "detail": "Signed-in Hermes gateways can keep sending alerts after you switch to another one."
+    },
+    {
+      "title": "Safer sign-in with a setup code",
+      "detail": "You can check a gateway’s certificate fingerprint before you trust it."
+    }
+  ],
+  "test": [
+    "Read a chat on one device. Does it show as read on the other?",
+    "Switch gateways. Do alerts and drafts stay with the right account?"
+  ]
+}

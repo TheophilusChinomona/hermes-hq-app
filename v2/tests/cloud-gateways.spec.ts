@@ -19,7 +19,17 @@ async function openCloud(app: ElectronApplication, page: Page, management = fals
       BrowserWindow.prototype.loadURL = function (url, options) {
         if (url !== 'https://desk.agents.nousresearch.com/work') throw Error('Unexpected window')
         events.push('desktop')
-        return load.call(this, 'data:text/html,<h1>Fixture hosted desktop</h1>', options)
+        const { protocol } = this.webContents.session
+        if (!protocol.isProtocolHandled('https')) {
+          protocol.handle('https', (request) => {
+            if (request.url !== 'https://desk.agents.nousresearch.com/work')
+              return new Response('Forbidden', { status: 403 })
+            return new Response('<h1>Fixture hosted desktop</h1>', {
+              headers: { 'content-type': 'text/html; charset=utf-8' },
+            })
+          })
+        }
+        return load.call(this, url, options)
       }
     }
     let created = manage ? 'Marble' : '',
@@ -274,7 +284,7 @@ test('Cloud wake, hosted Desktop, compute, storage, team and lifecycle changes s
   await expect(desktop.getByRole('heading')).toHaveText('Fixture hosted desktop')
   expect(await desktop.evaluate(() => ['hq','process','require'].filter(key => key in window))).toEqual([])
   expect(await app.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('data:text/html'))!
+    const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === 'https://desk.agents.nousresearch.com/work')!
     return BrowserWindow.getAllWindows().every(w => w === win || w.webContents.session !== win.webContents.session)
   })).toBe(true)
   await desktopAction.click()

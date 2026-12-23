@@ -4,7 +4,7 @@ export const countsForPluginBadge = (name: string) => !ownAddOns.has(name)
 // Minimums shared with PushPolicy and BrowserAddOn in the assembled native client.
 export function addOnTarget(name: string, version: string, primary: boolean) {
   if (!ownAddOns.has(name) || !/^\d+\.\d+\.\d+$/.test(version)) return
-  const target = name.endsWith('-browser') ? '3.13.1' : primary ? '0.9.94' : '0.9.93'
+  const target = name.endsWith('-browser') ? '3.13.2' : primary ? '0.9.94' : '0.9.93'
   const installed = version.split('.').map(Number)
   for (const [i, component] of target.split('.').entries()) {
     if (installed[i] < Number(component)) return target

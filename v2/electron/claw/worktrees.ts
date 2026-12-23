@@ -5,6 +5,18 @@ import { projectList, projectRoot, projects } from './projects'
 import { isConversation, openChat } from './sessions'
 
 const title = (item: Data) => label(item, 'name', 'branch', 'id')
+export function validWorktreeRef(value: string, field: string) {
+  if (
+    value.startsWith('-') ||
+    value.includes('..') ||
+    /[\s\\\x00-\x1f\x7f]/.test(value) ||
+    value.startsWith('/') ||
+    value.endsWith('/') ||
+    value.includes('//')
+  )
+    throw Error('Enter a valid ' + field + '.')
+  return value
+}
 const stamp = (d: Data) =>
   JSON.stringify([
     d.id,
@@ -102,8 +114,10 @@ function addTree(root: string) {
           ],
           'Create a separate checkout in ' + root + '.',
           (v) => {
-            const ref = v.baseRef || v.branch
-            return { repoRoot: root, ...(v.name ? { name: v.name } : {}), ...(ref ? { baseRef: ref } : {}) }
+            const name = v.name ? validWorktreeRef(v.name, 'worktree name') : ''
+            const rawRef = v.baseRef || v.branch
+            const ref = rawRef ? validWorktreeRef(rawRef, 'base reference') : ''
+            return { repoRoot: root, ...(name ? { name } : {}), ...(ref ? { baseRef: ref } : {}) }
           },
           { sensitive: true, timeout: 45000, done: () => ({ notice: 'Worktree created.', next: 'back' }) },
         ),

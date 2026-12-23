@@ -10,6 +10,7 @@ import type {
   ProfilesConfigureResult,
 } from '../vendor/hermes/gateway-contract.generated'
 import { record, string } from '../src/shared/identity'
+import { safeArtifactPath } from '../src/shared/artifacts'
 import {
   tileSizes,
   tilePage,
@@ -187,8 +188,8 @@ async function change(board: Dashboard, req: TileChange, profiles: Set<string>, 
           const ref=remote.check({profile:req.profile,path:value,sid:string(req.sessionId)})
           await remote.stat(ref)
         } else {
-          const path = await files.validate(value)
-          if (!(await stat(path)).isFile()) throw new Error('Choose a regular file.')
+          const path = await files.validate(value, req.profile, string(req.sessionId) || undefined)
+          if (!safeArtifactPath(path) || !(await stat(path)).isFile()) throw new Error('Choose a regular file.')
         }
         pin = {
           id,
@@ -214,7 +215,16 @@ async function change(board: Dashboard, req: TileChange, profiles: Set<string>, 
   }
 }
 
-export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, grants?: ArtifactGrants, owner?:()=>import("electron").BrowserWindow|null,remote?:RemoteFiles,tileRoot?:(profile:string)=>string|undefined,remoteService?:import('./gatewayHttp').GatewayHttp) {
+export function tileOperations(
+  hermes: Pick<Hermes, 'client'>,
+  files: Files,
+  grants?: ArtifactGrants,
+  owner?: () => import('electron').BrowserWindow | null,
+  remote?: RemoteFiles,
+  tileRoot?: (profile: string) => string | undefined,
+  remoteService?: import('./gatewayHttp').GatewayHttp,
+  confirmSynced?: (pin: Tile, path: string) => Promise<boolean>,
+) {
   // The renderer may only request a pin from the last dashboard we read.
   // These paths are never added to the global chat attachment allowlist.
   let available = new Map<string, Tile>()
@@ -260,7 +270,7 @@ export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, gra
           await change(board,op,owners,files,remote)
           if(op.action==='pin'&&!op.link&&grants){
             const pin=board.pins[0]
-            const path=await files.validate(pin.value)
+            const path=await files.validate(pin.value,pin.profile,pin.sessionId||undefined)
             const root=tileRoot?.(pin.profile)
             if(root&&dirname(path)===root&&!pin.title&&path.endsWith('.html')){
               const doc=await new ManagedTiles(root).get(basename(path,'.html')).catch(()=>undefined)
@@ -323,6 +333,44 @@ export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, gra
     if (!isAbsolute(local)) throw new Error('Open this tile’s chat and pin a file with a full path.')
     return local
   }
+  async function authorizeLocalTile(pin: Tile, local: string, ref: { profile: string; id: string; expectedSource?: string }) {
+    if (!safeArtifactPath(local)) throw new Error('This file cannot be opened as a tile.')
+    const real = await realpath(local)
+    if (real !== local || !safeArtifactPath(real) || !(await stat(real)).isFile())
+      throw new Error('Choose a regular local tile file.')
+    const granted = await grants?.resolve(pin, local)
+    if (granted) return granted
+    const validated = await files.validate(local, pin.profile, pin.sessionId || undefined).catch(() => undefined)
+    if (validated && validated === real) return validated
+    // A synced pin arriving from another device confers no automatic read
+    // permission on this Mac. Require an explicit native confirmation and bind
+    // the approved file's identity into ArtifactGrants.
+    const approve = confirmSynced ?? (async (target: Tile, filePath: string) => {
+      const window = owner?.()
+      if (!window || window.isDestroyed()) return false
+      const { dialog } = require('electron') as typeof import('electron')
+      const clean = (v: string) => v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim().slice(0, 512)
+      const response = await dialog.showMessageBox(window, {
+        type: 'question',
+        buttons: ['Cancel', 'Allow tile'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: 'Allow this synced tile for @' + clean(target.profile) + ' to read this file?',
+        detail: clean(filePath) + '\n\nThis tile was pinned on another device and has not been approved on this Mac yet.',
+      })
+      return response.response === 1 && !window.isDestroyed()
+    })
+    if (!(await approve(pin, real)))
+      throw new Error('Select the file from a conversation or the file picker first.')
+    const current = source(ref)
+    if (tileSource(current) !== tileSource(pin)) throw new Error(conflict)
+    if ((await realpath(local)) !== real || !(await stat(real)).isFile() || !safeArtifactPath(real))
+      throw new Error('Choose a regular local tile file.')
+    const commit = await grants?.prepare(pin, real)
+    commit?.()
+    return real
+  }
   async function tilePreview(ref: { profile: string; id: string; media?:boolean; expectedSource?: string }) {
     const pin=source(ref)
     const live=pin.kind==='file'&&liveTileSource(pin.value)
@@ -346,18 +394,8 @@ export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, gra
     if(remote){
       return remote.preview({profile:pin.profile,sid:pin.sessionId||'',path:local},!!ref.media)
     }
-    // A synced pin is not permission to read arbitrary local files. Support
-    // HTML dashboards and raster images directly, after a deliberate click.
-    // A local pin grants this exact file to the dashboard only. A pin
-    // arriving from another device confers no general local read permission.
-    const standard=/\.(?:html?|png|jpe?g|webp|gif)$/i.test(local)
-    if(!standard){
-      const checked=await grants?.resolve(pin,local)
-      if(checked)return files.inspectTile(checked,!!ref.media)
-      return files.inspect(local,!!ref.media)
-    }
-    const path = await realpath(local)
-    if (path !== local || !(await stat(path)).isFile()) throw new Error('Choose a regular local tile file.')
+    const path = await authorizeLocalTile(pin, local, ref)
+    if (files.hasCustomLimit()) files.checkSize((await stat(path)).size)
     const preview=await files.inspectTile(path,!!ref.media)
     // Only local documents in the selected Bot's managed directory may
     // request Hermes usage or job data. A shared file cannot opt itself in.
@@ -380,7 +418,8 @@ export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, gra
       const ref={profile:req.profile,path,sid}
       return gatewayVersions(remote,ref,req,confirm,()=>tileSource(source(req))===original)
     }
-    return versionFiles(path,req,confirm)
+    const authorized = await authorizeLocalTile(pin, path, req)
+    return versionFiles(authorized,req,confirm)
   }
   async function pageVersions(req:VersionRequest){
     // An unpinned page must already have been chosen or opened in chat.
@@ -391,8 +430,8 @@ export function tileOperations(hermes: Pick<Hermes, 'client'>, files: Files, gra
       if(!ref)throw Error('Open a gateway page first.')
       return gatewayVersions(remote,ref,req,confirmation(req),()=>current()===ref)
     }
-    const path=await files.validate(req.id)
-    if(!/\.html?$/i.test(req.id)||!/\.html?$/i.test(path))throw Error('Select an HTML page.')
+    const path=await files.validate(req.id,req.profile)
+    if(!safeArtifactPath(path)||!/\.html?$/i.test(req.id)||!/\.html?$/i.test(path))throw Error('Select an HTML page.')
     return versionFiles(path,req,confirmation(req))
   }
   function confirmation(req:VersionRequest){

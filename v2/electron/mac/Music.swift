@@ -4,15 +4,27 @@ import Carbon
 // Keep automation source constant. Even the search text travels as a typed
 // event parameter, never through a shell, process argument or script source.
 @MainActor enum MacMusic {
-    static func permission(ask: Bool = false) -> String {
-        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
-        else { return "unavailable" }
+    private nonisolated static func determinePermission(ask: Bool) -> String {
         let target = NSAppleEventDescriptor(bundleIdentifier: "com.apple.Music")
         switch AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask) {
         case noErr: return "allowed"
         case OSStatus(errAEEventWouldRequireUserConsent): return "unknown"
         default: return "denied"
         }
+    }
+
+    static func permission(ask: Bool = false) -> String {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
+        else { return "unavailable" }
+        return determinePermission(ask: ask)
+    }
+
+    static func requestPermission() async -> String {
+        guard !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music").isEmpty
+        else { return "unavailable" }
+        return await Task.detached(priority: .userInitiated) {
+            determinePermission(ask: true)
+        }.value
     }
 
     static func perform(_ op: String, _ args: MacFields, _ scopes: Set<String>, _ expires: Date) throws -> MacFields {

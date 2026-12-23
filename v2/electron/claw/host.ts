@@ -2,6 +2,7 @@ import { clipboard, dialog, nativeImage, shell, type BrowserWindow } from 'elect
 import { basename } from 'node:path'
 import { open, stat, readFile, writeFile } from 'node:fs/promises'
 import { ClawWindows } from './windows'
+import { validExternalUrl } from './isolation'
 import { openClawDeviceId, type OpenClawCredentials } from '../openClawTransport'
 import { approveDevice } from '../deviceApproval'
 import type { HostOps } from './page'
@@ -100,7 +101,24 @@ export function clawHost(
       current()
       await clipboard.writeText(value)
     },
-    open: (url) => shell.openExternal(url),
+    open: (url) => shell.openExternal(validExternalUrl(url)),
+    async confirmExternal(url, host) {
+      const win = current()
+      const checked = new URL(validExternalUrl(url))
+      const result = await dialog.showMessageBox(win, {
+        type: 'question',
+        message: 'Open ' + (host || checked.host) + ' in your browser?',
+        detail:
+          'This OpenClaw gateway advertised a Control UI on a different address:\n\n' +
+          checked.origin +
+          checked.pathname,
+        buttons: ['Cancel', 'Open'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      return result.response === 1 && current() === win
+    },
     approve: () => approveDevice('gatewayEdit'),
     async reveal(title, detail, qr) {
       const win = current()

@@ -18,17 +18,35 @@ export async function connectorSignIn(parent: BrowserWindow | undefined, url: st
       done({})
     } catch { done({ cancel: true }) }
   })
+  const allowed = (raw: string, isMainFrame: boolean) => {
+    if (!isMainFrame && raw === 'about:blank') return true
+    try {
+      authorizationPage(raw)
+      return true
+    } catch {
+      return false
+    }
+  }
   const win = new BrowserWindow({ parent, width: 560, height: 740, title: page.host,
     webPreferences: { session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false,
       webSecurity: true, webviewTag: false, devTools: false, disableDialogs: true, spellcheck: false } })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-attach-webview', event => event.preventDefault())
+  win.webContents.on('will-navigate', event => { if (!allowed(event.url, true)) event.preventDefault() })
+  win.webContents.on('will-redirect', event => { if (!allowed(event.url, event.isMainFrame)) event.preventDefault() })
+  win.webContents.on('will-frame-navigate', event => { if (!allowed(event.url, event.isMainFrame)) event.preventDefault() })
   win.on('page-title-updated', event => event.preventDefault())
   win.webContents.on('did-navigate', (_event, address) => {
     try { win.setTitle('Private sign-in · ' + authorizationPage(address).host) } catch { win.destroy() }
   })
-  const close = () => { if (!win.isDestroyed()) win.destroy() }
+  const close = () => { clearTimeout(timer); if (!win.isDestroyed()) win.destroy() }
   const timer = setTimeout(close, 15 * 60000)
-  win.once('closed', () => { clearTimeout(timer); void isolated.clearStorageData().catch(() => {}) })
+  timer.unref?.()
+  win.once('closed', () => {
+    clearTimeout(timer)
+    isolated.webRequest.onBeforeRequest(null)
+    void isolated.clearStorageData().catch(() => {})
+  })
   void win.loadURL(page.url).catch(() => { if (!win.isDestroyed() && !win.webContents.getURL()) close() })
   return close
 }

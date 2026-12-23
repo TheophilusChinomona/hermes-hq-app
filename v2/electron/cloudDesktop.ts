@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, session, shell, type Session } from 'electr
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { authorizationPage } from './authorizationPage'
 import { cloudAddress, desktopStatus } from './cloudTools'
 import { record } from '../src/shared/identity'
 import type { CloudAgent } from '../src/shared/cloud'
@@ -12,6 +13,84 @@ import { responseBytes } from './gatewayHttp'
 const digest = (id: string) => createHash('sha256').update(id).digest('hex')
 const directory = (account: string) => join(app.getPath('userData'), 'hosted-desktops', digest(account))
 const protectedSites = new WeakSet<Session>()
+const authHostPatterns = [
+  /^nousresearch\.com$/i,
+  /^(?:portal|auth|login|sso|id|accounts|cloud)\.nousresearch\.com$/i,
+  /^[a-z0-9-]+\.cloudflareaccess\.com$/i,
+  /^accounts\.google\.com$/i,
+  /^github\.com$/i,
+  /^appleid\.apple\.com$/i,
+  /^login\.microsoftonline\.com$/i,
+  /^login\.live\.com$/i,
+  /^auth\.privy\.io$/i,
+  /^[a-z0-9-]+\.auth0\.com$/i,
+  /^[a-z0-9-]+\.okta\.com$/i,
+  /^[a-z0-9-]+\.clerk\.accounts\.dev$/i,
+  /^accounts\.[a-z0-9-]+\.clerk\.com$/i,
+  /^api\.workos\.com$/i,
+  /^authkit\.[a-z0-9-]+\.workos\.com$/i,
+  /^discord\.com$/i,
+]
+export function validCloudDesktopAddress(base: string, candidate: string) {
+  const baseURL = URL.parse(base)
+  const normalized = cloudAddress(candidate)
+  const target = normalized && URL.parse(normalized)
+  if (!baseURL || !target) return false
+  if (target.origin === baseURL.origin) return true
+  return (
+    baseURL.hostname.toLowerCase().endsWith('.agents.nousresearch.com') &&
+    /^[a-z0-9-]+\.agents\.nousresearch\.com$/i.test(target.hostname)
+  )
+}
+export function cloudDesktopAllowedNavigation(raw: string, desktopOrigin: string, baseOrigin: string) {
+  let page: ReturnType<typeof authorizationPage>
+  try {
+    page = authorizationPage(raw)
+  } catch {
+    return false
+  }
+  const url = new URL(page.url)
+  if (url.origin === desktopOrigin || url.origin === baseOrigin) return true
+  return authHostPatterns.some((pattern) => pattern.test(url.hostname))
+}
+export function cloudDesktopAllowedSubframe(raw: string, desktopOrigin: string, baseOrigin: string) {
+  if (raw === 'about:blank' || raw === 'about:srcdoc') return true
+  if (raw.toLowerCase().startsWith('blob:')) {
+    const origin = URL.parse(raw.slice(5))?.origin
+    return origin === desktopOrigin || origin === baseOrigin
+  }
+  return cloudDesktopAllowedNavigation(raw, desktopOrigin, baseOrigin)
+}
+export function cloudDesktopAllowedRequest(
+  details: { url: string; resourceType?: string },
+  desktopOrigin: string,
+  baseOrigin: string,
+) {
+  const { url: raw, resourceType } = details
+  const lower = raw.toLowerCase()
+  if (resourceType === 'mainFrame') return cloudDesktopAllowedNavigation(raw, desktopOrigin, baseOrigin)
+  if (resourceType === 'subFrame') return cloudDesktopAllowedSubframe(raw, desktopOrigin, baseOrigin)
+  if (lower.startsWith('data:')) return true
+  if (lower.startsWith('blob:')) {
+    const origin = URL.parse(raw.slice(5))?.origin
+    return origin === desktopOrigin || origin === baseOrigin
+  }
+  if (resourceType === 'webSocket' || lower.startsWith('wss:') || lower.startsWith('ws:')) {
+    if (!lower.startsWith('wss:')) return false
+    try {
+      const checked = new URL(authorizationPage('https:' + raw.slice(4)).url)
+      return checked.origin === desktopOrigin || checked.origin === baseOrigin
+    } catch {
+      return false
+    }
+  }
+  try {
+    authorizationPage(raw)
+    return true
+  } catch {
+    return false
+  }
+}
 export class CloudDesktop {
   private windows = new Map<string, { account: string; agent: string; win: BrowserWindow }>()
   async open(agent: CloudAgent, account: string, signal: AbortSignal) {
@@ -24,7 +103,8 @@ export class CloudDesktop {
       previous.focus()
       return
     }
-    let address = new URL(base).origin + '/'
+    const baseOrigin = new URL(base).origin
+    let address = baseOrigin + '/'
     let problem: string | undefined
     try {
       const status = await fetch(base + '/api/status', {
@@ -35,19 +115,28 @@ export class CloudDesktop {
       const data = record(JSON.parse((await responseBytes(status, 256 * 1024)).toString()))
       if (status.ok) {
         const desktop = desktopStatus(data)
-        address = desktop.address ?? address
-        problem = desktop.problem
+        if (desktop.address) {
+          if (validCloudDesktopAddress(base, desktop.address)) address = desktop.address
+          else problem = 'This agent returned an unexpected hosted desktop address.'
+        } else if (typeof data.webapp_url === 'string' && data.webapp_url.trim()) {
+          problem = 'This agent returned an unexpected hosted desktop address.'
+        }
+        problem = desktop.problem ?? problem
       }
     } catch {
       /* A gateway with a protected status endpoint signs in from its root. */
     }
     signal.throwIfAborted()
     if (problem) throw Error(problem)
+    const desktopOrigin = new URL(address).origin
     const site = session.fromPath(join(directory(account), digest(agent.id) + '-' + digest(base)))
     site.setPermissionCheckHandler(() => false)
     site.setPermissionRequestHandler((_w, _p, done) => done(false))
     site.setDevicePermissionHandler(() => false)
     site.setDisplayMediaRequestHandler((_request, done) => done(null))
+    site.webRequest.onBeforeRequest((details, done) => {
+      done({ cancel: !cloudDesktopAllowedRequest(details, desktopOrigin, baseOrigin) })
+    })
     if (!protectedSites.has(site)) {
       site.on('will-download', (event) => event.preventDefault())
       protectedSites.add(site)
@@ -64,8 +153,11 @@ export class CloudDesktop {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
+        webSecurity: true,
         webviewTag: false,
+        devTools: false,
         disableDialogs: true,
+        spellcheck: false,
       },
     })
     this.windows.set(key, { win, account, agent: agent.id })
@@ -75,7 +167,7 @@ export class CloudDesktop {
     const external = async (raw: string) => {
       const url = URL.parse(raw)
       if (asking || !url || url.protocol !== 'https:' || url.username || url.password ||
-          !win.isFocused() || URL.parse(web.getURL())?.origin !== new URL(address).origin) return
+          !win.isFocused() || URL.parse(web.getURL())?.origin !== desktopOrigin) return
       asking = true
       try {
         const answer = await dialog.showMessageBox(win, {
@@ -90,21 +182,23 @@ export class CloudDesktop {
       return { action: 'deny' }
     })
     web.on('will-attach-webview', (event) => event.preventDefault())
-    const allowed = (raw: string) => {
-      const url = URL.parse(raw)
-      if (!url || url.protocol !== 'https:' || url.username || url.password || url.port) return false
-      if (url.hostname === 'nousresearch.com' || url.hostname.endsWith('.nousresearch.com')) return true
-      const from = URL.parse(web.getURL())
-      return !!from && from.protocol === 'https:' && from.hostname !== new URL(address).hostname
-    }
     web.on('will-navigate', (event) => {
-      if (!allowed(event.url)) {
+      if (!cloudDesktopAllowedNavigation(event.url, desktopOrigin, baseOrigin)) {
         event.preventDefault()
         void external(event.url).catch(() => {})
       }
     })
     web.on('will-redirect', (event) => {
-      if (event.isMainFrame && !allowed(event.url)) event.preventDefault()
+      const ok = event.isMainFrame
+        ? cloudDesktopAllowedNavigation(event.url, desktopOrigin, baseOrigin)
+        : cloudDesktopAllowedSubframe(event.url, desktopOrigin, baseOrigin)
+      if (!ok) event.preventDefault()
+    })
+    web.on('will-frame-navigate', (event) => {
+      const ok = event.isMainFrame
+        ? cloudDesktopAllowedNavigation(event.url, desktopOrigin, baseOrigin)
+        : cloudDesktopAllowedSubframe(event.url, desktopOrigin, baseOrigin)
+      if (!ok) event.preventDefault()
     })
     const cancel = () => {
       if (!win.isDestroyed()) win.destroy()
@@ -112,6 +206,7 @@ export class CloudDesktop {
     signal.addEventListener('abort', cancel, { once: true })
     win.once('closed', () => {
       if (this.windows.get(key)?.win === win) this.windows.delete(key)
+      site.webRequest.onBeforeRequest(null)
       site.flushStorageData()
       void site.closeAllConnections().catch(() => {})
     })

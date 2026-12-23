@@ -138,6 +138,7 @@ test(
 test('forged, ambiguous and denied callbacks never cause a token exchange', { timeout: 5000 }, async (t) => {
   const calls = fixture(t, () => assert.fail('Unexpected exchange'))
   for (const bad of ['wrong-state', 'duplicate', 'error']) {
+    const controller = new AbortController()
     await assert.rejects(
       signInRemote(
         base,
@@ -146,14 +147,20 @@ test('forged, ambiguous and denied callbacks never cause a token exchange', { ti
           if (bad === 'wrong-state') {
             const state = target.searchParams.get('state')!
             target.searchParams.set('state', (state[0] === 'A' ? 'B' : 'A') + state.slice(1))
+            const res = await loopback(target)
+            assert.equal(res.status, 400)
+            assert.equal(res.headers.get('x-content-type-options'), 'nosniff')
+            // Invalid state must keep the callback listener alive instead of aborting the active sign-in.
+            controller.abort()
+            return
           }
           if (bad === 'duplicate') target.searchParams.append('code', 'other')
           if (bad === 'error') target.searchParams.set('error', 'refused')
           await loopback(target)
         },
-        AbortSignal.timeout(4000),
+        AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
       ),
-      /confirm the sign-in/,
+      bad === 'wrong-state' ? /cancelled/ : /confirm the sign-in/,
     )
   }
   assert.deepEqual(calls, ['/api/status', '/api/status', '/api/status'])

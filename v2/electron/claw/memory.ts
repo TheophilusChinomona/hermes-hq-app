@@ -21,11 +21,14 @@ import { memoryImport } from './migration'
 
 export const slot = (base: Config) => text(at(base.value, 'plugins', 'slots', 'memory')) || 'memory-core'
 const healthMethod = 'doctor.memory.status'
+const wrongAgent = (value: unknown, agentId: string) => value !== undefined && value !== agentId
+const agentChanged = 'This section changed. Refresh and try again.'
 export async function memoryHealth(p: Page) {
   let status: Data = {}
   if (p.can(healthMethod))
     await p.part('Memory health', async () => {
       status = await p.call(healthMethod, { agentId: p.profile })
+      if (wrongAgent(status.agentId, p.profile)) throw Error(agentChanged)
       showHealth(p, status, true)
     })
   return status
@@ -65,10 +68,13 @@ function showHealth(p: Page, d: Data, probe: boolean) {
           {
             grant: 'write',
             timeout: 35000,
-            done: (result) => ({
-              notice: 'Embedding check finished.',
-              next: screen('Embedding check', (page) => showHealth(page, result, false)),
-            }),
+            done: (result) => {
+              if (wrongAgent(result.agentId, p.profile)) throw Error(agentChanged)
+              return {
+                notice: 'Embedding check finished.',
+                next: screen('Embedding check', (page) => showHealth(page, result, false)),
+              }
+            },
           },
         ),
     ),
@@ -95,6 +101,11 @@ function preview(p: Page, hit: Data, name: string, first: number, last: number, 
       const d = provider
         ? await page.call('memory.get', { agentId, reference, from, lines: 250 })
         : await page.call('agents.workspace.get', { agentId, path: name })
+      if (
+        wrongAgent(d.agentId, agentId) ||
+        (!provider && wrongAgent(at(d, 'file', 'agentId'), agentId))
+      )
+        throw Error(agentChanged)
       const raw = provider ? d.text : (at(d, 'file', 'content') ?? d.content)
       if (d.status === 'not_found' || typeof raw !== 'string')
         throw Error('This memory source is no longer available.')
@@ -139,8 +150,11 @@ function search(v: Values, provider: boolean) {
       if ((e as { code?: string })?.code !== 'INVALID_REQUEST') throw e
       result = await p.call('memory.search', useV2 ? params : modern, 'read', 25000)
     }
+    if (wrongAgent(result.agentId, p.profile)) throw Error(agentChanged)
     const hits = rows(result.hits ?? result.results).filter(
-      (h) => v.source === 'all' || (text(h.source) || 'memory').toLowerCase() === v.source,
+      (h) =>
+        !wrongAgent(h.agentId, p.profile) &&
+        (v.source === 'all' || (text(h.source) || 'memory').toLowerCase() === v.source),
     )
     p.group('Search', [
       row(

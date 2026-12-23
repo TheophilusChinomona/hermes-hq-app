@@ -1,5 +1,6 @@
 """Build HQ's native Mac tools alongside HQ Bot from a clean public source archive."""
 import argparse
+import importlib.util
 import json
 import os
 import plistlib
@@ -70,6 +71,42 @@ def configure_phone_provider(src):
                      'https://ask-owner.invalid/hermes-hq', 'HQ_SAMPLEHOST_BASE_URL'):
         if required not in source:
             raise ValueError('Unexpected phone client endpoint configuration')
+
+
+def write_build_notes(src):
+    """Bundle the release notes. A numbered TestFlight or App Store build needs its own first."""
+    spec = importlib.util.spec_from_file_location('release_notes', BASE / 'scripts/release-notes.py')
+    notes = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(notes)
+    numbered = os.environ.get('BUILD') if os.environ.get('HQ_ORIGINAL') == 'YES' else None
+    try:
+        rows = notes.bundle('ios', numbered)
+    except notes.NotesError as error:
+        raise SystemExit(str(error)) from None
+    (src / 'App/Resources/releaseNotes.json').write_text(json.dumps(rows, ensure_ascii=False, indent=1) + '\n')
+
+
+def add_interface_fonts(src):
+    """Register the same offline faces as the desktop picker in the mobile archive."""
+    families = BASE / 'src/fonts/families'
+    resources = src / 'App/Resources'
+    plist = src / 'App/Info.plist'
+    # Xcode preprocesses #if directives in this template before it becomes a valid plist.
+    info = plist.read_text()
+    anchor = '<string>Oswald.ttf</string>'
+    if info.count(anchor) != 1:
+        raise ValueError('Review UIAppFonts in the pinned app')
+    fonts = sorted(families.glob('*.ttf'))
+    for font in fonts:
+        shutil.copy2(font, resources / 'Fonts' / font.name)
+    entries = ''.join(f'\n\t\t<string>{font.name}</string>' for font in fonts)
+    plist.write_text(info.replace(anchor, anchor + entries))
+
+    licenses = resources / 'Licenses/licenses.json'
+    notices = json.loads(licenses.read_text())
+    notices.append({'name': 'Interface fonts', 'version': '', 'license': 'OFL-1.1',
+                    'text': (families / 'OFL.txt').read_text()})
+    licenses.write_text(json.dumps(notices, ensure_ascii=False, indent=1) + '\n')
 
 
 def assemble(src, mobile, *, profile=False):
@@ -322,6 +359,8 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1247-limits.patch',
         BASE / ('native/a tester-1247-mobile-limits.patch' if mobile else 'native/a tester-1247-mac-limits.patch'), cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1277-limits-direction.patch', cwd=BASE)
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/favorite-tile-previews.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1137-task-watcher.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1225-talk-start.patch', cwd=BASE)
     if not mobile:
@@ -339,7 +378,8 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-queue-context-tests.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/completion-volume.patch',
-            BASE / 'native/phone-task-chats.patch', cwd=BASE)
+            BASE / 'native/phone-task-chats.patch', BASE / 'native/phone-fonts.patch', cwd=BASE)
+        add_interface_fonts(src)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1329-thread-activity.patch', cwd=BASE)
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1327-usage-availability.patch', cwd=BASE)
@@ -356,6 +396,8 @@ def assemble(src, mobile, *, profile=False):
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1295-sessions.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/draft-chat-model.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/security-hardening.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/browser-handoff.patch', cwd=BASE)
     # Apply after platform patches so both variants use the same UI vocabulary.
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/localization.patch',
         BASE / ('native/localization-ios.patch' if mobile else 'native/localization-mac.patch'), cwd=BASE)
@@ -363,6 +405,9 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
             BASE / 'native/phone-project-header.patch', BASE / 'native/phone-project-tests.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/openclaw-polish.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-build-notes.patch', cwd=BASE)
+        shutil.copy2(BASE / 'native/BuildNotes.swift', src / 'App/WhatsNew/BuildNotes.swift')
+        write_build_notes(src)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

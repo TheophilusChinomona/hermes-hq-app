@@ -90,10 +90,23 @@ export type BrowserHistoryCommand=PageOwner & (
   | {action:'pin';url:string;enabled:boolean}
   | {action:'forget'}
 )
+export function isLoopbackHost(host: string): boolean {
+  const value = host.trim().toLowerCase()
+  if (!value) return false
+  if (/^(?:[a-z0-9_-]+\.)*localhost\.?$/.test(value)) return true
+  const bare = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value
+  if (/^(?:127|0)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(bare)) return true
+  if (bare === '::' || bare === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(bare)) return true
+  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(bare)) return true
+  if (/^::ffff:(?:0|[0-9a-f]{1,2}):[0-9a-f]{1,4}$/.test(bare)) return true
+  if (/^::ffff:(?:127|0)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(bare)) return true
+  return false
+}
+
 // A gateway may report a model server's base URL as a browser destination.
 export function isLocalModelAPI(address: string) {
   const url = new URL(address)
-  if (!/^(?:(?:.*\.)?localhost\.?|127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\])$/i.test(url.hostname)) return false
+  if (!isLoopbackHost(url.hostname)) return false
   try {
     return /\/v\d+(?:\/(?:models|chat\/completions|completions|responses|embeddings))?\/?$/i.test(decodeURIComponent(url.pathname))
   } catch {

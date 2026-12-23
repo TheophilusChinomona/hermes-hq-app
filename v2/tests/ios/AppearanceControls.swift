@@ -12,6 +12,7 @@ extension PhoneDock {
         let list = all["settings.appearance-list"].firstMatch
         let ring = app.switches["theme.workingRing"].firstMatch
         let appearance = app.buttons["settings.appearance"].firstMatch
+        let font = app.buttons["settings.interface-font"].firstMatch
         let drive = app.buttons["settings.thinking-drive"].firstMatch
         let compact = app.buttons["Compact"].firstMatch
         let connectors = app.buttons["settings.chats-under-row"].firstMatch
@@ -29,7 +30,8 @@ extension PhoneDock {
         func reveal(_ item: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
             // Expanded quick actions can take several screens on an iPhone SE.
             for _ in 0..<14 {
-                if item.isHittable { return }
+                // A partially visible row can be hittable while its switch is below the screen.
+                if item.isHittable && item.frame.midY < app.frame.maxY - 24 { return }
                 let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.76))
                 start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -180)),
                             withVelocity: 300, thenHoldForDuration: 0.2)
@@ -82,6 +84,12 @@ extension PhoneDock {
         XCTAssertFalse(app.switches["theme.highContrast"].firstMatch.exists)
         XCTAssertFalse(app.sliders["theme.desktopRadius"].firstMatch.exists)
 
+        reveal(font)
+        XCTAssertEqual(font.value as? String, "Default")
+        for option in ["System", "Monospaced", "Avenir Next", "Barlow Condensed", "Bebas Neue", "Nous"] {
+            choose(font, option)
+        }
+        shot("Nous font")
         let larger = app.buttons["150%"].firstMatch
         reveal(larger)
         tap(larger)
@@ -120,6 +128,8 @@ extension PhoneDock {
         app.terminate()
         app.launch()
         open()
+        reveal(font)
+        XCTAssertEqual(font.value as? String, "Nous")
         reveal(drive)
         XCTAssertEqual(drive.value as? String, "Calm")
         reveal(ring)
@@ -136,6 +146,8 @@ extension PhoneDock {
         shot("Reset sessions")
 
         open()
+        reveal(font)
+        XCTAssertEqual(font.value as? String, "Default")
         let chat = app.buttons["settings.chat-bubbles-row"]
         reveal(drive)
         XCTAssertEqual(drive.value as? String, "Lightspeed")
