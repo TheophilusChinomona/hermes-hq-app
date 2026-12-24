@@ -14,11 +14,23 @@ const clean = (x: unknown) => maskSecrets(string(x).slice(0, 500))
 const list = (x: unknown) => (Array.isArray(x) ? x.slice(0, 800).map(record) : [])
 const count = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : undefined)
 export { usage } from './gatewayUsage'
-function receipt(value: unknown) {
+// Hermes 1.1 checks saved chats before it changes anything.
+const stops: Record<string, string> = {
+  incompatible_saved_state:
+    'Hermes was not updated. The new version cannot read some of your saved chats, so nothing was changed.',
+  state_compat_unverified:
+    'Hermes was not updated. It could not check your saved chats, so nothing was changed.',
+}
+const stopped = (full: unknown) => {
+  const name = string(record(full).stop_class)
+  return Object.hasOwn(stops, name) ? stops[name] : ''
+}
+function receipt(value: unknown, full: unknown = value) {
   const v = record(value),
     action = record(v.user_action)
   return {
     outcome: clean(v.outcome),
+    stop: stopped(full),
     version: clean(v.post_version) || clean(record(v.post_update).version),
     followup: [...list(v.followups), action]
       .map((r) => [clean(r.step), clean(r.reason)].filter(Boolean).join(' · '))
@@ -103,10 +115,20 @@ export async function checkUpdate(http: GatewayHttp, force = false, summary = fa
 }
 export async function lastUpdate(http: GatewayHttp) {
   try {
-    return receipt((await http({ profile: 'default', path: '/api/hermes/update/receipt' })).summary)
+    const reply = await http({ profile: 'default', path: '/api/hermes/update/receipt' })
+    return receipt(reply.summary, reply.receipt)
   } catch (error) {
     if (error instanceof GatewayHttpError && error.status === 404) return receipt(undefined)
     throw error
+  }
+}
+// The status summary leaves out why a run stopped. The full receipt says it, but is shared by every run.
+async function stopReason(http: GatewayHttp, id: string) {
+  try {
+    const { receipt: full } = await http({ profile: 'default', path: '/api/hermes/update/receipt', timeout: 10000 })
+    return actionId(record(full).action_id) === id ? stopped(full) : ''
+  } catch {
+    return ''
   }
 }
 export type Job = { profile: string; operation: Operation }
@@ -173,6 +195,10 @@ export async function operationStatus(http: GatewayHttp, q: Run) {
   const active = r.running === true && r.cancelling !== true && r.cancelled !== true
   const waiting = active && r.waiting_for_idle === true
   const work = update ? activity(r) : undefined
+  const result = receipt(update && id && record(r.receipt).action_id !== undefined &&
+    actionId(record(r.receipt).action_id) !== id ? undefined : r.receipt)
+  if (update && id && r.running !== true && r.cancelled !== true && code !== 0 && !result.stop)
+    result.stop = await stopReason(http, id)
   return {
     running: r.running === true,
     update: update ? {
@@ -185,8 +211,7 @@ export async function operationStatus(http: GatewayHttp, q: Run) {
     } : undefined,
     code,
     reason: '',
-    receipt: receipt(update && id && record(r.receipt).action_id !== undefined &&
-      actionId(record(r.receipt).action_id) !== id ? undefined : r.receipt),
+    receipt: result,
     lines: maskSecrets(lines.slice(Math.max(0, begin)).join('\n')).split('\n').filter(Boolean).slice(-30).map(clean),
   }
 }

@@ -3,16 +3,25 @@ import { parseHead } from '../hq/heads/head'
 import { normalizedColor, record } from './identity'
 import { shapes, type Face } from './types'
 
-type Drawing = Pick<Face, 'shape' | 'color' | 'head'>
+type Drawing = Pick<Face, 'shape' | 'color' | 'head' | 'image'>
 
-// Only the drawing may follow a link. Rebuild it at the boundary, including
-// the nested head, so no photo, asset reference or extra metadata can travel.
+/** A Bot’s photo as another gateway’s window on this Mac may show it: a small
+ * inline picture, never an address to load. */
+export function linkedPhoto(value: unknown) {
+  return typeof value === 'string' && value.length <= 96_000 &&
+    /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : undefined
+}
+
+// Only the drawing and the Bot's own photo may follow a link. Rebuild both at the
+// boundary, including the nested head, so no asset reference or extra metadata can travel.
 export function linkedFace(value: unknown, profile: string): Drawing {
   const face = record(value)
+  const image = linkedPhoto(face.image)
   return {
     shape: shapes.find((shape) => shape === face.shape) ?? 'blob',
     color: normalizedColor(face.color, profile),
     head: parseHead(face.head) ?? undefined,
+    ...(image ? { image } : {}),
   }
 }
 
@@ -257,7 +266,7 @@ export type LinkedView = {
   prompt?: LinkedPrompt
   canSide?: boolean
   side?: import('./clawSide').SideState
-  approval?: { ticket: string; title: string; detail?: string; choices: ('once' | 'deny')[] }
+  approval?: { ticket: string; title: string; detail?: string; choices: ('once' | 'deny')[]; card?: import('./approvalCard').ApprovalCard }
   running: boolean
   blocked?: string
   disconnected?: boolean
@@ -272,7 +281,7 @@ export type LinkedRequest =
       | { action: 'pick' }
       | { action: 'memo'; data: ArrayBuffer; wave: number[]; typedTranscript?: string; transcribe?: boolean }
       | { action: 'remove' | 'saveFile'; file: string }
-      | { action: 'answer'; ticket: string; value: 'once' | 'deny' }
+      | { action: 'answer'; ticket: string; value: 'once' | 'deny'; include?: number[] }
       | { action: 'clarify'; ticket: string; answers?: string[]; dismiss?: boolean; explain?: boolean }
       | { action: 'protected'; ticket: string; decline?: boolean }
       | {

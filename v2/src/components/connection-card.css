@@ -52,6 +52,16 @@
   font-size: var(--type-caption);
   color: var(--muted);
 }
+.connection-launch {
+  display: grid;
+  min-width: 0;
+}
+.connection-launch code {
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .connection-actions {
   display: flex;
   align-items: center;

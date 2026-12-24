@@ -1,0 +1,342 @@
+diff --git a/HermesKit/Net/GatewayAuth.swift b/HermesKit/Net/GatewayAuth.swift
+index c7a9322..282e44d 100644
+--- a/HermesKit/Net/GatewayAuth.swift
++++ b/HermesKit/Net/GatewayAuth.swift
+@@ -541,14 +541,19 @@ actor GatewayAuth {
+         throw GatewayFailure.sessionEnded
+     }
+ 
+-    /// [ssh] The loopback session's "renewal" (`LoopbackSession`): Hermes's page again, for the token of its current
+-    /// run. A page without one means its sign-in gate is on now: this session is over. The same token as the one
+-    /// refused is no answer either way; the session is kept and the caller's ladder asks again.
++    /// [ssh] The loopback session's "renewal" (`LoopbackSession`): Hermes's page or sign-in file again, for the token of
++    /// its current run. None at all means its sign-in gate is on now: this session is over. The same token as the one
++    /// refused, or a file that can't be read (a restart is still writing it), is no answer either way; the session is
++    /// kept and the caller's ladder asks again.
+     private func rereadLoopback(_ tokens: NousTokens) async throws -> String {
+         let sshRoute = stored.ssh.map { transport.sshRoute ?? SSHTunnelRoute(tunnels: tunnels, savedLocalPort: $0.localPort) }
+-        guard let token = try await LoopbackSession.read(base: base, transport: transport, sshRoute: sshRoute, timeout: Self.refreshTimeout) else {
+-            throw GatewayFailure.sessionEnded
++        let read: String?
++        do { read = try await LoopbackSession.read(base: base, transport: transport, sshRoute: sshRoute, timeout: Self.refreshTimeout) }
++        catch GatewayFailure.sshTokenUnreadable {
++            AppLog.note("auth", "the sign-in file of the Hermes behind SSH could not be read: session kept")
++            throw GatewayFailure.unavailable
+         }
++        guard let token = read else { throw GatewayFailure.sessionEnded }
+         if closed { throw GatewayFailure.connectionChanged }
+         guard token != tokens.accessToken else { throw GatewayFailure.unavailable }
+         let renewed = LoopbackSession.tokens(token)
+diff --git a/HermesKit/Net/GatewayFailure.swift b/HermesKit/Net/GatewayFailure.swift
+index 71dd06b..f10644c 100644
+--- a/HermesKit/Net/GatewayFailure.swift
++++ b/HermesKit/Net/GatewayFailure.swift
+@@ -57,6 +57,8 @@ nonisolated enum GatewayFailure: Error, Sendable, Hashable, CustomStringConverti
+     case ssh(SSHFailure)
+     /// [ssh] The Hermes at the tunnel's end asks for a sign-in of its own, which a tunnel's plain http can't carry.
+     case sshGated
++    /// [ssh] That Hermes has no sign-in gate, but keeps its token in a file this SSH user can't read (or wrote none).
++    case sshTokenUnreadable
+ 
+     /// Stable code (spec 01 §18).
+     var code: String {
+@@ -102,6 +104,7 @@ nonisolated enum GatewayFailure: Error, Sendable, Hashable, CustomStringConverti
+         case .heldTimeout: "timeout"              // [offline]
+         case .ssh(let failure): Self.sshCode(failure)
+         case .sshGated: "ssh-gated"
++        case .sshTokenUnreadable: "ssh-token-unreadable"
+         }
+     }
+ 
+@@ -187,6 +190,7 @@ nonisolated enum GatewayFailure: Error, Sendable, Hashable, CustomStringConverti
+         case .heldTimeout: "\(HostWord.sentence) isn’t answering right now. Try again in a moment."        // [offline]
+         case .ssh(let failure): Self.sshMessage(failure)
+         case .sshGated: "That Hermes asks for a sign-in of its own, which doesn’t work through SSH. Go back, choose I Already Have an Address, and use the address it was set up with."
++        case .sshTokenUnreadable: "Hermes is running, but this SSH user can’t read its sign-in file. Use the same user that runs Hermes, or restart it with hermes dashboard --no-open."
+         }
+     }
+ 
+diff --git a/HermesKit/Net/SSH/LoopbackSession.swift b/HermesKit/Net/SSH/LoopbackSession.swift
+index 8bf6ce0..44e95a3 100644
+--- a/HermesKit/Net/SSH/LoopbackSession.swift
++++ b/HermesKit/Net/SSH/LoopbackSession.swift
+@@ -4,10 +4,15 @@
+ // serve`'s token-only one), takes it as `Authorization: Bearer` on every request, and as `?token=` on a socket (it
+ // mints no tickets). The token lasts until Hermes restarts; then the page has the next one.
+ //
++// Newer versions print no token on any page. They leave it in a file only the same user of that computer can read
++// (`host-serve.token`, beside a record of the port it is for), so there the SSH sign-in reads that file instead. The
++// page is still asked first: an older Hermes writes no such file.
++//
+ // So the app keeps it as a bearer pair with no refresh token (`NousTokens`, provider "loopback"): requests carry it
+ // like any bearer, and where another session would renew or mint a ticket, this one reads the page again
+ // (`GatewayAuth`). Being able to reach that loopback at all, through the SSH sign-in, is the credential.
+ 
++import CryptoKit
+ import Foundation
+ 
+ nonisolated enum LoopbackSession {
+@@ -28,8 +33,9 @@ nonisolated enum LoopbackSession {
+         return String(match.1)
+     }
+ 
+-    /// Reads the page at the gateway's root for its token. nil: Hermes answered without one (its gate is on).
+-    /// Throws when nothing answered, or what answered isn't a page at all.
++    /// The token of the Hermes at `base`: from the page at its root, or through SSH from the file it leaves for its own
++    /// user. nil: its sign-in gate is on. Throws when nothing answered, when what answered isn't Hermes at all, and
++    /// `sshTokenUnreadable` when a Hermes without a gate has no file this SSH user can read.
+     static func read(base: URL, transport: HTTPTransport, sshRoute: SSHTunnelRoute? = nil, timeout: TimeInterval = 15) async throws -> String? {
+         var request = URLRequest(url: try GatewayAddress.endpoint(base: base, path: "/"), timeoutInterval: timeout)
+         request.setValue("text/html", forHTTPHeaderField: "Accept")
+@@ -42,9 +48,66 @@ nonisolated enum LoopbackSession {
+         catch { throw GatewayFailure.from(error) }
+         guard response.statusCode == 200 else {
+             if (300..<400).contains(response.statusCode) || response.statusCode == 401 { return nil }   // its login page
++            // `hermes serve` has no pages at all now.
++            if response.statusCode == 404, let sshRoute { return try await hostToken(base: base, transport: transport, sshRoute: sshRoute, timeout: timeout) }
+             throw GatewayFailure.from(status: response.statusCode, body: nil)
+         }
+-        return token(inPage: String(decoding: data, as: UTF8.self))
++        if let token = token(inPage: String(decoding: data, as: UTF8.self)) { return token }
++        guard let sshRoute else { return nil }
++        return try await hostToken(base: base, transport: transport, sshRoute: sshRoute, timeout: timeout)
++    }
++
++    // MARK: The sign-in file
++
++    /// The file is read only once Hermes itself says it asks for no sign-in: one with its gate on takes no such token.
++    private static func hostToken(base: URL, transport: HTTPTransport, sshRoute: SSHTunnelRoute, timeout: TimeInterval) async throws -> String? {
++        let (code, body) = try await SignInFlows.control(base, "/api/status", timeout: timeout, transport: transport)
++        guard code == 200 else { throw GatewayFailure.from(status: code, body: nil) }
++        guard let gated = (try? JSONValue.parseFast(body))?["auth_required"]?.bool else { throw GatewayFailure.notHermes }
++        if gated { return nil }
++        let token: String?
++        do { token = try await sshRoute.tunnels.readHostToken(forSavedPort: sshRoute.savedLocalPort) }
++        catch { throw GatewayFailure.ssh(error) }
++        guard let token else { throw GatewayFailure.sshTokenUnreadable }
++        return token
++    }
++
++    static let hostOutputLimit = 48 << 10
++
++    /// Prints the record and the token of each Hermes server this user runs, between marker lines. Constant: nothing is
++    /// ever put into it. `sh -c`, because the login shell may be another kind. Links and files anyone else can open are
++    /// skipped.
++    static let hostTokenCommand = """
++        sh -c 'case "$XDG_STATE_HOME" in /*) s=$XDG_STATE_HOME;; *) s=$HOME/.local/state;; esac; \
++        d=${HERMES_GATEWAY_LOCK_DIR:-$s/hermes/gateway-locks}; \
++        for r in serve desktop-serve; do j=$d/host-$r.json; t=$d/host-$r.token; \
++        if [ -f "$j" ] && [ ! -L "$j" ] && [ -f "$t" ] && [ ! -L "$t" ]; then \
++        case "$(ls -ld "$t")" in -r?-------*) echo; echo "hq-record $r"; head -c 16384 "$j"; echo; echo hq-token; head -c 600 "$t"; echo; echo hq-end;; esac; \
++        fi; done'
++        """
++
++    /// The first server in `hostTokenCommand`'s output that is the one on `port` (pure; tested).
++    static func hostToken(inOutput output: Data, port: Int) -> String? {
++        let text = String(decoding: output, as: UTF8.self)
++        for role in ["serve", "desktop-serve"] {
++            guard let start = text.range(of: "\nhq-record \(role)\n"),
++                  let middle = text.range(of: "\nhq-token\n", range: start.upperBound..<text.endIndex),
++                  let end = text.range(of: "\nhq-end", range: middle.upperBound..<text.endIndex) else { continue }
++            let record = Data(text[start.upperBound..<middle.lowerBound].utf8)
++            if let token = hostToken(record: record, token: String(text[middle.upperBound..<end.lowerBound]), port: port, role: role) { return token }
++        }
++        return nil
++    }
++
++    /// The token, only when its record is for this server: a known format, the port the tunnel reaches, and the
++    /// fingerprint of this very token (a restart may be between writing the two).
++    static func hostToken(record: Data, token: String, port: Int, role: String = "serve") -> String? {
++        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
++        guard (8...512).contains(token.utf8.count), token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }),
++              let record = try? JSONValue.parseFast(record), record["role"]?.string == role,
++              record["protocolVersion"] == .number(1), record["port"] == .number(Double(port)) else { return nil }
++        let fingerprint = SHA256.hash(data: Data(token.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
++        return record["tokenFingerprint"]?.string == fingerprint ? token : nil
+     }
+ 
+     // MARK: Sockets
+diff --git a/HermesKit/Net/SSH/SSHLink.swift b/HermesKit/Net/SSH/SSHLink.swift
+index d7d4580..486d51e 100644
+--- a/HermesKit/Net/SSH/SSHLink.swift
++++ b/HermesKit/Net/SSH/SSHLink.swift
+@@ -26,6 +26,7 @@ nonisolated enum SSHLoop {
+     static let connectTimeout: TimeAmount = .seconds(10)
+     static let signInTimeout: TimeAmount = .seconds(20)
+     static let channelTimeout: TimeAmount = .seconds(15)
++    static let readTimeout: TimeAmount = .seconds(10)
+     /// After a failed connection, the next one waits this long, so a burst of the app's requests against a computer
+     /// that is off dials it once, not once per request.
+     static let restAfterFailure: TimeAmount = .milliseconds(1500)
+@@ -243,30 +244,43 @@ nonisolated final class SSHGlue: ChannelDuplexHandler {
+     }
+ }
+ 
+-/// Runs one command on a session channel and reports its exit status. What it prints is dropped.
++/// Runs one command on a session channel and reports its exit status. What it prints is dropped, unless `output` asks
++/// for its first `limit` bytes: then the channel stays open until the other side ends it, since a server may send the
++/// exit status before the last of the output.
+ nonisolated private final class SSHExec: ChannelDuplexHandler {
+     typealias InboundIn = SSHChannelData
+     typealias OutboundIn = ByteBuffer
+ 
+     private let command: String
+     private var done: EventLoopPromise<Int>?
++    private var output: EventLoopPromise<Data>?
++    private let limit: Int
++    private var printed = Data()
+     private var status: Int?
+ 
+-    init(command: String, done: EventLoopPromise<Int>) { self.command = command; self.done = done }
++    init(command: String, done: EventLoopPromise<Int>) { self.command = command; self.done = done; limit = 0 }
++    init(command: String, output: EventLoopPromise<Data>, limit: Int) { self.command = command; self.output = output; self.limit = limit }
+ 
+     func channelActive(context: ChannelHandlerContext) {
+         context.triggerUserOutboundEvent(SSHChannelRequestEvent.ExecRequest(command: command, wantReply: true), promise: nil)
+         context.fireChannelActive()
+     }
+ 
+-    func channelRead(context: ChannelHandlerContext, data: NIOAny) {}
++    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
++        guard output != nil, printed.count < limit else { return }
++        let part = unwrapInboundIn(data)
++        guard part.type == .channel, case .byteBuffer(let bytes) = part.data else { return }
++        printed.append(contentsOf: bytes.readableBytesView.prefix(limit - printed.count))
++    }
+ 
+     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+         switch event {
+         case let exit as SSHChannelRequestEvent.ExitStatus:
+             status = exit.exitStatus
+-            context.close(promise: nil)
++            if output == nil { context.close(promise: nil) }
+         case is ChannelFailureEvent:
++            output?.fail(SSHFailure.keyNotInstalled)
++            output = nil
+             finish(nil)
+             context.close(promise: nil)
+         default:
+@@ -282,6 +296,8 @@ nonisolated private final class SSHExec: ChannelDuplexHandler {
+     }
+ 
+     private func finish(_ status: Int?) {
++        output?.succeed(printed)
++        output = nil
+         guard let done else { return }
+         self.done = nil
+         if let status { done.succeed(status) } else { done.fail(SSHFailure.keyNotInstalled) }
+@@ -756,6 +772,37 @@ nonisolated final class SSHLink: @unchecked Sendable {
+         }
+     }
+ 
++    /// Runs `command` there and hands back the first `limit` bytes it prints (never what it writes to its error
++    /// stream). nil: that computer runs no commands for this user.
++    func runReading(_ command: String, limit: Int) -> EventLoopFuture<Data?> {
++        loop.flatSubmit { [self] in
++            connected().flatMap { [self] ssh in
++                let output = loop.makePromise(of: Data.self)
++                let made = loop.makePromise(of: Channel.self)
++                do {
++                    let handler = try ssh.pipeline.syncOperations.handler(type: NIOSSHHandler.self)
++                    handler.createChannel(made, channelType: .session) { child, _ in
++                        child.eventLoop.makeCompletedFuture {
++                            try child.pipeline.syncOperations.addHandler(SSHExec(command: command, output: output, limit: limit))
++                        }
++                    }
++                } catch {
++                    made.fail(error)
++                }
++                made.futureResult.whenFailure { _ in output.fail(ssh.isActive ? SSHFailure.keyNotInstalled : SSHFailure.unreachable) }
++                let limit = loop.scheduleTask(in: SSHLoop.readTimeout) { output.fail(SSHFailure.timeout) }
++                output.futureResult.whenComplete { _ in
++                    limit.cancel()
++                    made.futureResult.whenSuccess { $0.close(promise: nil) }
++                }
++                return output.futureResult.map(Optional.some).flatMapErrorThrowing { error in
++                    if error as? SSHFailure == .keyNotInstalled { return nil }
++                    throw error
++                }
++            }
++        }
++    }
++
+     // MARK: Ending
+ 
+     /// Ends the SSH connection and keeps listening: the next connection dials again. For a return from the
+diff --git a/HermesKit/Net/SSH/SSHStandIn.swift b/HermesKit/Net/SSH/SSHStandIn.swift
+index ba6cce4..df73e0c 100644
+--- a/HermesKit/Net/SSH/SSHStandIn.swift
++++ b/HermesKit/Net/SSH/SSHStandIn.swift
+@@ -1,6 +1,6 @@
+ // [ssh] A stand-in SSH server for the unit tests (Tests/SSH/): this process only, 127.0.0.1, an OS-chosen port. It
+-// signs a user in by a known key or a known password, "runs" the one command the app ever sends (adding a key to
+-// `authorized_keys`, which here adds it to the keys it knows), and forwards `direct-tcpip` channels to this device's
++// signs a user in by a known key or a known password, "runs" the two commands the app ever sends (adding a key to
++// `authorized_keys`, which here adds it to the keys it knows, and printing Hermes's sign-in file), and forwards `direct-tcpip` channels to this device's
+ // loopback, as `sshd` does. Debug builds only; it lives in the app target because the tests reach SwiftNIO through
+ // the app.
+ 
+@@ -16,6 +16,7 @@ nonisolated final class SSHStandIn: @unchecked Sendable {
+     private let lock = NSLock()
+     private var keys: Set<String> = []
+     private var commandLog: [String] = []
++    private var hostFile = Data()
+     private var passwordSignIns = 0
+     private var keySignIns = 0
+     private var channel: Channel?
+@@ -37,6 +38,9 @@ nonisolated final class SSHStandIn: @unchecked Sendable {
+     /// Adds a key by hand, as pasting it into `authorized_keys` would.
+     func authorize(_ publicLine: String) { lock.withLock { _ = keys.insert(SSHHostCheck.bare(publicLine)) } }
+ 
++    /// What the command that reads Hermes's sign-in file prints from now on.
++    func printHostFile(_ output: Data) { lock.withLock { hostFile = output } }
++
+     func start() throws -> Int {
+         let bound = try ServerBootstrap(group: SSHLoop.loop)
+             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+@@ -91,9 +95,10 @@ nonisolated final class SSHStandIn: @unchecked Sendable {
+         }
+     }
+ 
+-    /// The app's one command: `… grep -qxF '<key line>' ~/.ssh/authorized_keys || printf … >> ~/.ssh/authorized_keys`.
++    /// The key's command: `… grep -qxF '<key line>' ~/.ssh/authorized_keys || printf … >> ~/.ssh/authorized_keys`.
+     private func run(_ command: String) -> Int {
+         lock.withLock { commandLog.append(command) }
++        if command == LoopbackSession.hostTokenCommand { return 0 }
+         guard command.contains("authorized_keys"), let open = command.firstIndex(of: "'") else { return 1 }
+         let rest = command[command.index(after: open)...]
+         guard let close = rest.firstIndex(of: "'") else { return 1 }
+@@ -121,6 +126,10 @@ nonisolated final class SSHStandIn: @unchecked Sendable {
+             guard let exec = event as? SSHChannelRequestEvent.ExecRequest else { return context.fireUserInboundEventTriggered(event) }
+             let status = server.run(exec.command)
+             if exec.wantReply { context.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
++            if exec.command == LoopbackSession.hostTokenCommand {
++                let printed = server.lock.withLock { server.hostFile }
++                context.writeAndFlush(NIOAny(SSHChannelData(type: .channel, data: .byteBuffer(ByteBuffer(bytes: printed)))), promise: nil)
++            }
+             context.triggerUserOutboundEvent(SSHChannelRequestEvent.ExitStatus(exitStatus: status), promise: nil)
+             context.close(promise: nil)
+         }
+diff --git a/HermesKit/Net/SSH/SSHTunnels.swift b/HermesKit/Net/SSH/SSHTunnels.swift
+index 9942706..9bd7276 100644
+--- a/HermesKit/Net/SSH/SSHTunnels.swift
++++ b/HermesKit/Net/SSH/SSHTunnels.swift
+@@ -107,6 +107,18 @@ nonisolated final class SSHTunnels: @unchecked Sendable {
+         return forward
+     }
+ 
++    /// The token of the Hermes at this tunnel's end, from the sign-in file it leaves for its own user
++    /// (`LoopbackSession.hostTokenCommand`). nil: no such file this SSH user can read, or not this Hermes's.
++    func readHostToken(forSavedPort savedLocalPort: Int) async throws(SSHFailure) -> String? {
++        guard let link = lock.withLock({ links[savedLocalPort] }) else { throw SSHFailure.unreachable }
++        do {
++            guard let output = try await link.runReading(LoopbackSession.hostTokenCommand, limit: LoopbackSession.hostOutputLimit).get() else { return nil }
++            return LoopbackSession.hostToken(inOutput: output, port: link.tunnel.remotePort)
++        } catch {
++            throw error as? SSHFailure ?? .unreachable
++        }
++    }
++
+     /// Verifies this process actively owns the tunnel for `savedLocalPort`, rewrites the loopback request URL onto the
+     /// live OS-chosen ephemeral port, and attaches the per-launch `X-Hermes-Tunnel-Auth` secret header.
+     /// Fails closed with `.ssh(.portBusy)` whenever the listener is missing, unbound, or the URL targets anything else.

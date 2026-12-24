@@ -1,3 +1,4 @@
+import { connectorOutcomeUnknown } from '../src/shared/connectorOutcome'
 import { isDeepStrictEqual } from 'node:util'
 import type { CanonicalSnapshot, TranscriptMessage } from '../vendor/hermes/gateway-contract.generated'
 import type { GatewayHttp } from './gatewayHttp'
@@ -18,6 +19,7 @@ const fields: Record<string, string[]> = {
   goals_offer: ['offer','id','kind','held','bot','session_id','title','goal','why','tasks','milestones','state'],
   proactive_task_deck: ['tasks'],
   image_generate: ['path','file','image_path','images','host_image','image','agent_visible_image','pixel_size'],
+  video_generate: ['video','public_url','success','model','duration','aspect_ratio','request_id','operation','error'],
   phone_call: ['contact','name','to','summary','result','status','duration'],
   voice_memo: ['title','transcript','summary'],
   browser_navigate: ['title'],
@@ -66,7 +68,7 @@ export function checkpoint(s: CanonicalSnapshot) {
 
 const recoverableSteps = new Set([
   'todo', 'todo_list', 'react_to_message', 'tasks_add', 'tasks_offer', 'order_card',
-  'tasks_update','goals_offer','proactive_task_deck','clarify','delegate_task','image_generate',
+  'tasks_update','goals_offer','proactive_task_deck','clarify','delegate_task','image_generate','video_generate',
   'show_products','show_flights','show_hotels','draft_message','ask_to_act',...alertTools,
 ])
 
@@ -259,8 +261,9 @@ export function supplementDisplay(rows:Message[], history:TranscriptMessage[], r
     const content=Object.hasOwn(raw, 'display_content') ? raw.display_content : raw.content ?? raw.result
     const data = jsonRecord(content)
     const meta = resultMetadata(raw)
-    const failed=row.toolFailed || !!meta.error || meta.is_error === true || toolError(raw.is_error,content) || toolError(false,raw.result)
-    const copy={...row, toolFailed:failed, protectedTurn:inactive(raw) || Object.hasOwn(raw, 'display_content') ||
+    const unknown=connectorOutcomeUnknown(row, raw, content, raw.result)
+    const failed=unknown || row.toolFailed || !!meta.error || meta.is_error === true || toolError(raw.is_error,content) || toolError(false,raw.result)
+    const copy={...row, toolFailed:failed, ...(unknown ? {outcomeUnknown:true} : {}), protectedTurn:inactive(raw) || Object.hasOwn(raw, 'display_content') ||
       !!data.truncated || !!data.content_truncated}
     const source = sources.get(raw)
     if (source && (name === 'clarify' || name === 'ask_to_act') &&

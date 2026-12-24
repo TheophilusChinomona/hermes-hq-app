@@ -49,6 +49,15 @@ print(max(systems, key=lambda r: (r["version"] == "26.5", tuple(map(int, r["vers
 if [[ $# == 0 ]]; then
   set -- ProofAccessJobsTests ProofClawAuditTests ProofClawConfigTests ProofClawLiveTests ProofClawCompatibilityTests OpenClawPolishTests \
     ProofChatTests CardDiscoveryTests Hermes108Tests ProofWorkTests InlinePageTests \
+    Hermes110AgentMachinesTests Hermes110ApprovalsTests Hermes110CatalogTests Hermes110ClipsTests \
+    Hermes110ComposerTests Hermes110ComputerUseTests Hermes110ConnectorsTests Hermes110CopyBotsTests \
+    Hermes110DictationLimitTests Hermes110GatewayListsTests Hermes110GeminiLiveTests Hermes110GeneratedVideoTests \
+    Hermes110GoalTests Hermes110JobsTests Hermes110LiveVoiceAccessTests Hermes110MaintenanceTests \
+    Hermes110ModelSettingsTests Hermes110ModelsTests Hermes110NoticesTests Hermes110OriginTests Hermes110OutcomeTests \
+    Hermes110PluginsTests Hermes110ProjectAgentsTests Hermes110ProviderSignInTests Hermes110SSHTests \
+    Hermes110SavedJobTests Hermes110SendsTests Hermes110SettingsTests Hermes110SkillsTests Hermes110SpokenApprovalTests \
+    Hermes110SlashAttachmentsTests Hermes110SlashTests Hermes110SpeechProvidersTests Hermes110TerminalMachinesTests \
+    Hermes110UnheardResultTests \
     'SessionTopPageTests/aFailedProbeUsesTheEarlyTopPageAPartialOneReadsInFull()' \
     QuestionCacheTests QuestionsScreenTests OpenClawThemeSyncTests \
     'M9SettingsTests/kanbanTabIsFoundOnTheTabsPage()' 'UsageLimitsTests/expiredWindowsAreOmitted()'

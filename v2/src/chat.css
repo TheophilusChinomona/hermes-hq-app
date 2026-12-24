@@ -347,7 +347,8 @@
   translate: 3px 0;
 }
 .message:hover .message-actions,
-.bubble-line:focus-within .message-actions {
+.bubble-line:focus-within .message-actions,
+.message-actions:has([aria-expanded='true']) {
   visibility: visible;
   opacity: 1;
   translate: none;
@@ -1435,6 +1436,10 @@ button.working-indicator:hover,
 .prompt .locked-answer {margin:var(--gap-compact) 0; color:var(--muted);}
 .prompt .locked-answer small {display:flex;align-items:center;gap:var(--gap-compact)}
 .compact-prompt {max-height:none; justify-content:space-between; padding-block:4px;}
+/* What a yes covers has to be readable, and the answer stays in view in a small window. */
+.device-request {max-height:min(62vh, 460px)}
+.device-request > small {display:block; margin-top:var(--gap-compact)}
+.device-request .prompt-options {position:sticky; bottom:-14px; margin-block:0 -14px; padding-block:var(--gap-compact) 14px; background:inherit}
 
 .room-info .dialog-body { overflow-wrap:anywhere }
 .room-info .group-context { min-width:0; border:0; padding:0; margin:var(--inset-panel) 0; }

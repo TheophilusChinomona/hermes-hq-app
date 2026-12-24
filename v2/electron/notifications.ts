@@ -83,6 +83,7 @@ export class DesktopAlerts {
       this.emit({kind:'noticeError',detail:'Could not deliver an alert. Check notification permissions in System Settings.'})
     })
     const route=()=>{
+      if(notice.page){this.show();return this.emit({kind:'navigate',action:notice.page,profile})}
       this.show()
       if(!notice.test)this.emit({kind:'navigate',action:task?'task':delivery?'delivery':notice.category==='computer'&&!this.remote?'watch':'chat',profile,sid,task})
     }

@@ -52,6 +52,8 @@ export function railItem(id:string){
     : id === 'settings' ? 'Settings' : id === 'config:voice' ? 'Voice & microphone'
     : id === 'marketplace' ? 'Skills & Plugins'
     : id === 'connectors' ? 'Built-in Connectors'
+    // OpenClaw opens plan limits here. Hermes opens token and cost history.
+    : id === 'usage' && isOpenClaw(get().host) ? 'Usage'
     : workspaceEntries.find(r=>r.id===id)?.title ?? id
   const claw = Object.hasOwn(clawPlaces,id)
   const external = claw && !isOpenClaw(get().host)

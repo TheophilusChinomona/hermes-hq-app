@@ -3,19 +3,23 @@ import { autoReadable, defaultEngine, engineKey } from '../shared/voicePreferenc
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, Mic, MicOff, Minimize2, PhoneOff, Square, Volume2, VolumeX } from 'lucide-react'
-import { get, interrupt, loadMain, modal, pref, selectBot, send, set, toast, useHQ } from '../store'
+import { get, interrupt, loadMain, modal, pref, selectBot, send, set, settings, toast, useHQ } from '../store'
 import { errorText, keyFor } from '../shared/identity'
 import type { Bot, Receipt, Thread } from '../shared/types'
 import {
   liveEngines,
   SpokenExchange,
   voiceHistory,
+  type LiveEvent,
   type Spoken,
   type VoiceEngine,
   type VoiceRequest,
 } from '../shared/liveVoice'
 import { quickReply } from '../shared/quickActions'
 import { LiveCall } from '../liveCall'
+import { ApprovalVoice, liveApproval, stillOpen, unconfirmed, waitsInChat, type ApprovalState, type ApprovalStep } from '../shared/voiceApproval'
+import { answerQuestion } from '../voiceAnswer'
+import { Prompt } from './Prompts'
 import { VoiceRecordReview } from './VoiceRecordReview'
 import type { VoiceRecord } from '../shared/voiceRecord'
 import { useLiveTool } from '../liveTools'
@@ -23,6 +27,7 @@ import { stopPlayback } from '../voice'
 import { watchAudioSession, watchInput, watchOutput } from '../audioOutput'
 import { Button, Dialog, Row, Select, Toggle } from './ui'
 import { Face } from './Face'
+import { LiveAccessSettings, VoiceStarts } from './LiveAccess'
 import './liveVoice.css'
 
 type Pending = {
@@ -54,6 +59,8 @@ export function EngineSetting({ bot }: { bot: Bot }) {
   const prefs=useHQ(s=>s.prefs)
   const engines = prefs.talkEngine
   const fallback=defaultEngine(prefs)
+  const effective=engines?.[bot.id]??fallback
+  const live=effective==='standard'?undefined:effective
   const choices:[string,string][]=[['standard','Standard'],...(Object.entries(liveEngines) as [string,string][])]
   return (<>
     <Row right={<Select label={uiText("Default voice engine")} value={fallback} options={choices}
@@ -78,6 +85,7 @@ export function EngineSetting({ bot }: { bot: Bot }) {
     >
       Voice chat with {bot.name}
     </Row>
+    {live ? <LiveAccessSettings bot={bot} engine={live}/> : <VoiceStarts name={uiText('Standard')} summary="starts"/>}
     <Row detail={uiText("Say a short line if a Standard voice reply takes more than a moment.")}
       right={<Toggle label={uiText("Short acknowledgement")} on={prefs.shortAcknowledgement !== false}
         change={shortAcknowledgement => pref({shortAcknowledgement})}/>}>
@@ -116,6 +124,7 @@ export function LiveVoice({
   const correction = request?.tool === 'steer_hermes' || request?.tool === 'cancel_hermes'
   const [busy, submit] = useState(false)
   const [error, fail] = useState('')
+  const [keyRefused, refuseKey] = useState(false)
   const [destination, choose] = useState(bot.id)
   const [context, attach] = useState(true)
   const [route, open] = useState<{ profile: string; sid: string }>()
@@ -125,6 +134,18 @@ export function LiveVoice({
   const microphoneMuted = useRef(false)
   const requesting = useRef(false)
   const submitting = useRef(false)
+  // A request to this chat that Hermes has not confirmed yet.
+  const handing = useRef(false)
+  // Approvals of the running request: asked aloud once, answered by the person's own words.
+  const approvals = useRef<ApprovalVoice>(undefined)
+  const waitingAsks = useRef<{ event: Extract<LiveEvent, { kind: 'ask' }>; at: number }[]>([])
+  const heldCalls = useRef(new Set<string>())
+  const decided = useRef<{ at: number; told: boolean; outcome: Promise<string> }>(undefined)
+  const stopHeard = useRef(false)
+  const deliver = useRef<(event: LiveEvent) => void>(undefined)
+  const reviewOpen = useRef(false)
+  reviewOpen.current = !!request
+  const [answering, expectAnswer] = useState<ApprovalState>()
   const bots = useHQ((s) => s.bots)
   const options = bots.filter((b) => !b.members && !b.hidden && !b.gatewayReadOnly)
   const selected = options.find((b) => b.id === destination)
@@ -140,6 +161,8 @@ export function LiveVoice({
   const online = useHQ((s) => s.status === 'online')
   const receiving = useHQ((s) => (pending ? s.threads[pending.key] : undefined))
   const running = stage === 'Connecting' || stage === 'Listening' || stage === 'Working'
+  const approval = running && pending ? liveApproval(receiving) : undefined
+  const waitingInChat = !!receiving?.prompts.length && receiving.prompts[0].type !== 'clarify'
   function end() {
     const words = exchange.current
     active.current?.close()
@@ -148,6 +171,11 @@ export function LiveVoice({
     microphoneMuted.current = false
     requesting.current = false
     submitting.current = false
+    approvals.current = decided.current = deliver.current = undefined
+    waitingAsks.current = []
+    heldCalls.current.clear()
+    stopHeard.current = false
+    expectAnswer(undefined)
     submit(false)
     review(undefined)
     wait(undefined)
@@ -218,7 +246,8 @@ export function LiveVoice({
       if (!call || active.current !== call) return
       microphoneMuted.current = true
       exchange.current?.discardInput()
-      call.setMuted(true)
+      stopHeard.current = false
+      microphone(call, true)
       mute(true)
       toast('Microphone changed. Check the input before unmuting.')
     })
@@ -236,7 +265,7 @@ export function LiveVoice({
     }
     if (recording && running) pause('Another recording started. The call ended.')
     else if (!online && running) pause('Reconnect before starting another call.')
-    else if (t.prompts.length && running)
+    else if (t.prompts.length && running && !handing.current && !(pending?.key === key && waitingInChat))
       pause('Continue in chat to review the pending request. The microphone is off.')
   }, [current, recording, online, t.sid, t.readonly, t.archived, t.profile, bot.id, bot.gatewayReadOnly, t.prompts.length, running])
   useEffect(() => {
@@ -252,6 +281,8 @@ export function LiveVoice({
       return
     }
     if (receiving.prompts.length) {
+      // The voice asks for an approval, or says where it waits. The call goes on.
+      if (waitingInChat) return
       open({ profile: pending.profile, sid: pending.sid })
       pause('The Bot needs your review in chat. The microphone is off.')
       return
@@ -262,7 +293,7 @@ export function LiveVoice({
     if (correction && request) {
       active.current.answer(request.call, 'The original request has finished.', 'not_sent')
       review(undefined)
-      active.current.setMuted(muted)
+      microphone(active.current, muted)
     }
     wait(undefined)
     requesting.current = false
@@ -276,11 +307,13 @@ export function LiveVoice({
     if (active.current || !original || !current || !online || get().recording || !accepting(t) || !selected) return
     const words = new SpokenExchange(get().prefs.wordFixes)
     exchange.current = words
+    approvals.current = new ApprovalVoice(engine === 'gemini-live')
     startedAt.current = performance.now()
     remember(undefined)
     stopPlayback()
     show([])
     fail('')
+    refuseKey(false)
     open(undefined)
     change('Connecting')
     const call = new LiveCall(
@@ -288,51 +321,162 @@ export function LiveVoice({
       engine,
       (event) => {
         if (active.current !== call) return
-        if (event.kind === 'ready') change('Listening')
-        const updating = event.kind === 'ask' && (event.tool === 'steer_hermes' || event.tool === 'cancel_hermes')
-        const answer = words.accept(event, !microphoneMuted.current && (!requesting.current ||
-          (!!working.current && (event.kind === 'input' || updating))))
-        if (event.kind === 'input' || event.kind === 'output') show(words.transcript)
-        if (answer === 'finish') return finish()
-        if (answer === 'unheard') {
-          if (event.kind === 'ask')
-            call.answer(
-              event.call,
-              requesting.current
-                ? 'A request is already pending. No new work was sent.'
-                : 'Wait for the user to speak. No request was sent.',
-              'not_sent',
-            )
-          return
-        }
-        if (answer) {
-          if (updating && (!working.current || working.current.key !== key || get().key !== key)) {
-            call.answer(answer.call, 'No matching spoken request is active.', 'not_sent')
-            return
-          }
-          requesting.current = true
-          call.setMuted(true)
-          call.interrupt()
-          attach(true)
-          open(undefined)
-          review(answer)
-        }
+        approvals.current?.hear(event, performance.now())
+        if (event.kind === 'speech') return
+        if (event.kind === 'input' && approvals.current?.talking) decided.current = undefined
+        if (event.kind !== 'ask' || !holdAsk(call, event)) deliver.current?.(event)
       },
       (message) => {
-        if (active.current === call) pause(message)
+        if (active.current !== call) return
+        refuseKey(!!call.refused?.key)
+        pause(message)
       },
       (message) => {
         if (active.current === call) toast(message)
       },
     )
+    deliver.current = (event) => {
+      if (active.current !== call) return
+      if (event.kind === 'ready') change('Listening')
+      // Until an approval is settled the running request takes no new work.
+      const card = event.kind === 'ask' && event.tool !== 'cancel_hermes' ? openApproval() : undefined
+      const updating = event.kind === 'ask' && (event.tool === 'steer_hermes' || event.tool === 'cancel_hermes')
+      const answer = words.accept(event, !card && !microphoneMuted.current && (!requesting.current ||
+        (!!working.current && (event.kind === 'input' || updating))))
+      if (event.kind === 'input' || event.kind === 'output') show(words.transcript)
+      if (answer === 'finish') {
+        // "Stop" can be the answer to an approval. It ends the call only when it was not.
+        if (event.kind === 'input' && approvals.current?.talking && ['asking', 'ready'].includes(approvalState()!)) stopHeard.current = true
+        else finish()
+        return
+      }
+      if (answer === 'unheard') {
+        const state = card && approvals.current?.state(card)
+        const now = performance.now()
+        // "Say yes or no" is only for a card that takes the answer, and it was just said when that answer did not count.
+        if (event.kind === 'ask' && (state === 'chat' || (state === 'ready' && !approvals.current?.told(now)))) {
+          if (state === 'ready') approvals.current?.tell(now)
+          call.answer(event.call, uiText(state === 'ready' ? stillOpen : waitsInChat))
+        }
+        else if (event.kind === 'ask')
+          call.answer(
+            event.call,
+            requesting.current
+              ? 'A request is already pending. No new work was sent.'
+              : 'Wait for the user to speak. No request was sent.',
+            'not_sent',
+          )
+        return
+      }
+      if (answer) {
+        if (updating && (!working.current || working.current.key !== key || get().key !== key)) {
+          call.answer(answer.call, 'No matching spoken request is active.', 'not_sent')
+          return
+        }
+        requesting.current = true
+        microphone(call, true)
+        call.interrupt()
+        attach(true)
+        open(undefined)
+        review(answer)
+      }
+    }
     set({liveTalkKey: key})
     active.current = call
     void call.start(get().prefs.microphone, share ? voiceHistory(t.rows) : [])
   }
+  /** What was being said when the microphone goes off answers no approval, however late its words come. */
+  function microphone(call: LiveCall, off: boolean) {
+    call.setMuted(off)
+    if (off) approvals.current?.forget()
+    else approvals.current?.unmuted(performance.now())
+  }
+  function openApproval() {
+    const at = working.current
+    return at && !reviewOpen.current ? liveApproval(get().threads[at.key]) : undefined
+  }
+  const approvalState = () => approvals.current?.state(openApproval())
+  /** The engine may hand the answer to an approval over as a request. It is never both. */
+  function holdAsk(call: LiveCall, event: Extract<LiveEvent, { kind: 'ask' }>) {
+    if (heldCalls.current.has(event.call)) return true
+    const now = performance.now()
+    const recent = !approvals.current?.talking && !!decided.current && now - decided.current.at < 5000
+    if (!recent && !approvals.current?.holds(openApproval(), now)) return false
+    heldCalls.current.add(event.call)
+    if (recent) tellDecision(call, event.call)
+    else waitingAsks.current.push({ event, at: now })
+    return true
+  }
+  function tellDecision(call: LiveCall, id: string) {
+    const result = decided.current
+    if (!result) return
+    result.told = true
+    void result.outcome.then((text) => {
+      if (active.current === call) call.answer(id, text)
+    })
+  }
+  function answerApproval(call: LiveCall, { card, value }: Extract<ApprovalStep, { kind: 'answer' }>) {
+    const at = working.current
+    if (!at) return
+    exchange.current?.discardInput(false)
+    stopHeard.current = false
+    const jobs = value === 'once' ? card.q.approval?.jobs?.map((job) => job.index) : undefined
+    const result = {
+      at: performance.now(),
+      told: false,
+      outcome: answerQuestion(at.key, card.q, { value, ...(jobs ? { include: jobs } : {}) }).then(
+        () => uiText(value === 'once' ? 'Allowed once.' : 'Denied.'),
+        (error) => {
+          const text = uiText(unconfirmed)
+          if (active.current === call) {
+            approvals.current?.leave(card)
+            toast(error)
+            if (!result.told) call.say(text)
+          }
+          return text
+        },
+      ),
+    }
+    decided.current = result
+    for (const { event } of waitingAsks.current.splice(0)) tellDecision(call, event.call)
+  }
+  function watchApprovals() {
+    const call = active.current
+    const voice = approvals.current
+    if (!call || !voice) return
+    const now = performance.now()
+    const card = openApproval()
+    const step = voice.tick(now, call.speaking, card)
+    expectAnswer(voice.state(card))
+    if (step?.kind === 'answer') return answerApproval(call, step)
+    // A yes for a card that is gone, or not heard yet, is not a request to the Bot either.
+    if (step?.spent) exchange.current?.discardInput(false)
+    if (step && stopHeard.current) return finish()
+    if (step?.kind === 'say') {
+      // The engine handed over what the person said to a card it has to ask again. The question is the reply.
+      const [held, ...rest] = waitingAsks.current.filter(({ event }) => event.tool !== 'cancel_hermes')
+      waitingAsks.current = waitingAsks.current.filter(({ event }) => event.tool === 'cancel_hermes')
+      if (held) call.answer(held.event.call, step.card.speech)
+      else call.say(step.card.speech)
+      for (const { event } of rest) call.answer(event.call, 'Wait for the user to speak. No request was sent.', 'not_sent')
+    }
+    // Noise is not talk that ends: it holds a request back for a while only.
+    const due = waitingAsks.current.filter(({ at }) => step?.kind === 'other' || now - at > (voice.talking ? 12_000 : 2500))
+    waitingAsks.current = waitingAsks.current.filter((held) => !due.includes(held))
+    for (const { event } of due) deliver.current?.(event)
+  }
+  const watch = useRef(watchApprovals)
+  watch.current = watchApprovals
+  const talking = running && stage !== 'Connecting'
+  useEffect(() => {
+    if (!talking) return
+    const timer = setInterval(() => watch.current(), 100)
+    return () => clearInterval(timer)
+  }, [talking])
   function decline() {
     if (!request || !active.current || submitting.current) return
     active.current.answer(request.call, 'The user declined this request. Do not act on it.', 'not_sent')
-    active.current.setMuted(muted)
+    microphone(active.current, muted)
     review(undefined)
     requesting.current = !!pending
   }
@@ -356,7 +500,7 @@ export function LiveVoice({
         const chat = get().threads[key]
         if (!pending?.run || !Number.isSafeInteger(chat?.generation) || chat.generation <= 0 || pending.key !== key || get().key !== key || get().modal !== 'voice' ||
             chat?.sid !== pending.sid || chat.profile !== bot.id || chat.turn?.id !== pending.run ||
-            !chat.running || chat.branch || chat.submitting || chat.prompts.length || chat.held || chat.queued.length || chat.compacting ||
+            !chat.running || chat.branch || chat.submitting || (chat.prompts.length && request.tool !== 'cancel_hermes') || chat.held || chat.queued.length || chat.compacting ||
             chat.readonly || chat.archived || chat.cachedAt || chat.error || chat.loading)
           throw Error('This spoken request changed. Check the original chat.')
         const cancel = request.tool === 'cancel_hermes'
@@ -378,7 +522,7 @@ export function LiveVoice({
           requesting.current = false
         }
         review(undefined)
-        call.setMuted(muted)
+        microphone(call, muted)
         return
       }
       const target = destination === bot.id ? key : keyFor(destination)
@@ -395,7 +539,7 @@ export function LiveVoice({
       const pass: { id: string; receipt?: Receipt; voiceContext: string } = {
         id: crypto.randomUUID(),
         voiceContext: [
-          'The user is on a live voice call. Reply concisely. Keep approvals in chat.',
+          'The user is on a live voice call. Reply concisely. HQ asks for approvals itself.',
           withContext ? request.context : '',
         ]
           .filter(Boolean)
@@ -403,6 +547,7 @@ export function LiveVoice({
       }
       const at = Date.now()
       sending = true
+      handing.current = target === key
       change('Working')
       await send(request.request, true, undefined, target, false, pass)
       if (active.current !== call) return
@@ -423,13 +568,14 @@ export function LiveVoice({
         call: request.call,
       })
       review(undefined)
-      call.setMuted(muted)
+      microphone(call, muted)
     } catch (error) {
       if (active.current === call) {
         fail(errorText(error))
         if (sending) pause('Check the conversation before trying again.')
       }
     } finally {
+      handing.current = false
       if (active.current === call) {
         submitting.current = false
         submit(false)
@@ -439,8 +585,11 @@ export function LiveVoice({
   function toggleMute() {
     const next = !microphoneMuted.current
     microphoneMuted.current = next
-    if (next) exchange.current?.discardInput()
-    active.current?.setMuted(next)
+    if (next) {
+      exchange.current?.discardInput()
+      stopHeard.current = false
+    }
+    if (active.current) microphone(active.current, next)
     mute(next)
   }
   if (finished && !compact) return (
@@ -455,7 +604,7 @@ export function LiveVoice({
       <div className="paused-voice call-controls floating-call" role="group" aria-label={uiText("Live voice chat")}>
         {running && <Button plain data-mute disabled={!!request || stage === 'Connecting'}
           label={muted ? 'Unmute microphone' : 'Mute microphone'} icon={muted || request ? MicOff : Mic} onClick={toggleMute}/>}
-        <span role="status" className="ellipsis">{bot.name} · {finished ? uiText("Transcript") : request ? uiText("Review request") : muted ? uiText("Muted") : stage}</span>
+        <span role="status" className="ellipsis">{bot.name} · {finished ? uiText("Transcript") : request ? uiText("Review request") : approval ? uiText("Approval needed") : muted ? uiText("Muted") : stage}</span>
         <button className="secondary" onClick={() => modal('voice')}>
           Open call
         </button>
@@ -502,11 +651,14 @@ export function LiveVoice({
         />
       )}
       <div className="live-call-details">
-        {!request && <Face bot={bot} size={running ? 76 : 52} working={stage === 'Working'} front />}
+        {!request && !approval?.what && <Face bot={bot} size={running ? 76 : 52} working={stage === 'Working'} front />}
         <h2>
           {bot.name} · {nameOf(engine)}
         </h2>
         {error && <p role="alert">{error}</p>}
+        {error && keyRefused && !running && (
+          <button className="secondary" onClick={() => { exit(); settings('Vault & keys', bot.id) }}>{uiText("Open Vault & keys")}</button>
+        )}
         {!running ? (
           <>
             {stage === 'Paused' && lines.length > 0 && transcript('Review recent transcript', lines)}
@@ -514,7 +666,7 @@ export function LiveVoice({
               <button className="secondary" onClick={() => finishReview(recent)}>{uiText("Review for chat")}</button>
             )}
             <p>
-              The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : engine === 'elevenlabs-live' ? 'ElevenLabs' : 'xAI'}. You can talk over the
+              The microphone streams to {engine === 'gpt-live' ? 'OpenAI' : engine === 'elevenlabs-live' ? 'ElevenLabs' : engine === 'gemini-live' ? 'Google' : 'xAI'}. You can talk over the
               voice. Provider charges may apply.
             </p>
             {picker}
@@ -571,7 +723,9 @@ export function LiveVoice({
         ) : (
           <>
             <p role="status">
-              {stage === 'Working'
+              {approval && answering === 'chat' ? uiText("Waiting for you in the chat")
+                : answering === 'ready' && !muted ? uiText("Listening for your answer…")
+                : stage === 'Working' && !(approval && muted)
                 ? 'Waiting for ' + selected?.name
                 : muted
                   ? 'Microphone muted'
@@ -579,6 +733,7 @@ export function LiveVoice({
                     ? 'Listening · Speak to interrupt'
                     : uiText("Connecting…")}
             </p>
+            {approval?.what && pending && receiving && <Prompt key={approval.key} q={approval.q} t={receiving} chatKey={pending.key} />}
             <div className="live-lines">
               {lines.slice(-3).map((line, i) => (
                 <p key={i}>

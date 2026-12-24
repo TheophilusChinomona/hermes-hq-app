@@ -3,6 +3,8 @@ import type {
   CompleteSlashResult,
 } from '../../vendor/hermes/gateway-contract.generated'
 import { chatPrompts, chatReports } from './agent'
+import { freeText, goalStep, loopStep, reviewAgents } from './commandPlan'
+import type { Attachment } from './types'
 
 export type CommandCatalog = CommandsCatalogResult
 export const queueHoldWarning = 'Queued messages are paused for now. They may send if Hermes restarts.'
@@ -14,9 +16,10 @@ export type CommandRequest = {
   revision?: number
   generation?: number
   reviewed?: boolean
+  files?: Attachment[]
 }
 export type CommandReply =
-  | { kind: 'output'; text: string }
+  | { kind: 'output'; text: string; filesUsed?: boolean }
   | { kind: 'alias'; command: string }
   | { kind: 'prefill'; draft: string; notice?: string }
   | { kind: 'message'; command: string; token: string; notice?: string }
@@ -62,7 +65,7 @@ const dedicated = new Set([
   'save',
   'approvals',
 ])
-const executor = new Set(['goal', 'cron', 'curator', 'kanban', 'insights', 'fast', 'toolsets'])
+const executor = new Set(['goal', 'loop', ...reviewAgents, 'cron', 'curator', 'kanban', 'insights', 'fast', 'toolsets'])
 const kanbanReads = new Set([
   'help',
   '--help',
@@ -185,7 +188,7 @@ export function resolveCommand(
 }
 
 export function resumesGoal(arg: string) {
-  return /^(?:continue|resume)(?:\s|$)/i.test(arg)
+  return goalStep(arg) === 'resume'
 }
 
 export function commandRefusal(catalog: CommandCatalog, match: CommandMatch, arg: string) {
@@ -208,13 +211,17 @@ export function commandRefusal(catalog: CommandCatalog, match: CommandMatch, arg
   if (
     ['report', 'local'].includes(match.kind) &&
     !['new', 'title', 'queue', 'bg', 'btw', 'compress'].includes(name) &&
+    !freeText(name, arg) &&
     /[\r\n]/.test(arg)
   )
     return 'Use a single line for this command.'
   if (name === 'goal')
-    return !arg || /^(?:status|show)$/i.test(arg) || resumesGoal(arg)
-      ? undefined
-      : 'Use /goal continue to resume the current goal or /goal status to inspect it.'
+    // A verification gate runs a shell command without another approval.
+    return goalStep(arg) === 'gate'
+      ? 'Verification commands can only be set in the interactive client.'
+      : undefined
+  if (name === 'loop' && loopStep(arg) === 'control' && /[\r\n]/.test(arg)) return 'Use a single line for this command.'
+  if (name === 'loop' || reviewAgents.has(name)) return
   if (name === 'toolsets' && arg) return 'Use /toolsets without arguments to inspect tool sets.'
   if (name === 'tools' || name === 'cron')
     return arg && arg !== 'list' ? 'Only /' + name + ' list is available here.' : undefined
@@ -284,7 +291,7 @@ export function reasoningCommand(arg: string) {
   const global = ['-g', '--global', 'global'].includes(scope[0])
   const display = ['show', 'hide', 'on', 'off', 'full', 'all', 'clamp', 'short', 'collapse'].includes(value)
   if (display && scope.length && !global) return
-  if (!display && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(value))
+  if (!display && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(value))
     return
   return { value, scope: display || global ? ('global' as const) : ('session' as const), display }
 }

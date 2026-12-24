@@ -221,6 +221,10 @@
   border-top: 1px solid var(--line);
   padding-top: var(--gap-standard);
 }
+.job-delivery {
+  color: var(--danger);
+  font-weight: inherit;
+}
 .job-history .secondary {
   margin-top: var(--gap-compact);
 }

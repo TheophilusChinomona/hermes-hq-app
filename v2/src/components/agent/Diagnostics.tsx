@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BarChart3, Copy, ListFilter, SquareTerminal } from 'lucide-react'
 import { pretty, type UsageMetrics, type UsageReport } from '../../shared/agent'
 import { Button, Dialog, copy, Feedback, Row, Section, Select, useResource } from '../ui'
+import { ShareWithNous } from './DebugShare'
 import { AgentSearch } from './Config'
 import { Refresh } from './Workspace'
 import type { FeatureProps } from './AgentHub'
@@ -306,6 +307,7 @@ export function Logs({ bot, go }: FeatureProps) {
               file+' · '+level+' · '+component,
               ...rows
             ].join('\n'))}>{uiText("Review report")}</button>
+            <ShareWithNous bot={bot} />
             <Button
               icon={Copy}
               plain

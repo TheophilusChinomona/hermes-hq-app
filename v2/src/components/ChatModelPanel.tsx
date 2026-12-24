@@ -1,6 +1,7 @@
 import { uiText } from '../shared/localization'
 import { useUsage, useUsageProfile } from './useUsage'
 import { ApprovalReview } from './ApprovalReview'
+import { ChatApprovals } from './ChatApprovals'
 import {useState} from 'react'
 import {Copy,RefreshCw} from 'lucide-react'
 import type { Bot,Thread } from '../shared/types'
@@ -60,6 +61,7 @@ export function ChatModelPanel({bot,thread,chatKey,controls,refresh,locked,busy,
          right={<Toggle label={uiText("Full access for this chat")} on={access} disabled={disabled||(!access&&mode==='off')}
          change={on=>{const q:ModelChange={...target,action:'access',expected:access,on,reviewed:on}
           if(on)ask(q);else void apply(q)}}/>}>{uiText("Full access")}</Row>}
+       <ChatApprovals key={target.sid} profile={profile} sid={target.sid} disabled={disabled}/>
      </>}
      {locked&&<p className="hint">{locked}</p>}
    </Section>}

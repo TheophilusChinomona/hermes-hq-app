@@ -38,6 +38,8 @@ export type PluginReport = {
   lines: string[]
   outcome: 'review' | 'done' | 'blocked' | 'updates'
   token?: string
+  /** Label for confirming a change Hermes first refused. */
+  confirm?: string
   restart?: boolean
   plugins?: UpdateItem[]
   automatic?: boolean

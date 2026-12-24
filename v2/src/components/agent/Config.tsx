@@ -61,6 +61,7 @@ import {
 } from '../../shared/agent'
 import { Button, Feedback, Row, Section, Select, Spinner, Toggle } from '../ui'
 import { errorText } from '../../shared/identity'
+import { settingChoice, settingHelp } from '../../shared/hermesSettings'
 
 const symbols: Record<Category, LucideIcon> = {
   models: Cpu,
@@ -132,11 +133,16 @@ const explanations: Record<string, string> = {
   'approvals.mcp_reload_confirm': 'Ask before reloading MCP tools.',
   'agent.clarify_timeout': 'Seconds Hermes waits for a response to a clarification.',
   'display.show_reasoning': 'Show reasoning where the selected model and client support it.',
+  'display.prompt_suggestions': 'Show a likely next message in an empty draft. Each suggestion uses one extra model request.',
   'approvals.mode': 'Manual asks for approval. Smart uses the configured reviewer. Off skips prompts.',
   'approvals.timeout': 'Seconds to wait for approval.',
+  'approvals.shared_chat_always': 'Let approvers in a group save an approval for later. Off keeps it to the chat.',
+  'cron.proactive': 'Bots may offer to schedule something they notice would help. You still approve each job.',
+  'privacy.private_account_usage': 'Hide plan, spend and reset times when someone asks for them in a group.',
   model_context_length: 'Enter a token limit, or 0 to let Hermes detect the model’s context window.',
   'agent.service_tier': 'Preferred service tier. Some providers charge more for faster responses.',
   'agent.reasoning_effort': 'Choose how much effort supported models spend on a request.',
+  ...settingHelp,
 }
 const blocked = {
   protected: 'The saved value stays hidden. Use the dedicated setup to replace it.',
@@ -414,13 +420,13 @@ function ListItems({
 
 function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: AgentNavigate }) {
   const key = f.key
-  const label = fieldLabel(key)
+  const label = uiText(fieldLabel(key))
   const draft = config.drafts[key]
   const value = draft ? draft.value : f.value
   const update = (v: SettingDraft) => config.stage(f, v)
   const reset = f.original !== undefined && !equalValues(f.original, value)
   const detail =
-    explanations[key] ||
+    uiText(explanations[key] ?? '') ||
     (!f.description.includes('→') && f.description.toLowerCase() !== label.toLowerCase() ? f.description : '')
   const text = draft?.raw ?? (Array.isArray(value) ? JSON.stringify(value, null, 2) : String(value ?? ''))
   const scale = key === 'agent.reasoning_effort' && f.kind === 'select' && !f.disabled && !!f.options?.length
@@ -520,9 +526,9 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
                 value={choice}
                 change={(v) => update({ value: !v && f.original === null ? null : v })}
                 options={[...new Set([...(options.includes(choice) ? [] : [choice]), ...options])].map(
-                  (v) => [v, key === 'agent.image_input_mode'
+                  (v) => [v, uiText(settingChoice(f, v) ?? '') || (key === 'agent.image_input_mode'
                     ? ({ auto: 'Automatic', native: 'Native images', text: 'Text descriptions' } as Record<string, string>)[v] || v
-                    : key === 'code_execution.mode' && (v === 'project' || v === 'strict') ? pretty(v) : v || 'Default'],
+                    : key === 'code_execution.mode' && (v === 'project' || v === 'strict') ? pretty(v) : v || 'Default')],
                 )}
               />
             ) : f.kind === 'list' ? (
@@ -738,6 +744,12 @@ export function ConfigView({
                   ))}
                 </Section>
               ))}
+              {group === 'safety' && !query && !custom && !local && (
+                <Section title={uiText('Tool rules')}>
+                  <Row icon={ShieldCheck} detail={uiText('Allow, ask or deny tools, and choose what group chats can search')}
+                    action={() => go('system', 'safety')}>{uiText('Tool rules')}</Row>
+                </Section>
+              )}
               {shown.length > limit && (
                 <button className="secondary agent-load" onClick={() => more(limit + 60)}>
                   Show more settings

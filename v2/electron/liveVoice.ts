@@ -3,6 +3,10 @@ import type { GatewayHttp } from './gatewayHttp'
 import { GatewayHttpError } from './gatewayHttp'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
+import { fundingNotice, liveRefusal, noGemini } from './liveAccess'
+import { reasonText } from './gatewayReason'
+import { GeminiClosed, GeminiLive } from './geminiLive'
+import { SpokenResult } from '../src/shared/spokenResult'
 import {
   callId,
   liveEngines,
@@ -22,6 +26,7 @@ type Active = {
   id: string
   owner: string
   socket?: WS
+  gemini?: GeminiLive
   release?: string
   watch?: NodeJS.Timeout
   keepAlive?: NodeJS.Timeout
@@ -33,6 +38,7 @@ type Active = {
   calls: Set<string>
   answered: Set<string>
   playing?: boolean
+  result: SpokenResult
 }
 type Start = Extract<VoiceControl, { action: 'start' }>
 type Dial = (url: string, protocol: string | string[]) => WS
@@ -138,6 +144,7 @@ export class LiveVoice {
     if (s.delegated.delete(call)) {
       if (status || typeof text !== 'string') throw Error(changed)
       this.speak(s, text)
+      s.result.say(text)
       return
     }
     if (!callId(call) || typeof text !== 'string' || !s.calls.delete(call))
@@ -179,6 +186,7 @@ export class LiveVoice {
     clearTimeout(s.renew)
     clearInterval(s.keepAlive)
     s.socket?.terminate()
+    s.gemini?.close()
     await this.release(s)
   }
   private fire(s: Active, event: VoiceEvent['event']) {
@@ -207,7 +215,7 @@ export class LiveVoice {
     )
       throw Error('Create a microphone-only voice connection.')
     const history = wireHistory(q.history)
-    const s: Active = { profile, owner, id, engine, delegated: new Set(), calls: new Set(), answered: new Set() }
+    const s: Active = { profile, owner, id, engine, delegated: new Set(), calls: new Set(), answered: new Set(), result: new SpokenResult() }
     this.active = s
     try {
       const request = { profile, includeDefaultProfile: true, timeout: 35000 }
@@ -220,7 +228,10 @@ export class LiveVoice {
       const row = record(record(record(status).engines)[engine])
       const modern = !!record(status).engines
       if (row.available !== true && !(engine === 'gpt-live' && !modern && record(status).available === true)) {
-        if (engine !== 'grok-live' || row.available === false) throw Error('Unavailable')
+        if (engine !== 'grok-live' || row.available === false) {
+          const message = engine === 'gemini-live' && row.available !== false ? noGemini : reasonText(row.reason)
+          throw Object.assign(new GatewayHttpError(409, message), { reason: { message } })
+        }
         const extra = await this.http({ ...request, path: grok + 'status' })
         if (extra.ok !== true || extra.available !== true) throw Error('Unavailable')
         legacy = true
@@ -230,6 +241,7 @@ export class LiveVoice {
         ...request,
         path: (legacy ? grok : root) + 'session',
         method: 'POST',
+        explain: true,
         body: legacy
           ? {}
           : {
@@ -258,19 +270,36 @@ export class LiveVoice {
           /\bm=video |\0/.test(sdp)
         )
           throw Error('Invalid audio answer')
-        const fallback = record(response.auth_fallback).to
-        const notice = fallback === 'nous' ? 'GPT-Live switched to Nous credits for this call.'
-          : fallback === 'api_key' ? 'GPT-Live switched to your API key for this call.'
-          : fallback === 'subscription' ? 'GPT-Live switched to your subscription for this call.'
-          : undefined
+        const notice = fundingNotice(engine, response.auth_fallback)
         const protocol = parseLiveProtocol(response.protocol)
         return { sdp, greeting, protocol, ...(notice ? { notice } : {}) }
       }
+      if (engine === 'gemini-live') return await this.openGemini(s, response, history, greeting)
       return this.openSocket(s, response, history, legacy, greeting)
-    } catch {
+    } catch (error) {
+      const open = this.current(s)
       if (this.active === s) await this.close()
+      const refused = open && (error instanceof GeminiClosed ? { message: error.message } : liveRefusal(error))
+      if (refused) return { refused }
       throw Error('Could not start live voice. Check the Bot’s voice engine and provider sign-in.')
     }
+  }
+  private async openGemini(s: Active, response: Record<string, unknown>, history: ReturnType<typeof wireHistory>, greeting: string) {
+    const gemini = new GeminiLive({
+      mint: async (body) => {
+        if (!this.current(s)) throw Error(changed)
+        return this.http({ profile: s.profile, includeDefaultProfile: true, path: root + 'session', method: 'POST',
+          explain: true, timeout: 35000, body: { engine: s.engine, ...body } })
+      },
+      connect: (url) => this.connect(url, []),
+      emit: (event) => this.fire(s, event),
+    })
+    s.gemini = gemini
+    await gemini.start(response, history, greeting)
+    if (!this.current(s)) throw Error(changed)
+    s.ready = true
+    this.fire(s, { kind: 'ready' })
+    return { rate: 16000, greeting }
   }
   private openSocket(s: Active, response: Record<string, unknown>, history: ReturnType<typeof wireHistory>, legacy: boolean, greeting: string) {
     const secret =
@@ -327,6 +356,7 @@ export class LiveVoice {
       if (!event) return
       if (event.kind === 'ready' && !s.ready) {
         s.ready = true
+        if (s.renewing) this.fire(s, { kind: 'speech', is: 'lost' })
         s.renewing = false
         if (greeting && !legacy) {
           try { this.speak(s, greeting) }
@@ -348,6 +378,11 @@ export class LiveVoice {
         s.playing = true
       }
       if (event.kind === 'ended') s.playing = false
+      const again = s.result.accept(event)
+      if (again) {
+        try { this.speak(s, again) }
+        catch { return this.fire(s, { kind: 'error' }) }
+      }
       if (event.kind === 'interrupt' && s.playing) {
         s.playing = false
         try {
@@ -358,7 +393,8 @@ export class LiveVoice {
       }
       this.fire(s, event)
     })
-    return { rate, greeting }
+    const notice = fundingNotice(s.engine, response.auth_fallback)
+    return { rate, greeting, ...(notice ? { notice } : {}) }
   }
   private async renewEleven(s: Active) {
     if (!this.current(s) || s.engine !== 'elevenlabs-live') return
@@ -366,6 +402,8 @@ export class LiveVoice {
     s.socket = undefined
     s.ready = false
     s.renewing = true
+    // The microphone's sound goes nowhere until the next session is ready.
+    this.fire(s, { kind: 'speech', is: 'lost' })
     clearInterval(s.keepAlive)
     old?.terminate()
     s.renew = setTimeout(() => this.fire(s, { kind: 'error' }), 45000)
@@ -396,7 +434,7 @@ export class LiveVoice {
       throw Error(changed)
     }
     if (s.renewing && q.action === 'audio') return {}
-    if (!s.ready || !s.socket) throw Error(changed)
+    if (!s.ready || !(s.socket || s.gemini)) throw Error(changed)
     switch (q.action) {
       case 'audio':
         if (
@@ -406,20 +444,29 @@ export class LiveVoice {
           q.data.byteLength % 2
         )
           throw Error('Invalid microphone audio.')
-        this.post(s, { type: 'input_audio_buffer.append', audio: Buffer.from(q.data).toString('base64') })
+        if (s.gemini) s.gemini.mic(q.data)
+        else this.post(s, { type: 'input_audio_buffer.append', audio: Buffer.from(q.data).toString('base64') })
         break
       case 'answer':
-        this.answer(s, q.call, q.text, q.status)
+        if (s.gemini) s.gemini.answer(q.call, q.text, q.status)
+        else this.answer(s, q.call, q.text, q.status)
+        break
+      case 'say':
+        if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 40000) throw Error('Check the words to speak.')
+        if (s.gemini) s.gemini.say(q.text)
+        else this.speak(s, q.text)
         break
       case 'clear':
-        this.post(s, { type: 'input_audio_buffer.clear' })
+        if (s.gemini) s.gemini.pauseInput()
+        else this.post(s, { type: 'input_audio_buffer.clear' })
         break
       case 'interrupt':
         s.playing = false
-        this.post(s, { type: 'response.cancel' })
+        if (s.gemini) s.gemini.interrupt()
+        else this.post(s, { type: 'response.cancel' })
         break
       case 'respond':
-        this.post(s, { type: 'response.create' })
+        if (!s.gemini) this.post(s, { type: 'response.create' })
         break
       default:
         throw Error(changed)

@@ -1,9 +1,11 @@
+import { trackSuggestion } from './promptSuggestion'
 import type { UserContext } from './userText'
 import type {
   CanonicalPendingPrompt,
   StoredTranscriptRow,
   TranscriptMessage,
 } from '../../vendor/hermes/gateway-contract.generated'
+import { connectorOutcomeUnknown } from './connectorOutcome'
 import {parseMemo} from './voiceMemo'
 import type { Attachment, DesktopEvent, Message, Question, Thread } from './types'
 import {displayMetadata,rowReactions} from './reactions'
@@ -13,10 +15,11 @@ import {displayExtras} from './changedFiles'
 import { cardTool, conflictingOrderResult, deferredCard, jsonRecord } from './chatCards'
 import { hash, millis, record, string } from './identity'
 import { withToolExplanation, presentQuestion, promptDeadline, promptReceiptId,restoreQuestion } from './questions'
-import {providerWait,fallbackText,endsWait,endsThinking,outputRisk} from './providerActivity'
+import {networkState,networkWait,providerWait,fallbackText,endsWait,endsThinking,outputRisk} from './providerActivity'
 import { helperEvent, liveHelper } from './helpers'
 import { botAuthor } from './botExchanges'
 import { publicAnswer, requestLines, responseText, silentRun } from './conversationText'
+import { liftClips } from './clips'
 import { contentText, reactionList, toolError, visibleRow, fallbackNotice, readableThought, recoveryKind } from './timeline'
 
 const spaces = /\s+/g
@@ -37,6 +40,7 @@ export function toolTitle(name?: string) {
     browser_navigate: 'Opened a page',
     browser_snapshot: 'Inspected a page',
     image_generate: 'Created an image',
+    video_generate: 'Created a video',
     text_to_speech: 'Generated speech',
   }
   if (!name) return 'Used a tool'
@@ -76,6 +80,8 @@ export function attachmentOf(path: string): Attachment {
         ogv: 'video/ogg',
         m4a: 'audio/mp4',
         aiff: 'audio/aiff',
+        aif: 'audio/aiff',
+        weba: 'audio/webm',
         caf: 'audio/x-caf',
         aac: 'audio/aac',
         oga: 'audio/ogg',
@@ -118,6 +124,7 @@ export function extractFiles(text: string, fromUser = false) {
     files.push({ ...attachmentOf(memo.path), memo: { transcript: memo.transcript } })
     text = memo.rest
   }
+  text = liftClips(text)
   if (!/^(?:@(?:file|folder|image):|MEDIA:|\[Image attached at: |--- Attached Context ---)/m.test(text))
     return { text: text.trim(), files }
 
@@ -210,7 +217,7 @@ function incomplete(row: Record<string, unknown>, result: string) {
 function toolResult(name:string|undefined,text:unknown,raw:unknown,summary?:unknown) {
   // A short display caption can accompany the actual structured result.
   // Keep a complete object or none. Never accept the prefix of an order.
-  if(cardTool(name)){
+  if(cardTool(name)||name==='cronjob'||name==='cronjob_manage'){
     for(const value of [text,raw]) {
       if(!Object.keys(jsonRecord(value)).length)continue
       const wire=typeof value==='string'?value:JSON.stringify(value)
@@ -270,6 +277,7 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
       const args = inner ? toolInput(inner.args, '') : input
       const meta = resultMetadata(row)
       const clipped = incomplete(row, result)
+      const unknown = connectorOutcomeUnknown({ name, args }, row, result, row.result ?? row.content)
       const unverifiedOrder = name === 'order_card' && (
         row.display_payload_ref || row.compacted || row.active === 0 || row.active === false ||
         conflictingOrderResult(result, row.content, row.result)
@@ -290,7 +298,8 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
         ...(string(row.admission_id)?{run:string(row.admission_id)}:{}),
         ...(questionSource && (name==='clarify'||name==='ask_to_act') ? {questionSource} : {}),
         callId: string(row.tool_call_id) || undefined,
-        toolFailed: toolError(row.is_error,result) || toolError(false,row.result??row.content) || !!meta.error || meta.is_error === true,
+        toolFailed: unknown || toolError(row.is_error,result) || toolError(false,row.result??row.content) || !!meta.error || meta.is_error === true,
+        ...(unknown ? {outcomeUnknown:true} : {}),
         // A projected call can have input but no result or success bit. Do
         // not turn that into a successful operation while restoring history.
         ...(!result && row.tool_call_id && !clipped && !row.display_payload_ref &&
@@ -529,6 +538,9 @@ export function eventIn(
     epoch: event.epoch ?? chat.epoch,
     generation: event.generation ?? chat.generation,
   }
+  const suggestion = trackSuggestion(chat.suggestion, type, p, chat.rows)
+  if (suggestion !== chat.suggestion) next.suggestion = suggestion
+  if (type === 'prompt.suggestion') return next
   const cancelled = queueCancellation(chat, event)
   if (cancelled) return withoutQueuedMessage(next, cancelled)
   // A previously stored receipt can be delivered again under a fresh sequence.
@@ -593,7 +605,10 @@ export function eventIn(
     case 'status.update':{
       if(p.kind==='compacting'||p.kind==='compressing')next.compacting=true
       if(p.kind==='compacted'||p.kind==='ready')next.compacting=false
-      const text=hiddenBody(p) ? '' : fallbackText(p)
+      const network=hiddenBody(p)?undefined:networkState(p.text)
+      if(network==='waiting'&&next.running)next.waitingReason=networkWait
+      if(network==='over'&&next.waitingReason===networkWait)next.waitingReason=undefined
+      const text=hiddenBody(p)||network ? '' : fallbackText(p)
       if(text&&!next.rows.slice(-12).some(m=>m.role==='note'&&m.text===text&&Math.floor(m.time/1000)===Math.floor(now/1000)))
         replace({id,role:'note',run,text,time:now,protectedTurn:true})
       break
@@ -648,7 +663,8 @@ export function eventIn(
       if ((p.display_kind && !['user','normal','message'].includes(string(p.display_kind))) || botAuthor(p)) {
         const meta = displayMetadata(p.display_metadata)
         const projected=visibleRow({...p,role:'user',display_metadata:{...meta,display_text:p.display_text ?? meta.display_text}},displayText(p))
-        if (projected && (projected.update||projected.author||projected.role==='note')) replace({...projected,id,run,time:now,protectedTurn:true})
+        const said = projected?.role === 'user' && p.display_kind === 'internal_notification' && !next.rows.some(m => m.role === 'user' && !!run && m.run === run)
+        if (projected && (said||projected.update||projected.author||projected.role==='note')) replace({...projected,id,run,time:now,protectedTurn:true})
       }
       if (chat.helpers) next.helpers = chat.helpers.filter((h) => liveHelper(h) || h.draft)
       next.running = true
@@ -763,6 +779,7 @@ export function eventIn(
       const label = Array.isArray(p.labels) ? string(p.labels[0]?.text) : ''
       const clipped = incomplete(p, result)
       const meta = resultMetadata(p)
+      const unknown = !active && connectorOutcomeUnknown({ name, args }, p, result, p.result)
       replace({
         role: 'tool',
         id: tid,
@@ -783,7 +800,8 @@ export function eventIn(
           (name === 'order_card' && conflictingOrderResult(result, p.result))),
         durationSeconds: typeof p.duration_s === 'number' ? p.duration_s : undefined,
         callId: call || old?.callId,
-        toolFailed: toolError(p.is_error, result) || toolError(false,p.result) || !!meta.error || meta.is_error === true,
+        ...(unknown ? {outcomeUnknown:true} : {}),
+        toolFailed: unknown || toolError(p.is_error, result) || toolError(false,p.result) || !!meta.error || meta.is_error === true,
         pending: active,
       })
       // A parallel call can finish after text has begun. Preserve the
@@ -901,6 +919,7 @@ export function eventIn(
         ...p,
         prompt_id: string(p.prompt_id) || string(p.request_id),
         kind: type === 'approval.request' ? 'approval' : 'clarify',
+        ...(type === 'approval.request' && !p.approval_kind && p.kind !== 'approval' ? { approval_kind: p.kind as CanonicalPendingPrompt['approval_kind'] } : {}),
         execution_generation: next.generation,
         choices: p.choices === undefined && type === 'approval.request' ? ['once', 'deny'] : Array.isArray(p.choices) ? p.choices : [],
       })
@@ -923,8 +942,10 @@ export function eventIn(
         if(old && (old.type==='approval'||old.type==='clarify')) {
           const expired=!!(old.expiresAt && old.expiresAt<=now) || p.status==='expired' || p.status==='timed_out'
           const closed=type==='request.cancel'||p.status==='cancelled'
+          const timedOut=type==='request.cancel'&&p.reason==='timeout'
           replace({id:promptReceiptId(old),role:'note',time:now,protectedTurn:true,
-            text:expired?'Request expired':closed?'Request closed':old.type==='approval'?'Approval resolved':'Answered on another device'})
+            ...(timedOut&&old.rpc&&old.approvalId&&old.approval?.rule?{expiredRule:{request:old.approvalId,keys:old.approval.rule}}:{}),
+            text:expired||timedOut?'Request expired':closed?'Request closed':old.type==='approval'?'Approval resolved':'Answered on another device'})
         }
       }
       break

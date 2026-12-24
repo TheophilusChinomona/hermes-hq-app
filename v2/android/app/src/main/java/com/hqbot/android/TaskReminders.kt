@@ -14,6 +14,8 @@ import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 
+/** Hermes's own event, and the push add-on's (0.9.110+): the shared list changed on some device or by a Bot. */
+internal val TASKS_CHANGED = setOf("tasks.changed", "plugin.hermes-hq-push.tasks.changed")
 private const val REMINDER_ALARM = "com.hqbot.android.CHECK_TASKS"
 private fun storage(owner: String) = "$owner/task-reminders"
 

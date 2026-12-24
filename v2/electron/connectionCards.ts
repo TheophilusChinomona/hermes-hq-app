@@ -2,6 +2,7 @@ import type * as W from '../vendor/hermes/gateway-contract.generated'
 import type { Ops, Question } from '../src/shared/types'
 import { record, string } from '../src/shared/identity'
 import { promptDeadline } from '../src/shared/questions'
+import { nowConnected } from '../src/shared/connectionWords'
 
 /* Hermes opens a connection card with an event and drives it by operation id. Nothing here is
    a server request: the Bot waits on its own operation, so a card that HQ never shows holds
@@ -9,7 +10,7 @@ import { promptDeadline } from '../src/shared/questions'
 type Rpc = (method: 'connection.respond' | 'connectors.connect' | 'connectors.operation.wake', params: Record<string, unknown>) => Promise<unknown>
 const ref = (...parts: string[]) => JSON.stringify(parts)
 const connected = (targets: W.ConnectionOperationTarget[]) =>
-  targets.filter((target) => target.state === 'connected').map((target) => target.display || target.name)
+  targets.filter(nowConnected).map((target) => target.display || target.name)
 
 export class ConnectionCards {
   private cards = new Map<string, Question>()

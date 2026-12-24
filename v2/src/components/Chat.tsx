@@ -54,6 +54,7 @@ import { foldVoiceTurns } from '../shared/voiceRecord'
 import { viewingActions } from './chatViewing'
 import {folderActions} from './ChangedFiles'
 import { ResultCards } from './ResultCards'
+import { SavedJobs } from './SavedJobs'
 import { cardsFor, cardRunning } from '../shared/kanbanCards'
 import {WorkShelf} from './WorkShelf'
 import { TypingRow } from './TypingRow'
@@ -119,12 +120,14 @@ const HistoryGroup = memo(function HistoryGroup({
   if (g.activity) return <ThreadMarkers.Provider value={nested}>
     <ActivityGroup group={g} chatKey={chatKey} />
   </ThreadMarkers.Provider>
-  if (g.cards && g.source) return <ResultCards chatKey={chatKey} source={g.source} cards={g.cards} />
-  if (g.tools) return <ToolGroup rows={g.tools} notes={g.notes} />
+  const saved = g.saved && <SavedJobs jobs={g.saved} chatKey={chatKey} />
+  if (g.cards && g.source) return <><ResultCards chatKey={chatKey} source={g.source} cards={g.cards} />{saved}</>
+  if (g.tools) return <><ToolGroup rows={g.tools} notes={g.notes} />{saved}</>
   return <>
     {g.stamp && <time className="time-break">{g.stamp}</time>}
     <Bubble m={g.message!} join={!g.stamp && g.join} focus={focus} markers={markers}
       fold={count ? { count, expanded, toggle: () => toggle(g.id) } : undefined} />
+    {saved}
   </>
 }, (a,b) => a.chatKey === b.chatKey && a.focus === b.focus && a.markers === b.markers &&
   a.nested === b.nested && a.count === b.count && a.expanded === b.expanded &&
@@ -473,7 +476,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               : []),
             ...(!claw ? threadActions(t, get().prefs) : []),
             ...(folders.length ? [{ label: uiText("Files"), icon: FolderOpen, sub: folders }] : []),
-          ], viewingActions(bot), botStatusActions(bot, true))}
+          ], viewingActions(bot).map((a) => ({ ...a, label: uiText(a.label) })), botStatusActions(bot, true))}
           close={() => menu(undefined)}
         />
       )}

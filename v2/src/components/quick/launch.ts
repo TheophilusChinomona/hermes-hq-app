@@ -1,5 +1,6 @@
 import {current,get,loadMain,modal,navigate,newDraftKey,openAgent,pref,quickSend,selectBot,set,startDraft,send} from '../../store'
 import { commandInput, commandRefusal, resolveCommand } from '../../shared/hermesCommands'
+import { needsReview } from '../../shared/commandPlan'
 import { saveCommand } from '../../shared/transcript'
 import {hasSessionDraft} from '../../sessionActions'
 import {canUseMicrophone,isRemote,isOpenClaw,canOpenWork} from '../../shared/availability'
@@ -97,7 +98,7 @@ async function runCommand(profile:string,command:string,check:()=>void,final:boo
    await quickSend(profile,command,true,undefined,undefined,()=>{validate();verifyDelivery(profile)})
    return 'Submitted to @'+profile
  }
- const report=match.kind==='report' && (match.name!=='fast'||parsed.arg==='status') ||
+ const report=match.kind==='report' && !needsReview(match.name,parsed.arg) ||
    match.name==='tools'||match.name==='reasoning'&&!parsed.arg
  if(report) {
    if(!sid)throw Error('Start a conversation with this Bot before requesting a report.')

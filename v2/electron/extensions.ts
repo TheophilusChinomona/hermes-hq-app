@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import type * as W from '../vendor/hermes/gateway-contract.generated'
 import type { Ops } from '../src/shared/types'
 import type { PluginOption, PluginView } from '../src/shared/agent'
+import { pluginRefusal, type PluginRefusal } from './pluginRefusal'
 import type { Hermes } from './gateway'
 
 const sensitive =
@@ -113,6 +114,7 @@ export function extensionOperations(hermes: Hermes, tileRoot?: (profile: string)
       const params: W.PluginsManageParams = { action: change.action, key }
       if (change.action === 'toggle' && typeof change.enable === 'boolean' && plugin.available) {
         params.enable = change.enable
+        if (change.force === true && !change.enable) params.force = true
       } else if (change.action === 'settings') {
         const changes = Object.entries(change.values)
         if (!changes.length || changes.length > 180) throw new Error('Choose one or more plugin settings.')
@@ -125,9 +127,14 @@ export function extensionOperations(hermes: Hermes, tileRoot?: (profile: string)
           }),
         )
       } else throw new Error('Unsupported plugin change.')
+      let refused: PluginRefusal | undefined
       const result = await client
         .request<W.PluginsManageResult>('plugins.manage', { ...params }, 60000)
-        .catch(() => null)
+        .catch((error) => {
+          refused = pluginRefusal(error)
+          return null
+        })
+      if (refused && change.action === 'toggle') return { plugin, refused }
       if (!result?.ok)
         throw new Error('The plugin did not confirm this change. Refresh to check its current state.')
       return {

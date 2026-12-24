@@ -1,7 +1,7 @@
 import { uiText } from '../../shared/localization'
 import {commandGroups,commandKey,commandStars,toggleCommand} from '../../shared/commandFavorites'
 import { useState } from 'react'
-import { ArrowLeft, ArrowUpRight, BookOpen, Copy, FileText, Send, Square, SquareTerminal, Star } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, BookOpen, Copy, FileText, Film, Send, Square, SquareTerminal, Star } from 'lucide-react'
 import { matchWords, type AgentRoute } from '../../shared/agent'
 import { catalogEntries, commandInput, commandRefusal, modelCommand, queueCommand, reasoningCommand, resolveCommand, resumesGoal, type CommandReply } from '../../shared/hermesCommands'
 import { composerMessage } from '../../shared/backgroundText'
@@ -13,11 +13,16 @@ import { CompressionReview } from './CompressionReview'
 import { CommandAccess } from './CommandAccess'
 import { canOpenAgent, isRemote } from '../../shared/availability'
 import { get, loadChat, reviseTurn, modal, nameDraft, navigate, newDraftKey, pref, send, set, setDraft, startDraft, toast, update, useHQ } from '../../store'
+import { fileRoute, goalStep, noFiles, reviewAgents, runsWhileBusy } from '../../shared/commandPlan'
+import { CommandFiles, CommandNotes, runLabel } from './CommandNotes'
 import { MarkdownBody } from '../Message'
 import { Button, copy, Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
 import type { FeatureProps } from './AgentHub'
 import { AgentSearch } from './Config'
 import { Refresh, useAction } from './Workspace'
+import { ToolEditor } from './ServiceSettings'
+import { VideoStarter } from './VideoStarter'
+import { ChatApprovals } from '../ChatApprovals'
 
 const routes: Record<string, AgentRoute> = {
   config: { page: 'settings' },
@@ -84,6 +89,9 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const online = useHQ(s=>s.status==='online')
   const currentKey = useHQ(s=>s.key)
   const [trail,visit] = useState<string[]>([])
+  const [video, make] = useState<'write' | 'setup'>()
+  // Only the way in depends on this. A failed read must not add an error to the command list.
+  const videos = useResource(() => window.hq.call('videoReady', { profile }).catch(() => undefined), [profile])
   const action = useAction()
   const entries = list.value ? catalogEntries(list.value) : []
   const stars=commandStars(useHQ(s=>s.prefs.appearance[commandKey]))
@@ -123,6 +131,14 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const original = origin ? t?.draft : undefined
   const active = t && t.profile===profile && currentKey===key && !host?.readOnly && online &&
     !t.archived && !t.cachedAt && !t.readonly && !t.loading && !t.submitting && !t.error
+  const argument = arg.trim()
+  const queue = name==='queue' ? queueCommand(argument) : undefined
+  const busy = runsWhileBusy(match,argument)
+  // Files belong to a command typed beside them, or picked with nothing else in the draft.
+  const filesTo = fileRoute(match,argument)
+  const carries = !!t?.files.length && (origin || !draft) && (!!filesTo || queue==='message')
+  const fileReason = t?.files.length && origin && !match.refusal && !carries ? noFiles(name) : undefined
+  const setsGoal = name==='goal' && goalStep(argument)==='set'
   const idle = active && !t.running && !t.prompts.length && !t.held && !t.queued.length
   const fresh = t && !t.requested && !t.sid && key === newDraftKey(profile, t.draftProject?.id) && host?.engine !== 'openclaw'
   const free =
@@ -132,19 +148,17 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
     !t.error &&
     !t.submitting &&
     !t.quoted &&
-    !t.files.length && !t.links?.length &&
+    (!t.files.length || carries) && !t.links?.length &&
     (!draft || origin)
   const command = chosen + (arg.trim() ? ' ' + arg.trim() : '')
-  const argument = arg.trim()
   const reason = commandRefusal(list.value || {},match,argument)
-  const queue = name==='queue' ? queueCommand(argument) : undefined
   const reasoning = name==='reasoning' && argument ? reasoningCommand(argument) : undefined
   const model = name==='model' ? modelCommand(argument) : undefined
   const resumeGoal = name==='goal' && !reason && resumesGoal(argument)
   const rewinding = name === 'undo' || name === 'retry'
   const count = Number(argument || 1)
   const boundary = rewinding && reviewed && !reason ? slashTurn(reviewed, count) : undefined
-  const requiresText = rewinding || name==='goal' || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
+  const requiresText = rewinding || name==='goal' || name==='loop' || reviewAgents.has(name) || side || runs || extension || ['new','queue','branch','title','reasoning','model','resume','reload','fast','insights','kanban','help'].includes(name)
   const current = () => {
     const state=get()
     const chat=state.threads[key]
@@ -157,7 +171,7 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   }
   const clean = () => {
     const chat=current()
-    return chat && !chat.quoted && !chat.files.length && !chat.links?.length && (!chat.draft.trim() || chat.draft===original)
+    return chat && !chat.quoted && (!chat.files.length || carries && chat.files===t?.files) && !chat.links?.length && (!chat.draft.trim() || chat.draft===original)
   }
   const back = (search='') => {
     choose('')
@@ -168,14 +182,17 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
     action.reset()
   }
   const runReport = () => {
-    if (!sid || !current() || !t || reason) return
+    if (!sid || !current() || !t || reason || fileReason) return
+    const files = carries ? t.files : []
     show(undefined)
     void action.run(async () => {
       const reply = await window.hq.call('chatCommand', {
         profile,sid,name,command,generation:t.generation,revision:t.revision,reviewed:true,
+        ...(files.length?{files}:{}),
       })
       if (reply.kind==='output') {
         clear()
+        if (reply.filesUsed) update(key, old=>old.files===files?{...old,files:[]}:old)
         if (name==='reasoning' && argument || name==='fast' || name==='stop') await loadChat(key,true)
         if (name==='reload') list.reload()
       }
@@ -185,7 +202,8 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
         visit([...trail,chosen])
         choose(next.word)
         write(next.arg)
-      } else show(reply)
+      } else if (setsGoal && reply.kind==='message' && clean()) submit(reply.command,reply.token)
+      else show(reply)
     })
   }
   const submit = (value:string,prepared:boolean|string) =>
@@ -205,8 +223,13 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
   const goTo = () => {
     if (route) go(route.page, route.query)
   }
+  if (video === 'write')
+    return <VideoStarter chatKey={key} replace={original} back={() => make(undefined)} done={() => leave(() => modal())} />
   return (
     <>
+      {video === 'setup' && (
+        <ToolEditor profile={profile} name="video_gen" label={uiText('Video Generation')} close={() => { make(undefined); videos.reload() }} />
+      )}
       <p className="agent-note">
         {sid
           ? 'Commands for ' + (t?.title || bot.name) + ' on @' + profile + '.'
@@ -242,11 +265,14 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
             )}
             {reason && <p role="alert">{reason}</p>}
             {!reason && !active && !['help','resume'].includes(name) && <small>{uiText("Open an editable chat for this Bot to run commands.")}</small>}
-            {!reason && t?.running && !match.busy && <small>{uiText("Wait for this reply to finish.")}</small>}
+            <CommandFiles files={carries&&t?t.files:[]} reason={reason?undefined:fileReason}
+              kept={result?.kind==='output' && result.filesUsed===false}/>
+            {!reason && t?.running && !busy && <small>{uiText("Wait for this reply to finish.")}</small>}
             {runs && <small>{free?'This sends a request to the Bot using its configured model.':
               'Open this Bot and finish your existing draft or attachment before running this command.'}</small>}
             {extension && !reason && <small>{match.kind==='quick'?'This can run a configured command on the gateway.':'This runs the installed plugin on the gateway.'} Review the command and its arguments first.</small>}
             {side && !reason && <small>{name==='btw'?'Ask about the current conversation without interrupting it.':'Run separately with this Bot’s tools.'} The answer will appear in this chat. Model charges may apply.</small>}
+            {!reason && <CommandNotes name={name} arg={argument} profile={profile} sid={sid}/>}
             {resumeGoal && <small>Hermes resumes the current goal and ignores extra words after Continue or Resume. You can specify a turn count. Model charges may apply.</small>}
             {name==='reload' && !reason && <small>{argument==='mcp'?'This restarts MCP connections for this Bot.':'Refresh the Bot’s available skills.'}</small>}
             {name==='reasoning' && argument && (!reasoning ?
@@ -264,6 +290,7 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
               <CompressionReview key={sid} t={t} initial={argument} action={action} done={clear}/>}
             {name==='yolo' && !reason && t && sid &&
               <CommandAccess key={JSON.stringify([profile,sid,command])} bot={bot} t={t} command={command} arg={argument} done={clear}/>}
+            {name==='approvals' && !reason && sid && <ChatApprovals key={sid} profile={profile} sid={sid} disabled={!idle || action.busy}/>}
             {active && t && (queue==='list' || queue==='manage') && <>
               <p>{t.queued.filter(composerMessage).length ? 'Review queued messages in order. Use the controls on each message to make changes.' : 'The queue is empty.'}</p>
               <Queue t={t} chatKey={key}/>
@@ -276,12 +303,12 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
                     { count, retry: name === 'retry', draft: original ?? '' })
                   if (get().key === key && get().agentRoute?.page === 'slash') leave(() => modal())
                 })}>{name === 'retry' ? 'Rewind and retry' : 'Rewind and edit'}</button>}
-              {read && !reason && result?.kind!=='message' && result?.kind!=='prefill' && (
+              {read && !reason && !fileReason && result?.kind!=='message' && result?.kind!=='prefill' && (
                 <button className="primary" onClick={runReport} disabled={action.busy || !active || !sid ||
-                  (!match.busy && !idle) || (resumeGoal && !free) || (side && !argument) || (name==='reasoning' && !!argument && !reasoning)}>
+                  (!busy && !idle) || ((resumeGoal || setsGoal) && !free) || (side && !argument) || (name==='reasoning' && !!argument && !reasoning)}>
                   {action.busy ? <Spinner /> : name==='stop' ? <Square size={14}/> : <FileText size={14} />}
-                  {resumeGoal?'Resume goal':name==='stop'?'Stop work in this chat':name==='btw'?'Ask on the side':name==='bg'?'Start background task':name==='reload'?'Reload '+argument:
-                    reasoning?'Apply to '+(reasoning.scope==='global'?bot.name:'this chat'):'Run '+chosen}
+                  {runLabel(name,argument)||(resumeGoal?'Resume goal':name==='stop'?'Stop work in this chat':name==='btw'?'Ask on the side':name==='bg'?'Start background task':name==='reload'?'Reload '+argument:
+                    reasoning?'Apply to '+(reasoning.scope==='global'?bot.name:'this chat'):'Run '+chosen)}
                 </button>
               )}
               {runs && !reason && <button className="primary" disabled={!free || action.busy} onClick={()=>submit(command,true)}>
@@ -388,6 +415,12 @@ export function ChatCommands({ bot, t, query, go, leave, preferences }: FeatureP
                 </button>
               )}
             </div>
+            {videos.value && !category && matchWords('make a video generate clip animate ' + uiText('Make a video'), q.replace(/^\//, '')) && (videos.value === 'ready'
+              ? t && active && host?.engine !== 'openclaw' && (
+                <Row icon={Film} detail={uiText('Writes a request for you to review')} action={() => make('write')}>{uiText('Make a video')}</Row>
+              ) : (
+                <Row icon={Film} detail={uiText('Choose who makes videos for this Bot')} action={() => make('setup')}>{uiText('Set up video')}</Row>
+              ))}
             {origin && first!=='/' && match.refusal && <p role="status">{match.refusal}</p>}
             {!matches.length && <p className="agent-empty">{uiText("No matching commands for this Bot.")}</p>}
             {commandGroups(matches,stars).map((group,index)=>group.length>0&&

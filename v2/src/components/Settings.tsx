@@ -17,6 +17,7 @@ import {Billing} from './Billing'
 import {ProviderDetails} from './UsageMeter'
 import {ToolOptions} from './agent/ServiceSettings'
 import {EngineSetting} from './LiveVoice'
+import { SpeechToTextSettings } from './SpeechToText'
 import {liveEngines} from '../shared/liveVoice'
 import { MacAccessSettings } from './MacAccess'
 import { MacPushSettings } from './MacPushSettings'
@@ -62,6 +63,7 @@ import { GatewayBackup } from './GatewayBackup'
 import { HQImport } from './HQImport'
 import { WhatsNew } from './WhatsNew'
 import {sendMode} from '../store'
+import { PastPromptSettings } from './PastPrompts'
 import { VoiceSelector } from './Inspector'
 import { addWordFix } from '../shared/talk'
 import type { FeatureProps } from './agent/AgentHub'
@@ -375,6 +377,7 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
           {uiText("Gateway transcription")}
         </Row>
         <WordSettings mac={useMacKeys} remote={remote}/>
+        {!bot.members&&<SpeechToTextSettings bot={bot}/>}
         {!bot.members&&<EngineSetting bot={bot}/>}
       </Section>}
       {!claw&&!bot.members&&<Section title={uiText("Calling")}>
@@ -744,6 +747,7 @@ export function SettingsContent(props: PageProps) {
               field="commandSend"
               detail={uiText("When enabled, Return inserts a new line.")}
             />
+            <PastPromptSettings />
             {!claw && (
               <Row
                 detail={'Auto can start background work. Auto and Steer send corrections to the current reply. Queue waits for the next turn. Press ' +
@@ -918,7 +922,7 @@ function Permissions({ bot, leave }: FeatureProps) {
                 <summary>{calls} {calls===1?'call':'calls'} in the past year</summary>
                 {members.map(tool=><span key={tool.name}>{tool.name} · {tool.calls}</span>)}
               </details>}
-              </>} right={<><ToolOptions profile={bot.id} name={t.name}/>{control('toolset', t.name, !!t.enabled)}</>}>
+              </>} right={<><ToolOptions profile={bot.id} name={t.name} label={t.label}/>{control('toolset', t.name, !!t.enabled)}</>}>
               {t.label || t.name}
             </Row>
           ))}

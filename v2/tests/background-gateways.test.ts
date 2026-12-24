@@ -137,6 +137,7 @@ test('unread work in a closed gateway uses only its roster and respects manual m
   const samples = [
     ['silent', '[Cron delivery: daily-check]\n[SILENT]'],
     ['report', '[Cron delivery: daily-check]\nOpen the window.'],
+    ['question', '[Cron delivery: daily-check]\nShould I open the window?'],
     ['wake', '[Scheduled wake: daily-check]\nCheck lights.'],
     ['internal', "Message from agent 'ivy': Internal request"],
     ['manual', 'NO_REPLY'],
@@ -155,7 +156,7 @@ test('unread work in a closed gateway uses only its roster and respects manual m
   bg.option('studio', true)
   bg.closed('studio', samples.map(([id]) => mark(id, id === 'manual')))
   await bg.refresh('studio')
-  assert.deepEqual(bg.last('studio')?.bots.map(b => b.unread), [0, 1, 0, 0, 1, 1])
+  assert.deepEqual(bg.last('studio')?.bots.map(b => b.unread), [0, 0, 1, 0, 0, 1, 1])
 })
 
 test('a Cloud stop retires the reader even during a read, and system wake cannot restart it', async t => {

@@ -1,5 +1,5 @@
 import type { JobModel } from './jobs'
-export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
+export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
 export const tiers = ['', 'normal', 'fast', 'ultrafast'] as const
 export const protocols = ['', 'chat_completions', 'codex_responses', 'anthropic_messages'] as const
 export type Slot = JobModel & { effort: string; enabled: boolean }
@@ -39,6 +39,9 @@ export type ModelRoute = JobModel & {
   clearKey?: boolean
   daybreak: boolean
   fallbacks?: BackupModel[]
+  instructions?: string
+  toolsets?: string[]
+  profile?: string
 }
 export type TeamRoute = { name: string; description: string }
 export type Backend = {

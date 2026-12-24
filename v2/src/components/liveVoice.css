@@ -52,6 +52,13 @@
 .live-call-details .select {
   max-width: 170px;
 }
+.live-call-details .prompt {
+  width: 100%;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  text-align: left;
+}
 .live-lines p + p {
   margin-top: 8px;
 }

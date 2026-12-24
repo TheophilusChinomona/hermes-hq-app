@@ -9,7 +9,9 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import * as tls from 'node:tls'
 import { promisify } from 'node:util'
+import { checkHermesDevice } from './check-hermes-device'
 import { checkHermesMcp } from './check-hermes-mcp'
+import { checkHermesRelease } from './check-hermes-release'
 import { GatewayAccounts } from '../electron/accounts'
 import { gatewayBackup } from '../electron/gatewayBackup'
 import {
@@ -48,6 +50,7 @@ export async function checkHermesRemote(
   args: string[],
   env: NodeJS.ProcessEnv,
   mcp = false,
+  release = false,
 ) {
   assert.equal(await readFile(join(dir, '.hq-test'), 'utf8'), '1')
   const key = join(dir, 'key.pem')
@@ -197,6 +200,13 @@ export async function checkHermesRemote(
       const config = await api({ path: '/api/config', profile: 'default' })
       assert.equal((config.agent as { max_turns: number }).max_turns, 2)
       console.log('Verified an authenticated WebSocket, profile list and gateway settings.')
+      if (release) {
+        await checkHermesDevice(dir, service, (declaration) => (name = 'default', _start = false, rooms = false) =>
+          clientFor(name, false, rooms, () => remoteAttach(accounts.base(id), name, authenticatedFetch, rooms), declaration))
+        await checkHermesRelease(service, api, authenticatedFetch, (name) =>
+          service.profiles.rows.has(name) ? id + '/' + name : undefined)
+        return
+      }
       const profile = 'default'
       const work = await updateActivity(api)
       assert.ok(work && work.count >= 0)

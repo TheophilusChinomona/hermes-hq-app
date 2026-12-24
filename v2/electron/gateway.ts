@@ -4,6 +4,7 @@ import {websiteOrigin} from '../src/shared/vault'
 import {itemMetadata,sourceMetadata} from './vault'
 import {EditCache,displayExtras} from '../src/shared/changedFiles'
 import {activityPayload} from '../src/shared/providerActivity'
+import { providerAuth } from '../src/shared/providerAuth'
 import {ToolOutputs} from './toolOutputs'
 import {ConversationModes,correctReply,questionGuidance} from './conversationModes'
 import {conversationText} from '../src/shared/busyMode'
@@ -16,24 +17,28 @@ import {ThreadSeeds,startSideThread} from './threadSessions'
 import {seededInput} from '../src/shared/threads'
 import { chatReports, controlActions } from '../src/shared/agent'
 import { CommandHistory } from './commandHistory'
+import { chatApproval } from './chatApprovals'
 import { accessMessage, approvalRequest } from '../src/shared/hermesCommands'
 import { HermesCommands } from './hermesCommands'
 import type * as W from '../vendor/hermes/gateway-contract.generated'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import type { GatewayEvent } from '../vendor/hermes/gateway-events'
 import {isLocalModelAPI, savedURL} from '../src/shared/browser'
-import { JsonRpcGatewayError, type ServerRequest } from '../vendor/hermes/json-rpc-channel'
+import { JsonRpcGatewayError, jsonRpcErrorReason, type ServerRequest } from '../vendor/hermes/json-rpc-channel'
 import {reachability,wakeRemote} from './gatewayReachability'
 import { bootstrap, clientFor, validProfile } from './connection'
+import type { DeviceLink } from './userDevice/service'
 import { ReadCache } from './readCache'
 import type { AuthenticatedFetch } from './remoteTransport'
 import { GatewayHttpError, responseJSON } from './gatewayHttp'
+import { skillInstallError } from './skillReview'
 import { Profiles } from './profiles'
 import { Files } from './files'
 import { chatFileLimitMessage, maxChatFiles } from '../src/shared/attachmentLimit'
 import type { Upload } from './uploads'
 import {chatTitle, checkListed, protectedChat, sanitizeChatTitle} from '../src/shared/sessionReview'
 import { actionPayload, checkSessionEdit, filteredSessions } from './sessionHistory'
+import { jobsToKeep } from '../src/shared/approvalCard'
 import { presentQuestion, clarifyLocks,promptDeadline, promptReview } from '../src/shared/questions'
 import {
   allowedMethods,
@@ -49,6 +54,7 @@ import {
   type RpcName,
 } from '../src/shared/types'
 import { errorText, hash, hermesSessionId, keyFor, millis, record, string, storedId } from '../src/shared/identity'
+import { ExpiredRules } from './expiredRules'
 import { extractFiles, interruptedReply, questionOf, short, toMessages, plain } from '../src/shared/messages'
 import { cleanPreviewText } from '../src/hq/bot-preview'
 import { lastShownMessage, unreadTime, replyForPerson } from '../src/shared/chatPreview'
@@ -59,6 +65,9 @@ import { visibleRow } from '../src/shared/timeline'
 import { checkpoint, DisplayHistory } from './displayHistory'
 import { publicRows } from '../src/shared/continuity'
 import { compressionReceipt } from './compression'
+import { noFiles } from '../src/shared/commandPlan'
+import { editGoal } from './goalEdit'
+import { submitReply } from '../src/shared/replyTo'
 import { ConnectionCards } from './connectionCards'
 
 const TITLE = 'Bot Chat'
@@ -85,6 +94,7 @@ const PROJECT_WRITES = new Set<RpcName>([
   'projects.add_folder',
   'projects.remove_folder',
   'projects.set_primary',
+  'projects.set_agents',
   'projects.set_active',
 ])
 const ownerRestarting = (e: unknown) => /^runtime_(?:retired|draining)$/.test(e instanceof Error ? e.message : '')
@@ -105,6 +115,7 @@ const chatEvents = new Set([
   'tool.generating',
   'tool.output_risk',
   'message.complete',
+  'prompt.suggestion',
   'tool.start',
   'tool.progress',
   'tool.complete',
@@ -208,6 +219,16 @@ export class Hermes {
   private remoteSessionsPartial = false
   invalidateProfiles(profile?: string) {
     this.readCache.invalidateDomain('profiles', profile)
+  }
+  async createBot(q: Ops['create'][0]) {
+    try {
+      const bot = await this.profiles.create(q)
+      // An answer left by an earlier Bot of this name is not this Bot's.
+      this.device?.forgetBot(bot.id)
+      return bot
+    } finally {
+      this.invalidateProfiles()
+    }
   }
   invalidateReadCache() {
     this.readCache.invalidateAll()
@@ -323,6 +344,7 @@ export class Hermes {
     current: (profile,sid,client) => this.clients.get(profile) === client && this.hasChat(profile,sid),
     snapshot: (profile,sid) => this.subscribe(profile,sid),
     history: () => this.commandHistory,
+    stage: (client,profile,sid,files) => this.files.attach(client,sid,files,'',profile),
   })
   private editCache=new EditCache()
   readonly displayHistory = new DisplayHistory(HISTORY_PAGE_SIZE)
@@ -384,7 +406,38 @@ export class Hermes {
     opening?: { rows: Message[]; version?: number; until: number }
   }>()
   private finishedProcesses = new Map<string, string>()
-  profiles = new Profiles(() => this.client('default'))
+  profiles = new Profiles(() => this.client('default'), undefined, () => this.device?.listing())
+  /** Only for a Hermes gateway on another machine. Without it every request for this Mac is refused. */
+  device?: DeviceLink
+  get deviceBridge() { return [...this.clients.values()].some(c => c.deviceBridge) }
+  offerDevice() { for (const c of this.clients.values()) c.redeclareDevice() }
+  private askDevice(profile: string, frame: ServerRequest) {
+    const { id } = frame
+    const sid = string(frame.params.session_id)
+    const key = ref(profile, sid, id)
+    const lifetime = 600_000 // Hermes stops waiting after ten minutes.
+    const question: Question = {
+      id, type: 'device', generation: 0, rpc: true, frame: crypto.randomUUID(),
+      ...this.device!.card(frame), choices: ['deny', 'allow'], expiresAt: Date.now() + lifetime,
+    }
+    this.requests.set(key, { frame, question })
+    this.emit({ kind: 'request', profile, sid, request: question })
+    setTimeout(() => {
+      if (this.requests.get(key)?.frame !== frame) return
+      frame.respond({ denied: true, reason: 'expired' })
+      this.dropDevice(key)
+    }, lifetime).unref()
+  }
+  private dropDevice(key: string) {
+    const [profile, sid, id] = JSON.parse(key) as [string, string, string]
+    if (this.requests.delete(key))
+      this.emit({ kind: 'chat', profile, sid, type: 'request.cancel', payload: { id } })
+  }
+  /** Something else decided. Answer every card it covers and take those cards away. */
+  settleDevice(gone: readonly string[] = []) {
+    for (const [key, { frame, question }] of this.requests)
+      if (question.type === 'device' && !this.deciding.has(key) && this.device?.settle(frame, gone)) this.dropDevice(key)
+  }
   constructor(
     readonly files: Files,
     private emit: (ev: DesktopEvent) => void,
@@ -451,6 +504,7 @@ export class Hermes {
     this.outputs.forget()
     this.groupOwner?.kill()
     this.groupOwner = undefined
+    this.device?.stopRunning()
     this.clients.forEach((c) => c.kill())
     this.clients.clear()
     this.subscriptions.clear()
@@ -657,6 +711,12 @@ export class Hermes {
       this.readCache.invalidateDomain('misc', catalogEvent === 'accounts.changed' ? undefined : profile)
       return this.emit({ kind: 'usageChanged', profile, accounts: catalogEvent === 'accounts.changed' })
     }
+    if (catalogEvent === 'provider.auth.changed') {
+      const auth = providerAuth(p)
+      const owner = string(p.profile)
+      if (auth) this.emit({ kind: 'providerAuth', profile: owner && validProfile(owner) ? owner : profile, auth })
+      return
+    }
     if (catalogEvent === 'projects.changed') {
       const affected = record(e.payload).profiles
       if (Array.isArray(affected) && affected.length) {
@@ -677,7 +737,8 @@ export class Hermes {
       this.emit({ kind: 'voice', profile, type, text: string(p.text || p.state || p.error) })
       return
     }
-    if (catalogEvent === 'tasks.changed') return this.emit({ kind: 'refresh', profile, tasks: true })
+    // The add-on's own event, whichever device or Bot changed the list.
+    if (catalogEvent === 'tasks.changed' || catalogEvent === 'plugin.hermes-hq-push.tasks.changed') return this.emit({ kind: 'refresh', profile, tasks: true })
     if (type === 'cron.changed') {
       this.readCache.invalidateDomain('misc', profile)
       return this.emit({ kind: 'refresh', profile, jobs: true })
@@ -723,7 +784,11 @@ export class Hermes {
     }
     if (type === 'approval.settled' || type === 'clarify.settled' || type === 'request.cancel')
       this.promptDeadlines.delete(ref(profile, sid, string(p.prompt_id ?? p.request_id ?? p.id)))
-    if (type === 'request.cancel') this.requests.delete(ref(profile, sid, string(p.id)))
+    if (type === 'request.cancel') {
+      const key = ref(profile, sid, string(p.id))
+      this.expiredRules.remember(profile, sid, this.requests.get(key)?.question, p.reason)
+      this.requests.delete(key)
+    }
     if (type === 'message.complete' || type === 'session.replay_gap') {
       this.previewCache.delete(profile)
       this.previewVersion.set(profile, (this.previewVersion.get(profile) ?? 0) + 1)
@@ -778,6 +843,10 @@ export class Hermes {
     const sid = p.session_id
     if(this.browser&&(method==='preview.read'||method==='preview.act')){
       void this.browser.preview(profile,frame).catch(()=>frame.fail(-32603,'The page could not be shared.'))
+      return
+    }
+    if (method.startsWith('device.') && this.device) {
+      this.device.request(frame, () => this.askDevice(profile, frame))
       return
     }
     if (
@@ -866,6 +935,11 @@ export class Hermes {
       throw Error('Review the current vault request before entering a response.')
     return { site: q.vaultHost, field: q.protectedKind, expires: Math.min(q.expiresAt ?? Infinity, Date.now() + 180_000) }
   }
+  private expiredRules = new ExpiredRules()
+  saveRule({ profile, sid, request }: Ops['saveRule'][0]) {
+    return this.expiredRules.save(profile, sid, request, () =>
+      this.client(profile).request('approval.save_rule', { session_id: sid, request_id: request }))
+  }
   private deciding=new Set<string>()
   async answer(a: Ops['answer'][0]) {
     const key=ref(a.profile,a.sid,a.id)
@@ -877,6 +951,7 @@ export class Hermes {
     if (a.dismiss && (a.dismiss !== true || a.type !== 'clarify' || a.value !== '' || a.answers || a.lock || a.reason))
       throw Error('Only an unanswered question can be dismissed.')
     const client = this.client(a.profile)
+    let include: number[] | undefined
     const check = (q: Question) => {
       if (
         q.type !== a.type ||
@@ -889,6 +964,7 @@ export class Hermes {
       if (q.expiresAt && q.expiresAt <= Date.now()) throw new Error('This request expired. Refresh the chat.')
       if (q.type === 'approval' && !q.choices?.includes(a.value))
         throw new Error('Choose an available decision.')
+      if (q.type === 'approval') include = jobsToKeep(q.approval, a.value, a.include)
       if (
         a.reason &&
         (!q.reasonAllowed || a.value !== 'deny' || typeof a.reason !== 'string' || a.reason.length > 1000)
@@ -913,11 +989,18 @@ export class Hermes {
         return {question:q,remaining}
       }
       if(q.type==='connection' && !['approve','skip'].includes(a.value)) throw Error('Review this connection again.')
+      if (q.type === 'device') {
+        if (!this.device || (a.value !== 'allow' && a.value !== 'deny') || a.dismiss || a.lock || a.answers || a.reason)
+          throw Error('Choose an available decision.')
+        this.device.answer(target.frame, a.value === 'allow')
+        this.requests.delete(key)
+        return { question: q }
+      }
       // A closing frame without answers cancels only the remaining questions.
       // Hermes keeps any answers already locked on the request.
       const result = a.dismiss ? {}
         : a.type === 'approval'
-          ? { choice: a.value, ...(a.reason?.trim() ? { reason: a.reason.trim() } : {}) }
+          ? { choice: a.value, ...(include ? { include } : {}), ...(a.reason?.trim() ? { reason: a.reason.trim() } : {}) }
           : a.type === 'clarify'
             ? { answers: Object.fromEntries((q.questions??[]).map(item=>[item.qid,
                Object.hasOwn(q.locked??{},item.qid)?q.locked![item.qid]:a.answers?.[item.qid]??null])) }
@@ -939,7 +1022,7 @@ export class Hermes {
       this.promptDeadlines.delete(key)
       return {question:q}
     }
-    // The canonical wire accepts only four fields. Verify the full displayed
+    // The canonical wire accepts four fields, and the kept jobs only for a card that lists some. Verify the full displayed
     // prompt against the owner immediately before its generation-fenced answer.
     if (!this.hasChat(a.profile, a.sid)) throw new Error('Reconnect and review the request first.')
     const snapshot = await this.subscribe(a.profile, a.sid)
@@ -958,11 +1041,18 @@ export class Hermes {
     check(question)
     if(a.lock)throw Error('This gateway needs the whole answer.')
     const payload = { session_id: a.sid, prompt_id: a.id, execution_generation: a.generation }
-    if (a.type === 'approval') this.claimApproval(a.profile, a.sid, question)
+    const claim = a.type === 'approval' ? this.claimApproval(a.profile, a.sid, question) : ''
     const result =
       a.type === 'approval'
-        ? await client.request<W.PromptResponseResult>('approval.respond', { ...payload, choice: a.value })
-            .catch(() => { throw Error('Hermes did not confirm the decision. Check the chat before continuing.') })
+        ? await client.request<W.PromptResponseResult>('approval.respond', { ...payload, choice: a.value, ...(include ? { include } : {}) })
+            .catch((error) => {
+              // Hermes checks the answer before it settles anything. A lost or late receipt proves nothing.
+              if (jsonRpcErrorReason(error) === 'invalid_params') {
+                this.sentApprovals.delete(claim)
+                throw Error('Hermes did not accept this answer. Review the request and try again.')
+              }
+              throw Error('Hermes did not confirm the decision. Check the chat before continuing.')
+            })
         : await client.request<W.PromptResponseResult>('clarify.respond', { ...payload, answer: a.value })
     if (result.status !== 'resolved' || result.prompt_id !== a.id)
       throw new Error('This request was already resolved or expired.')
@@ -1010,6 +1100,7 @@ export class Hermes {
       if((action==='inspect'||action==='search'||action==='install')&&typeof query==='string'&&
         query.trim()&&query.length<=1024&&!/[\x00-\x1f]/.test(query))
         return this.client(profile).request(method,{profile,action,query},60000)
+          .catch(error=>{throw action==='install'?skillInstallError(error):error})
       if(action!=='browse'&&action!=='inspect'&&action!=='search'&&action!=='install')
         throw Error('This Marketplace action is unavailable.')
       throw Error('Choose a skill from Marketplace.')
@@ -1622,7 +1713,7 @@ export class Hermes {
     this.subscriptions.set(keyFor(profile,sid),snap.subscription_id)
     const open=snap.open_requests?new Set(snap.open_requests.map(r=>r.id)):undefined
     const live=[...this.requests].flatMap(([key,r])=>
-      key===ref(profile,sid,r.frame.id)&&(!open||open.has(r.frame.id))?[r.question]:[])
+      key===ref(profile,sid,r.frame.id)&&(!open||r.question.type==='device'||open.has(r.frame.id))?[r.question]:[])
     return {...snap,questions:[...(snap.prompts??[]).map(p=>this.pendingQuestion(profile,sid,p)),...live]}
   }
   // All three entry points (first turn, new chat, resume) establish the same
@@ -1774,8 +1865,9 @@ export class Hermes {
       this.files.track(result.rows, info.cwd ?? undefined,profile,sid)
       if (Array.isArray(snapshot.open_requests)) {
         const open = new Set(snapshot.open_requests.map((row) => row.id))
-        for (const [key, { frame }] of this.requests)
-          if (key === ref(profile, session_id, frame.id) && !open.has(frame.id)) this.requests.delete(key)
+        // Hermes asks one connection for this Mac and never lists that request here.
+        for (const [key, { frame, question }] of this.requests)
+          if (key === ref(profile, session_id, frame.id) && question.type !== 'device' && !open.has(frame.id)) this.requests.delete(key)
       }
       this.cards.restore(profile, session_id, snapshot.pending_connection)
       const requests = [...this.requests]
@@ -1890,6 +1982,7 @@ export class Hermes {
     if (!revision || control.revision !== revision)
       throw new Error('Activity changed. Refresh before continuing.')
     const payload: W.SessionControlArgs = {}
+    if (action === 'goal.edit') return editGoal(client, sid, control.goal, args?.text)
     if (action === 'subgoal.add') {
       if (typeof args?.text !== 'string' || !args.text.trim() || args.text.length > 4000)
         throw new Error('Enter a subgoal.')
@@ -1929,6 +2022,10 @@ export class Hermes {
     const result = await this.commands.run({profile,sid,name,command:'/'+name})
     if (result.kind !== 'output') throw Error('Review this command before continuing.')
     return result.text
+  }
+  async chatApproval(q:Ops['chatApproval'][0]){
+    const client=this.client(q.profile)
+    return chatApproval(client,()=>this.clients.get(q.profile)===client&&this.hasChat(q.profile,q.sid),q)
   }
   async modelControls({profile,sid}:Ops['modelControls'][0]){
     if(!sid||!this.hasChat(profile,sid))throw Error('Open the conversation to see its settings.')
@@ -1972,7 +2069,7 @@ export class Hermes {
     let payload: Record<string, unknown>
     if (
       action === 'reasoning' &&
-      ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(q.effort)
+      ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'].includes(q.effort)
     )
       payload = { effort: q.effort || null }
     else if (action === 'workspace') payload = { cwd: verifiedFolder??this.files.chosenDirectory(q.directory) }
@@ -2026,7 +2123,7 @@ export class Hermes {
         expected_revision: snap.revision,
         payload,
       },
-      action === 'compress' ? 180000 : 45000,
+      action === 'compress' ? 660000 : 45000,
       )
       if (!current() || !this.hasChat(profile, sid)) throw Error('The connection changed. Reopen this chat.')
       if (q.action === 'compress' && q.preview) {
@@ -2372,12 +2469,12 @@ export class Hermes {
     if (!current()) throw Error('The gateway changed. Review the draft before sending.')
     upload?.signal.throwIfAborted()
     assigned?.(sid)
-    if (input.command && files.length) throw new Error('Send attachments separately from chat commands.')
     const command = input.command ? await this.commands.expand(profile, sid, text, id, input.commandToken) : undefined
-    const apiText = command?.body
+    if (command?.goalResume != null && files.length) throw Error(noFiles('goal continue'))
     const { images, refs,memo,context } = await this.files.attach(client, sid, files, id, profile, upload?.signal)
     upload?.commit()
     if (!current()) throw Error('The gateway changed. Review the draft before sending.')
+    const apiText = command && [memo,command.body,...refs].filter(Boolean).join('\n')
     const visible=[memo,text,...refs].filter(Boolean).join('\n')||'Please review the attached image.'
     const seed=input.seedThread?this.threadSeeds.take(profile,sid):undefined
     if(input.seedThread&&!seed)throw Error('The starting context could not be recovered. Reopen the main chat and start a new thread.')
@@ -2397,7 +2494,7 @@ export class Hermes {
     // Hermes only offers Edit and Send now on plain queued text. Both clarify_batch
     // and generated api_text would turn that text into a non-replaceable CLI turn.
     const plainQueue = input.queued && !guidance && !model && !files.length && !input.command &&
-      !seed && !note && !input.cardSource && !input.roomThread && conversationText(visible)
+      !seed && !note && !input.cardSource && !input.roomThread && !input.replyTo && conversationText(visible)
     const batch = client.clarifyBatch && !input.voice && !plainQueue
     const request=guidance?.text ?? (batch ? questionGuidance(input) : undefined) ?? seededInput((apiText||visible)+(note?'\n\n'+note:''),seed)
     const modelInput=context ? request+'\n\n--- Attached Context ---\n\n'+context : request
@@ -2423,7 +2520,8 @@ export class Hermes {
     if (guidance) this.conversation.remember(profile, sid, id, guidance.text)
     let receipt:W.CanonicalSubmitResult
     try {
-      receipt=await client.request<W.CanonicalSubmitResult>('prompt.submit',{...payload})
+      const submit=(params:W.CanonicalSubmitParams)=>client.request<W.CanonicalSubmitResult>('prompt.submit',{...params})
+      receipt=await (input.replyTo&&!command?submitReply(payload,input.replyTo,submit,sent=>assigned?.(sid,sent)):submit(payload))
     }catch(error){
       // Preserve the assigned session across a lost response. Recreating a
       // fresh session on Retry would lose the gateway's input-id protection.

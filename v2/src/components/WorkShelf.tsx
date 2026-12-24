@@ -40,6 +40,7 @@ import {
 import { dismissTeammates, teammateDismissalsKey, teammateDismissed } from '../shared/teammateDismissals'
 import { cardRunning, cardSummary, type ChatCard } from '../shared/kanbanCards'
 import type { GoalSnapshot } from '../../vendor/hermes/gateway-contract.generated'
+import { GoalActions } from './GoalActions'
 import { canOpenAgent } from '../shared/availability'
 import { errorText } from '../shared/identity'
 import type { Helper } from '../shared/helpers'
@@ -297,8 +298,9 @@ function Teammates({ rows, stale }: { rows: TeammateWait[]; stale: boolean }) {
   )
 }
 
-function GoalBody({ goal, profile }: { goal: GoalSnapshot; profile: string }) {
+function GoalBody({ goal, profile, sid, busy }: { goal: GoalSnapshot; profile: string; sid?: string; busy: boolean }) {
   const activity = useHQ((s) => canOpenAgent(s.host, 'activity'))
+  const readOnly = useHQ((s) => !!s.host?.readOnly || s.status !== 'online')
   return (
     <>
       <p>
@@ -317,6 +319,7 @@ function GoalBody({ goal, profile }: { goal: GoalSnapshot; profile: string }) {
       {goal.paused_reason && <p>{goal.paused_reason}</p>}
       {goal.wait_barrier?.reason && <p>{goal.wait_barrier.reason}</p>}
       {goal.last_reason && <p>{goal.last_reason}</p>}
+      {sid && !readOnly && <GoalActions key={sid} goal={goal} profile={profile} sid={sid} busy={busy} />}
       {activity && (
         <div className="work-buttons">
           <button className="activity-open" onClick={() => openAgent('activity', undefined, profile)}>
@@ -723,7 +726,7 @@ export function WorkShelf({
   const body =
     detail &&
     {
-      goal: () => goal && <GoalBody goal={goal} profile={profile} />,
+      goal: () => goal && <GoalBody goal={goal} profile={profile} sid={sid} busy={!!t.running} />,
       tasks: () => p && <ProgressBody key={p.id} t={t} initial={p} />,
       previousTasks: () => p && <ProgressBody key={p.id} t={t} initial={p} />,
       helpers: () => (

@@ -20,7 +20,7 @@ BASES = ({
     'web_models.py': 'b487a012e4e8060c92498c60b094d514edaafa0d315a4a3803a84b79d166091a',
     'web_routers/config_env.py': 'b33cc1fdbfaf85aec8a632ed91a74fda5ab12b7a9fc755bfc0e86c574542b204',
 }, {
-    # v1.0.8
+    # v1.0.8 and v1.1.0
     'web_models.py': 'b487a012e4e8060c92498c60b094d514edaafa0d315a4a3803a84b79d166091a',
     'web_routers/config_env.py': '07091f8d41004fffdea023da527e4a98bb6ddac2c6c86748525bee221ceda291',
 })
@@ -33,7 +33,7 @@ def check(source):
 
     original = hashes(source)
     if original not in BASES:
-        raise ValueError('Expected matching Hermes v1.0.4 through v1.0.8 provider sources')
+        raise ValueError('Expected matching Hermes v1.0.4 through v1.1.0 provider sources')
     patch = ROOT / 'native/hermes-provider-key.patch'
     command = [ROOT / 'node_modules/.bin/tsx', 'scripts/isolated.ts', '--providers']
     subprocess.run(command, cwd=ROOT, check=True)

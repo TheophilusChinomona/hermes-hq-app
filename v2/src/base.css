@@ -314,6 +314,9 @@ svg {
 .feedback {
   color: var(--danger);
 }
+.outcome-unknown {
+  color: var(--usage-warning);
+}
 .muted {
   color: var(--muted);
 }

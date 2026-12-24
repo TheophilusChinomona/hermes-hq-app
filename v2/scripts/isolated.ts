@@ -24,6 +24,7 @@ import { strict as assert } from 'node:assert'
 import { bootstrap } from '../electron/connection'
 import { verifyAgent } from './check-agent'
 import { checkHermesDecisions, decisionCall, decisionReply, decisionTurn } from './check-hermes-decisions'
+import { deviceCall, deviceCalls, deviceReply, deviceTurn } from './check-hermes-device'
 import { checkHermesPlugins } from './check-hermes-plugins'
 import { checkHermesSync } from './check-hermes-sync'
 import { checkHermesScheduler } from './check-hermes-scheduler'
@@ -81,6 +82,7 @@ const env = {
 // pointed at the patched tree through tests/support/isolated.py.
 const python = patchedProvider ? await dashboardPython() : bootstrapPython
 const decisions = process.argv[2] === '--decisions'
+const release = process.argv[2] === '--release'
 const answered: string[] = []
 const referenceTurns: string[] = []
 const attachmentTurns: string[] = []
@@ -129,7 +131,9 @@ const http = createServer(async (req, res) => {
   const lastMessage = payload.messages?.at(-1)
   const reply = decisions && lastMessage?.role === 'tool' && lastMessage.tool_call_id === decisionCall.id
   if (reply) answered.push(lastMessage.content)
-  const text = reply ? decisionReply : userTurn.includes('second turn')
+  const deviceResult = release && lastMessage?.role === 'tool' && String(lastMessage.tool_call_id).startsWith('local-device-')
+  if (deviceResult) deviceCalls.results.push(JSON.stringify(lastMessage.content))
+  const text = reply ? decisionReply : deviceResult ? deviceReply : userTurn.includes('second turn')
     ? 'Second turn received.'
     : completedText
   const usage = { prompt_tokens: 56, completion_tokens: 11, total_tokens: 67 }
@@ -151,6 +155,14 @@ const http = createServer(async (req, res) => {
     if (decisions && userTurn.includes(decisionTurn)) {
       assert(payload.tools?.some((tool: { function?: { name: string } }) => tool.function?.name === 'clarify'))
       send({ role: 'assistant', content: null, tool_calls: [{ index: 0, ...decisionCall }] }, 'tool_calls')
+      res.end('data: [DONE]\n\n')
+      return
+    }
+    if (release && lastMessage?.role === 'user' && userTurn.includes(deviceTurn)) {
+      const terminal = payload.tools?.find((tool: { function?: { name: string } }) => tool.function?.name === 'terminal')
+      assert(terminal, 'The terminal tool is missing')
+      deviceCalls.offered.push(!!terminal.function.parameters?.properties?.device?.enum?.includes('user'))
+      send({ role: 'assistant', content: null, tool_calls: [{ index: 0, ...deviceCall() }] }, 'tool_calls')
       res.end('data: [DONE]\n\n')
       return
     }
@@ -207,8 +219,8 @@ await writeFile(
     'gateway:',
     registryOnly || providersOnly ? '  multiplex_profiles: true' : '  standalone: true',
     'platform_toolsets:',
-    decisions ? '  cli: [clarify]' : '  cli: []',
-    decisions ? '  gui: [clarify]' : '  gui: []',
+    decisions ? '  cli: [clarify]' : release ? '  cli: [terminal]' : '  cli: []',
+    decisions ? '  gui: [clarify]' : release ? '  gui: [terminal]' : '  gui: []',
     '',
   ].join('\n'),
 )
@@ -523,7 +535,8 @@ async function verifyHistory() {
     await journal().track(
       { profile, id, text, files: [], sid: paged, after: 0 },
       async (assign) => {
-        assign(paged, text)
+        // Rows without an input ID match by text only when the entry has no digest of its own.
+        assign(paged)
         return { accepted: false }
       },
       () => assert.fail('Could not retain the draft'),
@@ -1549,7 +1562,9 @@ async function verifyDesktop(installation: NonNullable<ReturnType<typeof bootstr
     const restored = await service.open({ profile: 'default', sid: imageTurn.sid })
     const imageMessage = restored.rows.find((r) => r.role === 'user')!
     assert.equal(imageMessage.text, 'Look at the image.')
-    assert.equal(imageMessage.files?.[0].url, picture)
+    const preview = imageMessage.files?.[0].thumbnail
+    assert(preview, 'The restored picture has no preview ticket')
+    assert.equal(await service.files.thumbnails!.resolve(preview), picture)
     assert.equal((await service.files.inspect(imageMessage.files![0].path!)).type, 'image')
     console.log('Verified direct image upload, a clean caption and the restored image preview.')
     {
@@ -1627,11 +1642,11 @@ async function verifyDesktop(installation: NonNullable<ReturnType<typeof bootstr
   })
 }
 try {
-  if (process.argv[2] === '--remote' || process.argv[2] === '--mcp') {
+  if (['--remote', '--mcp', '--release'].includes(process.argv[2])) {
     // A Hermes dashboard passes chat on to the gateway for the same home. It runs no turns itself.
     await startGateway('default', home)
     const mcp = process.argv[2] === '--mcp'
-    await checkHermesRemote(dir, mcp ? python : await dashboardPython(), args, env, mcp)
+    await checkHermesRemote(dir, mcp ? python : await dashboardPython(), args, env, mcp, release)
   }
   else if (process.argv[2] === '--history') await verifyHistory()
   else if (process.argv[2] === '--commands') await verifyCommands()

@@ -31,6 +31,7 @@ import type { RemoteGatewayState } from '../shared/types'
 import { openAgent, set, changeReadOnly, guardSettings, selectBot, toast, useHQ, type State } from '../store'
 import { Button, Dialog, Feedback, Row, Section, Spinner, useResource, Toggle } from './ui'
 import type { GatewayEntry } from '../shared/utilityWindows'
+import { GatewayVersionLine, useGatewayVersions } from './GatewayVersion'
 import { openGateways, openNative } from '../native'
 import '../gateways.css'
 
@@ -122,6 +123,7 @@ function GatewayRows({
     if (status !== 'online' || !writable || !selected || selected.engine || window.hq.utility) return
     return window.hq.call('maintenanceCheck', {summary:true})
   }, [selected?.id, status, writable])
+  const versions = useGatewayVersions(!window.hq.utility)
   if (!list.value) return <Feedback {...list} />
   const identity =
     account && [account.provider === 'nous' ? 'Nous' : account.provider, account.user].join(' · ')
@@ -181,13 +183,24 @@ function GatewayRows({
               <span className="row-body">
                 <span title={gateway.name}>{gateway.name}</span>
                 <small title={address}>{address}</small>
+                <GatewayVersionLine row={versions.row(gateway.id)} />
               </span>
               <span className="gateway-switch">{opening === gateway.id ? uiText("Switching…") : 'Switch'}</span>
             </button>
+            {gateway.id && writable && versions.row(gateway.id)?.canApply && (
+              <button className="link" aria-label={uiText("Update Hermes on %@").replace('%@', gateway.name)}
+                onClick={() => void versions.update(gateway.id)}>{uiText("Update")}</button>
+            )}
             {gateway.id && controls?.(gateway)}
           </div>
         )
       })}
+      {versions.shown && others.some((gateway) => gateway.id && !gateway.engine) && (
+        <Row right={<button className="link" disabled={versions.loading} onClick={versions.refresh}>{uiText("Check versions")}</button>}
+          detail={versions.error || uiText("Machines that are asleep or signed out are not checked.")}>
+          {uiText("Hermes versions")}
+        </Row>
+      )}
     </>
   )
 }

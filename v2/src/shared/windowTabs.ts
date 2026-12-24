@@ -65,18 +65,24 @@ export function changeTabDestination(book: TabBook, change: TabDestinationChange
   return { history: history.map(update), index, tabs: book.tabs.filter(keep).map(update) }
 }
 
+// Pinned tabs lead the strip. Bot chats come before sessions within each half.
+export const windowTabGroup = (tab: WindowTab) => (tab.pinned ? 0 : 2) + (sessionTab(tab) ? 1 : 0)
+
 export function groupWindowTabs(tabs: WindowTab[]) {
-  return [...tabs.filter((t) => !sessionTab(t)), ...tabs.filter(sessionTab)]
+  return [...tabs].sort((a, b) => windowTabGroup(a) - windowTabGroup(b))
+}
+
+export function pinWindowTab(tabs: WindowTab[], id: string, pinned: boolean, used = Date.now()) {
+  return groupWindowTabs(tabs.map((t) => (windowTabKey(t) === id ? { ...t, pinned, used } : t)))
 }
 
 // A shared strip contains saved sessions only. Remember each draft's position
 // within the session group in its own window, never in the shared snapshot.
 export function mergeDraftTabs(saved: WindowTab[], drafts: WindowTab[]) {
   if (!drafts.length) return saved
-  const tabs = [...saved]
-  const bots = tabs.filter((tab) => !sessionTab(tab)).length
-  for (const draft of drafts) tabs.splice(bots + (draft.draftPosition ?? tabs.length), 0, draft)
-  return tabs
+  const sessions = saved.filter(sessionTab)
+  for (const draft of drafts) sessions.splice(draft.draftPosition ?? sessions.length, 0, draft)
+  return groupWindowTabs([...saved.filter((tab) => !sessionTab(tab)), ...sessions])
 }
 
 export function localDraftTabs(tabs: WindowTab[]) {
@@ -112,13 +118,13 @@ export function rememberWindowTab(tabs: WindowTab[], tab: WindowTab, previousKey
   if (!old) return groupWindowTabs([...tabs, tab])
   const updated = { ...old, ...tab, title: tab.title || old.title, draftKey: tab.draftKey }
   if (!updated.draftKey) delete updated.draftPosition
-  return tabs.flatMap((t) => (t === old ? [updated] : windowTabKey(t) === id ? [] : [t]))
+  return groupWindowTabs(tabs.flatMap((t) => (t === old ? [updated] : windowTabKey(t) === id ? [] : [t])))
 }
 
 export function moveWindowTab(tabs: WindowTab[], from: string, to: string) {
   const start = tabs.findIndex((t) => windowTabKey(t) === from)
   const end = tabs.findIndex((t) => windowTabKey(t) === to)
-  if (start < 0 || end < 0 || start === end || sessionTab(tabs[start]) !== sessionTab(tabs[end])) return tabs
+  if (start < 0 || end < 0 || start === end || windowTabGroup(tabs[start]) !== windowTabGroup(tabs[end])) return tabs
   const next = [...tabs]
   next.splice(end, 0, ...next.splice(start, 1))
   return next

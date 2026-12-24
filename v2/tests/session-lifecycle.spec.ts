@@ -207,8 +207,12 @@ test('a quoted selection sends only the chosen excerpt and the follow-up', async
   await page.locator('#composer').press('Enter')
   await expect(page.locator('.message .bubble').last()).toContainText('How many copies?')
   await expect
-    .poll(() => server.calls.find((c) => c.method === 'prompt.submit')?.params.text)
-    .toBe('> printed set\n\nHow many copies?')
+    .poll(() => server.calls.find((c) => c.method === 'prompt.submit')?.params)
+    // Hermes 1.1 takes the excerpt beside the message, so the saved text stays what the person typed.
+    .toMatchObject({
+      text: 'How many copies?',
+      reply_to: { author: 'assistant', excerpt: 'printed set', row_id: 11 },
+    })
 })
 
 test('batch Undo retains both chats and marking all read preserves pins', async ({

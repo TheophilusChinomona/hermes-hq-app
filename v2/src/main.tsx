@@ -8,6 +8,7 @@ import { chatLayout, narrowQuery, overlayQuery } from './shared/notifications'
 import { startReplyReader } from './replyReader'
 import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
+import {useProviderAuthEvents} from './providerAuth'
 import {startUtility} from './utilityWindows'
 import {useDesktopKeys,escapeChat} from './desktopKeys'
 import { useTaskChats } from './components/useTaskChats'
@@ -383,6 +384,7 @@ function App() {
   useEffect(()=>{if(!window.hq?.utility)return startReplyReader()},[])
   useEffect(() => { if (!window.hq?.utility) return startMacShortcuts() }, [])
   usePluginUpdateChecks()
+  useProviderAuthEvents()
   useDesktopKeys()
   const railHidden=useHQ(s=>s.railHidden)
   const mac = useHQ((s) => s.host?.platform === 'darwin')

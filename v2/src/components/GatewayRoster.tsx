@@ -6,6 +6,7 @@ import { windowHidden, onVisibilityChange, offVisibilityChange } from '../window
 import { Button, anchor, Menu, useResource, type MenuPoint } from './ui'
 import { LinkedFace } from './LinkedBots'
 import { errorText } from '../shared/identity'
+import { moveGateway } from '../shared/rosterView'
 
 // The shared strip owns the opt-in and the gateway labels. Rows only navigate
 // to the owning window. Messages, editors and permissions stay there.
@@ -48,9 +49,7 @@ function OtherGateways() {
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length)
   names.sort((a, b) => rank(a.id) - rank(b.id))
   const move = (i: number, by: number) => {
-    const next = names.map((g) => g.id)
-    next.splice(i + by, 0, ...next.splice(i, 1))
-    pref({ gatewayOrder: next })
+    pref({ gatewayOrder: moveGateway(order, names.map((g) => g.id), i, i + by) })
   }
   async function open(id: string, profile?: string, sid?: string) {
     try {

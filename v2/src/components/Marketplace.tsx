@@ -8,6 +8,7 @@ import { MarketCatalog } from './MarketCatalog'
 import { Feedback, Row, Section, Select, useResource } from './ui'
 import { InstallPlugin } from './agent/InstallPlugin'
 import { AgentSearch } from './agent/Config'
+import { SkillContents, SkillScanResult, useSkillReview } from './SkillReview'
 
 export function Marketplace({ profile }: { profile: string }) {
   const bots = useHQ((s) => s.bots).filter((b) => !b.hidden && !b.members && b.id !== 'all')
@@ -54,16 +55,14 @@ function Store({ profile }: { profile: string }) {
           ),
     [profile, category, search, page],
   )
-  const review = useResource(async () => {
-    if (!selected) return
-    const result = await window.hq.rpc(profile, 'skills.manage', { action: 'inspect', query: selected })
-    if (!result.info?.name || !result.info.identifier)
-      throw Error('The gateway could not identify a unique skill. Choose a catalog entry.')
-    return { selected, info: result.info }
-  }, [profile, selected])
-  const skill = review.value?.selected === selected ? review.value.info : undefined
+  const [confirming, confirm] = useState(false)
+  const review = useSkillReview(profile, selected)
+  const { skill, scan, refused } = review
+  const blocked = !!refused || scan?.policy === 'block'
   async function install() {
-    if (!skill?.identifier || busy || readonly || installed) return
+    if (!skill || busy || readonly || installed || blocked || review.scanning) return
+    if (scan?.policy === 'ask' && !confirming) return confirm(true)
+    confirm(false)
     save(true)
     fail('')
     try {
@@ -73,7 +72,7 @@ function Store({ profile }: { profile: string }) {
       })
       if (!result.installed)
         throw Error('The gateway could not confirm the installation. Check installed skills.')
-      finish(skill.name!)
+      finish(skill.name)
     } catch (e) {
       fail(errorText(e))
     } finally {
@@ -89,26 +88,34 @@ function Store({ profile }: { profile: string }) {
           inspect('')
           fail('')
           finish('')
+          confirm(false)
         }}
       >
         <ArrowLeft size={14} />
         {uiText("Back to Marketplace")}
       </button>
-      <Feedback {...review} />
+      <Feedback loading={review.loading} error={review.error} reload={review.reload} />
       {skill && (
         <Section title={skill.name}>
           <Row detail={skill.description}>{skill.identifier}</Row>
-          {skill.skill_md_preview && <p className="gateway-text">{skill.skill_md_preview}</p>}
-          <p>
-            Installing makes these instructions available to @{profile}. Review the source and install only
-            skills you trust.
-          </p>
-          {failure && <p role="alert">{failure}</p>}
+          {skill.excerpt && <p className="gateway-text">{skill.excerpt}</p>}
+          {skill.preview && <SkillContents preview={skill.preview} />}
+          {refused ? <p role="alert" className="skill-revoked">{refused}</p> : (
+            <>
+              <SkillScanResult scan={scan} scanning={review.scanning} failed={review.scanFailed} />
+              <p>
+                Installing makes these instructions available to @{profile}. Review the source and install only
+                skills you trust.
+              </p>
+            </>
+          )}
+          {confirming && <p role="alert">{uiText('The scan wants you to confirm this skill.')} {scan?.reason}</p>}
+          {failure && <p role="alert" className="skill-revoked">{failure}</p>}
           {installed ? (
             <Row action={() => modal('skills', profile)}>{uiText("View installed skills")}</Row>
-          ) : (
-            <button className="primary" disabled={busy || readonly} onClick={() => void install()}>
-              {busy ? uiText("Installing…") : 'Install for @' + profile}
+          ) : !refused && (
+            <button className="primary skill-install" disabled={busy || readonly || blocked || review.scanning} onClick={() => void install()}>
+              {busy ? uiText("Installing…") : confirming ? uiText('Install Anyway') : 'Install for @' + profile}
             </button>
           )}
         </Section>

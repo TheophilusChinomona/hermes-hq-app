@@ -1650,7 +1650,7 @@ test('unread work follows what the chat shows, independently of the last activit
     ['no report', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nNothing to report — this run was silent' }], 20000],
     ['silent answer', [{ role: 'user', display_kind: 'internal_notification', text: '[Cron delivery: daily-check]\nReview the lamps.' },
       { role: 'tool', name: 'terminal', text: 'Done' }, { role: 'assistant', text: 'NO_REPLY' }], 20000],
-    ['cached report', [{ role: 'user', display_kind: 'async_delegation_complete', text: '[Cron delivery: daily-check]\nReview the lamps.' }], 30000],
+    ['cached report', [{ role: 'user', display_kind: 'async_delegation_complete', text: '[Cron delivery: daily-check]\nReview the lamps.' }], 20000],
     ['process', [{ role: 'user', display_kind: 'process_complete', text: 'Task complete' }], 20000],
     ['aside', [{ role: 'user', display_kind: 'side_result', text: 'Side note' }], 20000],
     ['error', [{ role: 'assistant', display_kind: 'failed_turn', text: 'Oops' }], 30000],
@@ -1659,7 +1659,8 @@ test('unread work follows what the chat shows, independently of the last activit
     ['wake', [{ role: 'user', text: '[Scheduled wake: daily-check]\nCheck lights.' }], 20000],
     ['bot', [{ role: 'user', display_kind: 'internal_notification', text: "Message from agent 'ivy': Internal request" },
       { role: 'assistant', text: 'All clear, Ivy.' }], 20000],
-    ['job', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nOpen the window.' }], 30000],
+    ['job', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nOpen the window.' }], 20000],
+    ['question', [{ role: 'assistant', text: '[Cron delivery: daily-check]\nShould I open the window?' }], 30000],
     ['normal', [{ role: 'assistant', text: 'Visible reply' }], 30000],
   ] as const
   const actual = []
@@ -1813,8 +1814,11 @@ test('shared task events refresh Tasks and runner detection preserves user jobs 
   try {
     const rows=await service.rpc('default','cron.manage',{action:'list'})
     assert.deepEqual(rows,{jobs:[normal]})
-    clients[0].emit('event',{type:'tasks.changed',payload:{rev:4}})
-    assert.deepEqual(events.at(-1),{kind:'refresh',profile:'default',tasks:true})
+    for(const type of ['tasks.changed','plugin.hermes-hq-push.tasks.changed']){
+      events.length=0
+      clients[0].emit('event',{type,payload:{}})
+      assert.deepEqual(events,[{kind:'refresh',profile:'default',tasks:true}])
+    }
   } finally { service.close() }
 })
 

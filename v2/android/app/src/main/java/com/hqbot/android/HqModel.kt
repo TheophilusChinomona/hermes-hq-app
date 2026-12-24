@@ -1397,7 +1397,7 @@ internal class HqModel(app: Application, private val disk: LocalStore,
 
     private fun mergeThreads(list: List<ThreadRef>): List<ThreadRef> {
         val read = prefs.child("read")
-        return list.map { it.withReadState(read) }
+        return list.map { botPreviews.settle(it.withReadState(read), (read.opt(it.key) as? Number)?.toLong()) }
     }
 
     private fun connectionFailed(e: Throwable) {
@@ -2175,6 +2175,7 @@ internal class HqModel(app: Application, private val disk: LocalStore,
             previewTransport() === transport && nav.page == "bots" &&
                 bots.any { it.primaryMark == owner && it.key !in hiddenBots(bots, prefs) }
         }
+        if (changed && previewTransport() === transport) threads = mergeThreads(threads)
         if (changed && previewTransport() === transport && prefs.optBoolean("offline", true)) saveRoster()
     }
 
@@ -3767,6 +3768,11 @@ internal class HqModel(app: Application, private val disk: LocalStore,
             scheduleRevision++
             return
         }
+        if (event.name in TASKS_CHANGED && engine == Engine.HERMES) {
+            // An invalidation only: the list is read again before any reminder is set.
+            if (prefs.taskRemindersEnabled()) requestDeadlineRefresh()
+            return
+        }
         if (event.name == "request.cancel") pageTools.withdraw(account?.key.orEmpty(), profile, event.session, event.payload.text("id"))
         if (event.name == "preview.read" || event.name == "preview.act") {
             val request = event.rpcId ?: return
@@ -3850,7 +3856,11 @@ internal class HqModel(app: Application, private val disk: LocalStore,
                 if (completed != null) {
                     val unread = !focused || selected?.key != key
                     val preview = completed.text.ifBlank { completed.media.firstOrNull()?.name ?: "Review options in chat" }
-                    next = next.copy(thread = next.thread.copy(updated = timeNow(), preview = preview, unread = unread))
+                    // A report may still notify, but one that asks nothing leaves the chat as it was.
+                    val report = next.rows.lastOrNull { it.role == "user" }?.let { quietUpdate(it.text) } == true &&
+                        !completed.text.contains('?') && !completed.text.contains('？')
+                    next = next.copy(thread = next.thread.copy(updated = timeNow(), preview = preview,
+                        unread = unread && (!report || next.thread.unread)))
                     upsert(next.thread)
                     if (unread) alerts.post(next.thread, AlertSignal.turn(event, next)) else {
                         playChatSound(reply = true)

@@ -221,7 +221,7 @@ internal data class Bubble(
             val stamp = millis(row.optDouble("timestamp", row.optDouble("created_at", 0.0)))
             val comparisons = if (role == "assistant") row.comparisonOffers(key, stamp) else emptyList()
             return Bubble(key, role, text, stamp,
-                row.text("tool_name", "name"), row.text("input_id", "submission_id"), false,
+                row.text("tool_name", "name"), row.text("input_id", "submission_id").ifEmpty { row.sendIds().singleOrNull().orEmpty() }, false,
                 row.text("reaction"), row.text("quote"), row.optLong("row_id").takeIf { it > 0 }, row.text("admission_id"), row.failedTool(),
                 comparisonReply = comparison?.reply, commentary = interim, protectedTurn = interim || receipt != null || row.projectedTurn() || comparisons.isNotEmpty() ||
                     role == "user" && com.hqbot.android.compare.isComparisonDecision(text), comparisons = comparisons,

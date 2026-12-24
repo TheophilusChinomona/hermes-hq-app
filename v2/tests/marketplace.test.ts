@@ -37,12 +37,56 @@ test('Marketplace parses serialized chunks as data and rejects ambiguous catalog
   assert.equal(entries[0].tier, 'Certified')
   assert.deepEqual(entries[0].requirements, ['BEACON_KEY'])
 })
+const known = new Set([
+  'https://hermesagent.com',
+  'https://nousresearch.github.io',
+  'https://hermes-agent.nousresearch.com',
+])
+const moved = (location: string) => new Response(null, { status: 301, headers: { location } })
+test('catalogs load from the current address, and the earlier one covers an outage', async (t) => {
+  const seen: string[] = []
+  let down = false
+  t.mock.method(globalThis, 'fetch', async (raw: string) => {
+    seen.push(raw)
+    const url = new URL(raw)
+    if (down && url.origin !== 'https://hermes-agent.nousresearch.com') throw Error('offline')
+    if (url.pathname === '/marketplace') return new Response(JSON.stringify(skill))
+    return Response.json([plugin])
+  })
+  assert.equal((await marketCatalog()({})).rows.length, 2)
+  assert.deepEqual(seen.sort(), [
+    'https://hermesagent.com/marketplace?kind=skills',
+    'https://nousresearch.github.io/hermes-agent/docs/api/plugins.json',
+  ])
+  down = true
+  const result = await marketCatalog()({})
+  assert.equal(result.rows.length, 2)
+  assert.deepEqual(result.unavailable, [])
+})
+test('redirects are followed only between the publisher addresses and never forever', async (t) => {
+  const next = { location: 'https://nousresearch.github.io/hermes-agent/docs/api/new.json' }
+  const seen: string[] = []
+  t.mock.method(globalThis, 'fetch', async (raw: string) => {
+    seen.push(raw)
+    if (raw.includes('marketplace')) throw Error('offline')
+    return raw.endsWith('/new.json') ? Response.json([plugin]) : moved(next.location)
+  })
+  assert.equal((await marketCatalog()({})).rows.some((r) => r.kind === 'Plugin'), true)
+  for (const target of ['https://catalog.example.com/x', 'http://hermesagent.com/x', 'https://a:b@hermesagent.com/x', '']) {
+    seen.length = 0
+    next.location = target
+    const result = await marketCatalog()({})
+    assert.deepEqual(result.rows, [], target)
+    assert.equal(result.unavailable.length, 2)
+    assert.ok(seen.every((raw) => known.has(new URL(raw).origin) && raw.startsWith('https:')), target)
+  }
+})
 test('catalog caches are separate, refreshes coalesce and a failed refresh keeps the last good copy', async (t) => {
   let fail = false
   const request = t.mock.method(globalThis, 'fetch', async (raw: string, init: RequestInit) => {
-    assert.equal(new URL(raw).origin, 'https://hermes-agent.nousresearch.com')
+    assert.ok(known.has(new URL(raw).origin), raw)
     assert.equal(init.credentials, 'omit')
-    assert.equal(init.redirect, 'error')
+    assert.equal(init.redirect, 'manual')
     if (fail) throw Error('offline')
     if (raw.includes('marketplace')) return new Response('<html></html>')
     return Response.json(raw.endsWith('plugins.json') ? [plugin] : [skill])
@@ -51,9 +95,9 @@ test('catalog caches are separate, refreshes coalesce and a failed refresh keeps
   const [a, b] = await Promise.all([catalog({}), catalog({})])
   assert.equal(a.rows.length, 2)
   assert.equal(b.rows.length, 2)
-  assert.equal(request.mock.calls.length, 3)
+  assert.equal(request.mock.calls.length, 4)
   await catalog({})
-  assert.equal(request.mock.calls.length, 3)
+  assert.equal(request.mock.calls.length, 4)
   fail = true
   const last = await catalog({ refresh: true })
   assert.equal(last.unavailable.length, 2)

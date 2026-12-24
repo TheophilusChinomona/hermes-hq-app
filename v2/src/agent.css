@@ -389,6 +389,10 @@
 .agent-copy svg {
   margin-top: 2px;
 }
+/* Text, a form or a button between the rows of a card starts where the rows do. */
+.agent-dialog .inset-copy > .box > :is(p, form, button:not(.row)) {
+  margin: 10px 14px;
+}
 .agent-note strong {
   font-weight: 500;
   color: var(--text);
@@ -1309,4 +1313,36 @@
   resize: vertical;
   font-family: var(--mono);
   font-size: var(--type-caption);
+}
+.tool-models {
+  display: grid;
+  gap: 2px;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+.tool-model {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--gap-standard);
+  padding: var(--inset-row);
+  text-align: start;
+  border-radius: var(--radius-field);
+}
+.tool-model > span {
+  display: grid;
+  min-width: 0;
+}
+.tool-model strong {
+  font-weight: 500;
+}
+.tool-model small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.tool-model[aria-pressed='true'] {
+  background: var(--active);
+}
+.tool-model:not(:disabled):hover {
+  background: var(--shade-soft);
 }

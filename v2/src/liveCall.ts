@@ -4,9 +4,12 @@ import {
   liveGreeting,
   liveInstructions,
   liveMute,
+  liveSay,
   voiceEvent,
   type LiveEvent,
+  type LiveRefusal,
   type LiveWireProtocol,
+  type VoiceControl,
   type VoiceEngine,
   type Spoken,
 } from './shared/liveVoice'
@@ -15,6 +18,7 @@ type Capture = Awaited<ReturnType<typeof captureFrames>>
 type Controls =
   | { action: 'interrupt' | 'clear' | 'respond' }
   | { action: 'answer'; call: string; text: string; status?: 'working' | 'steered' | 'cancelled' | 'not_sent' }
+  | { action: 'say'; text: string }
   | { action: 'audio'; data: ArrayBuffer }
 const interrupted = 'Live voice disconnected. Check your connection before starting again.'
 
@@ -28,6 +32,7 @@ export class LiveCall {
   private frames?: Capture
   private playback?: AudioContext
   private playing = new Set<AudioBufferSourceNode>()
+  private meter?: AnalyserNode
   private nextAt = 0
   private unlisten?: () => void
   private deadline = 0
@@ -38,6 +43,8 @@ export class LiveCall {
   private opening = false
   private greeting = ''
   private protocol: LiveWireProtocol = 'live'
+  /** Why the gateway did not start this call, when it said so. */
+  refused?: LiveRefusal
   constructor(
     private profile: string,
     private engine: VoiceEngine,
@@ -57,7 +64,7 @@ export class LiveCall {
     if (this.ended) return
     switch (event.kind) {
       case 'error':
-        return this.fail('The live voice engine reported a problem. Check its settings and try again.')
+        return this.fail(event.message || 'The live voice engine reported a problem. Check its settings and try again.')
       case 'closed':
         return this.fail('This voice session has ended.')
       case 'ready':
@@ -121,11 +128,24 @@ export class LiveCall {
       else await this.stream(mic, history)
     } catch (error) {
       this.fail(
-        error instanceof DOMException && error.name === 'NotAllowedError'
+        this.refused?.message ??
+        (error instanceof DOMException && error.name === 'NotAllowedError'
           ? 'Allow microphone access to start a voice conversation.'
-          : 'Could not start live voice. Check this Bot’s engine, provider sign-in and microphone.',
+          : 'Could not start live voice. Check this Bot’s engine, provider sign-in and microphone.'),
       )
     }
+  }
+  private async open(history: Spoken[], sdp?: string) {
+    this.opening = true
+    const request: VoiceControl = { ...this.scope, action: 'start', engine: this.engine, history, ...(sdp ? { sdp } : {}) }
+    const answer = await window.hq.call('liveVoice', request)
+    if (this.ended) return
+    if (answer.refused) {
+      this.refused = answer.refused
+      throw Error(answer.refused.message)
+    }
+    if (answer.notice) this.notice(answer.notice)
+    return answer
   }
   private async webrtc(mic: MediaStream, history: Spoken[]) {
     const pc = (this.peer = new RTCPeerConnection({ iceServers: [] }))
@@ -135,6 +155,7 @@ export class LiveCall {
     pc.ontrack = (event) => {
       if (this.ended || event.track.kind !== 'audio') return
       output.srcObject = event.streams[0] || new MediaStream([event.track])
+      this.listenTo(output.srcObject as MediaStream)
       void output.play().catch(() => this.fail('Could not play live audio. Check your speakers.'))
     }
     pc.onconnectionstatechange = () => {
@@ -163,16 +184,8 @@ export class LiveCall {
         pc.addEventListener('icegatheringstatechange', check)
       })
     if (this.ended) return
-    this.opening = true
-    const answer = await window.hq.call('liveVoice', {
-      ...this.scope,
-      action: 'start',
-      engine: this.engine,
-      history,
-      sdp: pc.localDescription?.sdp,
-    })
-    if (this.ended) return
-    if (answer.notice) this.notice(answer.notice)
+    const answer = await this.open(history, pc.localDescription?.sdp)
+    if (!answer) return
     this.greeting = answer.greeting || ''
     this.protocol = answer.protocol ?? 'live'
     if (!answer.sdp) throw Error(interrupted)
@@ -183,14 +196,9 @@ export class LiveCall {
       if (packet.kind === 'liveVoice' && packet.id === this.id && packet.profile === this.profile)
         this.receive(packet.event)
     })
-    this.opening = true
-    const { rate } = await window.hq.call('liveVoice', {
-      ...this.scope,
-      action: 'start',
-      engine: this.engine,
-      history,
-    })
-    if (this.ended) return
+    const answer = await this.open(history)
+    if (!answer) return
+    const { rate } = answer
     if (rate !== 16000 && rate !== 24000) throw Error(interrupted)
     const input = (this.input = new AudioContext({ sampleRate: rate }))
     this.playback = new AudioContext({ sampleRate: 24000 })
@@ -265,6 +273,30 @@ export class LiveCall {
   answer(call: string, text: string, status?: Extract<Controls, { action: 'answer' }>['status']) {
     if (this.engine === 'gpt-live') this.write(liveAnswer(call, text, this.protocol))
     else this.control({ action: 'answer', call, text, status })
+  }
+  /** Speak without settling a request. */
+  say(text: string) {
+    if (this.engine === 'gpt-live') this.write(liveSay(text, this.protocol))
+    else this.control({ action: 'say', text })
+  }
+  /** Whether the voice can be heard right now, so its echo is not taken for the person. */
+  get speaking() {
+    if (this.playback && this.nextAt > this.playback.currentTime) return true
+    if (!this.meter) return false
+    const samples = new Float32Array(this.meter.fftSize)
+    this.meter.getFloatTimeDomainData(samples)
+    return samples.some((sample) => Math.abs(sample) > 0.01)
+  }
+  private listenTo(stream: MediaStream) {
+    try {
+      const ctx = (this.playback = new AudioContext())
+      this.meter = ctx.createAnalyser()
+      this.meter.fftSize = 2048
+      ctx.createMediaStreamSource(stream).connect(this.meter)
+    } catch {
+      // Captions still show when the voice talks.
+      this.meter = undefined
+    }
   }
   close() {
     if (this.ended) return

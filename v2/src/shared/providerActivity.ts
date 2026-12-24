@@ -7,8 +7,17 @@ export const endsThinking=new Set([...endsWait].filter(name=>name!=='reasoning.d
 
 const clean=(value:string)=>scrubCredentials(value.split(/\r?\n/,1)[0])
  .replace(/\b(?:https?|wss?):\/\/\S+/gi,'[address]').replace(/[\u0000-\u001f]/g,' ').trim().slice(0,360)
+// The gateway names the host it cannot reach. Only this fixed text leaves the main process.
+const offline='🌐 Waiting for network'
+export const networkWait='Waiting for network · continues by itself'
+export function networkState(raw:unknown):'waiting'|'over'|undefined{
+ const value=string(raw).trim()
+ if(value.startsWith(offline))return 'waiting'
+ if(/^🌐 Network (?:back|wait limit)\b/.test(value))return 'over'
+}
 export function providerWait(raw:unknown){
  const value=string(raw).trim()
+ if(networkState(value)==='waiting')return networkWait
  if(!/^(?:⏳|⚠|↻|⚙)\uFE0F?\s*(?:(?:still\s+)?waiting on|loading|processing prompt|no (?:output|response)|model returned|rate limited|provider (?:overloaded|temporarily unavailable))\b/i.test(value))return
  return clean(value.replace(/^(?:⏳|⚠|↻|⚙)\uFE0F?\s*/,''))
 }
@@ -33,9 +42,13 @@ export function activityPayload(type:string,p:Record<string,unknown>):Record<str
   case 'reasoning.available':return {text:hidden?undefined:readableThought(p.text)}
   case 'thinking.delta':{
     const wait=hidden?undefined:providerWait(p.text)
-    return {text:wait?'⏳ '+wait:undefined}
+    return {text:wait===networkWait?offline:wait?'⏳ '+wait:undefined}
   }
-  case 'status.update':return {kind:p.kind,text:hidden?undefined:fallbackText(p)}
+  case 'status.update':{
+    const network=hidden?undefined:networkState(p.text)
+    if(network)return {kind:p.kind,text:network==='waiting'?offline:'🌐 Network back'}
+    return {kind:p.kind,text:hidden?undefined:fallbackText(p)}
+  }
   case 'tool.output_risk':return {tool_id:p.tool_id,risk:/^[a-z][\w -]{0,60}$/i.test(string(p.risk))?p.risk:'sensitive content',redacted:p.redacted===true}
   default:return {...p}
  }

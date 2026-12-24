@@ -19,6 +19,7 @@ import {
   ClipboardList,
   Copy,
   FileDiff,
+  Film,
   Image,
   Lightbulb,
   Mail,
@@ -43,6 +44,7 @@ import {useSuggestions,refreshDeck} from '../suggestions'
 import { refreshTaskReminders } from './TaskReminders'
 import { Button, Select, copy, Spinner, useResource } from './ui'
 import { InlineAttachment } from './InlineAttachment'
+import { WebVideo } from './GeneratedVideo'
 import { DismissQuestion, DismissedQuestion } from './QuestionDismissal'
 import './resultCards.css'
 
@@ -61,6 +63,7 @@ const glyphs: Partial<Record<Card['kind'], LucideIcon>> = {
   flight: Plane,
   files: FileDiff,
   image: Image,
+  video: Film,
 }
 function detailsText(c: Card) {
   return [c.overline, c.title, ...c.details, c.body, c.amount, c.note, c.link].filter(Boolean).join('\n')
@@ -963,10 +966,12 @@ function Result(props: Context) {
   }
   const settled=status==='expired'||status==='started'
   const img = card.image?.source && !card.link ? attachmentOf(card.image.source) : undefined
-  if (card.image?.pending) return (
-    <article className="result-card image" aria-label={card.overline}>
-      <header><Image size={16} /><span className="result-overline" role="status">{card.overline}</span></header>
-      <div className="image-pending" style={{ aspectRatio: card.image.aspect }}><Spinner size={22} /></div>
+  const made = card.image ?? card.video
+  const clip = card.video?.source && !card.link ? attachmentOf(card.video.source) : undefined
+  if (made?.pending) return (
+    <article className={'result-card ' + card.kind} aria-label={card.overline}>
+      <header><Icon size={16} /><span className="result-overline" role="status">{card.overline}</span></header>
+      <div className="image-pending" style={{ aspectRatio: made.aspect }}><Spinner size={22} /></div>
     </article>
   )
   return (
@@ -1007,6 +1012,12 @@ function Result(props: Context) {
       {img && (
         <InlineAttachment key={chatKey} file={img} chatKey={chatKey}>
           <button className="secondary" onClick={() => showFile(img,undefined,chatKey)}>{uiText("Open image")}</button>
+        </InlineAttachment>
+      )}
+      {card.video && card.link && <WebVideo key={card.link} url={card.link} title={card.title} />}
+      {clip && (
+        <InlineAttachment key={'video:' + chatKey} file={clip} chatKey={chatKey}>
+          <button className="secondary" onClick={() => showFile(clip,undefined,chatKey)}>{uiText("Open video")}</button>
         </InlineAttachment>
       )}
       {!claw && ['task', 'offer', 'goal'].includes(card.kind) && <TaskActions {...props} />}

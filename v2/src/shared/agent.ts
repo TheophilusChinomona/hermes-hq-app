@@ -1,3 +1,4 @@
+import { settingNames } from './hermesSettings'
 import { searchText } from './searchText'
 import { isSetupArea,modelAreas } from './modelSetup'
 import { wizards } from './setup'
@@ -321,7 +322,7 @@ export type PluginView = {
   revision: string
 }
 export type PluginChange = (
-  { action: 'toggle'; enable: boolean } | { action: 'settings'; values: Record<string, string | boolean> }
+  { action: 'toggle'; enable: boolean; force?: boolean } | { action: 'settings'; values: Record<string, string | boolean> }
 ) & { revision: string }
 export type McpFilter={mode:'include'|'exclude';names:string[]}
 export type McpPair={key:string;value:string}
@@ -335,6 +336,7 @@ export type McpAction = { name: string } & (
   | { action: 'test' }
 )
 export const controlActions = [
+  'goal.edit',
   'goal.pause',
   'goal.resume',
   'goal.clear',
@@ -403,6 +405,7 @@ export const agentLinks: readonly (readonly [AgentPage, string, string, string])
   ['model','custom-endpoints','Custom endpoints','Add a provider URL, discover models and edit context length or model routing'],
   ['system','maintenance','Gateway maintenance','Restart gateway, run Doctor, update Hermes and check operation receipts'],
   ['system','gateway-usage','Gateway usage history','Compare daily tokens, sessions, models and skills across the gateway'],
+  ['system','safety','Tool rules','Allow, ask or deny tools, commands on this Mac, suggested jobs, shared chat approvals and group chat search'],
   ['system', 'logs', 'Logs', 'Agent logs, support report, gateway events, warnings, errors, and components'],
   ['system', 'usage', 'Usage analytics', 'Costs, token history, daily activity, skills, and tools'],
   ['channels', 'pairing', 'Direct message pairing', 'Approve or revoke access for messaging accounts'],
@@ -464,7 +467,7 @@ export const categories = [
     'behavior',
     'Agent behavior',
     'Personality, turn limits, retries, and chat behavior',
-    'agent display.personality display.show_reasoning display.busy_input_mode timezone human_delay loops tool_loop_guardrails goals streaming',
+    'agent display.personality display.show_reasoning display.busy_input_mode display.prompt_suggestions timezone human_delay loops tool_loop_guardrails goals streaming',
   ],
   [
     'memory',
@@ -595,6 +598,9 @@ const names: Record<string, string> = {
   'memory.user_char_limit': 'User profile character limit',
   'memory.provider': 'Memory provider',
   'approvals.mode': 'Approval mode',
+  'approvals.shared_chat_always': 'Allow “Always” in shared chats',
+  'cron.proactive': 'Suggest scheduled jobs',
+  'privacy.private_account_usage': 'Show account usage only in private chats',
   'terminal.cwd': 'Working folder',
   'compression.threshold': 'Compression threshold',
   'compression.target_ratio': 'Target ratio',
@@ -603,6 +609,8 @@ const names: Record<string, string> = {
   'voice.voice_chat_mode': 'Voice chat mode',
   'security.redact_secrets': 'Redact secrets',
   'display.busy_input_mode': 'Messages while busy',
+  'display.prompt_suggestions': 'Suggest next message',
+  ...settingNames,
 }
 export const knownFields = Object.keys(names).map(key => ({ key, description: '' }))
 export function pretty(value: string) {

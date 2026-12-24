@@ -26,6 +26,7 @@ export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
       limit,
       usage,
       plan_usage,
+      usage_pending,
       fetch_mode,
     }) => ({
       slug,
@@ -38,6 +39,7 @@ export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
       limit,
       usage,
       plan_usage,
+      usage_pending,
       ...(fetch_mode !== undefined ? { fetch_mode } : {}),
     }))
 }
@@ -144,6 +146,7 @@ export class ProfileUsage {
   private lastReset = 0
   warmTries = 0
   statusTries = 0
+  pendingTries = 0
   manualWarm = false
 
   constructor(readonly id: number, readonly profile: string, readonly offline = false) {}
@@ -199,6 +202,7 @@ export class ProfileUsage {
 
   refresh(manual = false) {
     this.statusTries = 0
+    this.pendingTries = 0
     this.warmTries = 0
     this.manualWarm = manual
     this.status.invalidate()

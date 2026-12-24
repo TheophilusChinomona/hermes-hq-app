@@ -81,7 +81,7 @@ test.describe('a Bot asks for an app', () => {
     await resize(520, 500)
     await shot('setup')
     expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
-    await card.locator('form').getByRole('button', { name: 'Install' }).or(card.locator('form').getByRole('button', { name: 'Connect' })).click()
+    await card.locator('form').getByRole('button', { name: 'Add server' }).click()
     await expect.poll(() => answers.at(-1)?.result).toEqual({
       targets: [{ name: 'github', status: 'approved', env: { GITHUB_TOKEN: 'demo-token' } }],
     })

@@ -3,13 +3,17 @@ import os
 import sys
 from pathlib import Path
 
-root, home = Path(sys.argv.pop(1)), Path(sys.argv.pop(1))
+root, home = Path(sys.argv[1]), Path(sys.argv[2])
 if not (home / ".hq-test").is_file() or home == Path.home():
     raise RuntimeError("Test home required")
 sys.path.insert(0, str(root))
 # The source install owns the dependencies. Only activate them before switching
 # HOME. No profile configuration or gateway code loads until after this point.
+# It can start this script again with another interpreter, so the arguments stay
+# in place until it returns.
 import hermes_bootstrap  # noqa: F401
+
+del sys.argv[1:3]
 
 os.environ.update(
     HOME=str(home), HERMES_HOME=str(home / ".hermes"), HERMES_INSTALL_STATE_DIR=str(home / ".install-state")

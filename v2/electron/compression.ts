@@ -15,8 +15,10 @@ export function compressionReceipt(result: SessionMutateResult, sid: string, rev
   if (summary.blocked_by_data_policy) throw Error('This Bot’s data policy blocked compression.')
   if (summary.refused_would_grow)
     throw Error('Hermes kept the original context because the summary would be larger.')
-  if (summary.aborted || ['aborted', 'cancelled', 'canceled'].includes(status))
-    throw Error('Compression stopped before completion.')
+  if (summary.aborted || ['aborted', 'cancelled', 'canceled'].includes(status)) {
+    const reason = summary.aborted ? [summary.headline, summary.note].map(line).filter(Boolean) : []
+    throw Error(reason.join('\n') || 'Compression stopped before completion.')
+  }
   const noop = status === 'noop' || summary.noop === true
   const committed =
     result.operation === 'compress' && Number.isSafeInteger(result.revision) && result.revision! > revision

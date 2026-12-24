@@ -6,6 +6,7 @@ import { Dialog, Feedback, Row, Section, Toggle, useResource } from './ui'
 import { Refresh, useAction } from './agent/Workspace'
 import { AgentSearch } from './agent/Config'
 import '../agent.css'
+const fill = (text: string, ...values: string[]) => values.reduce((out, value) => out.replace('%@', () => value), uiText(text))
 /** Opens the editor on one task, so a page can offer it directly. */
 export type AccountTask = { mode: 'add' | 'tools' } | { mode: 'remove'; id: string }
 type Props = { profile: string; slug: string; name: string; changed: () => void }
@@ -200,15 +201,26 @@ export function NousAccounts({ profile, slug, name, changed, close, task }: Prop
             ) : mode === 'toggle' && policy ? (
               <>
                 <p>
-                  {policy.enabled ? uiText("Disable") : uiText("Enable")} {name} for every Bot and connection on this Nous
-                  account?
+                  {fill(
+                    !policy.perBot
+                      ? policy.enabled
+                        ? 'Turn %@ off for every Bot and connection on this Nous account?'
+                        : 'Turn %@ on for every Bot and connection on this Nous account?'
+                      : policy.enabled
+                        ? 'Turn %@ off for @%@? Your other Bots keep their own setting.'
+                        : policy.accountOff
+                          ? 'Turn %@ on for @%@? It is off for your whole Nous account, so this also allows it for your other Bots unless you turned it off for them.'
+                          : 'Turn %@ on for @%@? Your other Bots keep their own setting.',
+                    name,
+                    profile,
+                  )}
                 </p>
                 <button
                   className="primary"
                   disabled={locked}
                   onClick={() => run({ action: 'enable', revision, enabled: !policy.enabled })}
                 >
-                  Confirm shared access
+                  {policy.enabled ? uiText('Turn Off') : uiText('Turn On')}
                 </button>
                 {back}
               </>
@@ -327,7 +339,11 @@ export function NousAccounts({ profile, slug, name, changed, close, task }: Prop
                   {!view.named && <p>{uiText("Update Hermes to name accounts or connect another one.")}</p>}
                 </Section>
                 <Section title={uiText("Shared Nous access")}>
-                  <p>These permissions apply to all {name} logins and Bots on the same Nous account.</p>
+                  <p>
+                    {policy?.perBot
+                      ? fill('Turning %@ on or off changes only @%@. Tool permissions apply to every Bot on the same Nous account.', name, profile)
+                      : fill('These permissions apply to all %@ logins and Bots on the same Nous account.', name)}
+                  </p>
                   {!policy ? (
                     <Row action={() => openAgent('model', 'provider-accounts', profile)}>
                       Check Nous sign-in
@@ -336,7 +352,7 @@ export function NousAccounts({ profile, slug, name, changed, close, task }: Prop
                     <>
                       <Row
                         action={locked || policy.locked ? undefined : () => start('toggle')}
-                        detail={policy.locked ? 'Managed by policy' : policy.enabled ? uiText("Enabled") : uiText("Disabled")}
+                        detail={policy.locked ? 'Managed by policy' : policy.enabled ? uiText("Enabled") : policy.perBot && policy.accountOff ? uiText('Off for your whole Nous account') : uiText("Disabled")}
                       >
                         {policy.enabled ? uiText("Disable") : uiText("Enable")} {name}
                       </Row>

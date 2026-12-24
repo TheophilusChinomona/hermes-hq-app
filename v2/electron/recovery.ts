@@ -7,7 +7,7 @@ export type SendEvidence = RecoveryItem & { after?: number; afterAt?: number; su
 type Saved = SendEvidence & {
   owner: string
   grants?: (FileGrant|null)[]
-  options?: Pick<Outgoing,'fresh'|'draftTitle'|'project'|'command'|'model'|'queued'|'voice'|'seedThread'|'threadNote'>
+  options?: Pick<Outgoing,'fresh'|'draftTitle'|'project'|'command'|'model'|'queued'|'voice'|'seedThread'|'threadNote'|'replyTo'>
 }
 
 export const sendDigest=(value:string)=>createHash('sha256').update(value.replace(/\r\n?/g,'\n').trim()).digest('hex')
@@ -105,7 +105,8 @@ export class Recovery {
       afterAt:payload.afterAt,
       options:payload.cardSource?undefined:{
         fresh:payload.fresh,draftTitle:payload.draftTitle,project:payload.project,model:payload.model,command:payload.command,
-        queued:payload.queued,voice:payload.voice,seedThread:payload.seedThread,threadNote:payload.threadNote
+        queued:payload.queued,voice:payload.voice,seedThread:payload.seedThread,threadNote:payload.threadNote,
+        replyTo:payload.replyTo
       },
     }
     let secured=false

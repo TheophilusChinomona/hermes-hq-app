@@ -2,6 +2,9 @@ import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Feedback, Row, Section, Select, useResource } from '../ui'
 import { useAction } from './Workspace'
+import { CliAccounts } from './CliAccounts'
+import { authExpired, authUnchecked } from '../../shared/providerAuth'
+import { refreshProviderAuth, useProviderAuth } from '../../providerAuth'
 import type { Ops } from '../../shared/types'
 type Query = Ops['providerSignIn'][0]
 type Response = Ops['providerSignIn'][1]
@@ -13,12 +16,17 @@ export function ProviderLogins({
   disabled,
   pending,
   refresh,
+  listed,
+  left,
 }: {
   profile: string
   disabled: boolean
   pending: (dirty: boolean) => void
   refresh: () => void
+  listed: (provider: string, ids: string[]) => void
+  left: (provider: string, id: string) => number | undefined
 }) {
+  const health = useProviderAuth(profile)
   const accounts = useResource(() => window.hq.call('providerSignIn', { profile, action: 'list' }), [profile])
   const [login, show] = useState<Login>()
   const [review, ask] = useState<Review>()
@@ -84,7 +92,7 @@ export function ProviderLogins({
     })
   useEffect(() => {
     if (!login || failed || disabled || action.busy) return
-    const timer = setTimeout(() => void run({ profile, action: 'poll', ticket: login.ticket }), 3500)
+    const timer = setTimeout(() => void run({ profile, action: 'poll', ticket: login.ticket }), login.host ? 3500 : 1000)
     return () => clearTimeout(timer)
   }, [profile, login, tick, failed, disabled, action.busy])
   return (
@@ -105,8 +113,10 @@ export function ProviderLogins({
           <details key={card.id} className="agent-disclosure" open={dirty || undefined}>
             <summary>
               {card.name}
-              <small>
-                {card.inherited
+              <small className={authExpired(health[card.id]) ? 'danger' : undefined}>
+                {authExpired(health[card.id])
+                  ? uiText('Sign-in expired')
+                  : card.inherited
                   ? 'Inherited from default'
                   : card.connected
                     ? 'Signed in'
@@ -118,6 +128,11 @@ export function ProviderLogins({
             <fieldset className="agent-form" disabled={action.busy || disabled}>
               {card.detail && <p>{card.detail}</p>}
               {card.hint && <p>{card.hint}</p>}
+              {authExpired(health[card.id]) && !dirty && (
+                <p>{uiText('Hermes cannot use this sign-in any more. Sign in again to keep using it.')}</p>
+              )}
+              {authUnchecked(health[card.id]) && !dirty && <p>{uiText('Could not check this sign-in.')}</p>}
+              {card.missing && !dirty && <p>{card.missing}</p>}
               {login ? (
                 <>
                   <p>
@@ -126,6 +141,7 @@ export function ProviderLogins({
                       : 'Waiting for the sign-in page…'}{' '}
                     This request expires at {new Date(login.expires).toLocaleTimeString()}.
                   </p>
+                  {login.message && <p role="status">{login.message}</p>}
                   {login.code && (
                     <Row detail={uiText("Enter this code on the provider’s website.")}>
                       <code>{login.code}</code>
@@ -210,12 +226,38 @@ export function ProviderLogins({
                 </>
               ) : (
                 <>
+                  {(authExpired(health[card.id]) || authUnchecked(health[card.id])) && (
+                    <button
+                      className="secondary"
+                      onClick={() =>
+                        void action.run(async () => {
+                          await refreshProviderAuth(profile, card.id)
+                          accounts.reload()
+                        })
+                      }
+                    >
+                      {uiText("Check again")}
+                    </button>
+                  )}
+                  {card.accounts && !card.missing && (
+                    <CliAccounts
+                      profile={profile}
+                      provider={card.id}
+                      disabled={action.busy || disabled}
+                      listed={listed}
+                      left={left}
+                      changed={refresh}
+                      signIn={(account) =>
+                        void run({ profile, action: 'start', provider: card.id, version: card.version, account })
+                      }
+                    />
+                  )}
                   {card.command && (
                     <p>
                       Run on the Hermes host <code>{card.command}</code>
                     </p>
                   )}
-                  {card.flow !== 'external' && (
+                  {card.flow !== 'external' && !card.missing && (
                     <button
                       className="secondary"
                       onClick={() =>

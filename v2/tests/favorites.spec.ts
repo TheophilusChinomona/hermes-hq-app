@@ -655,7 +655,7 @@ test('Limits follows the current Bot and opens its plan without displacing Usage
   await button(more, 'Favorites').press('Enter')
   await button(favorites(page), 'Add action').click()
   const gallery = dialog(page, 'Add to Favorites')
-  await expect(button(gallery,'Usage')).toBeVisible()
+  await expect(button(gallery,'Token Usage')).toBeVisible()
   await gallery.getByLabel('Find an action').fill('allowance')
   await button(gallery,'Limits').click()
   const editor = dialog(page,'Edit Limits')

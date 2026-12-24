@@ -14,9 +14,10 @@ import {
   windowTabKey,
   type WindowTab,
 } from '../src/shared/windowTabs'
+import { readRosterView, rosterFilters, type RosterView } from '../src/shared/rosterView'
 import { SealedFile, type VaultCipher } from './continuity'
 
-type Saved = Pick<GatewayTabSnapshot, 'enabled' | 'tabs'>
+type Saved = Pick<GatewayTabSnapshot, 'enabled' | 'tabs' | 'view'>
 const invalid = 'Choose an available gateway tab.'
 const omitActivity = (key: string, value: unknown) => (key === 'busy' || key === 'unread' ? undefined : value)
 const validId = (value: unknown): value is string =>
@@ -90,6 +91,7 @@ export class GatewayTabs {
   private ids = new Set<string>()
   private state: GatewayTabState = { tabs: [], history: [], index: -1 }
   private enabled = false
+  private view?: RosterView
   private focusedId?: string
   private revision = 0
 
@@ -113,6 +115,7 @@ export class GatewayTabs {
         this.ids,
         false,
       )
+      if (saved.view) this.view = readRosterView(saved.view, this.ids)
     }
     this.revision++
   }
@@ -144,6 +147,7 @@ export class GatewayTabs {
       available: this.ids.size > 1,
       enabled: this.enabled,
       revision: this.revision,
+      ...(this.enabled && this.view ? { view: this.view } : {}),
       ...(this.enabled ? this.state : { tabs: [], history: [], index: -1 }),
     }
   }
@@ -158,7 +162,9 @@ export class GatewayTabs {
   }
 
   private save(enabled: boolean, tabs: WindowTab[]) {
-    this.file.save({ enabled, tabs: strip(tabs, this.ids, false) })
+    const view = this.view && { ...this.view }
+    if (view) for (const key of rosterFilters) delete view[key]
+    this.file.save({ enabled, tabs: strip(tabs, this.ids, false), ...(view ? { view } : {}) })
   }
 
   sharing(id: string) {
@@ -195,6 +201,21 @@ export class GatewayTabs {
         this.state = { tabs, history: [], index: -1 }
         this.revision++
         this.broadcast()
+      }
+    } else if ('view' in request) {
+      if (!this.enabled || (request.seed && this.view)) return this.snapshot(id)
+      const view = readRosterView(request.view, this.ids)
+      if (JSON.stringify(view) !== JSON.stringify(this.view)) {
+        const previous = this.view
+        this.view = view
+        try {
+          this.save(true, this.state.tabs)
+        } catch (error) {
+          this.view = previous
+          throw error
+        }
+        this.revision++
+        this.broadcast(id)
       }
     } else if ('destination' in request) {
       const change = request.destination
@@ -253,6 +274,7 @@ export class GatewayTabs {
   accountsChanged() {
     if (!this.revision) return
     this.updateDirectory()
+    if (this.view) this.view = readRosterView(this.view, this.ids)
     const { tabs } = this.state
     const keptTabs = tabs.filter((t) => t.gateway !== undefined && this.ids.has(t.gateway))
     const enabled = this.enabled && this.ids.size > 1

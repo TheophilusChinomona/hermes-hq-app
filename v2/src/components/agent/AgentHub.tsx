@@ -219,7 +219,9 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
   const title =
     route.page === 'preferences'
       ? (current?.name ?? route.tab)
-      : route.page === 'system' && route.query === 'gateway-usage' ? 'Usage'
+      : route.page === 'system' && route.query === 'gateway-usage' ? 'Token Usage'
+      : route.page === 'system' && route.query === 'safety' ? 'Tool rules'
+      : route.page === 'system' && route.query === 'machines' ? 'Machines Bots can use'
       : route.page === 'system' && route.query?.startsWith('sessionWorkspace/') ? 'Session workspace'
       : isOpenClaw(host) && route.page === 'system' && route.query && Object.hasOwn(clawSections, route.query)
         && !(current && same(current.route, route)) ? clawSections[route.query as ClawSection]

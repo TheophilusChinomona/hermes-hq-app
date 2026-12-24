@@ -42,6 +42,18 @@ export function publishWindowVisibility(win: BrowserWindow) {
   return () => present(true)
 }
 
+/** What a separate window shows too, beyond the packets its own views ask for. */
+export function reachesUtilities(event: import('../src/shared/types').DesktopEvent) {
+  switch (event.kind) {
+    case 'refresh': return !!event.tasks
+    case 'clawChange': case 'clawProgress': case 'remoteTasks': case 'serviceChanged': case 'gatewaySwitching':
+    case 'attachmentLimit': case 'hardware': case 'macPushChanged': case 'guideBookmark':
+    // Tool rules can be open in the separate Settings window.
+    case 'userDeviceChanged': return true
+    default: return false
+  }
+}
+
 type Child = { win: BrowserWindow; view: UtilityLaunch; dirty: boolean; tools: Set<string>; closing?: boolean }
 const titles = {
   settings: 'Settings',

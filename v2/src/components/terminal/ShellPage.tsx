@@ -1,7 +1,8 @@
 import { uiText } from '../../shared/localization'
 import {useLayoutEffect,useRef,useState} from 'react'
-import {ClipboardPaste,Copy,LockKeyhole,Plus,SlidersHorizontal,SquareTerminal} from 'lucide-react'
-import {terminalKeys as keys,faces,maxKeys,maxShells,pasteText,type Face,type ShellRequest,type ShellView} from '../../shared/shells'
+import {ChevronDown,ClipboardPaste,Copy,LockKeyhole,Plus,Server,SlidersHorizontal,SquareTerminal} from 'lucide-react'
+import {terminalKeys as keys,faces,maxKeys,maxShells,pasteText,type Face,type ShellRequest,type ShellTab,type ShellView} from '../../shared/shells'
+import {anchor,Menu,type MenuPoint} from '../ui'
 import {errorText} from '../../shared/identity'
 import {navigate,toast,useHQ} from '../../store'
 import {Button,Dialog,Spinner,Toggle} from '../ui'
@@ -19,6 +20,7 @@ export function ShellPage(){
  const [active,setActive]=useState<Prompt>()
  const [offer,setOffer]=useState<{key:string;value:string}>()
  const [mode,setMode]=useState<Mode>()
+ const [machineMenu,openMachines]=useState<MenuPoint>()
  const [font,editFont]=useState<{face:Face;size:number}>({face:'SF Mono',size:14})
  const counter=useRef(0)
  const api=useRef(new Map<string,ScreenActions>())
@@ -49,6 +51,7 @@ export function ShellPage(){
      editFont({face:'SF Mono',size:14})
      setStatus({})
      setMode(undefined)
+     openMachines(undefined)
      busy(false)
      error('')
    }
@@ -57,6 +60,9 @@ export function ShellPage(){
        hide()
        void run({action:'inspect'})
      }
+     // Another saved gateway was added, renamed, removed or locked.
+     if(e.kind==='shells'&&e.page===page&&e.type==='changed')
+       void call({action:'inspect'}).then(view=>{if(view)change(v=>v?.open?view:v)}).catch(()=>{})
    })
    const visibility=()=>{if(document.hidden){hide();void call({action:'close',page}).catch(()=>{})}}
    document.addEventListener('visibilitychange',visibility)
@@ -122,6 +128,11 @@ export function ShellPage(){
  const forget=<button type="button" className="secondary" disabled={pending} onClick={()=>void run({action:'forget'})}>{uiText("Remove access")}</button>
  const add=<Button data-new-shell icon={Plus} plain label={uiText("New shell")} disabled={pending||current?.tabs.length===maxShells}
     onClick={()=>void run({action:'add',page})}/>
+ const machines=current?.machines??[]
+ const addOn=machines.length>0&&<Button icon={ChevronDown} plain label={uiText("New Tab On")} aria-haspopup="menu" aria-expanded={!!machineMenu}
+    disabled={pending||current?.tabs.length===maxShells} onClick={e=>openMachines(machineMenu?undefined:anchor(e,false,true))}/>
+ const title=(t:ShellTab)=>t.machine?t.name+' · '+t.machine:t.name
+ const place=tab?.machine??current?.computer??''
  const warning=failure&&<div className="shell-error" role="alert">{failure}</div>
  if(!current?.open||restricted)return <section className="shell-entry">
    {current?.allowed?<LockKeyhole size={30}/>:<SquareTerminal size={30}/>}
@@ -144,16 +155,19 @@ export function ShellPage(){
  return <div className="shell-deck">
    <div className="shell-head">
     <div className="shell-tabs" role="group" aria-label={uiText("Shell tabs")}>
-      {current.tabs.map(t=><button type="button" key={t.key} title={t.name} aria-pressed={t.key===key} disabled={pending}
-        onClick={()=>t.key===key?screen()?.focus():void run({action:'select',page,key:t.key})}>{t.name}</button>)}
+      {current.tabs.map(t=><button type="button" key={t.key} title={title(t)} aria-pressed={t.key===key} disabled={pending}
+        onClick={()=>t.key===key?screen()?.focus():void run({action:'select',page,key:t.key})}>{title(t)}</button>)}
     </div>
     {add}
+    {addOn}
+    {machineMenu&&<Menu at={machineMenu} close={()=>openMachines(undefined)} items={machines.map(({id,name})=>({
+      label:name,icon:Server,action:()=>void run({action:'addOn',page,machine:id})}))}/>}
     {tab&&<Button plain label={uiText("Shell settings")} icon={SlidersHorizontal} onClick={()=>{
       setActive({kind:'options',key,value:tab.name});editFont({face:current.face,size:current.size})
     }}/>}
     <Button icon={LockKeyhole} plain label={uiText("Close and hide Terminal")} onClick={()=>void run({action:'close',page})}/>
    </div>
-   {current.tabs.map(t=><Screen key={t.key} page={page} id={t.key} name={t.name} face={current.face} size={current.size}
+   {current.tabs.map(t=><Screen key={t.key} page={page} id={t.key} name={title(t)} face={current.face} size={current.size}
      api={api} selected={t.key===key} mode={mode} reset={()=>setMode(undefined)}
      onStatus={s=>{
        setStatus(old=>({...old,[t.key]:s}))
@@ -168,8 +182,8 @@ export function ShellPage(){
     <button className="primary" disabled={pending} onClick={()=>void run({action:'add',page})}>{uiText("Start a shell")}</button></div>:
     <>
      <div className="shell-status">
-      <span className="ellipsis" title={current.computer}>{current.computer}</span>
-      <span role="status">{status[key]?.message}</span>
+      <span className="ellipsis" title={place}>{place}</span>
+      <span role="status">{uiText(status[key]?.message??'').replace('%@',()=>place)}</span>
       {offer?.key===key && connected && <button className="secondary" onClick={()=>{setActive({...offer,kind:'copy'});setOffer(undefined)}}>{uiText("Review copy")}</button>}
       {phase==='stopped'&&<button className="secondary" onClick={()=>screen()?.retry()}>{uiText("Reconnect")}</button>}
       {(phase==='stopped'||phase==='ended')&&<button className="secondary" onClick={()=>void finish('remove')}>{uiText("Close tab")}</button>}
@@ -200,10 +214,10 @@ export function ShellPage(){
      </>}>
      <div className="dialog-body">
       {active.kind==='copy'?<>
-       <p>A program in {tab.name} on {current.computer} wants to replace your clipboard.</p>
+       <p>A program in {tab.name} on {place} wants to replace your clipboard.</p>
        <textarea readOnly aria-label={uiText("Text to copy")} rows={7} value={active.value}/>
       </>:active.kind==='paste'?<>
-       <p>Pasting into {tab.name} on {current.computer} could run commands immediately.</p>
+       <p>Pasting into {tab.name} on {place} could run commands immediately.</p>
        <textarea aria-label={uiText("Text to paste")} value={active.value} rows={7} spellCheck={false} onChange={e=>setActive({...active,value:pasteText(e.target.value)})}/>
       </>:active.kind==='end'?<p>This stops {tab.name} and any commands still running in it. Other shells stay open.</p>:<>
        <label>{uiText("Tab name")}<input data-focus maxLength={60} value={active.value} onChange={e=>setActive({...active,value:e.target.value})}/></label>

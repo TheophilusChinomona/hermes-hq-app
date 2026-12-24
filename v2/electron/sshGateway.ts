@@ -7,6 +7,8 @@ import type { Client, ClientChannel } from 'ssh2'
 import WS from 'ws'
 import type { GatewayConnection } from '../vendor/hermes/node/gateway-client'
 import { openSSH, type SSHLogin } from './sshIdentity'
+import { readHostToken } from './sshHostToken'
+import { record } from '../src/shared/identity'
 import { sshPreviewTarget } from '../src/shared/ssh'
 import { responseBytes } from './gatewayHttp'
 import type { AuthenticatedFetch } from './remoteTransport'
@@ -16,6 +18,8 @@ const unavailable = 'Hermes did not answer on this SSH host. Check its dashboard
 const forwardingDisabled =
   'SSH port forwarding is disabled on this server (AllowTcpForwarding). Enable local TCP forwarding in sshd_config and try again.'
 const requiresAccount = 'This dashboard requires an account. Connect to its HTTPS address and sign in.'
+const unreadableToken =
+  'Hermes is running, but this SSH user cannot read its sign-in file. Use the same user that runs Hermes, or restart it with hermes dashboard --no-open.'
 const invalid = 'Invalid SSH gateway request.'
 const MAX_HTTP_CHANNELS = 4
 const MAX_DECOMPRESSED_BYTES = 32 * 1024 * 1024
@@ -512,7 +516,7 @@ export class SSHGateway {
     }
     throw Error(unavailable)
   }
-  private async readToken(link: Link) {
+  private async readToken(link: Link, refused?: string) {
     // Use a dedicated one-shot channel so stalled pooled HTTP requests cannot block token refresh.
     const controlAgent = createChannelAgent(
       link.client,
@@ -537,12 +541,31 @@ export class SSHGateway {
         await page.body?.cancel()
         throw Error(requiresAccount)
       }
-      if (!page.ok) {
+      if (!page.ok && page.status !== 404) {
         await page.body?.cancel()
         throw Error(unavailable)
       }
-      const token = pageToken(new TextDecoder().decode(await responseBytes(page, TOKEN_MAX_BYTES)))
-      if (!token) throw Error(requiresAccount)
+      const served = page.ok
+      if (served) {
+        const token = pageToken(new TextDecoder().decode(await responseBytes(page, TOKEN_MAX_BYTES)))
+        if (token) return token
+      } else await page.body?.cancel()
+      // Newer Hermes puts no token in the page, and hermes serve has no page at
+      // all. Its public status says whether an account is needed instead.
+      const gated = await overChannel(controlAgent, this.login.dashboard, '/api/status', { signal })
+        .then(async (status) => {
+          if (!status.ok) return void (await status.body?.cancel())
+          return record(JSON.parse((await responseBytes(status, TOKEN_MAX_BYTES)).toString('utf8'))).auth_required
+        })
+        .catch(() => undefined)
+      if (gated !== false) throw Error(served || gated === true ? requiresAccount : unavailable)
+      const token = await readHostToken(
+        link.client,
+        this.login.dashboard,
+        AbortSignal.any([this.life.signal, AbortSignal.timeout(20000)]),
+        refused,
+      )
+      if (!token) throw Error(this.life.signal.aborted ? offlineSSH : unreadableToken)
       return token
     } finally {
       controlAgent.destroy()
@@ -550,7 +573,7 @@ export class SSHGateway {
   }
   private refreshToken(link: Link, sent: string): Promise<string> {
     if (link.token !== sent && link.staleToken !== link.token) return Promise.resolve(link.token)
-    return (link.refreshing ??= this.readToken(link)
+    return (link.refreshing ??= this.readToken(link, sent)
       .then((token) => {
         if (this.ready === link) {
           link.token = token

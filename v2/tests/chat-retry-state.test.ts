@@ -114,7 +114,9 @@ test('dismissing a failed quoted reply clears only the saved draft that supplied
     await send(undefined, false, undefined, key)
     const failed = thread(key).rows.find((m) => m.delivery === 'failed')
     assert.ok(failed)
-    assert.match(failed.text, /What next\?/)
+    // The quote travels beside the words, so the saved text is only what was typed.
+    assert.equal(failed.text, 'Order the brass samples')
+    assert.equal(failed.replyContext?.text, 'What next?')
     if (replacement) storage.setItem('hq.draft:' + key, JSON.stringify(replacement))
     discardFailed(failed.id, key)
     useHQ.setState({ threads: {} })

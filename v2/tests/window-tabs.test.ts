@@ -5,6 +5,7 @@ import {
   localDraftTabs,
   mergeDraftTabs,
   moveWindowTab,
+  pinWindowTab,
   readWindowTabs,
   rememberWindowTab,
   trimWindowTabs,
@@ -33,17 +34,30 @@ test('restoration groups Bots first and ignores duplicates, foreign tabs and uns
     { profile: '' },
     { ...main, sid: 4 },
   ])
-  assert.deepEqual(saved.map(windowTabKey), ['jasper::', 'atlas::', 'jasper::proofs'])
-  assert.equal(saved[2].pinned, true)
+  assert.deepEqual(saved.map(windowTabKey), ['jasper::proofs', 'jasper::', 'atlas::'])
+  assert.equal(saved[0].pinned, true)
   assert.equal(moveWindowTab(saved, windowTabKey(main), windowTabKey(session)), saved)
   const moved = moveWindowTab(saved, windowTabKey(main), 'atlas::')
-  assert.deepEqual(moved.map(windowTabKey), ['atlas::', 'jasper::', 'jasper::proofs'])
+  assert.deepEqual(moved.map(windowTabKey), ['jasper::proofs', 'atlas::', 'jasper::'])
   assert.deepEqual(rememberWindowTab(moved, { profile: 'tulip' }).map(windowTabKey), [
+    'jasper::proofs',
     'atlas::',
     'jasper::',
     'tulip::',
-    'jasper::proofs',
   ])
+})
+
+test('pinning moves a tab to the front and unpinning puts it first among the rest', () => {
+  const tabs = [main, { profile: 'atlas' }, session, { ...main, sid: 'next' }]
+  const pinned = pinWindowTab(tabs, 'jasper::next', true, 5)
+  assert.deepEqual(pinned.map(windowTabKey), ['jasper::next', 'jasper::', 'atlas::', 'jasper::proofs'])
+  assert.equal(pinned[0].used, 5)
+  assert.deepEqual(readWindowTabs(pinned).map(windowTabKey), pinned.map(windowTabKey))
+  const both = pinWindowTab(pinned, 'atlas::', true)
+  assert.deepEqual(both.map(windowTabKey), ['atlas::', 'jasper::next', 'jasper::', 'jasper::proofs'])
+  assert.equal(moveWindowTab(both, 'jasper::proofs', 'jasper::next'), both)
+  assert.deepEqual(pinWindowTab(both, 'jasper::next', false).map(windowTabKey),
+    ['atlas::', 'jasper::', 'jasper::next', 'jasper::proofs'])
 })
 
 test('draft promotion keeps position and pin when the destination is already in the strip', () => {
@@ -52,12 +66,13 @@ test('draft promotion keeps position and pin when the destination is already in 
     session,
     windowTabKey(draft),
   )
-  assert.deepEqual(promoted.map(windowTabKey), ['jasper::', 'jasper::proofs', 'jasper::next'])
-  assert.equal(promoted[1].pinned, true)
-  assert.equal(promoted[1].draftKey, undefined)
+  assert.deepEqual(promoted.map(windowTabKey), ['jasper::proofs', 'jasper::', 'jasper::next'])
+  assert.equal(promoted[0].pinned, true)
+  assert.equal(promoted[0].draftKey, undefined)
 })
 
 test('private drafts keep their place between shared sessions across a change in Bot count', () => {
+  const draft = { ...main, draftKey: 'jasper::draft-new' }
   const first = { ...session, gateway: '' }
   const second = { ...session, gateway: 'studio' }
   const privateTabs = localDraftTabs([
@@ -76,7 +91,9 @@ test('private drafts keep their place between shared sessions across a change in
   )
   const opened = rememberWindowTab(displayed, { ...local, sid: 'new-id' }, windowTabKey(draft))
   assert.equal(opened[2].draftPosition, undefined)
-  assert.equal(opened[2].pinned, true)
+  // A pinned draft leads the strip with the other pinned tabs.
+  const pinned = mergeDraftTabs(saved, [{ ...privateTabs[1], pinned: true }])
+  assert.deepEqual(pinned.map(windowTabKey)[0], 'jasper::draft-project-p')
 })
 
 test('history distinguishes accounts and work pages and truncates the forward branch after a new visit', () => {

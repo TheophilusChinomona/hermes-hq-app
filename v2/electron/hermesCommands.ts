@@ -16,6 +16,8 @@ import {
   type CommandRequest,
 } from '../src/shared/hermesCommands'
 import { errorText, record, string } from '../src/shared/identity'
+import { fileRoute, needsReview, noFiles, reviewAgents, runsWhileBusy } from '../src/shared/commandPlan'
+import { commandFiles, filesRefusal, type StageCommandFiles } from './commandFiles'
 import type { CommandHistory } from './commandHistory'
 
 type Client = Pick<GatewayClient, 'request'>
@@ -24,6 +26,7 @@ type Connection = {
   current: (profile: string, sid: string, client: Client) => boolean
   snapshot: (profile: string, sid: string) => Promise<CanonicalSnapshot>
   history: () => CommandHistory
+  stage?: StageCommandFiles
 }
 const stale = 'The chat or command changed. Reopen the command and review it.'
 const refused = 'This command isn’t available in the current conversation.'
@@ -160,6 +163,10 @@ export class HermesCommands {
   async run(q: CommandRequest): Promise<CommandReply> {
     const { profile, sid, command, name } = q
     const { client, match, catalog, arg } = await this.resolve(profile, sid, command, name)
+    const files = q.files ?? []
+    const route = files.length ? fileRoute(match, arg) : undefined
+    if (files.length && !route) throw Error(noFiles(name))
+    const busy = runsWhileBusy(match, arg)
     if (
       typeof name !== 'string' ||
       (!['report', 'plugin', 'quick'].includes(match.kind) &&
@@ -169,22 +176,18 @@ export class HermesCommands {
     const side = name === 'btw' || name === 'bg'
     if (side && !arg) throw Error('Write a question or task before sending.')
     const mutates =
-      name === 'goal' ||
-      name === 'stop' ||
-      name === 'reload' ||
-      (name === 'reasoning' && !!arg) ||
-      (name === 'fast' && arg !== 'status') ||
+      needsReview(name, arg) ||
       match.kind === 'quick' ||
       match.kind === 'plugin'
     if (mutates && q.reviewed !== true) throw Error('Review this command first.')
     let running = false
-    if (mutates || !match.busy) {
+    if (mutates || !busy) {
       const snap = await this.connection.snapshot(profile, sid)
       this.check(profile, sid, client)
       running = snap.running
       if (
         snap.info.archived ||
-        (!match.busy &&
+        (!busy &&
           (snap.running || snap.pending?.length || snap.prompts?.length || snap.open_requests?.length)) ||
         (mutates && (snap.revision !== q.revision || snap.execution_generation !== q.generation))
       )
@@ -192,15 +195,31 @@ export class HermesCommands {
     }
     const history = this.connection.history()
     const id = history.start(profile, sid, command, side ? name : 'report')
+    // A goal's own turn carries its files when the prepared message is sent.
+    const carried = async (body: string) => {
+      if (route !== 'side' && route !== 'agent') return { text: body }
+      if (!this.connection.stage) throw Error(noFiles(name))
+      const staged = commandFiles(body, await this.connection.stage(client as GatewayClient, profile, sid, files))
+      this.check(profile, sid, client)
+      return staged
+    }
+    const attached = async <T>(work: () => Promise<T>) => {
+      try { return await work() }
+      catch (error) {
+        const refusal = files.length ? filesRefusal(error, name) : undefined
+        throw refusal ? Error(refusal) : error
+      }
+    }
     try {
       const scope = { session_id: sid }
       if (side) {
+        const body = await carried(arg)
         const result = record(
-          await client.request(
+          await attached(() => client.request(
             name === 'btw' ? 'prompt.btw' : 'prompt.background',
-            { ...scope, text: arg },
+            { ...scope, ...body },
             45000,
-          ),
+          )),
         )
         this.check(profile, sid, client)
         if (failures.test(string(result.status)) || !text(result.task_id))
@@ -209,6 +228,7 @@ export class HermesCommands {
         return {
           kind: 'output',
           text: name === 'btw' ? 'Side question accepted.' : 'Background task accepted.',
+          ...(files.length ? { filesUsed: true } : {}),
         }
       }
       let reply: CommandReply
@@ -309,16 +329,21 @@ export class HermesCommands {
           }
         }
       } else {
-        const result =
+        const body = await carried(arg)
+        const result: SlashExecResult =
           match.kind === 'report'
-            ? await client.request<SlashExecResult>(
+            ? await attached(() => client.request<SlashExecResult>(
                 'slash.exec',
-                { ...scope, command: '/' + name + (arg ? ' ' + arg : '') },
-                60000,
-              )
+                { ...scope, command: '/' + name + (body.text ? ' ' + body.text : ''),
+                  ...('attachments' in body && body.attachments ? { attachments: body.attachments } : {}) },
+                // A reviewer answers only when it has finished.
+                reviewAgents.has(name) ? 600000 : 60000,
+              ))
             : await client.request<CommandDispatchResult>('command.dispatch', { ...scope, name, arg }, 45000)
         this.check(profile, sid, client)
         reply = this.directive(q, client, arg, catalog, result)
+        // Only this field says the reviewer took the files. Keep them otherwise.
+        if (route === 'agent' && reply.kind === 'output') reply.filesUsed = result.attachments_used === true
       }
       this.check(profile, sid, client)
       history.finish(

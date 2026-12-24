@@ -1,0 +1,69 @@
+diff --git a/App/Chat/PhoneBotChatsDrawer.swift b/App/Chat/PhoneBotChatsDrawer.swift
+index 085d529..4a11475 100644
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -977,10 +977,21 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+     }
+ 
+     fileprivate func openModel(_ model: any ChatSessionModel, botProfile: String? = nil) {
+-        guard !pickCommitted, let app, let account = app.account?.id, let origin = launcher?.origin ?? screen else { return }
++        guard !pickCommitted, !closing, let app, let account = app.account?.id, let origin = launcher?.origin ?? screen else { return }
++        let direct = launcher == nil && botProfile == nil
++        // The drawer and incoming chat share this layer. Capture the change in one
++        // transaction so the underlying chat never appears between them.
++        if direct, !HQMotion.reduced, let navigation = origin.navigationController {
++            let slide = CATransition()
++            slide.type = .push
++            slide.subtype = isRTL ? .fromLeft : .fromRight
++            slide.duration = 0.25
++            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
++            navigation.view.layer.add(slide, forKey: "hq.drawerSession")
++        }
+         Haptics.play(.selection)
+         commitPick()
+-        close(animated: true, haptic: false) { [weak origin, weak app] in
++        close(animated: !direct, haptic: false) { [weak origin, weak app] in
+             guard let origin, let app, app.account?.id == account, let navigation = origin.navigationController,
+                   navigation.topViewController === origin else { return }
+             if let screen = origin as? ChatViewController {
+@@ -991,7 +1002,7 @@ nonisolated struct BotChatsDrawerHaptics: Equatable {
+                     navigation.popToViewController(existing, animated: !HQMotion.reduced)
+                     AppModel.markPane(navigation)
+                 } else {
+-                    SessionStrip.open(model, from: screen, app: app, isBotChat: botProfile != nil)
++                    SessionStrip.open(model, from: screen, app: app, isBotChat: botProfile != nil, animated: !direct)
+                 }
+             } else if let list = origin as? BotsViewController {
+                 list.push(model)
+diff --git a/App/Chat/SessionStrip.swift b/App/Chat/SessionStrip.swift
+index 2f9ea6a..1a983b8 100644
+--- a/App/Chat/SessionStrip.swift
++++ b/App/Chat/SessionStrip.swift
+@@ -498,7 +498,8 @@ extension SessionStripRules {
+     }
+ 
+     /// Search and archive can supply a chat outside the current recents page.
+-    static func open(_ model: any ChatSessionModel, from screen: ChatViewController, app: AppModel, isBotChat: Bool) {
++    static func open(_ model: any ChatSessionModel, from screen: ChatViewController, app: AppModel,
++                     isBotChat: Bool, animated: Bool = true) {
+         guard let navigation = screen.navigationController, navigation.topViewController === screen else { return }
+         // Keep the canonical chat (and its composer draft) underneath on iPhone and iPad.
+         if !DeviceWord.isMac, (screen.session as? LiveChatSession)?.isBotChat == true {
+@@ -506,7 +507,7 @@ extension SessionStripRules {
+             let next = app.makeChatScreen(model)
+             next.hidesBottomBarWhenPushed = true
+             next.navigationItem.largeTitleDisplayMode = .never
+-            navigation.pushViewController(next, animated: !HQMotion.reduced)
++            navigation.pushViewController(next, animated: animated && !HQMotion.reduced)
+             AppModel.markPane(navigation)
+             return
+         }
+@@ -517,7 +518,7 @@ extension SessionStripRules {
+         var stack = navigation.viewControllers
+         if let index = stack.firstIndex(where: { $0 === screen }) { stack.remove(at: index) }
+         stack.append(next)
+-        if !HQMotion.reduced {
++        if animated && !HQMotion.reduced {
+             let fade = CATransition()
+             fade.duration = 0.18
+             fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)

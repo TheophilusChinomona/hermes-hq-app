@@ -594,3 +594,23 @@ test('needsReauth matches backend auth refusals and never misfires on TLS, Local
     assert.equal(needsReauth(nonAuthError), false, `Expected needsReauth NOT to match: ${nonAuthError}`)
   }
 })
+
+test('password dashboard writes carry the session cookie and no Origin or fetch metadata', async (t) => {
+  // Hermes 1.1 refuses a cookie write from another origin and allows one that names none.
+  const sent: [string, Headers][] = []
+  t.mock.method(globalThis, 'fetch', async (_: string, init: RequestInit) => {
+    sent.push([init.method ?? 'GET', new Headers(init.headers)])
+    return Response.json({ ok: true })
+  })
+  const session = createRemoteSession({
+    base, userId: 'alex', provider: 'basic', accessToken: '', refreshToken: '', obtainedAt: Date.now() / 1000, expiresAt: 0,
+    cookies: { hermes_session_at: 'demo-at', hermes_session_rt: 'demo-rt' },
+  }, async () => {})
+  for (const method of ['POST', 'PUT', 'DELETE'])
+    assert.equal((await session.authenticatedFetch('/api/sample', { method, body: '{}' })).status, 200)
+  assert.deepEqual(sent.map(([method]) => method), ['POST', 'PUT', 'DELETE'])
+  for (const [, headers] of sent) {
+    assert.match(headers.get('cookie') ?? '', /hermes_session_at=demo-at/)
+    assert.deepEqual([...headers.keys()].filter((name) => /^(origin|referer|sec-fetch)/.test(name)), [])
+  }
+})

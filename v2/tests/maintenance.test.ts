@@ -311,3 +311,34 @@ test('gateway usage limits simultaneous reads and discards a replaced Bot or a f
   await assert.rejects(usage(async()=>({profile:'other',daily:[]}),7),/unavailable/)
   await assert.rejects(usage(async()=>({period_days:90,daily:[]}),30),/unavailable/)
 })
+
+test('an update that kept the old version because of saved chats says so', async () => {
+  const action_id = 'update-run-1'
+  let full: Record<string, unknown> | number = { action_id, stop_class: 'incompatible_saved_state' }
+  let status: Record<string, unknown> = { action_id, running: false, exit_code: 1, receipt: { action_id, outcome: 'refused' } }
+  let reads = 0
+  const api: GatewayHttp = async (q) => {
+    if (q.path.endsWith('/status')) return status
+    reads++
+    if (typeof full === 'number') throw new GatewayHttpError(full)
+    return { receipt: full, summary: { action_id, outcome: 'refused' } }
+  }
+  const stop = async () =>
+    (await operationStatus(api, { operation: 'hermes-update', profile: 'jasper', actionId: action_id })).receipt.stop
+  assert.match(await stop(), /cannot read some of your saved chats/)
+  assert.match((await lastUpdate(api)).stop, /cannot read/)
+  full = { action_id, stop_class: 'state_compat_unverified' }
+  assert.match(await stop(), /could not check your saved chats/)
+  // Another run, an unknown reason, an older gateway and a failed read keep the usual result.
+  for (const other of [{ ...full, action_id: 'another-run' }, { action_id, stop_class: 'fetch_failed' }, { action_id }, 404, 502]) {
+    full = other
+    assert.equal(await stop(), '')
+  }
+  full = { action_id, stop_class: 'incompatible_saved_state' }
+  reads = 0
+  for (const next of [{ ...status, running: true }, { ...status, exit_code: 0 }]) {
+    status = next
+    assert.equal(await stop(), '')
+  }
+  assert.equal(reads, 0)
+})

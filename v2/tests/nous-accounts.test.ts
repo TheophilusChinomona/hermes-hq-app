@@ -41,6 +41,7 @@ function service() {
           ],
         }
       assert.equal(p, 'ivy')
+      if (m === 'connectors.list') throw Error('No such operation')
       writes.push(q)
       if (m === 'connectors.policy.set') {
         state.disabled = (q.change as { disabled_tools: string[] }).disabled_tools
@@ -152,4 +153,61 @@ test('account labels name one usable account per app and never expose references
   assert.deepEqual(result, { labels: { gmail: 'work', slack: 'Example Team' } })
   fail = true
   assert.deepEqual(await svc.run({ profile: 'ivy', slug: 'gmail', action: 'labels' }), { labels: {} })
+})
+
+function switchService({ own, legacy = false }: { own?: boolean; legacy?: boolean }) {
+  const state = { own, off: [] as string[], revision: 'one', ignore: false }
+  const writes: unknown[] = []
+  const svc = new NousAccounts(async (profile, method, q) => {
+    if (method === 'connectors.accounts') return { accounts: [] }
+    if (method === 'connectors.tools') return { connector: 'gmail', tools: [] }
+    if (method === 'connectors.list') {
+      assert.deepEqual(q, { profile, owner: { type: 'account' } })
+      return { connectors: [{ connector: 'slack', enabled: false }, { connector: 'gmail', ...(state.own === undefined ? {} : { enabled: state.own && !state.off.length }) }] }
+    }
+    if (method === 'connectors.policy.get')
+      return { layers: [{ kind: 'member', revision: state.revision, body: { mode: 'deny', disabled_connectors: state.off } }] }
+    assert.equal(method, 'connectors.policy.set')
+    writes.push(q.change)
+    const { enabled } = q.change as { enabled: boolean }
+    if (state.ignore) return { revision: state.revision }
+    if (legacy || (enabled && state.off.length)) {
+      state.off = enabled ? [] : ['gmail']
+      state.revision += '+'
+    }
+    if (state.own !== undefined) state.own = legacy || enabled
+    return { revision: state.revision }
+  }, (p) => p, () => ['ivy'], async () => {})
+  const read = async () => (await svc.run({ ...owner, action: 'list' })).view!
+  const turn = async (enabled: boolean) =>
+    (await svc.run({ ...owner, action: 'enable', enabled, revision: (await read()).revision })).message
+  return { state, writes, read, turn }
+}
+test('an app switch changes one Bot while the shared rules keep their revision', async () => {
+  const { state, read, turn } = switchService({ own: true })
+  const before = await read()
+  assert.deepEqual([before.policy?.enabled, before.policy?.perBot], [true, true])
+  assert.equal(await turn(false), 'Turned off for @ivy.')
+  const after = await read()
+  assert.deepEqual([after.policy?.enabled, after.policy?.accountOff, state.revision], [false, false, 'one'])
+  assert.notEqual(after.revision, before.revision)
+  assert.equal(await turn(true), 'Turned on for @ivy.')
+  assert.equal((await read()).policy?.enabled, true)
+  state.ignore = true
+  await assert.rejects(turn(false), /could not be verified/)
+})
+test('turning an app on lifts an earlier account-wide off', async () => {
+  const { state, read, turn } = switchService({ own: true })
+  state.off = ['gmail']
+  assert.equal((await read()).policy?.accountOff, true)
+  assert.equal(await turn(true), 'Turned on for @ivy.')
+  assert.deepEqual([(await read()).policy?.enabled, state.revision], [true, 'one+'])
+})
+test('older gateways keep the account-wide switch and say so', async () => {
+  const plain = switchService({ legacy: true })
+  assert.equal((await plain.read()).policy?.perBot, false)
+  assert.equal(await plain.turn(false), 'Nous access updated and verified.')
+  assert.equal((await plain.read()).policy?.enabled, false)
+  const listed = switchService({ own: true, legacy: true })
+  assert.equal(await listed.turn(false), 'Turned off for every Bot on this Nous account.')
 })

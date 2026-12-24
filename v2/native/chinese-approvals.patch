@@ -1,0 +1,176 @@
+diff --git a/App/Browser/AppModel+Browser.swift b/App/Browser/AppModel+Browser.swift
+index 67fc41c..7dbd12a 100644
+--- a/App/Browser/AppModel+Browser.swift
++++ b/App/Browser/AppModel+Browser.swift
+@@ -101,7 +101,7 @@ extension AppModel {
+             #endif
+             if let watch = screen.onWatchAgentBrowser {
+                 let rule = BrowserMenuRule.chatItem(offline: menus?.offline ?? false)
+-                let item = UIAction(title: DeviceWord.isMac ? "Watch Browser" : BrowserMenuRule.title,
++                let item = UIAction(title: hqText(DeviceWord.isMac ? "Watch Browser" : BrowserMenuRule.title),
+                                     subtitle: rule.subtitle, image: UIImage(systemName: "safari"),
+                                     attributes: rule.disabled ? .disabled : []) { _ in watch() }
+                 if rule.disabled { item.accessibilityHint = "Offline" }
+@@ -138,7 +138,7 @@ extension AppModel {
+         BotMenuHooks.providers[.watchBrowser] = { [weak self] bot, host in
+             guard self?.account?.isOpenClaw != true else { return nil }
+             guard self?.browser != nil else { return nil }
+-            return .action("Watch Browser", "safari") { [weak self, weak host] in
++            return .action(hqText("Watch Browser"), "safari") { [weak self, weak host] in
+                 guard let self, let host else { return }
+                 self.openBrowser(BrowserScope(profile: bot.id, title: bot.name), from: host)
+             }
+diff --git a/App/Browser/BrowserViewerController.swift b/App/Browser/BrowserViewerController.swift
+index f75a1ad..fd2cf81 100644
+--- a/App/Browser/BrowserViewerController.swift
++++ b/App/Browser/BrowserViewerController.swift
+@@ -1009,7 +1009,7 @@ final class BrowserViewerController: UIViewController, BrowserStageHost, UITextF
+             icons.addArrangedSubview(keyboard)
+             icons.addArrangedSubview(clipboardButton())
+             let give = UIButton(configuration: .hqGlass()).hqPad()   // plain glass, as on the Screen bar (3x-screen §5.5): Take Control is the prominent one
+-            give.configuration?.title = ControlWords.give
++            give.configuration?.title = hqText(ControlWords.give)
+             give.configuration?.titleLineBreakMode = .byWordWrapping
+             give.accessibilityIdentifier = "browser.give"
+             give.addAction(UIAction { [weak self] _ in
+@@ -1058,7 +1058,7 @@ final class BrowserViewerController: UIViewController, BrowserStageHost, UITextF
+             caption.isHidden = false
+         } else {
+             let take = UIButton(configuration: .hqProminentGlass()).hqPad()
+-            take.configuration?.title = ControlWords.take
++            take.configuration?.title = hqText(ControlWords.take)
+             take.configuration?.buttonSize = .large
+             take.accessibilityIdentifier = "browser.take"
+             take.isEnabled = live && link == .live
+diff --git a/App/Groups/GroupRoomChrome.swift b/App/Groups/GroupRoomChrome.swift
+index 7de1890..c7a8ec9 100644
+--- a/App/Groups/GroupRoomChrome.swift
++++ b/App/Groups/GroupRoomChrome.swift
+@@ -740,7 +740,7 @@ final class RoomHostedApprovalCard: UIView {
+         super.init(frame: frame)
+         addSubview(glass)
+         var allowCfg = UIButton.Configuration.filled()
+-        allowCfg.title = "Allow Once"
++        allowCfg.title = hqText("Allow Once")
+         allowCfg.contentInsets = NSDirectionalEdgeInsets(top: dp(6), leading: dp(12), bottom: dp(6), trailing: dp(12))
+         allowButton.configuration = allowCfg
+         allowButton.accessibilityIdentifier = "room.approval.allow"
+@@ -751,7 +751,7 @@ final class RoomHostedApprovalCard: UIView {
+         }, for: .touchUpInside)
+ 
+         var denyCfg = UIButton.Configuration.bordered()
+-        denyCfg.title = "Deny"
++        denyCfg.title = hqText("Deny")
+         denyCfg.baseForegroundColor = ChatPalette.red
+         denyCfg.contentInsets = NSDirectionalEdgeInsets(top: dp(6), leading: dp(12), bottom: dp(6), trailing: dp(12))
+         denyButton.configuration = denyCfg
+diff --git a/App/Mac/MacInspector.swift b/App/Mac/MacInspector.swift
+index bec28d3..586d570 100644
+--- a/App/Mac/MacInspector.swift
++++ b/App/Mac/MacInspector.swift
+@@ -143,7 +143,7 @@ final class MacInspector: UIViewController {
+                                                 closable: true, isActive: activeDynamicTab == .browser && tab.selected, isBrowser: true))
+             }
+         } else if browserView != nil {
+-            let label = browserTitleText.isEmpty ? "Watch Browser" : browserTitleText
++            let label = browserTitleText.isEmpty ? hqText("Watch Browser") : browserTitleText
+             out.append(DynamicTabDescriptor(
+                 id: .browser,
+                 title: label,
+@@ -194,7 +194,7 @@ final class MacInspector: UIViewController {
+         let tools: [Tab] = [.files, .terminal, .review]
+         children += tools.filter(available).map(action)
+         if let watch = chat?.onWatchAgentBrowser {
+-            let item = UIAction(title: "Watch Browser", image: UIImage(systemName: "safari"),
++            let item = UIAction(title: hqText("Watch Browser"), image: UIImage(systemName: "safari"),
+                                 attributes: chat?.menus?.offline == true ? .disabled : []) { _ in watch() }
+             item.accessibilityIdentifier = "mac.inspector.watch-browser"
+             children.append(item)
+diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromptsController.swift
+index a8a1440..e190d3f 100644
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -401,7 +401,7 @@ import UIKit
+             field.autocapitalizationType = .sentences
+         }
+         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Deny", style: .destructive) { [weak self, weak alert] _ in
++        alert.addAction(UIAlertAction(title: hqText("Deny"), style: .destructive) { [weak self, weak alert] _ in
+             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+             let reason = raw.map { String($0.prefix(500)) }
+             self?.answer(approval.id, .deny, reason: reason, expectedDigest: digest, expectedTarget: decisionTarget)
+@@ -440,7 +440,7 @@ import UIKit
+         }
+         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+-        alert.addAction(UIAlertAction(title: "Always Allow", style: .destructive) { [weak self] _ in
++        alert.addAction(UIAlertAction(title: hqText("Always Allow"), style: .destructive) { [weak self] _ in
+             self?.answer(id, .always, expectedDigest: digest, expectedTarget: decisionTarget, source: source)
+         })
+         alwaysConfirm = (id, digest, decisionTarget, alert)
+diff --git a/App/Questions/PromptRows.swift b/App/Questions/PromptRows.swift
+--- a/App/Questions/PromptRows.swift
++++ b/App/Questions/PromptRows.swift
+@@ -667,6 +667,10 @@ nonisolated enum PromptLayout {
+     }
+ 
+     static func buttonTitle(_ button: ApprovalButton, approvalKind: ApprovalKind = .command) -> String {
++        hqText(englishButtonTitle(button, approvalKind: approvalKind))
++    }
++
++    private static func englishButtonTitle(_ button: ApprovalButton, approvalKind: ApprovalKind) -> String {
+         switch button {
+         case .reject: approvalKind == .command ? "Reject" : "Deny"
+         case .dismiss: "Dismiss"
+diff --git a/App/QuickActions/FavoriteLiveCards.swift b/App/QuickActions/FavoriteLiveCards.swift
+index 0622f7f..8559ba7 100644
+--- a/App/QuickActions/FavoriteLiveCards.swift
++++ b/App/QuickActions/FavoriteLiveCards.swift
+@@ -1585,7 +1585,7 @@ final class FavoriteApprovalButtons: UIView {
+         addSubview(stack)
+         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: leadingAnchor), stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                      stack.topAnchor.constraint(equalTo: topAnchor), stack.bottomAnchor.constraint(equalTo: bottomAnchor)])
+-        for (button, title, choice) in [(allow, "Allow", ApprovalChoice.once), (deny, "Deny", .deny)] {
++        for (button, title, choice) in [(allow, hqText("Allow"), ApprovalChoice.once), (deny, hqText("Deny"), .deny)] {
+             var config = UIButton.Configuration.filled()
+             config.title = title
+             button.configuration = config
+diff --git a/App/Screen/ScreenControlBar.swift b/App/Screen/ScreenControlBar.swift
+index d61c4b1..66135c9 100644
+--- a/App/Screen/ScreenControlBar.swift
++++ b/App/Screen/ScreenControlBar.swift
+@@ -191,7 +191,7 @@ final class ScreenControlBar: UIView {
+ 
+     private func action(_ title: String, _ id: String, prominent: Bool, _ run: @escaping () -> Void) -> UIButton {
+         var config = prominent ? UIButton.Configuration.hqProminentGlass() : UIButton.Configuration.hqGlass()
+-        config.title = title
++        config.title = hqText(title)
+         config.titleLineBreakMode = .byWordWrapping
+         config.imagePadding = 6
+         let button = UIButton(configuration: config).hqPad()
+@@ -325,13 +325,13 @@ final class ScreenControlBar: UIView {
+         compactGive = keysOnly
+         wide[give]?.isActive = !keysOnly
+         var giveConfig = give.configuration
+-        giveConfig?.title = keysOnly ? nil : ControlWords.give
++        giveConfig?.title = keysOnly ? nil : hqText(ControlWords.give)
+         giveConfig?.image = keysOnly ? (UIImage(systemName: "hand.raised.slash") ?? UIImage(systemName: "arrow.uturn.backward")) : nil
+         giveConfig?.contentInsets = keysOnly ? NSDirectionalEdgeInsets(top: dp(6), leading: dp(10), bottom: dp(6), trailing: dp(10)) : Self.wordedInsets
+         give.configuration = giveConfig
+-        give.accessibilityLabel = ControlWords.give
++        give.accessibilityLabel = hqText(ControlWords.give)
+         give.showsLargeContentViewer = keysOnly
+-        give.largeContentTitle = ControlWords.give
++        give.largeContentTitle = hqText(ControlWords.give)
+         let inset: CGFloat = keysOnly ? 8 : 10
+         for button in specials + Array(mods.values) + [paste, fit] where button.configuration?.contentInsets.leading != inset {
+             button.configuration?.contentInsets = NSDirectionalEdgeInsets(top: dp(6), leading: inset, bottom: dp(6), trailing: inset)
+@@ -351,7 +351,7 @@ final class ScreenControlBar: UIView {
+     private func configure(_ button: UIButton, title: String, shown: Bool, spinning: Bool, enabled: Bool) {
+         button.isHidden = !shown
+         var config = button.configuration
+-        config?.title = title
++        config?.title = hqText(title)
+         config?.showsActivityIndicator = spinning
+         button.configuration = config
+         button.isEnabled = enabled

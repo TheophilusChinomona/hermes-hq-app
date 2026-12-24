@@ -197,7 +197,7 @@ function settingsMatches(
           matches.push({ tab: 'Check-ins', name, focus, bot: true })
       for (const [name, aliases, open] of [
         ['Skills', 'installed skills', 'skills'],
-        ['Tools', 'toolsets web search terminal', undefined],
+        ['Tools', 'toolsets web search terminal video image generation make a video computer use', undefined],
         ['Connectors', 'mcp servers shop pay shopify stripe link', 'connectors'],
       ] as const)
         if (matchWords([name, uiText(name), aliases, 'capabilities'].join(' '), term))

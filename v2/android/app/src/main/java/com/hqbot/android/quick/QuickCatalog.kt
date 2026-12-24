@@ -13,7 +13,7 @@ internal val quickRoutes = linkedMapOf(
     "bots" to "Bots", "sessions" to "Sessions", "groups" to "Group Chats", "tasks" to "Tasks", "kanban" to "Kanban",
     "jobs" to "Jobs", "files" to "Files", "artifacts" to "Artifacts", "pinned" to "Tiles",
     "review" to "Changes", "terminal" to "Terminal", "command-center" to "Status & Maintenance",
-    "usage" to "Usage", "spawn-tree" to "Spawn Tree", "star-map" to "Star Map",
+    "usage" to "Token Usage", "spawn-tree" to "Spawn Tree", "star-map" to "Star Map",
     "marketplace" to "Marketplace", "profiles" to "Bot Profiles", "messaging" to "Messaging",
     "webhooks" to "Webhooks", "import-sessions" to "Import Sessions", "connectors" to "Connectors",
     "composio" to "Composio", "capabilities" to "Capabilities", "settings" to "Settings"
@@ -90,7 +90,7 @@ internal val quickTypes = listOf(
     ActionType("job-card", "Jobs", "One job or the upcoming schedule", "calendar.badge.clock", "orange", "Personal cards", "jobs"),
     ActionType("kanban", "Kanban", "Board or column overview", "rectangle.split.3x1.fill", "yellow", "Personal cards", "kanban"),
     ActionType("gateway-status", "Gateway Status", "Service and session counts", "gauge.with.dots.needle.67percent", "gray", "Personal cards", "command-center"),
-    ActionType("usage", "Usage", "Tokens and daily trend", "chart.bar.fill", "accent", "Personal cards", "usage"),
+    ActionType("usage", "Token Usage", "Tokens and daily trend", "chart.bar.fill", "accent", "Personal cards", "usage"),
     ActionType("approvals", "Approvals & Questions", "Review requests in the owning chat", "checkmark.shield.fill", "orange", "Personal cards", "bots"),
     ActionType("active-runs", "Active Now", "Running Bots and helpers", "bolt.horizontal.circle.fill", "accent", "Personal cards", "spawn-tree"),
     ActionType("live-peek", "Browser & Screen", "Bots using a browser or screen", "display", "teal", "Personal cards", "bots"),

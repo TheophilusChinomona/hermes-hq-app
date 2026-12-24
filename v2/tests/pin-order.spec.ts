@@ -30,7 +30,7 @@ test('Edit pins restores one mixed order, keeps a route to Chat and leaves pendi
  await action('Hide Files').click()
  await editor.screenshot({path:'test-results/pins-dark.png',scale:'css'})
  await action('Done').click()
- const order=['Sessions','Kanban','Jobs','Usage','More']
+ const order=['Sessions','Kanban','Jobs','Token Usage','More']
  await expect.poll(sequence).toEqual(order)
  await button('Sessions').click()
  const directory=page.getByRole('main',{name:'Sessions'})
@@ -61,7 +61,7 @@ test('Edit pins restores one mixed order, keeps a route to Chat and leaves pendi
  await button('Pin Files').click()
  await button('Pin Chat').click()
  await page.keyboard.press('Escape')
- await expect.poll(sequence).toEqual(['Chat','Sessions','Kanban','Jobs','Files','Usage','More'])
+ await expect.poll(sequence).toEqual(['Chat','Sessions','Kanban','Jobs','Files','Token Usage','More'])
  await button('More').click()
  await button('Reset pins').click()
  await page.keyboard.press('Escape')

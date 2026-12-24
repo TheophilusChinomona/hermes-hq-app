@@ -470,6 +470,13 @@
 .routine-dialog .row small {
   display: block;
 }
+.approval-report {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.model-dialog .box > .approval-report {
+  margin: 4px 12px 10px;
+}
 .routine-dialog .hint,
 .model-dialog .hint {
   margin: 12px 0;

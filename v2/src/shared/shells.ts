@@ -5,9 +5,12 @@ export const faces=['SF Mono','Menlo','Hack Nerd Font'] as const
 export type Face=typeof faces[number]
 export type ShellSize={cols:number;rows:number}
 export type ShellHandshake=ShellSize&{session:string;since:number}
-export type ShellTab={key:string;name:string}
+// machine: the name of another saved gateway this tab's shell runs on.
+export type ShellTab={key:string;name:string;machine?:string}
 export type ShellView={
  computer:string
+ // Other saved gateways a tab can open on.
+ machines?:{id:string;name:string}[]
  allowed:boolean
  requireUnlock:boolean
  open:boolean
@@ -27,9 +30,10 @@ export type ShellRequest=
  |{action:'move';page:string;key:string;by:-1|1}
  |{action:'rename';page:string;key:string;name:string}
  |{action:'select'|'end'|'remove';page:string;key:string}
+ |{action:'addOn';page:string;machine:string}
 export type ShellPhase='connecting'|'retrying'|'connected'|'stopped'|'ended'
 export type ShellEvent={kind:'shells';page:string}&(
- |{type:'lock'}
+ |{type:'lock'|'changed'}
  |{type:'status';key:string;phase:ShellPhase;message:string;reset?:boolean}
  |{type:'output';key:string;data:Uint8Array}
 )

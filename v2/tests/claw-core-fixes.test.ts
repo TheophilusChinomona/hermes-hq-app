@@ -413,3 +413,11 @@ test('OpenClaw 2026.12.17 retired-buffer final frame uses matching visible lifec
     f.chat.close()
   }
 })
+
+test('the separate Settings window hears about this Mac, and not every chat event', async () => {
+  const { reachesUtilities } = await loadUtilityWindows()
+  assert.equal(reachesUtilities({ kind: 'userDeviceChanged' }), true)
+  assert.equal(reachesUtilities({ kind: 'refresh', profile: 'default', tasks: true }), true)
+  assert.equal(reachesUtilities({ kind: 'refresh', profile: 'default' }), false)
+  assert.equal(reachesUtilities({ kind: 'connection', profile: 'default', state: 'online' }), false)
+})

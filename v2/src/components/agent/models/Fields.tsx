@@ -4,7 +4,8 @@ import { ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
 import type { ModelOptionProvider } from '../../../../vendor/hermes/gateway-contract.generated'
 import type { JobModel } from '../../../shared/jobs'
 import { efforts, moveItem, type BackupModel } from '../../../shared/modelSetup'
-import { alias, modelCatalog } from '../../../shared/providerMenus'
+import { capabilitiesFor, offersPersistent } from '../../../shared/effort'
+import { alias, compareProviders, modelCatalog } from '../../../shared/providerMenus'
 import { useHQ } from '../../../store'
 import { Button } from '../../ui'
 
@@ -31,6 +32,7 @@ export function Choice({
   const prefs = useHQ((s) => s.prefs.providerPrefs)
   const options = modelCatalog(prefs, providers, value.provider, value.model)
     .filter((p) => !excludeMixture || p.slug !== 'moa')
+    .sort(compareProviders)
     .flatMap((p) => (p.models ?? []).map((model) => ({ provider: p.slug, model })))
   const current = options.findIndex((row) => row.provider === value.provider && row.model === value.model)
   if (current < 0 && value.model) options.unshift({ provider: value.provider, model: value.model })
@@ -88,10 +90,12 @@ export function Level({
   label?: string
   fallback?: string
 }) {
-  const caps = useProvider(choice)?.capabilities?.[choice.model]
-  const options = caps?.reasoning_efforts?.length
+  const caps = capabilitiesFor(useProvider(choice), choice.model)
+  const options: string[] = caps?.reasoning_efforts?.length
     ? ['', ...(caps.can_disable_reasoning ? ['none'] : []), ...caps.reasoning_efforts]
-    : [...efforts]
+    : efforts.filter((id) => id !== 'persistent')
+  // The menu always keeps a level that is already saved.
+  if (offersPersistent(caps) && !options.includes('persistent')) options.push('persistent')
   return <Dropdown label={label} value={value} list={options} change={change} blank={fallback} />
 }
 export function Dropdown({

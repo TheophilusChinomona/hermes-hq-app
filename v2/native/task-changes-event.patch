@@ -1,0 +1,21 @@
+diff --git a/App/Pages/PagesTabs.swift b/App/Pages/PagesTabs.swift
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -848,7 +848,7 @@
+     }
+ 
+     private func watchEvents(_ client: any GatewayClient) {
+-        let events = client.events(matching: ["cron.changed", "tasks.changed", "gateway.ready", "accounts.changed", "model_catalog.changed"])
++        let events = client.events(matching: ["cron.changed", "tasks.changed", TasksAPI.changedEvent, "gateway.ready", "accounts.changed", "model_catalog.changed"])
+         eventsTask = Task { [weak self] in
+             for await event in events {
+                 guard let self else { return }
+@@ -861,7 +861,7 @@
+                 case "cron.changed":
+                     self.jobsStore?.cronChanged()
+                     self.refreshInboxPages()
+-                case "tasks.changed":
++                case "tasks.changed", TasksAPI.changedEvent:
+                     TasksHub.tasksChanged(for: self.account)
+                 case "gateway.ready":
+                     let changeEvents = event.payload["change_events"]?.bool ?? false

@@ -1,4 +1,5 @@
 import type { Workspace } from '../workspace'
+import type { RosterView } from './rosterView'
 import type { TabDestinationChange, WindowTab } from './windowTabs'
 
 export const gatewayTabLabel = (title: unknown) =>
@@ -28,12 +29,16 @@ export type GatewayTabSnapshot = GatewayTabState & {
   revision: number
   conflict?: boolean
   activationId?: string
+  /** Undefined until a window shares its own choices. */
+  view?: RosterView
 }
 
 export type GatewayTabRequest =
   | Record<string, never>
   | { enabled: boolean }
   | { destination: TabDestinationChange }
+  /** `seed` offers this window's choices only when nothing is shared yet. */
+  | { view: RosterView; seed?: boolean }
   | (GatewayTabState & { revision: number; activationId?: string })
 
 export type GatewaySelection = {

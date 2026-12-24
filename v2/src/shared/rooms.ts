@@ -1,4 +1,5 @@
 import {millis,record,string} from './identity'
+import {approvalCard,isSchedule,scheduleTitle} from './approvalCard'
 import type {RoomContext,RoomEvent,RoomMember} from '../../vendor/hermes/gateway-contract.generated'
 
 // Reserve the whole reviewed roster, including departing members. An
@@ -37,6 +38,10 @@ export type GroupDecision={
  task:string;member:string;generation:number;request:string
  run?:string;session?:string
  title:string;command:string;description:string;choices:string[];expires?:number
+ /** Hermes cannot take a choice of jobs here, so only the Bot’s own chat can allow this. */
+ elsewhere?:'jobs'|'unclear'
+ /** What the request says besides its text, as Hermes sent it. The view reads it with approvalCard. */
+ facts?:Record<string,unknown>
 }
 export type RoomRequest={id:string}&(
  | {action:'respond';review:GroupDecision;choice:'once'|'deny'|'retry'|'discard';revision?:number}
@@ -46,6 +51,13 @@ export type RoomRequest={id:string}&(
  | {action:'disband';revision:number;name:string;last:number}
 )
 export type RoomResult={mode?:string;context?:RoomContext;closed?:boolean}
+const factKeys=['jobs','effect','why','runs_on','boundary']
+/** The card a room request shows, read the way a chat reads it. */
+export function decisionCard(item:GroupDecision){
+ if(item.kind!=='approval'||!item.facts)return
+ const card=approvalCard({...item.facts,description:item.description})
+ return {card:{...card,unclear:undefined},title:scheduleTitle(card),schedule:isSchedule(card.kind)}
+}
 export function groupDecision(raw:unknown):GroupDecision|undefined{
  const row=record(raw),p=record(row.approval)
  const kind=row.kind,task=string(row.task_id),member=string(row.member_id),generation=row.execution_generation
@@ -54,16 +66,21 @@ export function groupDecision(raw:unknown):GroupDecision|undefined{
  const opts=p.choices??row.choices
  if(opts!=null&&(!Array.isArray(opts)||!opts.length||opts.some(c=>typeof c!=='string'||!c)))return
  const choices:string[]=Array.isArray(opts)?opts:[]
+ // Rooms report jobs and an unread kind the same way a chat does. `kind` on the row itself is the action.
+ const card=approvalCard({...p,description:p.description??row.description,approval_kind:p.approval_kind??p.kind})
+ const elsewhere=kind!=='approval'?undefined:card.jobs?'jobs':card.unclear?'unclear':undefined
+ const facts=Object.fromEntries([...factKeys.map(key=>[key,p[key]]),['approval_kind',p.approval_kind??p.kind]].filter(([,value])=>value!=null))
  const end=p.expires_at??p.deadline_at??row.expires_at??row.deadline_at
  const expires=end==null?undefined:millis(end)||(typeof end==='string'?Date.parse(end)||0:0)
  return {kind,task,member,generation,request,run:string(row.run_id??p.run_id),session:string(row.session_id??p.session_id),title:string(p.title??row.title),
-  description:string(p.description??row.description),command:string(p.command??row.command),choices,expires}
+  description:string(p.description??row.description),command:string(p.command??row.command),choices,expires,...(elsewhere?{elsewhere}:{}),
+  ...(kind==='approval'&&Object.keys(facts).length?{facts}:{})}
 }
 export function decisionAllowed(item:GroupDecision,choice:string,now=Date.now()){
  if(item.expires!=null&&item.expires<=now)return false
  if(item.kind!=='approval')return item.kind===choice
  if(!item.request||item.choices.length&&!item.choices.includes(choice))return false
- return choice==='deny'||choice==='once'&&!!(item.command.trim()||item.description.trim())
+ return choice==='deny'||choice==='once'&&!item.elsewhere&&!!(item.command.trim()||item.description.trim())
 }
 // undefined leaves the driver's fallback intact. An empty string explicitly
 // clears a prior discussion even when its clearing event is on an older page.

@@ -13,10 +13,14 @@ import { Button, Dialog, Feedback, Row, Select, Spinner, Toggle, useResource } f
 import { EffortControl, effortOptions } from './ModelControls'
 import { Face } from './Face'
 import { ProviderMark } from './ProviderMark'
-import {modelCatalog,alias} from '../shared/providerMenus'
+import {modelCatalog,alias,compareProviders} from '../shared/providerMenus'
+import { capabilitiesFor } from '../shared/effort'
 import {ProviderMenus} from './ProviderMenus'
 import { QuickUsage } from './QuickUsage'
-import { readProfileCatalog, useUsageProfile } from './useUsage'
+import { PickerUsage } from './PickerUsage'
+import { ProviderAuthNote } from './ProviderAuthNote'
+import { useCatalogChanges } from './useCatalogChanges'
+import { readProfileCatalog, useUsage, useUsageProfile } from './useUsage'
 import { ChatModelPanel } from './ChatModelPanel'
 import {foldedProviders,foldProvider,favoriteKey,modelKey,modelKeys,modelLibrary,modelPrice,rememberModel,toggleModel} from '../shared/modelPreferences'
 
@@ -76,6 +80,9 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
   useEffect(() => {
     if (!result.loading && result.value) previews.set(bot, { login: usage.id, catalog: result.value })
   }, [bot, usage.id, result.loading, result.value])
+  useCatalogChanges(bot.id, result.reload)
+  // The model list never waits for these readings.
+  const plans = useUsage(usage, { current: bot.provider })
   const last = !waitForModels && result.loading && !result.value ? previews.get(bot) : undefined
   const preview = last?.login === usage.id ? last.catalog : undefined
   const search = useRef<HTMLInputElement>(null)
@@ -105,7 +112,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
     (p,id)=>library.favorites.has(favoriteKey(modelKey(p,id)))),[menus,result.value,preview,current,model,claw,library])
   const selected = choice ?? { model, provider: current }
   const source = providers.find((p) => p.slug === selected.provider)
-  const capabilities = selected.model ? source?.capabilities?.[selected.model] : undefined
+  const capabilities = selected.model ? capabilitiesFor(source, selected.model) : undefined
   const showFast=!manage && !!capabilities?.fast && controls.value?.canFast && controls.value.fast!==undefined
   const changedFast=showFast && fast!==undefined && controls.value?.fast!==fast
   const locked = readonly?'Reconnect with write access to change settings.':result.loading
@@ -129,7 +136,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
     () =>
       providers
         .filter((p) => !provider || p.slug === provider)
-        .sort((a, b) => Number(b.slug === current) - Number(a.slug === current))
+        .sort(compareProviders)
         .map((p) => {
           const ids = [...new Set([...(p.featured_models || []), ...(p.models || [])])]
           if (p.slug === current && model && ids.includes(model))
@@ -185,7 +192,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
       return
     }
     if (initial.effort) {
-      if (!effortOptions(selected.capabilities?.[initial.model]).some(([id])=>id===initial.effort)) {
+      if (!effortOptions(capabilitiesFor(selected, initial.model)).some(([id])=>id===initial.effort)) {
         fail('This model does not offer the requested effort. Choose a supported effort before saving.')
         return
       }
@@ -210,7 +217,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
     return [{ key, label, id: row.id, provider: p.slug }]
   })) : []
   function stageModel(provider: string, id: string) {
-    const caps = providers.find(p => p.slug === provider)?.capabilities?.[id]
+    const caps = capabilitiesFor(providers.find(p => p.slug === provider), id)
     const saved = library.preset(provider, id)
     const preset = !manage && (provider !== current || id !== model)
     pick({ model: id, provider })
@@ -434,7 +441,7 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
         <small role="status">{result.loading ? uiText("Loading…") : count + (count === 1 ? ' model' : ' models')}</small>
       </div>
       <div className="dialog-body model-results" ref={list} inert={busy}>
-        <Feedback {...result} />
+        <Feedback {...result} loading={result.loading && !result.value} />
         {result.value && !providers.length && (
           <p className="hint">
             {claw ? uiText("No models are available for this OpenClaw account.") : uiText("Set up a model provider in Hermes to choose a model.")}
@@ -471,6 +478,8 @@ function LoginPicker({ bot, t, manage, chatKey, usage, panel, view, quick, setQu
                 onClick={()=>pref({appearance:foldProvider(get().prefs.appearance,p.slug)})}>
                 {closed?<ChevronRight size={13}/>:<ChevronDown size={13}/>}{heading}
               </button></h3>:groups[i-1]?.heading!==heading && collection === 'All' && <h3>{heading}</h3>}
+              {foldable && !closed && <PickerUsage groups={plans.groups} slug={p.slug} now={plans.now} profile={bot.id}/>}
+              {foldable && <ProviderAuthNote slug={p.slug} profile={bot.id}/>}
               {p.warning && p.warning!==groups[i-1]?.p.warning&&<p className="hint">{p.warning}</p>}
               {rows.map((row) => {
                 const { id, name, disabled } = row

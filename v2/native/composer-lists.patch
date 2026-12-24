@@ -1,0 +1,157 @@
+diff --git a/App/Chat/Attachments/ComposerTextView.swift b/App/Chat/Attachments/ComposerTextView.swift
+index fa5281d..e4e5590 100644
+--- a/App/Chat/Attachments/ComposerTextView.swift
++++ b/App/Chat/Attachments/ComposerTextView.swift
+@@ -203,12 +203,22 @@ final class ComposerTextView: UITextView {
+         case .newline:
+             insertingLineBreak = true
+             defer { insertingLineBreak = false }
+-            insertText("\n")
++            insertNewline()
+             return true
+         case .pass: return false
+         }
+     }
+ 
++    /// Shift- or Option-Return's new line. Inside a list it starts the next item ("- ", "4. ", "- [ ] "), and on an
++    /// empty item it ends the list (`ListContinuation`). Goes through `replace` so Undo and the field's own updates follow.
++    private func insertNewline() {
++        guard let edit = ListContinuation.newline(text: text ?? "", selection: selectedRange),
++              let from = position(from: beginningOfDocument, offset: edit.range.location),
++              let to = position(from: from, offset: edit.range.length),
++              let range = textRange(from: from, to: to) else { insertText("\n"); return }
++        replace(range, withText: edit.text)
++    }
++
+     /// Next / Previous Chat win over the caret's ⌘↑ / ⌘↓ only while the field is empty (D11).
+     override var keyCommands: [UIKeyCommand]? {
+         if drawerOpen?() == true { return drawerKeys + (onDrawerEscape == nil ? [] : [drawerEscapeKey]) + macKeys }
+diff --git a/HermesKit/Chat/ListContinuation.swift b/HermesKit/Chat/ListContinuation.swift
+new file mode 100644
+index 0000000..39fe65a
+--- /dev/null
++++ b/HermesKit/Chat/ListContinuation.swift
+@@ -0,0 +1,51 @@
++// [m9/composer] A new line typed inside a list carries the list on, as in Notes and most chat apps: under "- milk" it
++// starts "- ", under "3. Ship it" it starts "4. ", and a checklist line starts "- [ ] ". A new line on an item with
++// nothing after its marker ends the list instead: the marker goes and the line is left empty. Pure and unit tested in
++// Tests/Composer.
++
++import Foundation
++
++nonisolated enum ListContinuation {
++    /// Replace `range` (UTF-16, as `UITextView` counts) with `text`; the cursor lands after the inserted text.
++    struct Edit: Equatable, Sendable {
++        let range: NSRange
++        let text: String
++    }
++
++    // indent, bullet | number + delimiter, the space after the marker, an optional checkbox
++    private static let marker = try! NSRegularExpression(pattern: #"^([ \t]*)(?:([-*+•])|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?"#)
++
++    /// The edit a new line makes over `selection`, or nil for a plain line break (the line isn't a list item, or the
++    /// cursor sits inside its marker).
++    static func newline(text: String, selection: NSRange) -> Edit? {
++        let ns = text as NSString
++        let start = min(max(selection.location, 0), ns.length)
++        let end = min(max(NSMaxRange(selection), start), ns.length)
++        let before = ns.range(of: "\n", options: .backwards, range: NSRange(location: 0, length: start))
++        let lineStart = before.location == NSNotFound ? 0 : NSMaxRange(before)
++        let after = ns.range(of: "\n", range: NSRange(location: end, length: ns.length - end))
++        let lineEnd = after.location == NSNotFound ? ns.length : after.location
++        let line = ns.substring(with: NSRange(location: lineStart, length: lineEnd - lineStart))
++        guard let match = marker.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) else { return nil }
++        let markerEnd = lineStart + match.range.length
++        guard start >= markerEnd else { return nil }
++
++        let l = line as NSString
++        func group(_ i: Int) -> String {
++            let r = match.range(at: i)
++            return r.location == NSNotFound ? "" : l.substring(with: r)
++        }
++        let blank: (NSRange) -> Bool = { ns.substring(with: $0).trimmingCharacters(in: .whitespaces).isEmpty }
++        // Nothing on the item but its marker: the list ends here.
++        if blank(NSRange(location: markerEnd, length: start - markerEnd)), blank(NSRange(location: end, length: lineEnd - end)) {
++            return Edit(range: NSRange(location: lineStart, length: lineEnd - lineStart), text: "")
++        }
++        var next = group(2)
++        if next.isEmpty {
++            guard let n = Int(group(3)) else { return nil }
++            next = "\(n + 1)\(group(4))"
++        }
++        let checkbox = group(6).isEmpty ? "" : "[ ] "
++        return Edit(range: NSRange(location: start, length: end - start), text: "\n\(group(1))\(next) \(checkbox)")
++    }
++}
+diff --git a/Tests/Composer/ListContinuationTests.swift b/Tests/Composer/ListContinuationTests.swift
+new file mode 100644
+index 0000000..cc75c79
+--- /dev/null
++++ b/Tests/Composer/ListContinuationTests.swift
+@@ -0,0 +1,66 @@
++// [m9/composer] Shift-Return inside a list carries it on (ListContinuation).
++
++import Foundation
++import Testing
++@testable import HermesHQNative
++
++struct ListContinuationTests {
++    /// The field after a new line at the end of `text` (or at `at`).
++    private func enter(_ text: String, at: Int? = nil) -> String {
++        let ns = text as NSString
++        let caret = at ?? ns.length
++        guard let edit = ListContinuation.newline(text: text, selection: NSRange(location: caret, length: 0)) else {
++            return ns.replacingCharacters(in: NSRange(location: caret, length: 0), with: "\n")
++        }
++        return ns.replacingCharacters(in: edit.range, with: edit.text)
++    }
++
++    @Test func bulletsCarryOn() {
++        #expect(enter("- milk") == "- milk\n- ")
++        #expect(enter("* milk") == "* milk\n* ")
++        #expect(enter("+ milk") == "+ milk\n+ ")
++        #expect(enter("• milk") == "• milk\n• ")
++    }
++
++    @Test func numbersCount() {
++        #expect(enter("1. Plan") == "1. Plan\n2. ")
++        #expect(enter("9) Plan") == "9) Plan\n10) ")
++        #expect(enter("Intro\n3. Ship it") == "Intro\n3. Ship it\n4. ")
++    }
++
++    @Test func indentAndChecklistsCarryOn() {
++        #expect(enter("- a\n  - b") == "- a\n  - b\n  - ")
++        #expect(enter("- [x] done") == "- [x] done\n- [ ] ")
++        #expect(enter("1. [ ] one") == "1. [ ] one\n2. [ ] ")
++    }
++
++    @Test func anEmptyItemEndsTheList() {
++        #expect(enter("- milk\n- ") == "- milk\n")
++        #expect(enter("1. a\n2. ") == "1. a\n")
++        #expect(enter("- [x] a\n- [ ] ") == "- [x] a\n")
++        #expect(enter("  - ") == "")
++    }
++
++    @Test func aSplitItemTakesTheRestOfTheLine() {
++        #expect(enter("- milkeggs", at: 6) == "- milk\n- eggs")
++        #expect(enter("1. a\n2. bc", at: 9) == "1. a\n2. b\n3. c")
++    }
++
++    @Test func emojiCountInUTF16() {
++        #expect(enter("- 🚀 launch") == "- 🚀 launch\n- ")
++        #expect(enter("- 🚀🚀", at: 4) == "- 🚀\n- 🚀")
++    }
++
++    @Test func plainLinesAndMarkersAreLeftAlone() {
++        #expect(ListContinuation.newline(text: "Hello", selection: NSRange(location: 5, length: 0)) == nil)
++        #expect(ListContinuation.newline(text: "-milk", selection: NSRange(location: 5, length: 0)) == nil)
++        #expect(ListContinuation.newline(text: "1.5 litres", selection: NSRange(location: 10, length: 0)) == nil)
++        #expect(ListContinuation.newline(text: "- milk", selection: NSRange(location: 1, length: 0)) == nil)
++        #expect(ListContinuation.newline(text: "", selection: NSRange(location: 0, length: 0)) == nil)
++    }
++
++    @Test func aSelectionIsReplaced() {
++        let edit = ListContinuation.newline(text: "- milk and eggs", selection: NSRange(location: 6, length: 9))
++        #expect(edit == ListContinuation.Edit(range: NSRange(location: 6, length: 9), text: "\n- "))
++    }
++}

@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 import { homedir, userInfo } from 'node:os'
 import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
-import { GatewayClient, type GatewayConnection } from '../vendor/hermes/node/gateway-client'
+import { GatewayClient, type GatewayClientOptions, type GatewayConnection } from '../vendor/hermes/node/gateway-client'
 
 const exec = promisify(execFile)
 export const validProfile = (value: string) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(value)
@@ -544,6 +544,7 @@ export function clientFor(
   start = false,
   rooms = false,
   remote?: () => Promise<GatewayConnection>,
+  userDevice?: GatewayClientOptions['userDevice'],
 ) {
   const client: GatewayClient = new GatewayClient({
     source: 'gui',
@@ -563,6 +564,8 @@ export function clientFor(
         })
         return grant
       }),
+    // This Mac is only ever offered over a remote connection.
+    ...(remote && userDevice ? { userDevice } : {}),
     requestTimeoutMs: 45000,
     startupTimeoutMs: start ? 80000 : 22000,
   })

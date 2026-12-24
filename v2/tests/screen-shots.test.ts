@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {captureSource,ScreenShots} from '../electron/screenShots'
 import {GatewayHttpError} from '../electron/gatewayHttp'
+import {screenSteps} from '../src/shared/screenActions'
 import {toMessages} from '../src/shared/messages'
 
 const path='/fiction/cache/images/computer_use_234.png'
@@ -57,4 +58,23 @@ test('step and list share tokens, never read from another profile and distinguis
  owner='Jasper'
  store.forget('jasper','this/chat')
  await assert.rejects(store.command(q))
+})
+test('grouped computer steps say what happened without the typed text or code',async()=>{
+ const secret='hunter2-example'
+ const steps=[{action:'click',element:3},{action:'type',text:secret},{action:'key',keys:secret},{action:'scroll'},{action:'teleport',text:secret}]
+ const shot=async(args:unknown)=>{
+  const store=new ScreenShots(async()=>{throw Error()},async()=>Buffer.alloc(0),()=>'owner')
+  store.capture('ivy','chat',{...base,args})
+  const result=await store.command({action:'list',profile:'ivy'})
+  return 'items' in result?result.items[0].caption:''
+ }
+ assert.equal(await shot({action:'run_steps',app:'Notes',steps}),'Did 5 steps in Notes')
+ assert.equal(await shot(JSON.stringify({action:'run_steps',steps:steps.slice(0,1)})),'Did 1 step')
+ assert.equal(await shot({action:'program',code:'type("'+secret+'")'}),'Ran a set of screen steps')
+ assert.equal(await shot({action:'double_click'}),'Double-clicked')
+ assert.equal(await shot({action:'teleport'}),'Used the computer')
+ const detail=screenSteps('computer_use',JSON.stringify({action:'run_steps',steps}))
+ assert.deepEqual(detail,['Clicked','Typed','Pressed keys','Scrolled','Used the computer'])
+ assert.deepEqual(screenSteps('computer_use','{"action":"run_steps","steps":[{"ac… (truncated)'),[])
+ assert.deepEqual(screenSteps('terminal',JSON.stringify({action:'run_steps',steps})),[])
 })

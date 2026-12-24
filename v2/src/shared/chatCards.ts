@@ -4,6 +4,7 @@ import { millis, record, string } from './identity'
 import { publicAnswer } from './conversationText'
 import type { Message } from './types'
 import { generatedImage, type GeneratedImage } from './generatedImage'
+import { generatedVideo, videoTools, type GeneratedVideo } from './generatedVideo'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex } from '@noble/hashes/utils.js'
 
@@ -26,12 +27,14 @@ export type CardKind =
   | 'delegate'
   | 'call'
   | 'image'
+  | 'video'
   | 'checklist'
   | 'browser'
   | 'screen'
   | 'memo'
 export type Card = {
   image?: GeneratedImage
+  video?: GeneratedVideo
   edits?:number
   kind: CardKind
   title: string
@@ -94,6 +97,7 @@ const kinds = new Set([
   'clarify',
   'delegate_task',
   'image_generate',
+  ...videoTools,
   'write_file',
   'patch',
   'edit_file',
@@ -640,6 +644,17 @@ function makeCards(m: Message): Card[] {
       kind: 'image', overline: image.pending ? 'Rendering image' : 'Generated image',
       title: image.pending ? 'Rendering image' : link ? new URL(link).hostname : image.source!.split('/').at(-1)!,
       details: [], data: {}, body: word(jsonRecord(m.args), 'prompt'), image, link,
+    }]
+  }
+  if (videoTools.has(m.name ?? '')) {
+    const video = generatedVideo(m)
+    if (!video) return []
+    const link = safeWeb(video.source)
+    const overline = video.pending ? 'Rendering video' : 'Generated video'
+    return [{
+      kind: 'video', overline, video, link, data: {}, body: word(jsonRecord(m.args), 'prompt'),
+      title: video.pending ? overline : link ? new URL(link).hostname : video.source!.split('/').at(-1)!,
+      details: [[video.seconds && video.seconds + ' s', video.model].filter(Boolean).join(' · ')].filter(Boolean),
     }]
   }
   if (m.pending || m.stopped || m.toolFailed || !cardTool(m.name)) return []

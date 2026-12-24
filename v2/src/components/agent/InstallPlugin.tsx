@@ -142,7 +142,7 @@ export function InstallPlugin({
           <strong tabIndex={-1} ref={heading}>
             {report.title}
           </strong>
-          <p role={report.outcome === 'blocked' || report.partial ? 'alert' : 'status'}>
+          <p role={report.outcome === 'blocked' || report.partial || report.confirm ? 'alert' : 'status'}>
             {report.description}
           </p>
           {report.lines.length > 0 && (
@@ -260,11 +260,11 @@ export function InstallPlugin({
           <div className="agent-actions left">
             {report.token && (
               <button
-                className="primary"
+                className={report.confirm ? 'secondary danger' : 'primary'}
                 disabled={locked}
                 onClick={() => void request({ profile, action: 'confirm', token: report.token! })}
               >
-                {report.title}
+                {report.confirm ? uiText(report.confirm) : report.title}
               </button>
             )}
             {automatic !== undefined && report.automatic !== undefined && (

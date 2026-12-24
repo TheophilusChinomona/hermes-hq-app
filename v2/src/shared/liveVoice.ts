@@ -5,12 +5,19 @@ import { fixDictation, stopTalk, type WordFix } from './talk'
 import { voiceTextAllowed } from './voicePreferences'
 import { makeVoiceRecord, voiceRecordTitle, type VoiceTurn } from './voiceRecord'
 
-export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live', 'elevenlabs-live': 'ElevenLabs Live' } as const
+export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live', 'elevenlabs-live': 'ElevenLabs Live', 'gemini-live': 'Gemini Live' } as const
 export type VoiceEngine = keyof typeof liveEngines
 export type Spoken = { role: 'user' | 'assistant'; text: string }
 export type Handoff = 'ask_hermes' | 'steer_hermes' | 'cancel_hermes'
 export type LiveEvent =
-  | { kind: 'ready' | 'interrupt' | 'closed' | 'error' | 'ended' }
+  | { kind: 'ready' | 'closed' | 'ended' }
+  /** `speech`: the engine heard the person begin. Their words follow as an `input`, with this item if it has one. */
+  | { kind: 'interrupt'; speech?: boolean; item?: string }
+  /** The microphone heard the person begin. For spoken approvals only: the voice is not stopped.
+   * `on`: their sound goes on. `noise`: that last start was only a click. `lost`: sound the engine never got.
+   * `over`: sound while the voice played. It may be the voice itself. */
+  | { kind: 'speech'; is?: 'on' | 'noise' | 'lost' | 'over' }
+  | { kind: 'error'; message?: string }
   | { kind: 'input'; text: string; item?: string; final?: boolean; eventId?: string }
   | { kind: 'output'; text: string; eventId?: string }
   | { kind: 'audio'; data: string; eventId?: string }
@@ -19,16 +26,19 @@ export type VoiceControl = { profile: string; id: string } & (
   | { action: 'start'; engine: VoiceEngine; history: Spoken[]; sdp?: string }
   | { action: 'audio'; data: ArrayBuffer }
   | { action: 'answer'; call: string; text: string; status?: 'working' | 'steered' | 'cancelled' | 'not_sent' }
+  | { action: 'say'; text: string }
   | { action: 'close' | 'interrupt' | 'clear' | 'respond' }
 )
 export type LiveWireProtocol = 'live' | 'frameless_bidi'
 export function parseLiveProtocol(value: unknown): LiveWireProtocol {
   return value === 'frameless_bidi' ? 'frameless_bidi' : 'live'
 }
+/** The gateway's reason for not starting a call. `key` names the provider key to replace. */
+export type LiveRefusal = { message: string; key?: string }
 export type LiveVoiceOps = {
   liveVoice: [
     VoiceControl,
-    { sdp?: string; greeting?: string; rate?: number; notice?: string; protocol?: LiveWireProtocol },
+    { sdp?: string; greeting?: string; rate?: number; notice?: string; protocol?: LiveWireProtocol; refused?: LiveRefusal },
   ]
 }
 export type VoiceEvent = { kind: 'liveVoice'; profile: string; id: string; event: LiveEvent }
@@ -95,8 +105,9 @@ export function voiceEvent(
       return { kind: 'error' }
     }
     if (type === 'session.closed') return { kind: 'closed' }
-    if (type === 'input_audio_buffer.speech_started' || type === 'response.cancelled')
-      return { kind: 'interrupt' }
+    if (type === 'input_audio_buffer.speech_started')
+      return { kind: 'interrupt', speech: true, ...(string(data.item_id) && { item: string(data.item_id).slice(0, 200) }) }
+    if (type === 'response.cancelled') return { kind: 'interrupt' }
     if (type === 'response.done') {
       const status = string(record(data.response).status)
       if (status === 'failed') return { kind: 'error' }
@@ -309,7 +320,15 @@ export function liveMute(muted: boolean, protocol: LiveWireProtocol = 'live'): s
 }
 
 export function liveAnswer(call: string, text: string, protocol: LiveWireProtocol = 'live'): string[] {
-  if (!callId(call)) return []
+  return callId(call) ? speech(text, protocol, call) : []
+}
+
+/** Words for the voice to say that answer no request, such as a question from the Bot. */
+export function liveSay(text: string, protocol: LiveWireProtocol = 'live'): string[] {
+  return text.trim() ? speech(text, protocol) : []
+}
+
+function speech(text: string, protocol: LiveWireProtocol, call?: string): string[] {
   const safe = maskSecrets(text.trim()).slice(0, 6000).replace(/[\uD800-\uDBFF]$/, '') || 'No spoken result.'
   if (protocol === 'frameless_bidi') return framelessContext(safe, 'speakable', call)
   const frames: string[] = []
@@ -317,7 +336,7 @@ export function liveAnswer(call: string, text: string, protocol: LiveWireProtoco
     frames.push(
       JSON.stringify({
         type: 'session.commentary.append',
-        delegation_id: call,
+        delegation_id: call ?? null,
         content: safe.slice(offset, offset + 1500),
       }),
     )

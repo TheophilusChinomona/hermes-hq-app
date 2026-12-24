@@ -2,6 +2,7 @@ import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { selectBot } from '../store'
 import { Feedback, Spinner, useResource } from './ui'
+import { deliveryLabel } from '../shared/jobExtras'
 import { useAction } from './agent/Workspace'
 
 export function JobHistory({ profile, id }: { profile: string; id: string }) {
@@ -34,7 +35,8 @@ export function JobHistory({ profile, id }: { profile: string; id: string }) {
         <div key={run.id}>
           <small>
             {run.started?new Date(run.started * 1000).toLocaleString():uiText("Time unavailable")}
-            {run.state && ' · ' + run.state}
+            {run.state && ' · ' + uiText(run.state)}
+            {deliveryLabel(run.delivery) && <strong className="job-delivery"> · {uiText(deliveryLabel(run.delivery))}</strong>}
           </small>
           <p>{run.title || run.preview || uiText("Saved result")}</p>
           {run.preview && run.title !== run.preview && <small>{run.preview}</small>}

@@ -118,6 +118,8 @@ export interface Message {
   workSeconds?: number
   toolFailed?: boolean
   outcomeUnavailable?: boolean
+  /** A connected app got the call and never said how it ended. Also marked failed. */
+  outcomeUnknown?: boolean
   stopped?: boolean
   pending?: boolean
   files?: Attachment[]
@@ -150,6 +152,8 @@ export interface Message {
   uploadAttempt?: string
   /** A projection of a summarized, truncated or command turn cannot be resubmitted as plain text. */
   protectedTurn?: boolean
+  /** The rule an unanswered approval proposed before it timed out. */
+  expiredRule?: { request: string; keys: string[] }
   /** Exact selection captured for a quoted reply, local to the composer. */
   excerpt?: boolean
   segment?: number
@@ -159,6 +163,8 @@ export type Question = {
   /** Stable approval identity across deliveries with different frame IDs. */
   approvalId?: string
   approvalSent?: boolean
+  /** What Hermes says this approval covers, beyond its text. */
+  approval?: import('./approvalCard').ApprovalCard
   id: string
   restored?: boolean
   /** Public introduction from the matching live clarify call, local to this view. */
@@ -176,7 +182,9 @@ export type Question = {
   frame?: string
   reasonAllowed?: boolean
   draft?: { answer: string; answers: Record<string, string>; picks: Record<string, string[]> }
-  type: 'approval' | 'clarify' | 'secret' | 'sudo' | 'connection'
+  type: 'approval' | 'clarify' | 'secret' | 'sudo' | 'connection' | 'device'
+  /** A Bot on this gateway wants to use this Mac. `bot` is the one the gateway named. */
+  device?: { gateway: string; bot?: string }
   generation: number
   rpc?: boolean
   title: string
@@ -267,6 +275,7 @@ export interface Thread extends Chat {
   attention?:{key:string;text:string;detail?:string;until?:number;level?:string}[]
   browserScope?: string
   suggestedPage?:{url:string;label:string}
+  suggestion?: import('./promptSuggestion').SuggestionTrack
   branch?: { parent: string; row: number; ref: string; id: string; title: string;expected?:string;independent?:boolean }
   profile: string
   requested?: string
@@ -297,6 +306,7 @@ export type DesktopEvent =
   | {kind:'macShareReady'}
   | {kind:'macAccessChanged'; draft?:boolean}
   | {kind:'macPushChanged'}
+  | {kind:'userDeviceChanged'}
   | {kind:'clawChange';profile:string;page:string}
   | {kind:'clawProgress';profile:string;detail:string}
   | import('./liveVoice').VoiceEvent
@@ -313,6 +323,7 @@ export type DesktopEvent =
   | { kind: 'audioInterrupted' }
   | { kind: 'serviceChanged'; profile: string; service: 'platforms.changed' | 'connection.update' }
   | { kind: 'usageChanged'; profile: string; accounts?: boolean }
+  | { kind: 'providerAuth'; profile: string; auth: import('./providerAuth').ProviderAuth }
   | { kind: 'gatewayRenamed'; name:string }
   | { kind: 'combinedTasksChanged'; source: string }
   | { kind: 'viewingRefresh' }
@@ -360,6 +371,7 @@ export const allowedMethods = [
   'projects.add_folder',
   'projects.remove_folder',
   'projects.set_primary',
+  'projects.set_agents',
   'session.context_breakdown',
   'session.control.read',
   'rollback.list',
@@ -385,6 +397,8 @@ export const allowedMethods = [
   'mcp.catalog',
   'profiles.get_asset',
   'model.options',
+  'provider.auth.status',
+  'provider.auth.refresh',
   'session.stats',
   'session.account_usage',
   'usage.bars',
@@ -511,6 +525,7 @@ export type Outgoing = ChatRef & {
   command?: boolean
   commandToken?: string
   roomThread?: string
+  replyTo?: import('./replyTo').ReplyTo
   seedThread?:boolean
   threadNote?:string
   /** A user-typed chat message only. Automatic actions, replies and retries never redirect an execution. */
@@ -522,6 +537,8 @@ export type Outgoing = ChatRef & {
   voiceContext?:string
 }
 export type Receipt = { sid: string; status: string; run: string; cwd?: string; generation?: number; queueId?: string; modelSession?:boolean; autoGuidance?:boolean }
+/** What a queued correction reached after its answer was lost. */
+export type SteerOutcome = 'consumed' | 'needs_confirmation' | 'unknown' | 'delivered' | 'cancelled' | 'unsupported'
 export type Inspection = Pick<
   W.ProfilesDescribeResult,
   'soul' | 'toolsets' | 'skills' | 'model' | 'mcp_servers'
@@ -548,7 +565,7 @@ export type RemoteGatewayState = {
   gateways: { id: string; name: string; base: string; engine?: 'openclaw'; transport?: 'ssh' | 'cloud' }[]
 }
 export type Viewing = { profile: string; session: string }
-export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon').DockOps & import('./tasks').TaskDocumentOps & import('./macShortcuts').ShortcutOps & import('./macShare').ShareOps & import('./macTasks').MacTaskOps & import('./macAccess').MacAccessOps & import('./clawCommands').CommandOps & import('./clawTools').ClawToolOps & import('./clawSide').SideOps & import('./phone').PhoneOps & import('./liveVoice').LiveVoiceOps & import('./liveWords').WordsOps & import('../../electron/composio').ComposioOps & import('../../electron/nousAccounts').NousOps & import('../../electron/dashboard').DashboardOps & import('../../electron/connectorHealth').HealthOps & import('../../electron/marketplace').MarketOps & import('../../electron/mcpPolicies').PolicyOps & import('../../electron/mcpAccounts').McpAccountOps & import('../../electron/linkWallet').LinkOps & import('./vault').VaultOps & import('../../electron/browserPolicy').BrowserPolicyOps & import('./ssh').SSHOps & import('./agent').AgentOps & import('../../electron/serviceSettings').ServiceOps & {
+export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon').DockOps & import('./tasks').TaskDocumentOps & import('./macShortcuts').ShortcutOps & import('./macShare').ShareOps & import('./macTasks').MacTaskOps & import('./macAccess').MacAccessOps & import('./clawCommands').CommandOps & import('./clawTools').ClawToolOps & import('./clawSide').SideOps & import('./phone').PhoneOps & import('./liveVoice').LiveVoiceOps & import('./liveAccess').LiveAccessOps & import('./gatewayVersions').GatewayVersionOps & import('./botTransfer').BotTransferOps & import('../../electron/debugShare').DebugShareOps & import('./speechToText').SpeechToTextOps & import('./liveWords').WordsOps & import('../../electron/composio').ComposioOps & import('../../electron/nousAccounts').NousOps & import('../../electron/dashboard').DashboardOps & import('../../electron/connectorHealth').HealthOps & import('../../electron/marketplace').MarketOps & import('../../electron/mcpPolicies').PolicyOps & import('../../electron/jobExtras').JobExtrasOps & import('../../electron/safetyRules').SafetyOps & import('./userDevice').UserDeviceOps & import('./expiredRule').SaveRuleOps & import('../../electron/mcpAccounts').McpAccountOps & import('../../electron/linkWallet').LinkOps & import('./vault').VaultOps & import('../../electron/browserPolicy').BrowserPolicyOps & import('./ssh').SSHOps & import('./agent').AgentOps & import('../../electron/serviceSettings').ServiceOps & {
   recentChats: [undefined, import('./continuity').Shelf|undefined]
   keepChats: [import('./continuity').Shelf,void]
   clearChats: [undefined,void]
@@ -626,7 +643,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   gbrain: [import('./gbrain').GBrainQuery, import('./gbrain').GBrainData]
   pluginAction: [
     { profile: string; key: string; change?: import('./agent').PluginChange },
-    { plugin: import('./agent').PluginView; restart?: boolean },
+    { plugin: import('./agent').PluginView; restart?: boolean; refused?: import('../../electron/pluginRefusal').PluginRefusal },
   ]
   mcpAction: [
     { profile: string } & import('./agent').McpAction,
@@ -643,7 +660,9 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
     { output: string; control: W.SessionControlSnapshot },
   ]
   chatReport: [{ profile: string; sid: string; name: string }, string]
+  chatApproval: [import('./chatApprovals').ChatApprovalRequest, import('./chatApprovals').ChatApprovalState]
   chatCommand: [import('./hermesCommands').CommandRequest, import('./hermesCommands').CommandReply]
+  promptHistory: [{profile?:string;add?:import('./pastPrompts').PastPrompt[];clear?:boolean},string[]]
   commandHistory: [{profile:string;sid:string},import('./hermesCommands').CommandEntry[]]
   modelContext:[{profile:string},{model?:string;provider?:string;automatic?:number;configured?:number}]
   toolOutput:[{token:string;offset?:number;full?:boolean},import('./toolOutput').OutputPage]
@@ -665,6 +684,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   providerRotation:[import('../../electron/providerPool').RotationQuery,string]
   providerPool:[import('../../electron/providerPool').PoolQuery,Awaited<ReturnType<typeof import('../../electron/providerPool').providerPool>>]
   browserCloud:[{edit?:import('../../electron/cloudBrowser').CloudEdit},import('../../electron/cloudBrowser').CloudState]
+  agentMachines:[import('./agentMachines').MachinesRequest,import('./agentMachines').MachinesView]
   watchConfig:[{profile:string;change?:import('./watch').BrowserChange;sources?:boolean;review?:string},import('./watch').BrowserConfig]
   shells:[import('./shells').ShellRequest,import('./shells').ShellView|undefined]
   watchBrowser:[import('./watch').WatchRequest,void]
@@ -694,6 +714,12 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   open: [ChatRef & { sideThread?: boolean; connect?: 'retry' | 'start'; showCards?: boolean; opening?: string; historyToken?: string; background?: boolean }, Chat]
   verifySession: [{ profile: string; sid: string }, boolean]
   history: [{ profile: string; sid: string; cursor: string; sideThread?: boolean }, Page]
+  /** Take back a message by the ID it was sent with, even before Hermes has admitted it. */
+  withdrawSend: [{ profile: string; sid: string; id: string },
+    'withdrawn' | 'stopped' | 'received' | 'unconfirmed' | 'unsupported']
+  steerQueued: [{ profile: string; sid: string; admission: string },
+    { sent: true } | { sent: false; error: string; outcome?: SteerOutcome }]
+  steerReceipt: [{ profile: string; sid: string; admission: string }, SteerOutcome]
   withdrawQueued:[{profile:string;sid:string;admission:string;text:string;generation:number},boolean]
   branch: [
     { profile: string; parent: string; id: string; title: string } & (
@@ -777,6 +803,8 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
       dismissedCall?: string
       frame?: string
       reason?: string
+      /** The listed jobs to keep, on an approval that lists any. */
+      include?: number[]
       answers?: Record<string, string|null>
       lock?: {qid:string; answer:string|null}
       anchor?:string
@@ -838,6 +866,8 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   inspect: [{ path: string }, FilePreview]
   showFile: [{ path: string }, void]
   mediaClose:[{ticket:string},void]
+  webVideoOpen:[{url:string},FilePreview]
+  webVideoSave:[{url:string},boolean]
   memoAudio:[{ticket:string},ArrayBuffer|undefined]
   mediaWindow:[PlayerRequest,void]
   fileRelease:[{token:string},void]
@@ -870,6 +900,7 @@ export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon
   skillContent:[{profile:string;name:string},string]
   toolsetUsage:[{profile:string},import('./gatewayTools').ToolStats[]]
   settingsIndex:[{profile:string},import('./settingsIndex').FieldInfo[]]
+  skillReview:[import('../../electron/skillReview').SkillReviewRequest,import('../../electron/skillReview').SkillReviewResult]
   learningGraph:[{profile:string},ReturnType<typeof import('./gatewayTools').learningGraph>]
   learningRecord:[{profile:string;id:string},string]
   notices: [undefined, string]

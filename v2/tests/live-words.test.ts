@@ -153,7 +153,7 @@ test('only a finishing dictation recovers full partials or early finals, never a
   assert.equal((await finish()).failed, true)
 })
 
-import { talkHold, talkTiming } from '../src/shared/talkEndpoint'
+import { dictationLimit, talkHold, talkTiming } from '../src/shared/talkEndpoint'
 
 test('Talk waits for unfinished English and Polish, respects a fixed pause and bounds gateway values', () => {
   const defaults = talkTiming({})
@@ -165,4 +165,11 @@ test('Talk waits for unfinished English and Polish, respects a fixed pause and b
   assert.equal(talkHold('Done!', talkTiming({ silence_duration: 0.9 }), 'en'), 900)
   assert.equal(talkHold('Done!', talkTiming({ endpoint_ms: 90 }), 'en'), 100)
   assert.equal(talkHold('Wait…', talkTiming({ endpoint_ms: 900, endpoint_max_ms: 700 }), 'en'), 900)
+})
+
+test('Dictation follows the gateway limit, where 0 means none and a missing value means 120', () => {
+  for (const [value, seconds] of [[undefined, 120], ['', 120], ['long', 120], [NaN, 120], [Infinity, 120], [true, 120],
+    [0, 0], [-1, 0], ['0', 0], [90, 90], ['300', 300], [0.4, 1], [5000, 600]] as const)
+    assert.equal(dictationLimit({ max_recording_seconds: value }), seconds, String(value))
+  assert.equal(talkTiming({ max_recording_seconds: 0 }).dictation, 0)
 })

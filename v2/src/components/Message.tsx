@@ -54,6 +54,7 @@ import {
   RotateCcw,
   Share,
   Search,
+  SmilePlus,
   Volume2,
   VolumeX,
   X,
@@ -94,6 +95,7 @@ import {
 import {Markers,usePlacements} from './Threads'
 import type { Placement } from './historyData'
 import {startThread,mainFor} from '../sideThreads'
+import { WithdrawSend } from './WithdrawSend'
 import type { Attachment, Message } from '../shared/types'
 import { workSummary } from '../shared/chat-steps'
 import {StepDisclosure,CopySteps} from './ToolOutput'
@@ -105,6 +107,7 @@ import { branchChat } from '../sessionActions'
 import {memoAsText, memoFallback} from '../shared/voiceMemo'
 import { GBrainCitation, GBrainSave, privateBrainChat } from './GBrainChat'
 import {MemoPlayer} from './VoiceMemo'
+import { ExpiredRule } from './ExpiredRule'
 import {speak,stopSpeaking} from '../voice'
 
 for (const [id, lang] of Object.entries({
@@ -414,6 +417,7 @@ function ReplyBody({ m, chatKey }: { m: Message; chatKey: string }) {
 }
 export function ToolStatus({ call, size }: { call: Message; size: number }) {
   if (call.pending) return <Spinner size={size} />
+  if (call.outcomeUnknown) return <CircleAlert aria-label={uiText("Outcome unknown")} size={size} className="outcome-unknown" />
   if (call.toolFailed) return <CircleAlert aria-label={uiText("Failed")} size={size} className="danger" />
   if (call.stopped) return <CircleStop aria-label={uiText("Stopped")} size={size} />
   if (call.outcomeUnavailable) return <CircleAlert aria-label={uiText("Result unavailable")} size={size} className="muted" />
@@ -589,7 +593,7 @@ export const Bubble = memo(function Bubble({
 }) {
   const m = useMemo(() => memoAsText(source), [source])
   const memoUpload = source.delivery && source.files?.find((file) => file.memo)?.upload
-  const [at, menu] = useState<MenuPoint & { excerpt?: string }>()
+  const [at, menu] = useState<MenuPoint & { excerpt?: string; react?: boolean }>()
   const [reuse, confirmReuse] = useState<{ text: string; key: string; sid?: string }>()
   const [fact, reviewFact] = useState<{ text: string; key: string; profile: string }>()
   const [intent, revise] = useState<TurnAction>()
@@ -713,6 +717,11 @@ export const Bubble = memo(function Bubble({
     toast(saved ? uiText("Removed from Library") : uiText("Saved to Library"))
   }
   const reactTo=(emoji:string)=>reactToMessage(key,m.id,emoji)
+  const reactions: Action[] = tapbacks.map(([emoji, name]) => ({
+    label: emoji + '  ' + name,
+    checked: m.reaction === emoji,
+    action: () => void reactTo(emoji),
+  }))
   const cancelQueued = async () => {
     if (!m.run || cancellingQueue) return
     setCancellingQueue(true)
@@ -894,11 +903,7 @@ export const Bubble = memo(function Bubble({
             ? [
                 {
                   label: uiText("React"),
-                  sub: tapbacks.map(([emoji, name]) => ({
-                    label: emoji + '  ' + name,
-                    checked: m.reaction === emoji,
-                    action: () => void reactTo(emoji),
-                  })),
+                  sub: reactions,
                 },
               ]
             : []),
@@ -974,6 +979,7 @@ export const Bubble = memo(function Bubble({
     return (
       <div data-mid={m.id} className="message-note" title={m.result}>
         {m.text}
+        {m.expiredRule && <ExpiredRule rule={m.expiredRule} chatKey={chatKey ?? key} />}
       </div>
     )
   return (
@@ -1051,6 +1057,10 @@ export const Bubble = memo(function Bubble({
         </div>
         {!m.pending && (
           <span className="message-actions">
+            {allowReaction && (
+              <Button plain icon={SmilePlus} label={uiText("React")} size={15} aria-haspopup="menu" aria-expanded={!!at?.react}
+                onClick={(e) => menu(at ? undefined : { ...anchor(e, false, user), react: true })} />
+            )}
             <Button plain icon={Reply} label={uiText("Reply")} size={15} disabled={readOnly} onClick={quote} />
             <Button plain icon={Clipboard} label={uiText("Copy message")} size={15} onClick={() => void copy(m.text)} />
             <Button
@@ -1060,7 +1070,7 @@ export const Bubble = memo(function Bubble({
               label={uiText("Message actions")}
               size={16}
               aria-haspopup="menu"
-              aria-expanded={!!at}
+              aria-expanded={!!at && !at.react}
               onClick={(e) => {
                 if (at) return menu(undefined)
                 const root = e.currentTarget.closest('.bubble-line')?.querySelector('.bubble')
@@ -1124,7 +1134,7 @@ export const Bubble = memo(function Bubble({
                   toast(error)
                 }
               }}>{cancelling === m.uploadAttempt ? 'Cancelling…' : 'Cancel upload'}</button>
-            ) : uiText("Sending…")
+            ) : <>{uiText("Sending…")}<WithdrawSend m={m} chatKey={key} /></>
           ) : m.delivery === 'queued' ? (
             <>
               <span>{cancellingQueue ? 'Cancelling…' : uiText("Queued")}</span>
@@ -1139,6 +1149,7 @@ export const Bubble = memo(function Bubble({
                 <DeliveryRetry key={JSON.stringify([key, sid, m.id])} chatKey={key} id={m.id} missing={!!source.files?.some(f => f.missing)} /> :
                 source.files?.some(f => f.missing) ? <span>{uiText("Edit to replace missing files.")}</span> :
                   <button onClick={() => void send(undefined, false, m.id, key)}>{uiText("Retry")}</button>}
+              {m.delivery === 'unknown' && <WithdrawSend m={m} chatKey={key} />}
               <button
                 onClick={() => {
                   if (editFailed(m.id, key)) focusBox()
@@ -1152,7 +1163,7 @@ export const Bubble = memo(function Bubble({
         </div>
       )}
       {at && (
-        <Menu at={at} close={() => menu(undefined)} items={at.excerpt ? selectionItems(at.excerpt) : items} />
+        <Menu at={at} close={() => menu(undefined)} items={at.react ? reactions : at.excerpt ? selectionItems(at.excerpt) : items} />
       )}
       {fact?.key === key && (
         <GBrainSave profile={fact.profile} initial={fact.text} chatKey={key} onClose={() => reviewFact(undefined)} />

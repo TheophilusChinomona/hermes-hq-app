@@ -30,6 +30,18 @@ class DeliveryReviewTest {
         assertFalse(item.matchesReceipt(receipt().put("ref", obj("session_id" to "other"))))
         assertFalse(item.matchesReceipt(receipt().put("ref", obj("session_id" to "plan", "profile_id" to "other"))))
     }
+    @Test fun findsTheSendIdInDisplayMetadata() {
+        fun stored(vararg meta: Pair<String, Any>) = obj("role" to "user", "row_id" to 55, "text" to draft.text,
+            "display_metadata" to obj(*meta))
+        assertTrue(item.matches(stored("submission_id" to "hq-fixture-id")))
+        assertTrue(item.matches(stored("input_id" to "fixture-id")))
+        assertTrue(item.matches(stored("submission_ids" to JSONArray(listOf("other", "hq-fixture-id")))))
+        assertFalse(item.matches(stored("submission_ids" to JSONArray(listOf("other", "another")))))
+        assertFalse(item.matches(stored("submission_id" to "other").put("admission_id", "a1")))
+        assertFalse(item.matches(stored("submission_id" to "hq-fixture-id").put("admission_id", "a2")))
+        assertEquals("hq-fixture-id", Bubble.parse(stored("submission_id" to "hq-fixture-id"), 0)?.inputId)
+        assertEquals("", Bubble.parse(stored("submission_ids" to JSONArray(listOf("one", "two"))), 0)?.inputId)
+    }
     @Test fun recoveryRecordOmitsPreviewsAndDeduplicates() {
         val body = PendingSend.record(listOf(item, item))
         assertFalse(body.toString().contains("Not part of a draft"))

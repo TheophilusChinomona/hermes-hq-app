@@ -1,0 +1,94 @@
+diff --git a/App/Questions/ChatPromptsController.swift b/App/Questions/ChatPromptsController.swift
+index bd2c261..a8a1440 100644
+--- a/App/Questions/ChatPromptsController.swift
++++ b/App/Questions/ChatPromptsController.swift
+@@ -22,16 +22,37 @@ import UIKit
+     private var receiptAnchors: [String: (anchor: String?, seen: Date)] = [:]
+     private var receiptChoices: [String: ApprovalChoice] = [:]
+     private static var receiptsByScope: [String: [ApprovalReceiptRow]] = [:]
++    /// Where a chat the gateway has not stored yet keeps its lines. Every new chat with one bot has the same scope
++    /// ("…|new"), so under that they turned up in the next new chat (#1395).
++    private let unsavedScope = "unsaved|\(UUID().uuidString)"
++    /// The key this screen last used: its lines move along when the chat gets its stored id.
++    private var receiptScope: String?
+     /// The most lines one chat keeps (the oldest go first).
+     static let receiptLimit = 24
+     private var receipts: [ApprovalReceiptRow] {
+-        get { chat.map { Self.receiptsByScope[$0.scope] ?? [] } ?? [] }
++        get { currentReceiptScope().flatMap { Self.receiptsByScope[$0] } ?? [] }
+         set {
+-            guard let scope = chat?.scope else { return }
++            guard let scope = currentReceiptScope() else { return }
+             Self.receiptsByScope[scope] = newValue.isEmpty ? nil : Array(newValue.suffix(Self.receiptLimit))
+         }
+     }
+ 
++    /// The chat's own key now: its stored id's once it has one (the screen's `scope` stays what it was opened with).
++    private func currentReceiptScope() -> String? {
++        guard let chat else { return nil }
++        var scope = chat.scope
++        if let live = chat.session as? LiveChatSession {
++            scope = live.storedSessionId == nil ? unsavedScope : live.layoutScope
++        }
++        if let old = receiptScope, old != scope, let moved = Self.receiptsByScope.removeValue(forKey: old) {
++            let known = Self.receiptsByScope[scope] ?? []
++            let added = moved.filter { row in !known.contains { $0.id == row.id } }
++            Self.receiptsByScope[scope] = Array((known + added).suffix(Self.receiptLimit))
++        }
++        receiptScope = scope
++        return scope
++    }
++
+     // The dock.
+     private var dock: QuestionDockView?
+     private let resumeDock = QuestionResumeView()
+diff --git a/Tests/Questions/ApprovalReceiptProvenanceTests.swift b/Tests/Questions/ApprovalReceiptProvenanceTests.swift
+index b11f6e9..eefad03 100644
+--- a/Tests/Questions/ApprovalReceiptProvenanceTests.swift
++++ b/Tests/Questions/ApprovalReceiptProvenanceTests.swift
+@@ -515,6 +515,45 @@ nonisolated private final class ApprovalSocketClient: GatewayClient, Sendable {
+         #expect(client.answers.count == 1)
+     }
+ 
++    /// #1395: every new chat with one bot opens under the same "new" scope; an answered card's line stays in its own.
++    @Test func answeredLinesStayInTheirOwnNewChat() async throws {
++        let client = PromptFakeClient()
++        client.onCall { _, _ in ["resolved": 1] }
++        let center = ServerRequestCenter(client: client, autoStart: false, enabled: true)
++        defer { center.shutdown() }
++        let tag = UUID().uuidString
++        func open(stored: String?, runtime: String) -> (LiveChatSession, ChatViewController, ChatPromptsController) {
++            let live = LiveChatSession(client: client, account: client.account, profile: "ivy", storedSessionId: stored, title: "Demo",
++                                       head: nil, cache: makeTempCache(), resolveSessionId: nil, frameMode: .manual)
++            if stored == nil { live.pendingScope = "new" }
++            live.runtimeSessionId = runtime
++            live.attachPrompts(center)
++            let chat = ChatViewController(session: live)
++            return (live, chat, ChatPromptsController(chat: chat, prompting: live))
++        }
++        let (first, firstChat, firstPrompts) = open(stored: nil, runtime: "runtime-1")
++        center.receive(GatewayEvent(type: LocalEvent.openRequests, sessionId: "runtime-1", seq: nil,
++            payload: ["ids": [], "pending_approval": ["request_id": .string(tag), "command": "echo demo", "choices": ["once", "deny"]]]))
++        firstPrompts.refresh()
++        #expect(try await center.answerApproval("queue:\(tag)", .once) == .accepted)
++        #expect(await waitUntil { firstPrompts.refresh(); return firstPrompts.rowsInput?.receipts.count == 1 })
++
++        // The next new chat with the same bot has the same opening scope, and none of the first one's lines.
++        let (_, secondChat, secondPrompts) = open(stored: nil, runtime: "runtime-2")
++        #expect(firstChat.scope == secondChat.scope)
++        secondPrompts.refresh()
++        #expect(secondPrompts.rowsInput?.receipts.isEmpty != false)
++
++        // The first chat is stored now: its line goes with it, and is there when it is opened again.
++        first.storedSessionId = "stored-\(tag)"
++        firstPrompts.refresh()
++        #expect(firstPrompts.rowsInput?.receipts.count == 1)
++        let (_, againChat, againPrompts) = open(stored: "stored-\(tag)", runtime: "runtime-3")
++        againPrompts.refresh()
++        #expect(againPrompts.rowsInput?.receipts.map(\.id) == firstPrompts.rowsInput?.receipts.map(\.id))
++        withExtendedLifetime((secondChat, againChat)) {}
++    }
++
+     @Test func movingAnApprovalRestartsTheVisibleSafetyWindow() {
+         let now = Date(timeIntervalSince1970: 1000)
+         ApprovalTapGuard.observe("movement-regression", rect: CGRect(x: 0, y: 0, width: 100, height: 100), now: now)

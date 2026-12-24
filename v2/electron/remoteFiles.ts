@@ -3,8 +3,8 @@ import {artifactKey,safeArtifactPath,type ArtifactRef} from '../src/shared/artif
 import {attachmentOf,fileLinks} from '../src/shared/messages'
 import type {FilePreview,Message} from '../src/shared/types'
 import {string} from '../src/shared/identity'
-import {generatedImage} from '../src/shared/generatedImage'
-import {responseBytes,type GatewayHttp} from './gatewayHttp'
+import {GatewayHttpError,responseBytes,type GatewayHttp} from './gatewayHttp'
+import {generatedSource} from '../src/shared/generatedVideo'
 import type {AuthenticatedFetch} from './remoteTransport'
 import type {MediaStreams} from './mediaStreams'
 import {validProfile} from './connection'
@@ -61,7 +61,7 @@ export class RemoteFiles {
           file.id = 'path:' + path
         }
       }
-      const image = generatedImage(row)?.source ?? (!row.name ? row.imagePath : undefined)
+      const image = generatedSource(row) ?? (!row.name ? row.imagePath : undefined)
       const paths=(row.role==='assistant'||row.role==='user')?[...row.files??[],...fileLinks(row.text)].map(f=>f.path):[image]
       for(const path of paths)if(path&&gatewayFilePath(path))this.allow({profile,sid,path})
     }
@@ -128,9 +128,18 @@ export class RemoteFiles {
       return {path,name,type:mime.startsWith('image/')?'image':'workbook',data:'data:'+mime+';base64,'+data.toString('base64'),size:data.length}
     }
     if(/\.(txt|log|md|csv|tsv|json|ts|tsx|js|css|yaml|yml|xml|swift|py|html?|toml|sql|markdown|mdx|rst)$/i.test(path)){
-      const data=await this.http({profile:ref.profile,path:'/api/fs/read-text',query:fileParams(ref),includeDefaultProfile:true})
+      const page=/\.html?$/i.test(path)
+      const data=await this.http({profile:ref.profile,path:'/api/fs/read-text',includeDefaultProfile:true,
+        // Hermes sends up to 64 MB of a page. JSON escapes make the answer larger than the file.
+        ...(page?{query:{...fileParams(ref),full_html:'true'},limit:160*MB,timeout:120000}:{query:fileParams(ref)}),
+      }).catch(error=>{
+        if(page&&error instanceof GatewayHttpError&&error.status===413)return undefined
+        throw error
+      })
+      // Over 64 MB. The viewer offers Save a copy for a file it cannot show.
+      if(!data)return {path,name,size:(await this.stat(ref)).size,type:'other'}
       if(this.identity(ref)!==owner||typeof data.text!=='string'||data.binary)throw Error('This file is not readable as text.')
-      if(data.truncated&&/\.html?$/i.test(path))throw Error('This page is too large for a complete preview. Save a copy to view it.')
+      if(data.truncated&&page)throw Error('This page is too large for a complete preview. Save a copy to view it.')
       return {path,name,type:'text',data:data.text,size:Number(data.byteSize)||Buffer.byteLength(data.text),truncated:data.truncated===true}
     }
     return {path,name,size:(await this.stat(ref)).size,type:'other'}

@@ -377,7 +377,7 @@ export function remoteKanban(
         }
         if (c.action === 'comment') {
           const text = checkNote(c.text)
-          await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { author: 'user', body: text })
+          await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { body: text })
         } else if (c.action === 'reclaim') {
           if (currentStatus !== 'running') throw Error('Choose a running task.')
           const text = checkNote(c.text)
@@ -446,7 +446,7 @@ export function remoteKanban(
           await nudge(q.profile, board)
         } else if (c.action === 'requeue') {
           const text = checkNote(c.text)
-          await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { author: 'user', body: text })
+          await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { body: text })
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
           await nudge(q.profile, board)
         } else if (c.action === 'block') {

@@ -467,3 +467,4 @@
   font:inherit;
 }
 .model-disclosure:hover { color:var(--text); }
+.picker-usage { display: grid; justify-items: start; gap: 1px; margin: 0; padding: 0 10px 4px 24px; font-variant-numeric: tabular-nums; }

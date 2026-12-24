@@ -223,7 +223,7 @@ private fun PersonalCard(session: QuickSession, tile: QuickTile) {
             "group-chat" -> "Choose the group in Bots."
             "dashboard-tile" -> "Review previews in Tiles."
             "approvals" -> "Review requests in their original chat."
-            "usage" -> "${tile.target()} days · Open Usage for totals."
+            "usage" -> "${tile.target()} days · Open Token Usage for totals."
             "goal", "tasks", "kanban", "job-card" -> listOf(tile.subtitle(session.scope),
                 "Open $destination for details.").distinct().joinToString(" · ")
             else -> "Open $destination for details."

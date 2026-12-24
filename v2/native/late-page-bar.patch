@@ -1,0 +1,49 @@
+diff --git a/App/Mac/MacWindow.swift b/App/Mac/MacWindow.swift
+index bbb9ae7..459225c 100644
+--- a/App/Mac/MacWindow.swift
++++ b/App/Mac/MacWindow.swift
+@@ -220,9 +220,15 @@ nonisolated(unsafe) private var pageBarWatchKey: UInt8 = 0
+         // again, and its hosting view may not report a solid colour; such a page then kept the system's bar (the
+         // smaller, lighter title on Bot Profiles, Messaging, Webhooks and Star Map). A titled page always takes the bar
+         // on the second look, in the grouped page colour most pages are when nothing else says.
++        // A callback can arrive once the page has let go of its view. There is no bar left to colour then, and reading
++        // `view` would trap or load the page again.
++        guard let view = page.viewIfLoaded else {
++            if again { DispatchQueue.main.async { [weak page] in if let page { pageBar(page, again: false) } } }
++            return
++        }
+         let titled = !(page.navigationItem.title ?? page.title ?? "").isEmpty
+-        let fallback: UIColor? = again || !titled ? nil : (solidColour(page.view) ?? HQPalette.groupedPage)
+-        guard let colour = pageColour(page.view) ?? fallback else {
++        let fallback: UIColor? = again || !titled ? nil : (solidColour(view) ?? HQPalette.groupedPage)
++        guard let colour = pageColour(view) ?? fallback else {
+             if again { DispatchQueue.main.async { [weak page] in if let page { pageBar(page, again: false) } } }
+             return
+         }
+diff --git a/Tests/MacPolish9Tests.swift b/Tests/MacPolish9Tests.swift
+index cc66234..136ab52 100644
+--- a/Tests/MacPolish9Tests.swift
++++ b/Tests/MacPolish9Tests.swift
+@@ -8,6 +8,22 @@ import UIKit
+ @testable import HermesHQNative
+ 
+ @Suite struct MacPolish9Tests {
++    #if targetEnvironment(macCatalyst)
++    /// A navigation callback can arrive after its page has let go of its view. Colouring that page's bar must neither
++    /// trap nor load the view again, right away or on the second look.
++    @MainActor @Test func aLateBarForAPageWithoutAViewDoesNothing() async {
++        let page = UIViewController()
++        page.navigationItem.title = "Tasks"
++        MacWindow.pageBar(page)
++        #expect(!page.isViewLoaded)
++        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
++        #expect(!page.isViewLoaded)
++        MacWindow.pageBar(page, again: false)
++        #expect(!page.isViewLoaded)
++        #expect(page.navigationItem.standardAppearance == nil)
++    }
++    #endif
++
+     // MARK: #11 The way back to a refused permission
+ 
+     /// The Mac opens the permission's own Privacy & Security pane (the iPhone's app-settings link opens nothing there).

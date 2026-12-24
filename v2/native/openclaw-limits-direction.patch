@@ -1,0 +1,21 @@
+diff --git a/App/OpenClaw/Gateway/OpenClawOverview.swift b/App/OpenClaw/Gateway/OpenClawOverview.swift
+index 6a0c0b0..57976d7 100644
+--- a/App/OpenClaw/Gateway/OpenClawOverview.swift
++++ b/App/OpenClaw/Gateway/OpenClawOverview.swift
+@@ -7,6 +7,7 @@ struct OpenClawOverview: View {
+     /// Opens a page beside the list, as More's own rows do.
+     var open: (String) -> Void
+     @State private var model = Model()
++    @AppStorage(UsageBarDirection.key) private var usageBars: UsageBarDirection = .left
+     private var attention: OpenClawAttentionCenter { .shared }
+ 
+     @MainActor @Observable final class Model {
+@@ -137,7 +138,7 @@ struct OpenClawOverview: View {
+                             HStack(alignment: .firstTextBaseline) {
+                                 Text("\(limit.provider) · \(limit.window)").font(OCLook.rowTitle).foregroundStyle(Color.hqLabel)
+                                 Spacer(minLength: dp(8))
+-                                Text("\(limit.left.formatted(.percent.precision(.fractionLength(0)))) left")
++                                Text(usageBars.text(left: limit.left))
+                                     .font(OCLook.rowNote).foregroundStyle(Color.hqLabel2).monospacedDigit()
+                             }
+                             UsageBar(left: limit.left, height: dp(6))

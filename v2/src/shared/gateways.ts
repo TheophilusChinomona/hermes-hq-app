@@ -34,7 +34,9 @@ export type SignInOptions = {
   openClaw?:boolean
 }
 
-export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string; face?:LinkedBot['face']}
+export type GatewayBot = {profile:string; name:string; unread:number; working:boolean; attention?:string; face?:LinkedBot['face']
+  /** The Bot has a photo that its window has not loaded yet. Only the owner's report carries this. */
+  photoPending?:boolean}
 export type GatewayPresence = {state:'online'|'offline'|'connecting'|'closed'; bots:GatewayBot[]}
 export type GatewaySection = GatewayPresence & {id:string; name:string; engine?: 'openclaw'; background?: boolean; sleeping?: boolean}
 export type BrowseSection = Omit<GatewaySection, 'bots'> & {row:string; bots:(GatewayBot & {row:string})[]}
@@ -59,10 +61,16 @@ export function safePresence(value:GatewayPresence, drawings=false):GatewayPrese
   const state=value.state
   if(!['online','offline','connecting','closed'].includes(state) || !Array.isArray(value.bots)) throw Error('Invalid gateway summary.')
   if(state !== 'online') return {state,bots:[]}
+  // Photos are small copies. Past this total the rest keep their drawn faces.
+  let room=4_000_000
+  const fits=(face:NonNullable<GatewayBot['face']>)=>{
+    const {image,...drawn}=face
+    return !image || (room-=image.length)>=0 ? face : drawn
+  }
   return {state,bots:value.bots.slice(0,500).map(({profile,name,unread,working,attention,face})=>{
     if(typeof profile!=='string'||!profile||profile.length>512||typeof name!=='string')throw Error('Invalid Bot summary.')
     return {profile,name:name.slice(0,160),unread:Math.max(0,Math.min(10000,Math.floor(Number(unread)||0))),working:!!working,
-      ...(drawings && face ? {face:linkedFace(face,profile)} : {}),
+      ...(drawings && face ? {face:fits(linkedFace(face,profile))} : {}),
       ...(typeof attention==='string' && attention.length && attention.length<=512?{attention}:{})}
   })}
 }

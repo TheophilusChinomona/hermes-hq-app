@@ -284,6 +284,8 @@ def assemble(src, mobile, *, profile=False):
     run('node', BASE / 'scripts/setup-art.mjs', src, cwd=BASE)
     configure_phone_provider(src)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-108.patch', cwd=BASE)
+    # Hermes 1.0.8 took the sign-in token off its page; both apps read the host's owner-only token file.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/ssh-host-token.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-gpt-live-frameless.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/openclaw-compatibility.patch', BASE / 'native/phone-group-hold.patch', cwd=BASE)
@@ -425,7 +427,36 @@ def assemble(src, mobile, *, profile=False):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/teammate-dismissals.patch',
         BASE / 'native/tailscale-addresses.patch',
+        BASE / 'native/read-aloud-locked.patch',
+        BASE / 'native/new-chat-receipts.patch',
+        BASE / 'native/screen-setup.patch',
+        BASE / 'native/collapsed-reports-unread.patch',
         cwd=BASE)
+    shutil.copy2(BASE / 'assets/HermesHQScreenSetup.zip', src / 'App/Resources/Screen/HermesHQScreenSetup.zip')
+    # Copied chat text pastes as plain text, not percent-encoded.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/copy-plain-text.patch', cwd=BASE)
+    if mobile:
+        # A new line inside a list carries the list on.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/composer-lists.patch', cwd=BASE)
+        # A session opens with one slide.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-session-open.patch', cwd=BASE)
+        # Inbox is a page under More, and can be a tab.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-inbox.patch', cwd=BASE)
+        # A late read clears only the banners it covers.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-read-clears.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / 'native/chinese-approvals.patch',
+        BASE / 'native/token-usage-name.patch',
+        BASE / 'native/late-page-bar.patch',
+        BASE / 'native/switched-off-usage.patch',
+        BASE / 'native/task-changes.patch',
+        BASE / 'native/proactivity-other-bots.patch',
+        cwd=BASE)
+    shutil.copy2(BASE / 'native/TaskPushWake.swift', src / 'App/Pages/Tasks/TaskPushWake.swift')
+    if mobile:
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+            BASE / 'native/openclaw-limits-direction.patch', BASE / 'native/task-changes-event.patch', cwd=BASE)
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-hermes-110.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

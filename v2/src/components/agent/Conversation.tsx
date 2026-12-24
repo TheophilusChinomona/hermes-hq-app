@@ -106,7 +106,7 @@ function Session({ bot, t, sid, go, leave }: ActiveProps) {
               <Select
                 label={uiText("Conversation reasoning")}
                 value={t.reasoning || ''}
-                options={effortOptions().map(([v, , label]) => [v, label])}
+                options={effortOptions(t.reasoning === 'persistent' ? { persistent_reasoning: true } : undefined).map(([v, , label]) => [v, label])}
                 change={(effort) =>
                   void action.run(
                     () => change({ profile, sid, action: 'reasoning', effort }),

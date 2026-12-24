@@ -457,3 +457,34 @@ for (const leave of [false, true]) test('retrying empty usage while ' +
   await expect(leave ? composer : meter).toBeFocused()
   expect(reads).toBe(2)
 })
+
+test('a provider switched off leaves the rail and comes back with its switch', async ({ hq: { page, server } }) => {
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (profile !== 'jasper' || method !== 'model.options') return answer(profile, method, params)
+    const usage = (used_percent: number) => ({ windows: [{ label: 'Session', used_percent }] })
+    return { providers: [
+      { slug: 'openai-codex', name: 'Codex', models: ['demo'], usage: usage(28) },
+      { slug: 'anthropic', name: 'Claude', models: ['demo'], usage: usage(40) },
+    ] }
+  }
+  const hide = async (hidden: string[]) => {
+    await page.evaluate((hidden) => {
+      const settings = JSON.parse(localStorage.getItem('hq.settings') || '{}')
+      localStorage.setItem('hq.settings', JSON.stringify({ ...settings, providerPrefs: { ...settings.providerPrefs, hidden } }))
+    }, hidden)
+    await page.reload()
+  }
+  await jasper(page)
+  const rail = page.locator('.rail-limits')
+  await expect(rail.getByRole('button', { name: /Codex.*72% left/ })).toBeVisible()
+  await expect(rail.getByRole('button', { name: /Claude.*60% left/ })).toBeVisible()
+  await hide(['openai-codex::*'])
+  await expect(rail.getByRole('button', { name: /Claude.*60% left/ })).toBeVisible()
+  await expect(rail.getByRole('button', { name: /Codex/ })).toHaveCount(0)
+  await hide(['openai-codex::*', 'anthropic::*'])
+  await expect(page.locator('#composer')).toBeVisible()
+  await expect(rail).toHaveCount(0)
+  await hide([])
+  await expect(rail.getByRole('button', { name: /Codex.*72% left/ })).toBeVisible()
+})

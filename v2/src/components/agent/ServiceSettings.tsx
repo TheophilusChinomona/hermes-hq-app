@@ -1,12 +1,13 @@
 import { uiText } from '../../shared/localization'
-import { useState, useEffect } from 'react'
+import { useCallback, useState, useEffect } from 'react'
 import { Settings2 } from 'lucide-react'
-import { useHQ } from '../../store'
+import { modal, openAgent, useHQ } from '../../store'
 import type { Endpoint, EndpointDraft } from '../../../electron/serviceSettings'
 import type { Ops } from '../../shared/types'
 import type { FeatureProps } from './AgentHub'
 import { Button, Dialog, Feedback, Row, Section, Select, Toggle, useResource } from '../ui'
 import { useAction } from './Workspace'
+import { ComputerUseReadiness, InstallTool, KeyPage, ModelChoices } from './ToolSetup'
 type Named = { profile: string; name: string }
 export function SkillProtection({ profile, name }: Named) {
   const data = useResource(() => window.hq.call('skillInfo', { profile, name }), [profile, name])
@@ -156,18 +157,24 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
     </Dialog>
   )
 }
-export function ToolOptions({ profile, name }: Named) {
+export function ToolOptions({ profile, name, label = name }: Named & { label?: string }) {
   const [open, show] = useState(false)
   return (
     <>
-      <Button icon={Settings2} plain label={'Configure ' + name} onClick={() => show(true)} />
+      <Button icon={Settings2} plain label={'Configure ' + label} onClick={() => show(true)} />
       {open && (
-        <ToolEditor key={profile + ':' + name} profile={profile} name={name} close={() => show(false)} />
+        <ToolEditor key={profile + ':' + name} profile={profile} name={name} label={label} close={() => show(false)} />
       )}
     </>
   )
 }
-function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
+const readiness: Record<string, string> = {
+  ready: 'Ready',
+  needs_keys: 'Needs a key',
+  needs_auth: 'Needs sign-in',
+  needs_setup: 'Needs setup',
+}
+export function ToolEditor({ profile, name, label, close }: Named & { label: string; close: () => void }) {
   const data = useResource(() => window.hq.call('toolOptions', { profile, name }), [profile, name])
   const locked = useHQ((s) => s.host?.readOnly)
   const action = useAction()
@@ -194,22 +201,24 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
       models.reload()
     })
   const base = { profile, name, provider, active }
+  const chosen = model || models.value?.current || ''
   return (
     <Dialog
-      label={'Configure ' + name}
+      label={'Configure ' + label}
       header
       onClose={() => {
         if (!action.busy) close()
       }}
     >
       <div className="dialog-body">
+        {name === 'computer_use' && <ComputerUseReadiness profile={profile} locked={!!locked} />}
         <Section title={'Backend for @' + profile}>
           <Feedback {...data} />
           {data.value && !data.value.length && <Row>{uiText("No backend choices on this gateway.")}</Row>}
           {item && (
             <>
               <Row
-                detail={item.status}
+                detail={[readiness[item.status] ? uiText(readiness[item.status]) : item.status, item.badge, item.about].filter(Boolean).join(' · ')}
                 right={
                   <Select
                     label={uiText("Toolset provider")}
@@ -237,28 +246,32 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                   {uiText("Use")} {provider}
                 </button>
               )}
+              {item.status === 'needs_auth' && item.nous && (
+                item.notInPlan ? <p className="hint">{uiText("Your Nous plan does not include this.")}</p> : (
+                  <button className="secondary" onClick={() => { close(); modal(); openAgent('model', 'provider-accounts', profile) }}>
+                    {uiText("Sign in to Nous")}
+                  </button>
+                )
+              )}
+              {item.setup && item.status === 'needs_setup' && !locked && (
+                <InstallTool
+                  key={provider}
+                  profile={profile}
+                  name={name}
+                  provider={provider}
+                  disabled={action.busy}
+                  done={data.reload}
+                />
+              )}
               <Feedback {...models} />
               {!!models.value?.models.length && item.active && (
                 <>
-                  <Row
-                    right={
-                      <Select
-                        label={uiText("Toolset model")}
-                        value={model || models.value.current}
-                        options={[
-                          ['', uiText("Provider default")],
-                          ...models.value.models.map((m) => [m.id, m.name] as [string, string]),
-                        ]}
-                        change={select}
-                      />
-                    }
-                  >
-                    {uiText("Model")}
-                  </Row>
+                  <Row detail={models.value.models.find((m) => m.id === chosen)?.name}>{uiText("Model")}</Row>
+                  <ModelChoices models={models.value} value={chosen} disabled={!!locked || action.busy} change={select} />
                   {!locked && (
                     <button
                       className="secondary"
-                      disabled={!model || action.busy}
+                      disabled={!model || model === models.value.current || action.busy}
                       onClick={() => save({ ...base, kind: 'model', model })}
                     >
                       {uiText("Save model")}
@@ -269,7 +282,7 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
               {item.keys.map((k) => (
                 <Row
                   key={k.name}
-                  detail={k.set ? 'Set' : 'Not set'}
+                  detail={uiText(k.set ? 'Set' : 'Not set')}
                   action={
                     locked || action.busy
                       ? undefined
@@ -279,11 +292,14 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
                         }
                   }
                 >
-                  {k.name}
+                  {k.label}
                 </Row>
               ))}
               {key && !locked && item.keys.some((k) => k.name === key) && (
                 <>
+                  {item.keys.some((k) => k.name === key && k.url) && (
+                    <KeyPage url={item.keys.find((k) => k.name === key)!.url} />
+                  )}
                   <label>
                     {key}
                     <input
@@ -313,8 +329,9 @@ function ToolEditor({ profile, name, close }: Named & { close: () => void }) {
   )
 }
 import type { Discovery } from '../../../electron/customEndpoints'
-import { useUsage, useUsageProfile } from '../useUsage'
+import { useUsage, useUsageDirection, useUsageProfile } from '../useUsage'
 import { poolAllowance } from '../../shared/usageLimits'
+import { allowance, usageTitle } from '../../shared/allowance'
 
 const blank: EndpointDraft = {
   context: undefined,
@@ -672,6 +689,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
   const profile = bot.id
   const locked = useHQ((s) => s.host?.readOnly)
   const { rows } = useUsage(useUsageProfile(profile), { settings: true })
+  const direction = useUsageDirection()
   const data = useResource(() => window.hq.call('providerPool', { profile }), [profile])
   const action = useAction()
   const [provider, choose] = useState('')
@@ -679,6 +697,8 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
   const [label, name] = useState('')
   const [edit, ask] = useState<NonNullable<Ops['providerPool'][0]['edit']>>()
   const [loginPending, pending] = useState(false)
+  const [shown, setShown] = useState<Record<string, string[]>>({})
+  const listed = useCallback((id: string, ids: string[]) => setShown((all) => ({ ...all, [id]: ids })), [])
   const keyEditing = !!(key || label || provider || edit)
   const editing = keyEditing || loginPending
   useEffect(() => {
@@ -693,11 +713,14 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
         disabled={!!locked || keyEditing}
         pending={pending}
         refresh={data.reload}
+        listed={listed}
+        left={(provider, id) => poolAllowance(rows, provider, id)}
       />
       <Section title={'Provider accounts · @' + profile}>
         <Feedback {...data} />
-        {data.value?.map((e) => {
+        {data.value?.filter((e) => !shown[e.provider]?.includes(e.id)).map((e) => {
           const left = poolAllowance(rows, e.provider, e.id)
+          const usage = left == null ? undefined : allowance(left, 0, direction)
           return <Row
             key={e.provider + ':' + e.index}
             detail={[e.provider, e.status, e.manual ? 'Manual key' : 'Managed by provider']
@@ -715,7 +738,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
             }
           >
             {e.label || e.provider + ' #' + e.index}
-            {left != null && <span> · <meter aria-label={uiText("Allowance left")} min={0} max={100} value={left} /> {Math.floor(left)}% left</span>}
+            {usage && <span> · <meter aria-label={uiText(usageTitle(direction))} min={0} max={100} value={usage.fill} /> {usage.text}</span>}
           </Row>
         })}
         {[...new Set(data.value?.map(e => e.provider))].map(p => (

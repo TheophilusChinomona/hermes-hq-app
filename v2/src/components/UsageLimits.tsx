@@ -7,6 +7,7 @@ import { threadFor, useStatus, useUsage, useUsageProfile } from './useUsage'
 import { RefreshCw } from 'lucide-react'
 import { useHQ } from '../store'
 import { providerMark } from '../shared/header-model'
+import { providerOff } from '../shared/providerMenus'
 import { activePlanWindows, type ProviderLimits } from '../shared/usageLimits'
 import { PinnedUsageDialog, usageAccounts, UsageMeter, type PinnedMeter } from './UsageMeter'
 import { Button } from './ui'
@@ -86,6 +87,13 @@ function MeterList({
   )
 }
 
+// A provider switched off leaves the rail and its panel. Usage & Limits still lists every one.
+function useShown(groups: ProviderLimits[]) {
+  const menus = useHQ((s) => s.prefs.providerPrefs)
+  const shown = groups.filter((group) => !providerOff(menus, group.slug))
+  return { shown, allOff: !!groups.length && !shown.length }
+}
+
 function Limits({ profile, sid, entry }: {
   profile: string
   sid?: string
@@ -106,9 +114,10 @@ function Limits({ profile, sid, entry }: {
   }, [sid, running, entry])
   const loading = limits.loading || (!groups.length && stats.loading)
   const failed = !!limits.error
-  if (!groups.length && !failed && !requested && !loading) return null
+  const { shown, allOff } = useShown(groups)
+  if (allOff || (!groups.length && !failed && !requested && !loading)) return null
   const reload = () => { if (!loading) limits.reload() }
-  return <RailMeters groups={groups} loading={loading} failed={failed} reload={reload} />
+  return <RailMeters groups={shown} loading={loading} failed={failed} reload={reload} />
 }
 
 function RailMeters({ groups, loading, reload, failed, refreshing, delayed }: {
@@ -209,12 +218,13 @@ function OpenClawLimits({ profile, entry }: { profile: string; entry: ProfileUsa
       (!!activeBrand && providerMark(group.slug) === activeBrand))
   const groups = activePlanWindows(result.value?.groups ?? [], now)
     .sort((a, b) => Number(isCurrent(b)) - Number(isCurrent(a)))
-  if (!groups.length && !result.error && !result.value?.refreshing && !result.loading) return null
+  const { shown, allOff } = useShown(groups)
+  if (allOff || (!groups.length && !result.error && !result.value?.refreshing && !result.loading)) return null
   const refreshing = !!result.value?.refreshing && !result.refreshExhausted
   const delayed = !!result.value?.refreshing && !!result.refreshExhausted
   return (
     <RailMeters
-      groups={groups}
+      groups={shown}
       failed={!!result.error}
       loading={result.loading}
       refreshing={refreshing}

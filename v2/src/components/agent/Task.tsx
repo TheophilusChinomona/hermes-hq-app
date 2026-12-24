@@ -431,7 +431,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
               .reverse()
               .map((c) => (
                 <Row key={c.id} detail={c.body}>
-                  {['desktop', 'user'].includes(c.author) ? uiText("You") : c.author} · {date(c.at)}
+                  {['desktop', 'user', 'dashboard'].includes(c.author) ? uiText("You") : c.author} · {date(c.at)}
                 </Row>
               ))}
           </Section>

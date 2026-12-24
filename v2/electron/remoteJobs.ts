@@ -5,6 +5,7 @@ import {maskSecrets} from '../src/shared/maskSecrets'
 import type { JobBlueprint,JobFields,JobRequest,JobResponse,JobRun,JobModel } from '../src/shared/jobs'
 import type {GatewayHttp} from './gatewayHttp'
 import {validProfile} from './connection'
+import {deliveryLabel} from '../src/shared/jobExtras'
 
 type Row=Record<string,unknown>
 const rows=(value:unknown)=>Array.isArray(value)?value.map(record):[]
@@ -19,7 +20,7 @@ const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value))
 function definition(job:Row){
   return digest([...Object.keys(fields),'id','profile','created_at','skills','skill','script','base_url','repeat',
     'timezone','no_agent','monitor_script','monitor_url','enabled_toolsets','workdir','failure_deliver','context_from',
-    'interpreter','fallback_providers','catch_up','grace_minutes','wrap_response'].map(k=>job[k]))
+    'interpreter','fallback_providers','catch_up','grace_minutes','wrap_response','jitter_seconds'].map(k=>job[k]))
 }
 function runVersion(job:Row) {
   if (!job.repeat || typeof job.repeat !== 'object' || Array.isArray(job.repeat)) return definition(job)
@@ -34,6 +35,11 @@ function validate(data:Row,create=false){
       ||(!['model','provider'].includes(key)&&!value.trim()))throw Error('A job field is invalid or too long.')
     if(maskSecrets(value)!==value)throw Error('Remove credentials from the scheduled job before saving.')
   }
+}
+export function cleanJob(fields:JobFields,skills:string[]=[]){
+  validate(fields,true)
+  if(!Array.isArray(skills)||skills.length>100||skills.some(s=>!s||safeText(s)!==s))throw Error('Check the selected skills.')
+  return {...fields,skills}
 }
 function expose(job:Row):JobResponse{
   const s=record(job.schedule)
@@ -89,6 +95,7 @@ function checkBlueprint(entry:JobBlueprint|undefined,review:{revision?:string;va
   return {key:entry.key,values,revision:review.revision}
 }
 
+const runStates:Record<string,string>={failed:'Failed',cancelled:'Cancelled'}
 function runHistory(reply:Row,profile:string,id:string){
   const stamps=new Map<string,string>()
   const runs:JobRun[]=[]
@@ -101,9 +108,11 @@ function runHistory(reply:Row,profile:string,id:string){
     const stamp=rid.slice(prefix.length)
     if(output&&/^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$/.test(stamp))stamps.set(rid,stamp)
     const started=Number(row.started_at)
+    const outcome=record(row.execution_outcome)
     runs.push({id:rid,session:!output,output:stamps.has(rid),started:Number.isFinite(started)?started:0,
       title:safeText(row.title,300),preview:safeText(row.preview,700),
-      state:row.is_active?'Running':row.archived?'Archived':safeText(row.status,50)})
+      state:row.is_active?'Running':row.archived?'Archived':safeText(row.status,50)||runStates[string(outcome.status)]||'',
+      ...(deliveryLabel(outcome.delivery_outcome)?{delivery:string(outcome.delivery_outcome)}:{})})
   }
   return {runs,stamps}
 }
@@ -149,12 +158,7 @@ export async function remoteJob(q:JobRequest,http:GatewayHttp):Promise<JobRespon
     if(q.action==='blueprint')return {review}
     return write('blueprints/instantiate',{blueprint:review.key,values:review.values})
   }
-  if(q.action==='create'){
-    validate(q.fields,true)
-    const skills=q.skills??[]
-    if(!Array.isArray(skills)||skills.length>100||skills.some(s=>!s||safeText(s)!==s))throw Error('Check the selected skills.')
-    return write('jobs',{...q.fields,skills})
-  }
+  if(q.action==='create')return write('jobs',cleanJob(q.fields,q.skills))
   if(q.action==='choices'){
     const list = await read('jobs')
     const choices = rows(list.items ?? list.jobs)

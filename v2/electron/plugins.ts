@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { maskSecrets } from '../src/shared/maskSecrets'
 import {
   pluginOrigin, countsForPluginBadge, addOnTarget,
   type PluginManagement,
@@ -12,14 +11,8 @@ import type {
   AgentPluginRow,
 } from '../vendor/hermes/gateway-contract.generated'
 import type { Hermes } from './gateway'
+import { pluginRefusal, pluginText as title, type PluginRefusal } from './pluginRefusal'
 
-const title = (v: unknown) =>
-  typeof v === 'string'
-    ? maskSecrets(v)
-        .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ' ')
-        .trim()
-        .slice(0, 500)
-    : ''
 const safeLines = (v: unknown) => (Array.isArray(v) ? v.map(title).filter(Boolean).slice(0, 70) : [])
 const validSha = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{40,64}$/i.test(v)
 function signature(p: AgentPluginRow) {
@@ -73,6 +66,11 @@ function activation(result: PluginsManageResult) {
     ...(result.activation?.load_error ? ['The plugin did not load. Check its dependencies.'] : []),
     ...(result.cleared_memory_provider ? ['Hermes also cleared the active memory provider.'] : []),
   ]
+}
+class Refused extends Error {
+  constructor(readonly refusal: PluginRefusal) {
+    super(refusal.reason)
+  }
 }
 const restartLine = 'Restart the gateway to finish activating these changes.'
 type Prepared = {
@@ -142,6 +140,8 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
         checkOwner()
         if (params.action === 'update' && error instanceof Error && error.message.includes('declares new Python dependencies'))
           return { ok: false, error: 'This plugin declares new Python dependencies.' } as PluginsManageResult
+        const refusal = pluginRefusal(error)
+        if (refusal) throw new Refused(refusal)
         throw Error('Hermes could not confirm this plugin request. Check the installed list before retrying.')
       }
     }
@@ -357,7 +357,9 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
                   message = result.consent_required
                     ? 'Review the new permissions separately.'
                     : result.scan_blocked
-                      ? 'Blocked by the Hermes safety check.'
+                      ? result.scan_verdict === 'caution'
+                        ? 'Review its safety check separately.'
+                        : 'Blocked by the Hermes safety check.'
                       : 'Update declined.'
                 }
               } catch {
@@ -395,7 +397,19 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               throw Error('The plugin changed. Review it again.')
             checkedCurrent = current
           }
-          const result = await ask(item.params)
+          const force = (label: string, description: string, lines: string[]) => ({
+            ...prepare({ ...item, params: { ...item.params, force: true } }, description, lines),
+            confirm: label,
+          })
+          let result: PluginsManageResult
+          try {
+            result = await ask(item.params)
+          } catch (error) {
+            if (!(error instanceof Refused)) throw error
+            return error.refusal.elsewhere && item.params.action === 'remove' && !item.params.force
+              ? force('Uninstall Anyway', error.message, [])
+              : blocked(error.message)
+          }
           if (item.match && item.params.action === 'update' && note(item.match, result))
             return { ...blocked('Hermes requires review of new Python dependencies on its computer.'),
               computer: [item.params.name!] }
@@ -429,16 +443,23 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
                 safeLines(result.delta_lines),
               )
             }
+            const findings = [
+              ...safeLines(result.warnings),
+              ...(result.scan_findings ?? [])
+                .slice(0, 30)
+                .map((v) => title(v.severity) + ' · ' + title(v.description)),
+            ]
+            if (result.scan_blocked && result.scan_verdict === 'caution' && item.params.action === 'update' && !item.params.force)
+              return force(
+                'Update Anyway',
+                'The Hermes safety check found something to review. Nothing was changed. Update only if you trust this plugin.',
+                findings,
+              )
             return blocked(
               result.scan_blocked
                 ? 'Hermes blocked this plugin after its safety check.'
                 : 'The gateway declined this change. Check the source, permissions and installed version.',
-              [
-                ...safeLines(result.warnings),
-                ...(result.scan_findings ?? [])
-                  .slice(0, 30)
-                  .map((v) => title(v.severity) + ' · ' + title(v.description)),
-              ],
+              findings,
             )
           }
           return done(

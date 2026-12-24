@@ -1,0 +1,87 @@
+.approval-jobs {
+  display: grid;
+  gap: var(--gap-compact);
+  min-width: 0;
+  margin: var(--gap-compact) 0;
+  padding: 0;
+  border: 0;
+}
+.approval-jobs legend,
+.approval-lines dt,
+.approval-why,
+.approval-place summary {
+  color: var(--muted);
+}
+.approval-jobs legend {
+  padding: 0;
+  font-size: var(--type-caption);
+}
+.approval-jobs label {
+  display: flex;
+  gap: var(--gap-compact);
+  align-items: center;
+  min-height: var(--control-compact);
+}
+.approval-jobs input {
+  flex: none;
+}
+.approval-jobs span,
+.approval-lines dd,
+.approval-job p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.approval-job p {
+  white-space: pre-wrap;
+  line-height: 1.45;
+  user-select: text;
+}
+.approval-job p.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 9;
+  overflow: hidden;
+}
+.approval-job .link {
+  min-height: var(--control-compact);
+}
+.approval-lines {
+  display: grid;
+  gap: 2px;
+  margin: var(--gap-compact) 0;
+}
+.approval-lines > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--gap-compact);
+}
+.approval-lines dd {
+  margin: 0;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.approval-place {
+  margin: var(--gap-compact) 0;
+}
+.approval-place summary {
+  cursor: pointer;
+}
+.approval-lines .warn :is(dt, dd),
+.approval-place summary.warn,
+.approval-unclear {
+  color: var(--danger);
+}
+.approval-why {
+  margin: var(--gap-compact) 0;
+  font-size: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+.approval-always {
+  margin: var(--gap-compact) 0;
+  padding-top: var(--gap-compact);
+  border-top: 1px solid var(--line);
+}
+/* Cancel takes the focus. Keep it off the edge of a card that scrolls. */
+.approval-always button {
+  scroll-margin-block: var(--gap-standard);
+}

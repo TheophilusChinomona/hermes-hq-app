@@ -31,6 +31,8 @@ export type JobRun = {
   state: string
   session: boolean
   output: boolean
+  /** Set only when the result may not have reached its destination. */
+  delivery?: string
 }
 export type JobModel = Pick<JobFields,'model'|'provider'>
 export type BlueprintReview = {key:string; values:Record<string,string>; revision:string}

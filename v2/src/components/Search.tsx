@@ -284,9 +284,9 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       if(matchWords('Edit pins sidebar layout order tabs separators pinned destinations ' + uiText('Edit pins'),q))hits.push({
         section:'Workspace',name:'Edit pins',detail:'Show, hide or reorder destinations for this gateway',icon:<navigationIcons.pin size={20}/>,action:()=>modal('pins')
       })
-      if (!openClaw && matchWords('Usage gateway history tokens sessions cost analytics ' + uiText('Usage'), q)) {
+      if (!openClaw && matchWords('Usage gateway history tokens sessions cost analytics ' + uiText('Token Usage'), q)) {
         const Icon = railItem('usage').icon
-        hits.push({ section: 'Workspace', name: 'Usage', detail: 'Gateway usage history',
+        hits.push({ section: 'Workspace', name: 'Token Usage', detail: 'Gateway usage history',
           icon: <Icon size={20}/>, action: () => openRail('usage') })
       }
       for (const id of workPages) {
@@ -344,7 +344,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         const Icon = preferenceIcons[tab]
         hits.push({
           section: bot ? botSettings : 'Settings · ' + thisComputer(host?.platform),
-          name: name === 'Usage' && hits.some(h => h.name === name) ? 'Bot usage & billing' : name,
+          name: name === 'Usage' && hits.some(h => h.name === 'Token Usage') ? 'Bot usage & billing' : name,
           detail: name !== tab ? tab : undefined,
           icon: <Icon className="setting-mark" size={22} />,
           action: () => open ? modal(open, target) : settings(tab, target, focus),
@@ -359,7 +359,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           action: showLinkedBots,
         })
       for (const { section, route, name, detail, fieldKey } of configurationResults(q, host, fields)) {
-        if (!openClaw && route.page==='system' && route.query==='gateway-usage' && hits.some(h => h.name==='Usage')) continue
+        if (!openClaw && route.page==='system' && route.query==='gateway-usage' && hits.some(h => h.name==='Token Usage')) continue
         if (openClaw && markets.some(({ id }) => clawPlaces[id] === route.query)) continue
         // Keep richer gateway search terms. Don't duplicate a common work result.
         if (openClaw && (route.query === 'schedules' || route.query === 'jobs' || route.query === 'projects')) {

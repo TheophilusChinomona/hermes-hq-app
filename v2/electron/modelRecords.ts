@@ -301,6 +301,9 @@ export function routes(raw: Row, presets?: Row): Routes {
     daybreak: row.daybreak === true,
     credential: !!row.api_key,
     fallbacks: backups(row.fallback_providers),
+    ...(clean(row.instructions, 8000) ? { instructions: clean(row.instructions, 8000) } : {}),
+    ...(strings(row.toolsets).length ? { toolsets: strings(row.toolsets) } : {}),
+    ...(clean(row.profile) ? { profile: clean(row.profile) } : {}),
   }))
   return {
     backend: field(raw.configured || 'default'),
@@ -322,6 +325,22 @@ export function primary(names: string[], name: string) {
   ensure(names.length === new Set(names).size, 'Use a different name for every route.')
   ensure(!name || names.includes(name), 'The default route must be in the list.')
   return name || null
+}
+function routeBrief(row: RouteMap['options'][number], old: Row, patch: Row) {
+  const text = row.instructions?.trim() ?? ''
+  if (text !== clean(old.instructions, 8000)) {
+    ensure(text.length <= 8000 && !/[\0-\x08\x0b-\x1f]/.test(text) && maskSecrets(text) === text,
+      'Shorten the standing instructions and remove any keys.')
+    if (text) patch.instructions = text
+    else delete patch.instructions
+  }
+  const tools = row.toolsets ?? []
+  ensure(Array.isArray(tools) && tools.length <= 200, 'Choose tools from the list.')
+  if (JSON.stringify(tools) !== JSON.stringify(strings(old.toolsets))) {
+    const names = [...new Set(tools.map((name) => field(name)))]
+    if (names.length) patch.toolsets = names
+    else delete patch.toolsets
+  }
 }
 const credentials = 'Choose a new key or clear the saved one before changing the endpoint or provider.'
 export function routesPatch(map: RouteMap, current: Routes, raw: Row) {
@@ -384,6 +403,8 @@ export function routesPatch(map: RouteMap, current: Routes, raw: Row) {
     } else delete patch.daybreak
     if (row.fallbacks === undefined) delete patch.fallback_providers
     else patch.fallback_providers = backupPatch(row.fallbacks, old.fallback_providers)
+    // A profile route ignores both fields. Leave whatever it already stores.
+    if (!old.profile) routeBrief(row, old, patch)
     return patch
   })
   return {

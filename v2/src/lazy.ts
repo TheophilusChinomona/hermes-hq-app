@@ -16,6 +16,7 @@ export const load = {
   skills: () => import('./components/Skills'),
   connectApps: () => import('./components/ConnectApps'),
   connectionCard: () => import('./components/ConnectionCard'),
+  deviceRequest: () => import('./components/DeviceRequest'),
   screen: () => import('./components/Screen'),
   watchBrowser: () => import('./components/WatchBrowser'),
   voice: () => import('./components/Voice'),

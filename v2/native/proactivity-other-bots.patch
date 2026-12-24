@@ -1,0 +1,204 @@
+diff --git a/App/Settings/ProactivityBetaPage.swift b/App/Settings/ProactivityBetaPage.swift
+index 552e0d4..ccaff8f 100644
+--- a/App/Settings/ProactivityBetaPage.swift
++++ b/App/Settings/ProactivityBetaPage.swift
+@@ -73,16 +73,66 @@ final class ProactivityRowCache {
+         let snapshot = ProactivityBeta.RowSnapshot(status)
+         guard snapshots[key] != snapshot else { return }
+         snapshots[key] = snapshot
+-        if let data = try? JSONEncoder().encode(snapshots) { UserDefaults.standard.set(data, forKey: Self.storeKey) }
++        save()
+     }
+ 
+     func value(account: String?, profile: String) -> String? {
+         ProactivityBeta.rootRowValue(snapshots[Self.key(account: account, profile: profile)])
+     }
+ 
+-    /// The root row's value for the bot the page opens on.
++    /// The root row's value: the bot the page opens on, or how many others are on while that one is off.
+     func value(services: any AppServices) -> String? {
+-        value(account: (services as? AppModel)?.account?.id, profile: ProactivityBetaModel.defaultProfile(services))
++        let account = (services as? AppModel)?.account?.id
++        let main = ProactivityBetaModel.defaultProfile(services)
++        let others = services.bots.filter { !$0.hidden && $0.id != main }.map { snapshots[Self.key(account: account, profile: $0.id)] }
++        return ProactivityBeta.rootRowValue(main: snapshots[Self.key(account: account, profile: main)], others: others)
++    }
++
++    func isOn(account: String?, profile: String) -> Bool {
++        snapshots[Self.key(account: account, profile: profile)]?.enabled == true
++    }
++
++    /// The bots the root row speaks for; a change reads them again.
++    static func profiles(_ services: any AppServices) -> [String] {
++        let ids = services.bots.filter { !$0.hidden }.map(\.id)
++        return ids.isEmpty ? ["default"] : ids
++    }
++
++    @ObservationIgnored private var lastRead: [String: Date] = [:]
++
++    /// Reads every shown bot's status when Settings opens, at most once in 15 seconds for each.
++    func refresh(services: any AppServices) async {
++        let store = (services as? SettingsServices)?.capabilities as? CapabilitiesStore
++        guard let client = store?.client ?? (services as? AppModel)?.client else { return }
++        await refresh(client, account: (services as? AppModel)?.account?.id, profiles: Self.profiles(services))
++    }
++
++    func refresh(_ client: any GatewayClient, account: String?, profiles: [String], now: Date = Date()) async {
++        let due = profiles.filter { id in
++            lastRead[Self.key(account: account, profile: id)].map { now.timeIntervalSince($0) >= 15 } ?? true
++        }
++        for id in due { lastRead[Self.key(account: account, profile: id)] = now }
++        let reads = due.map { id in
++            Task {
++                do {
++                    note(try await ProactivityBetaAPI.status(client, profile: id), account: account, profile: id)
++                } catch {
++                    // Without the add-on there is nothing to be on. Any other failure keeps the last status seen.
++                    if ProactivityBetaAPI.isRouteMissing(error) { forget(account: account, profile: id) }
++                    else { lastRead[Self.key(account: account, profile: id)] = nil }
++                }
++            }
++        }
++        for read in reads { await read.value }
++    }
++
++    private func forget(account: String?, profile: String) {
++        guard snapshots.removeValue(forKey: Self.key(account: account, profile: profile)) != nil else { return }
++        save()
++    }
++
++    private func save() {
++        if let data = try? JSONEncoder().encode(snapshots) { UserDefaults.standard.set(data, forKey: Self.storeKey) }
+     }
+ }
+ 
+@@ -180,6 +230,9 @@ final class ProactivityBetaModel {
+         return visible.isEmpty ? [("default", "Hermes")] : visible
+     }
+ 
++    /// The bot menu marks the bots that have Proactivity on.
++    func isOn(_ id: String) -> Bool { ProactivityRowCache.shared.isOn(account: accountID, profile: id) }
++
+     var botName: String {
+         botChoices.first { $0.id == profile }?.name ?? DisplayName.title(profile)
+     }
+@@ -1422,7 +1475,22 @@ private struct ProactivityHeaderRow: View {
+             } else {
+                 Menu {
+                     Picker("Bot", selection: selection) {
+-                        ForEach(model.botChoices, id: \.id) { bot in Text(bot.name).tag(bot.id) }
++                        ForEach(model.botChoices, id: \.id) { bot in
++                            Group {
++                                if model.isOn(bot.id) {
++                                    Label { Text(bot.name) } icon: {
++                                        Image(systemName: "circle.fill")
++                                            .symbolRenderingMode(.palette)
++                                            .foregroundStyle(Color.hqGreen)
++                                            .imageScale(.small)
++                                    }
++                                    .accessibilityLabel("\(bot.name), Proactivity on")
++                                } else {
++                                    Text(bot.name)
++                                }
++                            }
++                            .tag(bot.id)
++                        }
+                     }
+                     .pickerStyle(.inline)
+                 } label: {
+diff --git a/App/Settings/SettingsRootView.swift b/App/Settings/SettingsRootView.swift
+index 1c48c58..09a3188 100644
+--- a/App/Settings/SettingsRootView.swift
++++ b/App/Settings/SettingsRootView.swift
+@@ -1236,6 +1236,7 @@ struct SettingsRootView: View {
+                         router.push(ProactivityBetaPage.make(router: router))
+                     }
+                     .accessibilityIdentifier("settings.proactivity-beta")
++                    .task(id: ProactivityRowCache.profiles(model.services)) { await ProactivityRowCache.shared.refresh(services: model.services) }
+                 }
+             } header: { HQSectionLabel { Text("System & Alerts") } }
+             .hqFormGroup(sharedValues)
+@@ -1304,7 +1305,12 @@ struct SettingsRootView: View {
+             if !items.isEmpty {
+                 Section {
+                     ForEach(items) { item in
+-                        directoryRow(item, more: more)
++                        if item == .proactivity {
++                            directoryRow(item, more: more)
++                                .task(id: ProactivityRowCache.profiles(model.services)) { await ProactivityRowCache.shared.refresh(services: model.services) }
++                        } else {
++                            directoryRow(item, more: more)
++                        }
+                     }
+                 } header: { HQSectionLabel { Text(hqText(group.title)) } }
+                 .environment(\.hqSourceListRows, true)
+diff --git a/HermesKit/Plugins/ProactivityBeta.swift b/HermesKit/Plugins/ProactivityBeta.swift
+index f37d750..33539a9 100644
+--- a/HermesKit/Plugins/ProactivityBeta.swift
++++ b/HermesKit/Plugins/ProactivityBeta.swift
+@@ -692,6 +692,14 @@ nonisolated enum ProactivityBeta {
+         return "On · Next \(clockWords(String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0), locale: locale))"
+     }
+ 
++    /// The root row over every bot shown: the main bot's own state, unless it is off and other bots are on
++    /// ("On for 1 Bot", "On for 3 Bots"). `others` holds nil for a bot whose status isn't known.
++    static func rootRowValue(main: RowSnapshot?, others: [RowSnapshot?], now: Date = Date(), locale: Locale = .current) -> String? {
++        let on = others.filter { $0?.enabled == true }.count
++        guard main?.enabled != true, on > 0 else { return rootRowValue(main, now: now, locale: locale) }
++        return on == 1 ? "On for 1 Bot" : "On for \(on) Bots"
++    }
++
+     // MARK: Headline
+ 
+     /// The page's state at a glance, by priority: off, a timer Hermes would not set, a check-in under way, paused,
+diff --git a/Tests/Settings/ProactivityBetaTests.swift b/Tests/Settings/ProactivityBetaTests.swift
+index d1d8373..68d68c7 100644
+--- a/Tests/Settings/ProactivityBetaTests.swift
++++ b/Tests/Settings/ProactivityBetaTests.swift
+@@ -901,6 +901,46 @@ struct ProactivityBetaTests {
+         #expect(try JSONDecoder().decode(ProactivityBeta.RowSnapshot.self, from: data) == chicago)
+     }
+ 
++    @Test func settingsRootRowCountsOtherBotsWhileTheMainOneIsOff() throws {
++        let now = Self.utcDate("2026-11-26T10:00:00Z")
++        var s = try Self.status(Self.fullPayload)
++        let on = ProactivityBeta.RowSnapshot(s)
++        s.enabled = false
++        let off = ProactivityBeta.RowSnapshot(s)
++        func row(_ main: ProactivityBeta.RowSnapshot?, _ others: [ProactivityBeta.RowSnapshot?]) -> String? {
++            ProactivityBeta.rootRowValue(main: main, others: others, now: now, locale: Self.us)
++        }
++        #expect(row(on, [on, on]) == "On · Next 8:00 AM", "the main bot speaks for itself")
++        #expect(row(off, []) == "Off")
++        #expect(row(off, [off, nil]) == "Off")
++        #expect(row(off, [on, off]) == "On for 1 Bot")
++        #expect(row(nil, [on, on, nil]) == "On for 2 Bots")
++        #expect(row(nil, [nil]) == nil, "blank before any status")
++    }
++
++    @MainActor @Test func settingsRowReadsEveryBotAndForgetsAMissingAddOn() async {
++        let cache = ProactivityRowCache()
++        let account = "row-test-" + UUID().uuidString
++        let start = Date()
++        let client = PagesFakeClient { request in
++            guard request.query["profile"] != "wren" else { throw httpError(404, "Not Found") }
++            return ["enabled": .bool(request.query["profile"] == "ivy")]
++        }
++        let bots = ["default", "ivy", "wren"]
++        await cache.refresh(client, account: account, profiles: bots, now: start)
++        #expect(cache.isOn(account: account, profile: "ivy") && !cache.isOn(account: account, profile: "default"))
++        #expect(cache.value(account: account, profile: "wren") == nil)
++        await cache.refresh(client, account: account, profiles: bots, now: start.addingTimeInterval(5))
++        #expect(client.log.count == 3, "nothing is read again within 15 seconds")
++        client.respond { _ in throw URLError(.timedOut) }
++        await cache.refresh(client, account: account, profiles: ["ivy"], now: start.addingTimeInterval(20))
++        #expect(cache.isOn(account: account, profile: "ivy"), "a failed read keeps the last status")
++        client.respond { _ in throw httpError(404, "Not Found") }
++        await cache.refresh(client, account: account, profiles: bots, now: start.addingTimeInterval(21))
++        #expect(!cache.isOn(account: account, profile: "ivy"))
++        #expect(cache.value(account: account, profile: "default") == nil)
++    }
++
+     @Test func specWordsAreExact() throws {
+         #expect(ProactivityBeta.featureSentence == "Proactivity lets your bot keep an eye on what you’ve left open (replies you owe, deadlines, trips) and tell you in its chat. It only reads; it never sends, books or changes anything for you.")
+         #expect(ProactivityBeta.disclosure == "It reads this bot’s 1:1 chats, its connected apps (calendar, mail, Slack, Notion) and, on your main bot, your chats with your other bots and their unanswered reports — read-only. It can optionally run read-only command-line tools. What it reads goes only to the model your bot already uses.")

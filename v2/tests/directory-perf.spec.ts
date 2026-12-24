@@ -67,7 +67,10 @@ test('24-profile gateway with RTT, 1 stalled and 1 failing profile streams Proje
     console.log('HQ_PERF', { metric: 'juno-methods', count: afterProjects.callsByProfile.juno ?? 0, methods: junoMethods })
     expect(afterProjects.totalWsUpgrades).toBeLessThanOrEqual(24)
     expect(net.count('projects.list', 'juno')).toBeLessThanOrEqual(2)
-    expect(afterProjects.callsByProfile.juno ?? 0, `juno methods: ${JSON.stringify(junoMethods)}`).toBeLessThanOrEqual(6)
+    // Connecting asks once whether each provider's sign-in still works. Hermes 1.1 starts its own checks from that read.
+    const signInReads = net.count('provider.auth.status', 'juno')
+    expect(signInReads).toBeLessThanOrEqual(1)
+    expect((afterProjects.callsByProfile.juno ?? 0) - signInReads, `juno methods: ${JSON.stringify(junoMethods)}`).toBeLessThanOrEqual(6)
     expect(await main.getByText(/Project \d+ /).count()).toBeGreaterThanOrEqual(20)
 
     // Chats view also streams healthy profiles immediately around stalled juno and failing wren.

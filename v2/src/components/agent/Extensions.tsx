@@ -99,6 +99,7 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
   const [values, edit] = useState<Record<string, string | boolean>>({})
   const [pending, review] = useState<PluginChange>()
   const [notice, inform] = useState('')
+  const [refused, refuse] = useState<{ reason: string; elsewhere: boolean }>()
   const action = useAction()
   const data = updated || read.value?.plugin
   const count = Object.keys(values).length
@@ -109,7 +110,12 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
   const apply = () =>
     void action.run(async () => {
       if (!pending) return
-      const response = await window.hq.call('pluginAction', { profile, key, change: pending })
+      const force = refused?.elsewhere && pending.action === 'toggle' && !pending.enable
+      const response = await window.hq.call('pluginAction', {
+        profile, key, change: force ? { ...pending, force: true } : pending,
+      })
+      if (response.refused) return refuse(response.refused)
+      refuse(undefined)
       set(response.plugin)
       review(undefined)
       edit({})
@@ -150,20 +156,24 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
                 The change applies to @{profile} and may reload the plugin, its commands, or its servers.
                 Enable only plugins you trust.
               </p>
+              {refused && <p role="alert" className="error">{refused.reason}</p>}
               <div className="agent-actions">
                 <button
                   className="secondary"
                   disabled={action.busy}
                   onClick={() => {
                     review(undefined)
+                    refuse(undefined)
                     action.reset()
                   }}
                 >
                   {uiText("Cancel")}
                 </button>
-                <button className="primary" disabled={action.busy} onClick={apply}>
-                  {action.busy ? <Spinner /> : uiText("Confirm plugin change")}
-                </button>
+                {(!refused || refused.elsewhere) && (
+                  <button className={refused ? 'secondary danger' : 'primary'} disabled={action.busy} onClick={apply}>
+                    {action.busy ? <Spinner /> : refused ? uiText('Turn Off Anyway') : uiText("Confirm plugin change")}
+                  </button>
+                )}
               </div>
             </div>
           ) : (

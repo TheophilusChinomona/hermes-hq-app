@@ -43,7 +43,7 @@ test('recording retries a rejected Opus start and passes the M4A container to sp
 
 test('screen setup is bundled independently and health fallback only follows a missing route', async () => {
   const archive = await screenSetupArchive('assets')
-  assert.equal(archive.data.byteLength, 550200)
+  assert.equal(archive.data.byteLength, 537549)
   const status = { display: 'This Mac', installed: true, running: true, supported: true, missing: [] }
   const calls: string[] = []
   const result = await checkScreenSetup(

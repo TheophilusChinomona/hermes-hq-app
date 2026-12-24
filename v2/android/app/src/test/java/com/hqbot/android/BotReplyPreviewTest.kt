@@ -85,6 +85,38 @@ class BotReplyPreviewTest {
         }, calls)
     }
 
+    @Test fun reportsThatAskNothingLeaveABotChatRead() = runBlocking {
+        val report = message("user", "[Cron delivery: Daily notes]\nThe print run finished.", 4)
+        val filed = message("assistant", "Filed the notes.", 5)
+        val asking = message("user", "[Cron delivery: Daily notes]\n1. Should I water the plants today?", 4)
+        val thread = ThreadRef("ivy", "studio", "Bot Chat", updated = 105_000, unread = true, readThrough = 103_000)
+        suspend fun settled(ref: ThreadRef, marker: Long?, vararg rows: JSONObject): Boolean {
+            val demo = DemoGateway("ivy", SampleWorkspace(), this) {}
+            val api = object : HqApi by demo {
+                override suspend fun request(path: String, method: String, body: JSONObject?, profile: String) = page(*rows)
+            }
+            val book = BotPreviews()
+            assertEquals(ref, book.settle(ref, marker))
+            assertTrue(book.load(api, listOf(owner)) { true })
+            val saved = BotPreviews().also { it.restore(book.json().objects(), listOf(bot())) }
+            assertEquals(book.settle(ref, marker), saved.settle(ref, marker))
+            return !book.settle(ref, marker).unread
+        }
+        assertTrue(settled(thread, null, early, last, report, filed))
+        assertTrue(settled(thread, null, early, last, message("user", "Message from agent 'cedar': notes", 4), message("assistant", "[SILENT]", 5)))
+        assertFalse("a question", settled(thread, null, early, last, asking, filed))
+        assertFalse("a question back", settled(thread, null, early, last, report, message("assistant", "Shall I send it?", 5)))
+        assertFalse("a reply", settled(thread, null, early, last, message("assistant", "One more thing.", 5)))
+        assertFalse("marked unread here", settled(thread, -1L, early, last, report, filed))
+        assertFalse("marked unread elsewhere", settled(thread.copy(readThrough = 105_000), null, early, last, report, filed))
+        assertFalse("no read time", settled(thread.copy(readThrough = null), null, early, last, report, filed))
+        assertFalse("newer than the page", settled(thread.copy(updated = 106_000), null, early, last, report, filed))
+        val long = Array(160) { message("assistant", "Filed.", 10L + it).put("source", "cron") }
+        assertFalse("history not reached", settled(thread.copy(updated = 200_000), null, *long))
+        assertTrue(quietUpdate("[Cron delivery: Daily notes] Done."))
+        assertFalse(quietUpdate("Thanks"))
+    }
+
     @Test fun cacheChecksChatIdentityAndUsesCountBeforeHeartbeatChanges() = runBlocking {
         var calls = 0
         val demo = DemoGateway("ivy", SampleWorkspace(), this) {}

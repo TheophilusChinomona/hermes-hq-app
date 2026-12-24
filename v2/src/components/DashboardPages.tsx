@@ -56,6 +56,7 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
         key: before.key,
         change: { action: 'toggle', enable: true, revision: before.plugin.revision },
       })
+      if (result.refused) throw Error(result.refused.reason)
       if (!result.plugin.enabled)
         throw Error('The gateway could not confirm activation. Refresh and check the installed plugin.')
       refresh()

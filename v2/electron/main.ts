@@ -34,6 +34,7 @@ import { Folders } from './folders'
 import { FavoriteFolders } from './favoriteFolders'
 import { favoriteAccountDigest, favoriteStatus, localFavoriteGateway } from './favoriteStatus'
 import {LinkPreviews} from './linkPreview'
+import {WebVideos} from './webVideo'
 import {BrowserHistory} from './browserHistory'
 import { Recovery } from './recovery'
 import { Uploads } from './uploads'
@@ -82,6 +83,7 @@ import { createOwnedChat } from './ownedChat'
 import { agentOperations, chatLinkStore, documentStore, localRoster, reminderStore } from './agent'
 import { Hermes } from './gateway'
 import {ThreadSeeds,withdrawQueued} from './threadSessions'
+import {steerQueued,steerReceipt,withdrawSend} from './queuedInput'
 import {AppGroups} from './appGroups'
 import {RoomControls} from './roomControls'
 import {schemaIndex} from '../src/shared/settingsIndex'
@@ -93,6 +95,15 @@ import {remoteEnvironment,EnvironmentReveal} from './environment'
 import {connectorHealth,healthFile} from './connectorHealth'
 import {marketCatalog} from './marketplace'
 import {mcpPolicies} from './mcpPolicies'
+import {jobExtras} from './jobExtras'
+import {safetyRules} from './safetyRules'
+import { followPage } from './pageLifecycle'
+import { confirmDevice } from './userDevice/confirm'
+import { findOnPath, UserDevices, type DeviceLink } from './userDevice/service'
+import { detectDeviceFacts, realDescriptorHost } from './userDevice/descriptor'
+import { USER_DEVICE_SETTINGS_FILE } from './userDevice/settings'
+import {agentMachines} from './agentMachines'
+import {shellMachines} from './shellMachines'
 import {Composio,projectFile} from './composio'
 import {ComposioApi} from './composioApi'
 import {ComposioGateway} from './composioGateway'
@@ -112,11 +123,16 @@ import { MacPush } from './macPush'
 import { Phone, assertPhoneIdle, phoneFile } from './phone'
 import { talkTiming } from '../src/shared/talkEndpoint'
 import { LiveVoice } from './liveVoice'
+import { geminiModels, liveAccess, saveLiveAccess } from './liveAccess'
+import { GatewayVersions } from './gatewayVersions'
+import { shareDebugReport } from './debugShare'
+import { speechToText, saveSpeechToText } from './speechToText'
 import { LiveWords, openRecognizer, languageModel } from './liveWords'
 import {remoteMessaging} from './remoteMessaging'
 import {channelSetup} from './channelSetup'
 import * as serviceSettings from './serviceSettings'
 import * as maintenance from './maintenance'
+import { skillReview } from './skillReview'
 import {mergedChats,reviewProject,updateProjectReview} from './projectReview'
 import { ViewingLease } from './viewing'
 import {gatewayReadMark} from './readMark'
@@ -167,21 +183,24 @@ import { LinkedChats } from './linkedChat'
 import { readLinkedBots } from '../src/shared/linkedBots'
 import {BackgroundGateways} from './backgroundGateways'
 import {safePresence,type GatewayPresence,type GatewaySection} from '../src/shared/gateways'
+import { RosterPhotos } from './rosterPhotos'
 import { normalizeGateway, signInRemote, inspectGateway } from './remoteAuth'
 import { accessSignIn } from './accessSignIn'
 import {InstructionJournal} from './instructions'
 import {WatchBrowser} from './watch'
-import { publishWindowVisibility, UtilityWindows } from './utilityWindows'
+import { publishWindowVisibility, reachesUtilities, UtilityWindows } from './utilityWindows'
 import {BoardEvents} from './boardEvents'
 import {pluginSocket} from './pluginSocket'
-import {Shells} from './shells'
+import {Shells,type ShellConsent} from './shells'
 import {terminalAccess} from './terminalAccess'
 import { CloudPortal, validGrant } from './cloudPortal'
 import { CloudSleep } from './cloudSleep'
 import { CloudManager } from './cloudManager'
+import { archiveList, BotTransfer, savedGateway, targetLocked, transferOffer, unlessLocked } from './botTransfer'
 import { CloudDesktop } from './cloudDesktop'
 import { PrivateRecord } from './privateRecord'
 import { CommandHistory } from './commandHistory'
+import { PromptHistory } from './promptHistory'
 import { ComposerReferences } from './composerReferences'
 import { accessMessage, approvalRequest } from '../src/shared/hermesCommands'
 import { billing } from './billing'
@@ -191,7 +210,7 @@ import { SSHSignIn } from './sshIdentity'
 import { sshPreviewTarget } from '../src/shared/ssh'
 import { SSHGateway } from './sshGateway'
 import { remoteAttach } from './remoteTransport'
-import { clientFor, hydrateMacLoginEnv, hydrateWindowsInstall, localInstallation } from './connection'
+import { clientFor, hydrateMacLoginEnv, hydrateWindowsInstall, localCommand, localInstallation } from './connection'
 import {
   createProxyTlsSocket,
   installSystemCACertificates,
@@ -232,6 +251,7 @@ const cloudSleep = new CloudSleep((hostname, asleep) => {
     background.sleepChanged(gateway.id, asleep)
     sourceBroker.changed(gateway.id)
   }
+  shellMachinesChanged()
 })
 const cloud=new CloudManager(new CloudPortal(new PrivateRecord(join(root,'cloud-portal.bin'),safeStorage,validGrant),(input,init)=>fetch(input,init)),cloudSleep)
 const cloudDesktop=new CloudDesktop()
@@ -469,7 +489,7 @@ const sourceBroker = new GatewaySourceBroker(() => {
 }, undefined, undefined, (id,value) => background.report(id,value))
 // Closed accounts may advertise labels, never an authenticated read handle.
 const sidebarReads: OwnerReads<SidebarBatch> = new OwnerReads(source => windows.get(source)?.sessionOwner(), sourceBroker.budget)
-accounts.onDirectoryChange = () => sourceBroker.changed()
+accounts.onDirectoryChange = () => { sourceBroker.changed(); shellMachinesChanged() }
 const background=new BackgroundGateways(connectionFor,updateBadge,(id, markers) => {
   directoryMarkers.set(id, markers)
   const release = sourceBroker.retain(id)
@@ -481,6 +501,12 @@ const background=new BackgroundGateways(connectionFor,updateBadge,(id, markers) 
 function sleeping(id: string) {
   return !!id && !accounts.isOpenClaw(id) && !accounts.sshRecord(id) && cloudSleep.has(accounts.base(id))
 }
+// Skip machines that would need waking, signing in or a new SSH connection.
+const gatewayVersions = new GatewayVersions(() => accounts.list().gateways
+  .filter(({ id, engine, transport }) => !engine && !sleeping(id) && (transport !== 'ssh' || windows.has(id)))
+  .map(({ id }) => ({ id, grant: accounts.directoryGrant(id), fetch: () => accounts.session(id).authenticatedFetch })))
+const rosterPhotos = new RosterPhotos()
+const photoGrant = (id: string) => String(id ? accounts.directoryGrant(id) : identityFor(''))
 function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/shared/gateways').GatewayMarker>) {
   return new DirectoryReader(connectionFor(id), markers,
     accounts.isOpenClaw(id) ? () => {
@@ -488,26 +514,39 @@ function directoryFor(id: string, markers?: ReadonlyMap<string, import('../src/s
       const profiles = new OpenClawProfiles(join(root, 'gateways', id), safeStorage)
       return {
         roster: async () => profiles.apply(await chat.roster({}, true)),
+        photo: profile => chat.rpc(profile, 'profiles.get_asset', { name: profile, asset: 'avatar' }),
         close: () => chat.close(),
       }
     } : undefined, () => sleeping(id), {
       offline: () => sourceBroker.offline(id),
       reconnected: () => { void sourceBroker.reconnected(id).catch(() => sourceBroker.offline(id)) },
-    })
-  if (!windows.has(id) && ![...windows.values()].some(window => window.linked.uses(id))) accounts.release(id)
+      ...(id && mac && !accounts.isOpenClaw(id) ? { listing: () => userDevices().listing(id) } : {}),
+    }, (rows, load) => rosterPhotos.read(id, photoGrant(id), rows, load))
+  if (!gatewayInUse(id)) accounts.release(id)
 }
-function connectionFor(id:string, current: () => void = () => {}):typeof clientFor {
+// Which Bots on other machines may use this Mac. One authority serves every window.
+let deviceAuthority: UserDevices | undefined
+const userDevices = () => deviceAuthority ??= new UserDevices(join(root, USER_DEVICE_SETTINGS_FILE), deviceId =>
+  detectDeviceFacts(realDescriptorHost({
+    appVersion: app.getVersion(),
+    findOnPath: command => findOnPath(command, localCommand().env.PATH),
+    hermesToolsDirs: [join(process.env.HERMES_HOME || join(homedir(), '.hermes'), 'tools')],
+  }), deviceId))
+function connectionFor(id:string, current: () => void = () => {}, userDevice?: DeviceLink['declaration']):typeof clientFor {
   return id
     ? (profile='default',_start=false,rooms=false)=>clientFor(profile,false,rooms,()=>{
         current()
         const session=accounts.session(id)
         if(session.ssh)return session.ssh.attach(profile,rooms)
         return remoteAttach(accounts.base(id),profile,session.authenticatedFetch,rooms,session.access)
-      })
+      },rooms?undefined:userDevice)
     :clientFor
 }
+// Terminal tabs in one window can run on another saved gateway.
+function shellMachinesChanged() { for (const window of windows.values()) window.shells.machinesChanged() }
+function gatewayInUse(id: string): boolean { return windows.has(id) || [...windows.values()].some(window => window.linked.uses(id) || window.shells.uses(id)) }
 function releaseGateway(id: string) {
-  if (!windows.has(id) && ![...windows.values()].some(window => window.linked.uses(id))) accounts.release(id)
+  if (!gatewayInUse(id)) accounts.release(id)
 }
 function forgetReader(id:string){
   directory.get(id)?.close()
@@ -730,12 +769,8 @@ function desktop(id: string) {
         event.kind === 'refresh' && event.tasks) {
       for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
     }
-    if (event.kind === 'clawChange' || event.kind === 'clawProgress') utilities.send(event)
-    if (event.kind === 'remoteTasks' || (event.kind === 'refresh' && event.tasks) || event.kind === 'serviceChanged') utilities.send(event)
+    if (reachesUtilities(event)) utilities.send(event)
     if (event.kind === 'connection' && event.profile === 'default' && event.state === 'online') resumeTasks?.()
-    if (event.kind === 'gatewaySwitching' || event.kind === 'attachmentLimit' || event.kind === 'hardware' ||
-        event.kind === 'macPushChanged' || event.kind === 'guideBookmark')
-      utilities.send(event)
     if(event.kind==='watch' && utilities.route('watchBrowser','hq:event',event))return
     if(id&&event.kind==='preview'&&event.url){
       const parsed=URL.parse(event.url)
@@ -778,11 +813,25 @@ function desktop(id: string) {
     if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('hq:tile-window',event)
   })
   const media=new MediaWindows()
+  const webVideos=new WebVideos(media)
   const uploads = new Uploads()
   const files = new Files(dataRoot, !!id, (message, file, state) => emit({ kind: 'upload', message, file, state }), attachmentLimit.read)
   files.stream=(path,mime)=>media.open(path,mime)
   const remoteRequest:import('./remoteTransport').AuthenticatedFetch|undefined=id?(route,init)=>accounts.session(id).authenticatedFetch(route,init):undefined
-  const hermes = new Hermes(files,emit,connectionFor(id),browser,remoteRequest)
+  const device: DeviceLink | undefined = id && mac && !accounts.isOpenClaw(id) ? userDevices().connect({
+    gateway: id, target: () => identityFor(id), name: () => accounts.name(id),
+    allowed: () => !readOnly && !deviceReadOnly,
+    redeclare: () => hermes.offerDevice(),
+    settle: gone => hermes.settleDevice(gone),
+    changed: () => emit({ kind: 'userDeviceChanged' }),
+    confirm: profile => {
+      const row = hermes.profiles.rows.get(profile)
+      return !!row && confirmDevice(askingWindow(), (owner, options) => dialog.showMessageBoxSync(owner, options),
+        { profile, name: toBot(row).name, gateway: accounts.name(id) }, interfaceLanguage(app.getPreferredSystemLanguages()))
+    },
+  }) : undefined
+  const hermes: Hermes = new Hermes(files,emit,connectionFor(id,undefined,device?.declaration),browser,remoteRequest)
+  hermes.device = device
   const claw = accounts.isOpenClaw(id) ? openClawClient(accounts,id,emit,files) : undefined
   const clawWindow = claw && clawHost(() => utilities.focused() ?? win, () => accounts.openClaw(id))
   const clawTools = claw && clawService(profile => claw.tools(profile), {
@@ -811,7 +860,12 @@ function desktop(id: string) {
   let markers:Ops['gatewayPresence'][0]['markers']=[]
   let destination:GatewaySelection|undefined
   let combinedTaskDestination: { id: string; valid: () => boolean } | undefined
+  let maintenanceWanted = false
   const deliverSelection=()=>{
+    if (maintenanceWanted && summary.state === 'online' && navigation.ready) {
+      maintenanceWanted = false
+      emit({ kind: 'navigate', action: 'maintenance' })
+    }
     if (combinedTaskDestination && !combinedTaskDestination.valid()) combinedTaskDestination = undefined
     if (combinedTaskDestination && summary.state === 'online' && navigation.ready && (!id || taskAccess)) {
       const task = combinedTaskDestination.id
@@ -860,8 +914,17 @@ function desktop(id: string) {
     {root:dataRoot,cipher:safeStorage},
     detail => emit({kind:'noticeError',detail}),
   )
+  const promptHistory=new PromptHistory(profile => {
+    const owner = localOwnerRoot(profile)
+    return owner && JSON.stringify([identityFor(id),owner])
+  },dataRoot,safeStorage)
   const service=gatewayHttp(hermes,remoteRequest)
   hermes.displayHistory.source=service
+  const fromHere:import('./botTransfer').TransferEnd=q=>service({...q,profile:'default',includeDefaultProfile:true,largeToolOutput:true,explain:true})
+  const transfer=new BotTransfer(fromHere,undefined,archiveList(join(dataRoot,'bot-copy-cleanup.json')))
+  // Every gateway has its own lock. This window's lock says nothing about another one's.
+  const gatewayLocked=(source:string):boolean=>readOnly || deviceReadOnly || !!windows.get(source)?.readOnly() ||
+    existsSync(join(source ? join(root, 'gateways', source) : root, 'read-only'))
   const listSessions=async (q:Ops['sessions'][0])=>{
     if (!['archived','pinned','unread'].includes(q.scope??'')) return hermes.sessions(q)
     const list = await (id ? scopedHistory(service,q) : hermes.sessions(q))
@@ -1044,8 +1107,7 @@ function desktop(id: string) {
         },
       }
     }),
-    (source): boolean => readOnly || deviceReadOnly || !!windows.get(source)?.readOnly() ||
-      existsSync(join(source ? join(root, 'gateways', source) : root, 'read-only')),
+    gatewayLocked,
     (token, view) => emit({ kind: 'linkedChat', token, view }),
     sidebarReads,
   )
@@ -1300,11 +1362,18 @@ function desktop(id: string) {
     const row=hermes.profiles.rows.get(profile)
     return row&&(ownerRoot(profile)??JSON.stringify(['local',process.env.HERMES_HOME||homedir(),profile,generation(profile)]))
   },()=>!readOnly&&!deviceReadOnly,()=>emit({kind:'refresh',profile:'default',rooms:true}))
-  const shells=new Shells(dataRoot,safeStorage,service,sockets,emit,{
+  const shells:Shells=new Shells(dataRoot,safeStorage,service,sockets,emit,{
     owner:id?JSON.stringify([id,accounts.base(id),accounts.identity(id)]):
       JSON.stringify(['local',process.env.HERMES_HOME||homedir()]),
     ...terminalAccess(()=>win,()=>id?accounts.name(id):'Local Hermes',()=>readOnly||deviceReadOnly)
-  })
+  },claw?undefined:shellMachines({
+    self:id,root,accounts,cipher:safeStorage,hermes,identity:identityFor,
+    blocked:other=>sleeping(other)||gatewayLocked(other),
+    open:(other):ShellConsent|undefined=>windows.get(other)?.shells.consent,
+    confirm:other=>terminalAccess(()=>win,()=>accounts.name(other),()=>gatewayLocked(other)).confirm('allow'),
+    release:other=>{if(!windows.has(other)&&!directory.has(other)&&!background.refreshing(other))releaseGateway(other)},
+    changed:shellMachinesChanged,
+  }))
   const boardEvents=new BoardEvents(sockets,board=>emit({kind:'boardChanged',board}))
   const watcher=new WatchBrowser(service,sockets,emit,()=>readOnly||deviceReadOnly,localOwnerRoot)
   const suggestions=new Suggestions(dataRoot,safeStorage,ownerRoot,service,cardScope)
@@ -1649,6 +1718,7 @@ function desktop(id: string) {
         readOnly=true
         void viewing?.update()
         accessRevision++
+        device?.accessChanged()
         macTasks.close()
         macAccess.pause()
         clawTools?.clear()
@@ -1671,6 +1741,7 @@ function desktop(id: string) {
           dashboard.clear()
           readOnly=false
           accessRevision++
+          device?.accessChanged()
           macAccess.start()
         }
       }
@@ -1680,6 +1751,7 @@ function desktop(id: string) {
         sessionsChanged()
       }
       for (const window of windows.values()) window.linked.accessChanged(id)
+      shellMachinesChanged()
       hermes.invalidateReadCache()
       utilities.send({kind:'utilityAccess',readOnly:readOnly||deviceReadOnly})
       return readOnly
@@ -1719,7 +1791,7 @@ function desktop(id: string) {
       reviewConnection()
       if(mac && win && !win.isDestroyed())win.webContents.setIgnoreMenuShortcuts(!!navigation.recordingShortcut)
       deliverAlert()
-      if (combinedTaskDestination) deliverSelection()
+      if (combinedTaskDestination || maintenanceWanted) deliverSelection()
       if(id===last)updateMenus()
       if(navigation.ready&&launchAction){
         const pending=launchAction
@@ -1754,6 +1826,28 @@ function desktop(id: string) {
           }
         })
       }finally{flight.finish()}
+    },
+    botTransfer: async q => {
+      if (q.action === 'offer' || q.action === 'start') {
+        const refuse = (problem: string) => {
+          if (q.action === 'start') throw Error(problem)
+          return { offer: { problem, bots: [], taken: [], host: '' }, job: transfer.job }
+        }
+        if (claw) return refuse('OpenClaw bots cannot be copied to Hermes Cloud.')
+        const origin = URL.parse(q.address)?.origin
+        const saved = accounts.list().gateways.find(gateway => !gateway.engine && gateway.transport !== 'ssh'
+          && URL.parse(accounts.base(gateway.id))?.origin === origin)
+        if (!saved) return refuse('Connect this hosted agent to HQ first, then copy bots to it.')
+        if (saved.id === id) return refuse('This window already shows this hosted agent. Open the gateway that has the bots, then copy from there.')
+        if (sleeping(saved.id)) return refuse('Start this hosted agent first.')
+        if (gatewayLocked(saved.id)) return refuse(targetLocked)
+        const target = unlessLocked(savedGateway(accounts.session(saved.id).authenticatedFetch), () => gatewayLocked(saved.id))
+        if (q.action === 'offer') return { offer: await transferOffer(fromHere, target), job: transfer.job }
+        await transfer.start(q.address, target, q.bots)
+      } else if (q.action === 'cancel') transfer.cancel()
+      else if (q.action === 'undo') await transfer.undo()
+      else if (q.action === 'clear') transfer.clear()
+      return { job: transfer.job }
     },
     sshInspect:async input=>{
       if(!mac || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
@@ -1882,13 +1976,14 @@ function desktop(id: string) {
     gatewayViewing: targets => viewing?.update(targets),
     gatewayPresence: state=>{
       const previous = summary
-      summary=safePresence(state, true)
+      summary=safePresence(state?.state === 'online' && Array.isArray(state.bots)
+        ? {...state, bots:rosterPhotos.live(id, photoGrant(id), state.bots)} : state, true)
       if (previous.state !== summary.state)
         for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: id })
       if (previous.state !== summary.state) sourceGeneration = randomUUID()
       sourceBroker.changed(id)
       if (windows.size > 1 && gatewayTabs.sharing(id) &&
-          JSON.stringify(safePresence(previous)) !== JSON.stringify(safePresence(summary))) {
+          JSON.stringify(previous) !== JSON.stringify(summary)) {
         for (const [other, context] of windows)
           if (other !== id && gatewayTabs.sharing(other)) context.emit({kind:'gatewayRosterChanged'})
       }
@@ -1935,7 +2030,7 @@ function desktop(id: string) {
       return {}
     },
     gatewayDirectory: async ({refresh})=>(await gatewayDirectory(refresh===true))
-      .map(section => ({...section, ...safePresence(section)})),
+      .map(section => ({...section, ...safePresence(section, true)})),
     linkedBots: async q => {
       const target = q.edit ?? q.info
       if (!target) return linked.list(q)
@@ -1989,8 +2084,18 @@ function desktop(id: string) {
       if (mac && profile) gatewayTabs.focus(next)
       if(profile) windows.get(next)?.select({profile,sid,page,historyIndex,activationId})
     },
+    gatewayVersions: q => gatewayVersions.list(q.refresh === true),
+    // The review and the update both run in the chosen gateway's own window.
+    gatewayMaintenance: ({ id: next }) => {
+      if (!accounts.list().gateways.some(gateway => gateway.id === next && !gateway.engine)) throw Error('Choose a saved Hermes gateway.')
+      if (next !== id && !releaseTools()) throw Error('Gateway change cancelled.')
+      accounts.select(next)
+      openDesktop(next)
+      windows.get(next)?.openMaintenance()
+    },
     gatewayRemove: async ({ id: other }) => {
       if (!other || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(other) || windows.has(other)) throw new Error('Close that gateway’s window before removing it.')
+      rosterPhotos.forget(other)
       const identity=JSON.stringify([other,accounts.base(other),accounts.identity(other)])
       const removed=join(root,'gateways',other)
       const removedPhone = phoneFile(removed, identity, safeStorage)
@@ -2007,6 +2112,7 @@ function desktop(id: string) {
         throw Error('The gateway changed. Close its window and try again.')
       assertPhoneIdle(removedPhone)
       accounts.remove(other)
+      userDevices().forgetGateway(other)
       for (const context of windows.values()) context.emit({ kind: 'combinedTasksChanged', source: other })
       for (const window of windows.values()) window.linked.invalidate(other)
       removedPhone.clear()
@@ -2117,6 +2223,14 @@ function desktop(id: string) {
       if (claw || !q.sid || !hermes.hasChat(q.profile,q.sid)) throw Error('Open this conversation first.')
       return hermes.commands.run(q)
     },
+    promptHistory: ({profile,add,clear}) => {
+      if (clear) promptHistory.clear()
+      return !profile ? [] : add ? promptHistory.add(profile,add) : promptHistory.list(profile)
+    },
+    chatApproval: (q) => {
+      if (claw || !q.sid || !hermes.hasChat(q.profile,q.sid)) throw Error('Open this conversation first.')
+      return hermes.chatApproval(q)
+    },
     commandHistory: ({profile,sid}) => !claw && sid && hermes.hasChat(profile,sid)
       ? hermes.commandHistory.list(profile,sid) : [],
     toolOutput:q=>hermes.outputs.read(q),
@@ -2142,6 +2256,16 @@ function desktop(id: string) {
     sessionChange: (q) => chat.sessionChange(q),
     watchBoard:({board,cards})=>cards ? boardEvents.watchCards(cards) : boardEvents.watch(board),
     mcpPolicies:mcpPolicies(service,serviceRpc,localOwnerRoot),
+    jobExtras:jobExtras(service,localOwnerRoot),
+    safetyRules:safetyRules(service,localOwnerRoot),
+    userDevice: q => {
+      if (!device) return { offered: false }
+      if (!hermes.profiles.rows.has(q.profile)) throw Error('Choose a Bot.')
+      if (q.action === 'set') device.setMode(q.profile, q.on === true)
+      const mode = device.mode(q.profile)
+      return { offered: hermes.deviceBridge || mode !== 'unset', mode, gateway: accounts.name(id) }
+    },
+    agentMachines:agentMachines(service,()=>localOwnerRoot('default')),
     composio:q=>composio.run(q),
     nous:q=>nous.run(q),
     mcpAccounts:q=>mcpAccounts.run(q),
@@ -2226,6 +2350,7 @@ function desktop(id: string) {
       else if(!readOnly){
         macAccess.start()
         void composio.reconcile().catch(()=>{})
+        void transfer.sweep()
       }
       if (!claw) phone.resume()
       if (id) gatewayStage('roster-ready')
@@ -2269,6 +2394,9 @@ function desktop(id: string) {
     },
     branch: (q) => hermes.branch(q),
     withdrawQueued:q=>withdrawQueued(hermes,q),
+    withdrawSend:q=>withdrawSend(hermes,q),
+    steerQueued:q=>steerQueued(hermes,q),
+    steerReceipt:q=>steerReceipt(hermes,q),
     rename: async q => { const result = await chat.rename(q); sessionsChanged(); return result },
     reactionSetting:async({profile,sid,on})=>{
       if(typeof on!=='boolean'||!hermes.hasChat(profile,sid))throw Error('Open a chat before changing reactions.')
@@ -2285,6 +2413,11 @@ function desktop(id: string) {
     toolOptions:q=>serviceSettings.toolOptions(service,q),
     toolModels:q=>serviceSettings.toolModels(service,q),
     changeTool:q=>serviceSettings.changeTool(service,q),
+    installTool:q=>serviceSettings.installTool(service,q),
+    toolJob:q=>serviceSettings.toolJob(service,q),
+    computerUse:q=>serviceSettings.computerUse(service,q),
+    grantComputerUse:q=>serviceSettings.grantComputerUse(service,q),
+    videoReady:q=>serviceSettings.videoReady(service,q),
     endpoints:q=>serviceSettings.endpoints(service,q,endpointOwner),
     editEndpoint:q=>serviceSettings.editEndpoint(service,q,writableEndpointOwner),
     changeEndpoint:q=>serviceSettings.changeEndpoint(service,q,writableEndpointOwner),
@@ -2300,6 +2433,7 @@ function desktop(id: string) {
       const {fields} = await localAgent.agentConfig({profile})
       return fields.map(({key, description}) => ({key, description}))
     },
+    skillReview:skillReview(service),
     learningGraph:async({profile})=>learningGraph(await service({profile,path:'/api/learning/graph'})),
     learningRecord:async({profile,id})=>{
       if(!id||typeof id!=='string'||id.length>2048)throw Error('Choose a record in Star Map.')
@@ -2347,6 +2481,7 @@ function desktop(id: string) {
       if (!claw) throw Error('Choose an OpenClaw gateway.')
       return claw.usageLimits(q)
     },
+    shareDebugReport:q=>shareDebugReport(service,q),
     maintenanceCheck:q=>maintenance.checkUpdate(service,q.force===true,q.summary===true),
     maintenanceReceipt:()=>maintenance.lastUpdate(service),
     maintenanceStatus:q=>maintenance.operationStatus(service,q),
@@ -2428,6 +2563,7 @@ function desktop(id: string) {
       if(!result.remaining?.length)alerts.clear({profile:q.profile,sid:q.sid,eventId:'request:'+q.id+':'+q.generation})
       return result
     },
+    saveRule:q=>hermes.saveRule(q),
     instructions:q=>instructions.perform(q),
     photo:async q=>{
       try{return await hermes.profiles.photo(q)}
@@ -2451,6 +2587,7 @@ function desktop(id: string) {
         })
         alerts.clear({profile,includeReminders:true})
         hermes.forgetProfile(profile,next)
+        if (device) userDevices().forgetBot(id,profile,next)
         library.forget(profile)
         // Neither a later reuse of the old handle nor an earlier use of the
         // new one should unlock website sessions, attachments or cached tools.
@@ -2466,6 +2603,7 @@ function desktop(id: string) {
         try{continuity.forget(profile)}catch{cleanupFailed=true}
         references.forget(profile)
         try{hermes.commandHistory.forget(profile)}catch{cleanupFailed=true}
+        try{promptHistory.forget(profile)}catch{cleanupFailed=true}
         return {bot,cleanupFailed}
       }finally{changingHandle=false}
     },
@@ -2495,19 +2633,17 @@ function desktop(id: string) {
         generations.set(profile,fresh)
         alerts.clear({profile})
         hermes.forgetProfile(profile)
+        if (device) userDevices().forgetBot(id,profile)
         let cleanupFailed=false
         for(const work of [
           ()=>writeFileSync(marker,fresh,{mode:0o600}),
-          ()=>library.forget(profile),()=>instructions.forget(profile),()=>recovery.forget(profile),()=>continuity.forget(profile),()=>references.forget(profile),()=>hermes.commandHistory.forget(profile),()=>pages.forget(identity),
+          ()=>library.forget(profile),()=>instructions.forget(profile),()=>recovery.forget(profile),()=>continuity.forget(profile),()=>references.forget(profile),()=>hermes.commandHistory.forget(profile),()=>promptHistory.forget(profile),()=>pages.forget(identity),
           ()=>browser.forget(profile,dataRoot,identity),
         ])try{await work()}catch{cleanupFailed=true}
         return {removed:true,cleanupFailed}
       }finally{changingHandle=false}
     },
-    create: async (q) => {
-      try{return await hermes.profiles.create(q)}
-      finally{hermes.invalidateProfiles()}
-    },
+    create: q => hermes.createBot(q),
     edit: async (q) => {
       try{
         if(!profiles)return await hermes.profiles.edit(q)
@@ -2604,6 +2740,14 @@ function desktop(id: string) {
     inspect: ({ path }) => files.inspect(path),
     mediaThumb:q=>files.videoThumbnail(q),
     mediaClose:q=>media.release(q.ticket),
+    webVideoOpen:q=>webVideos.open(q.url),
+    webVideoSave:q=>webVideos.save(q.url,async name=>{
+      const owner=askingWindow()
+      if(!owner||owner.isDestroyed())return
+      const {filePath}=await dialog.showSaveDialog(owner,{defaultPath:join(app.getPath('downloads'),safeName(name)),
+        properties:['showOverwriteConfirmation','createDirectory']})
+      return filePath
+    }),
     memoAudio:q=>media.memoAudio(q.ticket),
     mediaWindow:q=>media.detach(q),
     fileExport:({token,share})=>exportFile(opened.name(token),()=>opened.bytes(token),share,false,path=>opened.saveCopy(token,path)),
@@ -2722,6 +2866,11 @@ function desktop(id: string) {
     },
     phone:q=>phone.run(q),
     liveVoice:q=>liveVoice.run(q),
+    liveAccess:q=>liveAccess(service,q),
+    geminiModels:q=>geminiModels(service,q),
+    saveLiveAccess:q=>saveLiveAccess(service,q),
+    speechToText:q=>speechToText(service,q),
+    saveSpeechToText:q=>saveSpeechToText(service,q),
     liveWords:q=>words.run(q),
     languageModel:q=>languageModel(app.isPackaged,q),
     talkTiming: async ({ profile }) => {
@@ -2926,6 +3075,7 @@ function desktop(id: string) {
       providerAuth.clear()
       pending?.attempt.abort()
       cloud.discard(id)
+      transfer.cancel()
       sshSignIn.clear()
       pairing.clear()
       clawTools?.clear()
@@ -2943,11 +3093,7 @@ function desktop(id: string) {
       screens.close();words.close();void liveVoice.close()
       terminal.close()
     }
-    w.webContents.on('did-start-navigation', (event) => {
-      if(event.isMainFrame){navigation={places:[],ready:false};closeViews()}
-    })
-    w.webContents.on('render-process-gone', closeViews)
-    w.on('closed', () => {
+    followPage(w, device, {navigating: () => { navigation={places:[],ready:false} }, leave: closeViews, closed: () => {
       phone.close()
       media.dispose()
       windows.delete(id)
@@ -2970,14 +3116,14 @@ function desktop(id: string) {
       macAccess.close()
       closeViews()
       appGroups.close()
-      void Promise.resolve(viewing?.retire()).finally(() => {
+      void Promise.all([viewing?.retire(), transfer.close()]).finally(() => {
         hermes.close()
         if (!windows.has(id) && !directory.has(id) && !background.refreshing(id)) releaseGateway(id)
       })
       if (!id) void quitReminders?.suspend().catch(() => console.warn('Could not schedule task reminders.'))
       background.closed(id,markers)
       sourceBroker.changed(id)
-    })
+    }})
     void w.loadFile(index)
   }
 
@@ -3000,11 +3146,13 @@ function desktop(id: string) {
     resumeAlert:(route:RestoredAlert|string)=>{pendingAlert=route;deliverAlert()},
     navigation:()=>navigation,
     taskSource,
+    openMaintenance: () => { maintenanceWanted = true; deliverSelection() },
     openTask: (task: string, valid: () => boolean) => { combinedTaskDestination = { id: task, valid }; deliverSelection() },
     presence:()=>summary,
     sessionOwner, sessionsSource, clearSessions: () => gatewaySessions.clear(),
     sourceGeneration:()=>sourceGeneration,
     linked,
+    shells,
     select:(chat:GatewaySelection)=>{destination=chat;deliverSelection()},
     call,
     rpc:(profile:string,method:RpcName,params:Record<string,unknown>)=>
@@ -3041,8 +3189,9 @@ function desktop(id: string) {
       viewing = makeViewing()
       emit({ kind: 'navigate', action: 'reauthenticated' })
     },
-    retireViewing: () => viewing?.retire(),
+    retireViewing: () => Promise.all([viewing?.retire(), transfer.close()]),
     shutdown: () => {
+      device?.close()
       combinedTasks.clear()
       combinedTaskDestination = undefined
       continuity.endRestore()
@@ -3384,5 +3533,8 @@ else {
     cloudDesktop.close()
     for(const reader of directory.values()) reader.close()
     for (const desktop of windows.values()) desktop.shutdown()
+    deviceAuthority?.cancelAll()
   })
+  // Also reached by an exit that skips before-quit.
+  app.on('quit', () => deviceAuthority?.cancelAll())
 }

@@ -15,8 +15,10 @@ export async function gatewayTranscript(http: GatewayHttp, profile: string, data
   const result = await http({
     profile,
     path: '/api/audio/transcribe',
+    explain: true,
     method: 'POST',
-    timeout: 45000,
+    // A gateway without a dictation limit can send many minutes in one request.
+    timeout: Math.min(180000, 45000 + Math.floor(data.byteLength / 1048576) * 15000),
     body: { mime_type: mime, data_url: 'data:' + mime + ';base64,' + Buffer.from(data).toString('base64') },
   })
   if (result.ok === false || typeof result.transcript !== 'string')
@@ -29,6 +31,7 @@ export async function gatewaySpeech(http: GatewayHttp, { profile, text }: Ops['s
   const result = await http({
     profile,
     path: '/api/audio/speak',
+    explain: true,
     method: 'POST',
     timeout: 65000,
     largeToolOutput: true,

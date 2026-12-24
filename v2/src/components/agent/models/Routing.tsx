@@ -13,6 +13,7 @@ import { modelTitle } from '../../../shared/tileModels'
 import { Row, Section } from '../../ui'
 import { Chain, Check, Choice, Dropdown, EndPoint, Level, Ordering, Text, useProvider } from './Fields'
 import { useProtection } from './Assignments'
+import { RouteBrief } from './RouteBrief'
 import type { Editor } from './types'
 
 const names: Record<string, string> = {
@@ -59,7 +60,9 @@ function Route({
   index,
   set,
   supported,
+  profile,
 }: {
+  profile: string
   value: ModelRoute
   index: number
   set: (fields: Partial<ModelRoute>) => void
@@ -103,6 +106,7 @@ function Route({
           This model or plugin cannot use Daybreak. Choose an eligible Codex model or switch it off.
         </p>
       )}
+      <RouteBrief profile={profile} value={value} set={set} />
       <details>
         <summary>{uiText("Endpoint and credentials")}</summary>
         <div className="setup-list">
@@ -145,7 +149,7 @@ function Route({
     </>
   )
 }
-function ModelRoutes({ data, review, protect }: Editor<'routing'>) {
+function ModelRoutes({ data, review, protect, profile }: Editor<'routing'> & { profile: string }) {
   const [map, edit] = useState<RouteMap>(data.models)
   const { options } = map
   const dirty = JSON.stringify(map) !== JSON.stringify(data.models)
@@ -173,6 +177,8 @@ function ModelRoutes({ data, review, protect }: Editor<'routing'>) {
           o.speed,
           o.effort,
           o.daybreak ? 'Daybreak' : '',
+          o.instructions && 'Instructions: ' + o.instructions,
+          o.toolsets?.length ? 'Only these tools: ' + o.toolsets.join(', ') : '',
           o.key ? 'Set a new API key' : o.clearKey ? 'Clear saved key' : '',
           o.fallbacks === undefined
             ? 'Inherit fallbacks'
@@ -205,7 +211,7 @@ function ModelRoutes({ data, review, protect }: Editor<'routing'>) {
               <strong>Route {i + 1}</strong>
               <Ordering label={'route ' + (i + 1)} rows={options} index={i} change={(rows) => set(rows)} />
             </div>
-            <Route value={row} index={i} supported={supported} set={patch} />
+            <Route profile={profile} value={row} index={i} supported={supported} set={patch} />
           </div>
         )
       })}
@@ -445,7 +451,7 @@ function Presets({ data, protect, review }: Editor<'routing'>) {
     </div>
   )
 }
-export function Routing(props: Editor<'routing'> & { leave: (action: () => void) => void }) {
+export function Routing(props: Editor<'routing'> & { profile: string; leave: (action: () => void) => void }) {
   const { data, review, leave } = props
   const [open, choose] = useState<'models' | 'team' | 'presets'>()
   if (open)

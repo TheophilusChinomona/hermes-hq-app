@@ -1,5 +1,6 @@
 import {randomUUID,createHash} from 'node:crypto'
 import {record,string} from '../src/shared/identity'
+import {screenCaption} from '../src/shared/screenActions'
 import {hiddenBody} from '../src/shared/displayContent'
 import {GatewayHttpError,type GatewayHttp} from './gatewayHttp'
 import type {Capture,CaptureRequest,CaptureResult} from '../src/shared/screenShots'
@@ -61,8 +62,7 @@ function caption(name:string,value:unknown){
  }
  if(name.startsWith('browser_'))return ({browser_click:'Clicked on a page',browser_type:'Typed on a page',browser_scroll:'Scrolled a page',
    browser_vision:'Looked at a page',browser_screenshot:'Captured a page'} as Record<string,string>)[name]||'Used the browser'
- const action=({click:'Clicked',type:'Typed',scroll:'Scrolled',move:'Moved the pointer',screenshot:'Captured the screen',capture:'Captured the screen'} as Record<string,string>)[string(params.action)]
- return (typeof action==='string'?action:'Used the computer')+(params.app?' in '+string(params.app).slice(0,80):'')
+ return screenCaption(params)
 }
 function imageData(bytes:Buffer){
  const type=bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a'?'png':

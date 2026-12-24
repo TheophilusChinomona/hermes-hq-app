@@ -105,17 +105,25 @@ export class Profiles {
     return this.rows.size ? this.rows.has(name) : this.local.has(name)
   }
   constructor(private primary: () => GatewayClient,
-    private settle: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms))) {}
+    private settle: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    /** Called before each roster read. What it returns gets every name, only when the whole list was readable. */
+    private listing?: () => ((names: string[]) => void) | undefined) {}
   private async read() {
+    return (await this.readAll()).filter((p) => validProfile(p.name))
+  }
+  private async readAll() {
     const result = await this.primary().request<W.CanonicalProfilesResult>('profiles.list', {
       include_sessions: true,
     })
     if (!Array.isArray(result.profiles) || !result.profiles.length)
       throw new Error('Hermes returned no profiles.')
-    return result.profiles.filter((p) => validProfile(p.name))
+    return result.profiles
   }
   async list() {
-    const rows = await this.read()
+    const listed = this.listing?.()
+    const all = await this.readAll()
+    const rows = all.filter((p) => validProfile(p.name))
+    if (all.every((p) => typeof p.name === 'string' && validProfile(p.name))) listed?.(rows.map((p) => p.name))
     this.rows = new Map(rows.map((row) => [row.name, row]))
     this.local.clear()
     const order = record(record(this.rows.get('default')?.ui_meta?.['hermes-hq-sync.bots']).data)

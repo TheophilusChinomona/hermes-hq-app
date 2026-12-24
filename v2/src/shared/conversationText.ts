@@ -1,3 +1,4 @@
+import { liftClips } from './clips'
 import { voiceRecordMessage, voiceRecordTitle } from './voiceRecord'
 
 // Single display boundary for the transcript, previews and text handoffs. Keep
@@ -407,7 +408,7 @@ export function wakeup(value:string) {
 export function humanPreview(raw: string) {
   const voice = voiceRecordTitle(raw.trimStart())
   if (voice) return voice
-  const text = displayRequest(publicAnswer(raw, true), true)
+  const text = liftClips(displayRequest(publicAnswer(raw, true), true))
   const restated = restatement(text)
   if (restated) return restated.before
   const wake = wakeup(text)

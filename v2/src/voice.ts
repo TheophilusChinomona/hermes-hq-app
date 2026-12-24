@@ -153,7 +153,13 @@ function target(
     partial: (text) => partial?.(fixDictation(text, prefs.wordFixes).slice(-120)),
   }
 }
-export type Recording = { review: () => boolean; done: Promise<string>; stop: (discard?: boolean) => void }
+export type Recording = {
+  review: () => boolean
+  done: Promise<string>
+  stop: (discard?: boolean) => void
+  /** Seconds until the recording stops by itself. Absent when it has no limit. */
+  left: () => number | undefined
+}
 export async function record(
   profile: string,
   continuous = false,
@@ -205,6 +211,7 @@ export async function record(
   ).finally(unwatch)
   return {
     stop: clip.stop,
+    left: clip.left,
     review: () => incomplete || !!clip.interrupted(),
     done: clip.done.then(async (data) => {
       if (!data || clip.cancelled() || !current()) return ''
@@ -284,6 +291,8 @@ export async function memoRecording(
     }),
   }
 }
+// The gateway takes 25 MB. Leave room for the frames recorded while stopping.
+const maxDictationBytes = 24 * 1024 * 1024
 async function captureAudio(
   mode: 'dictation' | 'talk' | 'memo',
   profile: string | undefined,
@@ -310,7 +319,11 @@ async function captureAudio(
         hold = talkHold(transcript, timing)
       }).catch(() => {})
   }
-  const limit = mode === 'memo' ? maxMemoSeconds : 120
+  let limit = mode === 'memo' ? maxMemoSeconds : 120
+  if (mode === 'dictation' && profile && get().host?.engine !== 'openclaw' && !profile.startsWith('room:'))
+    void window.hq.call('talkTiming', { profile }).then(value => {
+      if (Number.isFinite(value.dictation)) limit = value.dictation
+    }).catch(() => {})
   if (document.hidden) throw Error('Return to this window to record.')
   const { prefs } = get()
   const device = prefs.microphone
@@ -357,6 +370,7 @@ async function captureAudio(
     let recording = true
     const mime = () => recordingMime(chunks[0]?.type || recorder?.mimeType || 'audio/webm')
     const chunks: Blob[] = []
+    let recorded = 0
     let discarded = false,
       tick = 0
     let spoke = false
@@ -443,6 +457,9 @@ async function captureAudio(
     const done = new Promise<ArrayBuffer | undefined>((resolve, reject) => {
       if (recorder) recorder.ondataavailable = (e) => {
         if (e.data.size) chunks.push(e.data)
+        // Without a time limit the upload limit still ends a recording that can be transcribed.
+        recorded += e.data.size
+        if (mode === 'dictation' && recorded > maxDictationBytes) stop()
         if (transcribe && performance.now() >= previewAt) void preview()
       }
       finish = async () => {
@@ -499,11 +516,12 @@ async function captureAudio(
       }
       if (
         (continuous && ((spoke && now - last > hold) || (!spoke && now - start > 18000))) ||
-        now - start > limit * 1000
+        (limit > 0 && now - start > limit * 1000)
       )
         stop()
     }, 90)
-    return { done, stop, mime, cancelled: () => discarded, words: () => finalWords, interrupted: () => interrupted }
+    const left = () => (limit > 0 ? Math.max(0, limit - (performance.now() - start) / 1000) : undefined)
+    return { done, stop, left, mime, cancelled: () => discarded, words: () => finalWords, interrupted: () => interrupted }
   } catch (e) {
     listener?.cancel()
     close()

@@ -84,6 +84,7 @@ import {
 } from '../store'
 import type { Bot, Thread } from '../shared/types'
 import { canOpenAgent, isRemote, isOpenClaw } from '../shared/availability'
+import { setRosterFilter } from '../windowTabSync'
 import { matchesBotView, botActivities, botKinds, botViewSort, orderBotRows, type BotActivity, type BotKind } from '../shared/botView'
 import { keyFor } from '../shared/identity'
 import { botStatus } from '../hq/bot-status'
@@ -428,8 +429,10 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
 export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
   const bots = useHQ((s) => s.bots)
   // Show/Activity are temporary list filters, as on iPhone and iPad.
-  const [kind, setKind] = useState<BotKind>('all')
-  const [activity, setActivity] = useState<BotActivity>('all')
+  const kind = useHQ((s) => s.botKind)
+  const activity = useHQ((s) => s.botActivity)
+  const setKind = (botKind: BotKind) => setRosterFilter({ botKind })
+  const setActivity = (botActivity: BotActivity) => setRosterFilter({ botActivity })
   const working = useHQ(useShallow(s => s.bots.filter(b => {
     const t = s.threads[keyFor(b.id)]
     return t?.running || chatWorking(s.chatCards, t, b.session)
@@ -442,7 +445,7 @@ export const Sidebar = memo(function Sidebar({ narrow }: { narrow: boolean }) {
     return () => clearInterval(timer)
   }, [activity])
   const filtered = kind !== 'all' || activity !== 'all'
-  const clearFilters = () => { setKind('all'); setActivity('all') }
+  const clearFilters = () => setRosterFilter({ botKind: 'all', botActivity: 'all' })
   const status = useHQ((s) => s.status)
   const host = useHQ((s) => s.host)
   const claw = isOpenClaw(host)

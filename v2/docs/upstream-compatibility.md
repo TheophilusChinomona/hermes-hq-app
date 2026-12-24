@@ -1,10 +1,10 @@
 # HQ 2 upstream compatibility
 
-Review date 2026-12-21. Dates below use GitHub publication time in UTC. A reviewed tag means HQ checked specific contracts and fictional workflows. It does not certify every gateway configuration or change the minimum version.
+Review date 2026-12-23. Dates below use GitHub publication time in UTC. A reviewed tag means HQ checked specific contracts and fictional workflows. It does not certify every gateway configuration or change the minimum version.
 
 ## Checkpoint and release decisions
 
-The [Hermes feed](https://github.com/NousResearch/hermes-agent/releases) and [Git tags](https://github.com/NousResearch/hermes-agent/tags) agree on v1.0.8 at `a6a705983d77`. Hermes has no top-level changelog at this tag. Its patch notes defer some details to v1.1.0. Use the [tagged changes](https://github.com/NousResearch/hermes-agent/compare/v1.0.4...v1.0.8) and [HQ client comparison](hermes-upstream-parity.md) alongside the notes.
+The [Hermes feed](https://github.com/NousResearch/hermes-agent/releases) and [Git tags](https://github.com/NousResearch/hermes-agent/tags) agree on v1.1.0 at `064c0c9df2d1`. Its release notes also document the v1.0.1 through v1.0.8 patch tags. Use the [tagged changes](https://github.com/NousResearch/hermes-agent/compare/v1.0.8...v1.1.0) and [HQ client comparison](hermes-upstream-parity.md) alongside the notes.
 
 | Hermes Agent | Published | HQ decision |
 | --- | --- | --- |
@@ -13,7 +13,8 @@ The [Hermes feed](https://github.com/NousResearch/hermes-agent/releases) and [Gi
 | [v1.0.5](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.5) | Dec 16 | Updated the optional compact-history and custom-provider patch contexts across the new source revisions. Retain the v1.0.4 fallback for active key removal. |
 | [v1.0.6](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.6) | Dec 16 | Hermes Cloud fixed push setup in relay mode. Retry incomplete setup after the gateway upgrade. No HQ pairing reset. |
 | [v1.0.7](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.7) | Dec 18 | The notes say Dec 17. Keep input history and drafts on device. Verify restored prompts and interrupted sessions against the tagged source. |
-| [v1.0.8](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8) | Dec 20 | The notes say Dec 19. The vendored contract matches this revision. Retain paged history, the reviewed vault revision and recovery without resending. Warn the current chat or group only for an explicit temporary queue hold. |
+| [v1.0.8](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8) | Dec 20 | The notes say Dec 19. The vendored contract matches this revision. Retain paged history, the reviewed vault revision and recovery without resending. Warn the current chat or group only for an explicit temporary queue hold. Correction: this review missed that Hermes had already stopped putting the session token in its pages, so signing in to a gateway without a password over SSH already failed on this version. |
+| [v1.1.0](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0) | Dec 23 | The vendored contract and vault templates match this revision. Mac reads the SSH session token from the private host file and still tries the page first for older gateways. The recommended minimum is unchanged: 1.0.1 or newer for the dashboard Git service. New fields and methods are optional, so an older gateway keeps its current behavior. See the [client review](hermes-upstream-parity.md). |
 
 The [OpenClaw feed](https://github.com/openclaw/openclaw/releases), [Git tags](https://github.com/openclaw/openclaw/tags) and [npm dist-tags](https://registry.npmjs.org/-/package/openclaw/dist-tags) agree on stable 2026.12.17 at `db01929db97d`. Extended-stable 2026.11.34 is verified at tag `v2026.11.34` (`02100a9f4c5d`) and npm dist-tag `extended-stable` while its GitHub Release page returns HTTP 404. npm published each stable package before GitHub published its Release. The package metadata for these versions lacks `gitHead`, so matching version numbers alone cannot prove artifact identity. Use the tagged [changelog index](https://github.com/openclaw/openclaw/blob/v2026.12.17/CHANGELOG.md) and individual notes.
 

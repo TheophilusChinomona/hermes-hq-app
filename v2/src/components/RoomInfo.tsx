@@ -6,15 +6,18 @@ import { GroupFace } from './Sidebar'
 import {isMuted} from '../shared/notifications'
 import {squareAvatar} from '../avatar'
 import { errorText, keyFor, linkedMemberName, localMemberProfile, millis } from '../shared/identity'
-import { groupActivityText, approvalModes, availableLead, byteCount, decisionAllowed, groupDecision, purposeOf, roomContext, type GroupDecision, type RoomRequest } from '../shared/rooms'
+import { groupActivityText, approvalModes, availableLead, byteCount, decisionAllowed, decisionCard, groupDecision, purposeOf, roomContext, type GroupDecision, type RoomRequest } from '../shared/rooms'
 import type { Bot, Thread } from '../shared/types'
 import { hasSessionDraft } from '../sessionActions'
 import { send,forgetRoom,editBot,setGroupPhoto,muteBot,get, loadChat, modal, selectBot, syncGroups, toast, useHQ } from '../store'
+import { ApprovalFacts, ApprovalWhy, JobText } from './ApprovalDetails'
 import { Dialog, Feedback, Select, Spinner, Toggle,useResource } from './ui'
 
-function memberName(bot: Bot, id: string, bots: Bot[]) {
-  const profile = Object.entries(bot.memberIds ?? {}).find(([, seat])=>seat===id)?.[0] ??
+const memberProfile = (bot: Bot, id: string) =>
+  Object.entries(bot.memberIds ?? {}).find(([, seat])=>seat===id)?.[0] ??
     (bot.members?.includes(id) && !bot.memberIds?.[id] ? id : undefined)
+function memberName(bot: Bot, id: string, bots: Bot[]) {
+  const profile = memberProfile(bot, id)
   if (!profile) return id
   const linked = linkedMemberName(bot, profile)
   const name = linked || bots.find(b=>b.id===profile&&!b.members)?.name
@@ -107,13 +110,21 @@ export function GroupDecisions({t, chatKey, bot}:{t:Thread;chatKey:string;bot:Bo
   const choices=(Object.keys(responses) as (keyof typeof responses)[]).filter(allow)
   const confirmChoice=(choice:string)=>JSON.stringify([fingerprint,choice])
   const check=replaced||item?.kind!=='approval'
+  const shape=item&&decisionCard(item)
+  const member=item&&memberProfile(bot,item.member)
+  // A member on another computer has no chat to open here.
+  const owner=member&&bots.some(b=>b.id===member&&!b.members)?member:undefined
   return <div className="prompt" role="group" aria-label={uiText("Group requests")}>
     {t.groupError&&<p>{t.groupError}</p>}
-    {item?<><h3>{memberName(bot,item.member,bots)} · {item.title || (item.kind==='approval'?'Approval requested':item.kind==='retry'?'Retry a reply?':'Discard this attempt?')}</h3>
+    {item?<><h3>{memberName(bot,item.member,bots)} · {shape?.title ? uiText(shape.title) : item.title || (item.kind==='approval'?'Approval requested':item.kind==='retry'?'Retry a reply?':'Discard this attempt?')}</h3>
       {replaced&&<p role="status">{uiText("The request changed. Review the new request before responding.")}</p>}
-      {item.description&&<p>{item.description}</p>}
-      {item.command&&<pre>{item.command}</pre>}
+      {shape&&<ApprovalFacts card={shape.card}/>}
+      {item.description&&(shape?.schedule?<JobText key={fingerprint} text={item.description}/>:<p>{item.description}</p>)}
+      {/* A schedule request’s command is only a placeholder. Its description is the job. */}
+      {item.command&&!shape?.schedule&&<pre>{item.command}</pre>}
+      {shape&&<ApprovalWhy card={shape.card}/>}
       {item.kind==='approval'&&!item.command.trim()&&!item.description.trim()&&<p>{uiText("There’s no preview to review. You can only deny this request.")}</p>}
+      {item.elsewhere&&<p>{item.elsewhere==='jobs'?uiText("Choose which jobs to allow in the Bot’s chat."):uiText("HQ can’t show all of this request. Review it in the Bot’s chat.")}</p>}
       {item.kind==='retry'&&<p>{uiText("The last attempt may have run. Trying again could repeat its work.")}</p>}
       {item.kind==='discard'&&<p>{uiText("Discarding ends this attempt. It can’t undo work that has already run.")}</p>}
       {!choices.length&&<p>{expiry!=null&&expiry<=Date.now()?uiText("This request expired."):'No supported response is available. Refresh the group.'}</p>}
@@ -122,8 +133,9 @@ export function GroupDecisions({t, chatKey, bot}:{t:Thread;chatKey:string;bot:Bo
           onClick={()=>{
             if(check&&confirm!==confirmChoice(choice)){review(confirmChoice(choice));return}
             void run({id,action:'respond',review:item,choice,revision:bot.roomRevision})
-          }}>{check&&confirm===confirmChoice(choice)?'Confirm '+responses[choice].toLowerCase():responses[choice]}</button>)}
+          }}>{check&&confirm===confirmChoice(choice)?'Confirm '+responses[choice].toLowerCase():uiText(responses[choice])}</button>)}
         {choices.some(choice=>confirm===confirmChoice(choice))&&<button className="link" disabled={sending} onClick={()=>review('')}>{uiText("Cancel")}</button>}
+        {item.elsewhere&&owner&&item.session&&<button className="secondary" disabled={sending} onClick={()=>void selectBot(owner,item.session)}>{uiText("Open chat")}</button>}
         {items.length>1&&<button className="link" disabled={sending} onClick={()=>{choose((index+1)%items.length);acceptPreview(fingerprintFor(items[(index+1)%items.length]));review('')}}>{uiText("Next request ·")} {items.length}</button>}
       </div>
     </>:pause?<div className="prompt-options">This discussion reached its round limit.

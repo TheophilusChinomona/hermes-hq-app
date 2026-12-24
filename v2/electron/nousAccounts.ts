@@ -14,7 +14,17 @@ type Tool = {
   enabled: boolean
   locked: boolean
 }
-type Policy = { enabled: boolean; locked: boolean; tools: Tool[]; stale: boolean; available: boolean }
+type Policy = {
+  enabled: boolean
+  locked: boolean
+  tools: Tool[]
+  stale: boolean
+  available: boolean
+  /** The gateway reports this app for one Bot, so its switch changes only that Bot. */
+  perBot: boolean
+  /** The member rules shared by every Bot on the account turn this app off. */
+  accountOff: boolean
+}
 type View = { accounts: Account[]; named: boolean; policy?: Policy; revision: string }
 type Impact = { bots: string[]; unavailable: string[]; revision: string }
 type Flow = { ticket: string; host: string }
@@ -74,7 +84,7 @@ function rule(layer: unknown, slug: string) {
     disableTags: values(tags.disable),
   }
 }
-function policyView(slug: string, policy: unknown, inventory: unknown) {
+function policyView(slug: string, policy: unknown, inventory: unknown, own: boolean | undefined) {
   const layers = record(policy).layers
   if (!Array.isArray(layers)) return
   const rules = layers.map((layer) => rule(layer, slug)),
@@ -110,10 +120,12 @@ function policyView(slug: string, policy: unknown, inventory: unknown) {
       })
     }
   const view: Policy = {
-    enabled: !!member?.enabled && others.every((r) => r.enabled),
+    enabled: own !== false && !!member?.enabled && others.every((r) => r.enabled),
     locked,
     available,
     stale: listing.stale === true,
+    perBot: own !== undefined,
+    accountOff: member?.enabled === false,
     tools,
   }
   return { view, revision: member?.revision, disabled: member?.disabled || [], signature: rules }
@@ -232,13 +244,16 @@ export class NousAccounts {
     const load = async (refresh = false) => {
       valid()
       const { accounts, ids, named } = await this.accounts(profile, slug)
-      const [policy, tools] = await Promise.all([
+      const [policy, tools, apps] = await Promise.all([
         call('connectors.policy.get', {}).catch(() => null),
         call('connectors.tools', { slug, refresh }).catch(() => null),
+        call('connectors.list', { owner: objectOwner }).catch(() => null),
       ])
       valid()
-      const rules = policyView(slug, policy, tools)
-      const revision = this.token([identity, profile, slug, accounts, named, rules?.signature, rules?.view])
+      const listed = Array.isArray(apps?.connectors) ? apps.connectors.map(record).find((a) => a.connector === slug) : undefined
+      const own = typeof listed?.enabled === 'boolean' ? listed.enabled : undefined
+      const rules = policyView(slug, policy, tools, own)
+      const revision = this.token([identity, profile, slug, accounts, named, rules?.signature, rules?.view, own])
       return { view: { accounts, named, policy: rules?.view, revision }, ids, rules }
     }
     if (q.action === 'list') return { view: (await load(q.refresh === true)).view }
@@ -394,7 +409,8 @@ export class NousAccounts {
       const after = (await load()).rules
       if (
         !after?.revision ||
-        result.revision !== after.revision ||
+        // One Bot's switch leaves the shared rules, and their revision, as they were.
+        ((q.action === 'tools' || !after.view.perBot) && result.revision !== after.revision) ||
         (q.action === 'tools'
           ? Object.entries(q.changes).some(
               ([id, on]) => after.view.tools.find((t) => t.slug === id)?.enabled !== on,
@@ -402,6 +418,12 @@ export class NousAccounts {
           : after.view.enabled !== enabled)
       )
         throw Error('The saved rules could not be verified. Refresh the account.')
+      if (q.action === 'enable' && after.view.perBot)
+        return {
+          message: after.view.accountOff
+            ? 'Turned off for every Bot on this Nous account.'
+            : (enabled ? 'Turned on for @' : 'Turned off for @') + profile + '.',
+        }
       return { message: 'Nous access updated and verified.' }
     } finally {
       this.busy = false

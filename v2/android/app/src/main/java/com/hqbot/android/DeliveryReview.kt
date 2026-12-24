@@ -13,6 +13,14 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** The gateway may store a send's ID on the row or in its display metadata. */
+internal fun JSONObject.sendIds(): List<String> {
+    val meta = child("display_metadata")
+    val joined = meta.optJSONArray("submission_ids")
+    return (listOf(text("input_id"), text("submission_id"), meta.text("submission_id"), meta.text("input_id")) +
+        (0 until (joined?.length() ?: 0)).map { joined?.opt(it) as? String ?: "" }).filter(String::isNotEmpty).distinct()
+}
+
 /** A write-ahead entry is evidence for one submission, never a job to transmit in the background. */
 internal data class PendingSend(
     val thread: ThreadRef, val draft: Draft, val created: Long = timeNow(), val admission: String = "",
@@ -33,7 +41,9 @@ internal data class PendingSend(
         if (message.text("role") != "user" || message.text("display_kind") in setOf("hidden", "internal") ||
             message.text("row_kind") == "compaction" || message.child("display_metadata").optBoolean("model_only") ||
             message.optBoolean("truncated") || message.optBoolean("archived") || message.optLong("row_id") <= 0) return false
-        return sameInput(message.text("input_id", "submission_id"), message.text("admission_id"))
+        val sent = message.sendIds()
+        // One row holds several IDs when the gateway joined queued sends into one turn.
+        return sameInput(sent.find { it in inputs } ?: sent.firstOrNull().orEmpty(), message.text("admission_id"))
     }
     fun matches(snapshot: ChatSnapshot): Boolean = snapshot.thread.key == thread.key && (
         snapshot.rows.any { it.role == "user" && !it.partial && sameInput(it.inputId, it.admission) } ||

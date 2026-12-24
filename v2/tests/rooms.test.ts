@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import {strict as assert} from 'node:assert'
 import {RoomControls} from '../electron/roomControls'
-import {decisionAllowed,groupDecision,roomPause,roomContext} from '../src/shared/rooms'
+import {decisionAllowed,decisionCard,groupDecision,roomPause,roomContext} from '../src/shared/rooms'
 import type {Hermes} from '../electron/gateway'
 import type {RoomEvent} from '../vendor/hermes/gateway-contract.generated'
 const approval={kind:'approval',member_id:'s',task_id:'agenda',execution_generation:1,approval:{command:'Review agenda',request_id:'q',choices:['once','deny']}}
@@ -80,4 +80,33 @@ test('later user messages, stops, resumed or settled discussions clear a previou
  assert.equal(roomPause(bounded),'first')
  for(const kind of ['message.user','room.stop_requested','discussion.continued','room.continued','room.activity'])
    assert.equal(roomPause([...bounded,...log([kind,{status:'settled'}])]),undefined)
+})
+test('a group request that needs a choice of jobs can only be denied from the group',()=>{
+ const ask=(extra:object)=>groupDecision({...approval,approval:{...(approval as {approval?:object}).approval,...extra}})!
+ const jobs=ask({kind:'schedule',description:'Schedule 2 jobs',jobs:[{index:1,name:'Morning brief',summary:'daily'},{index:2,name:'Water the plants',summary:'weekly'}]})
+ assert.equal(jobs.elsewhere,'jobs')
+ assert.equal(decisionAllowed(jobs,'once'),false)
+ assert.equal(decisionAllowed(jobs,'deny'),true)
+ for(const extra of [{kind:'purchase'},{kind:'schedule',description:'Schedule 2 jobs',jobs:'all'}]){
+  const review=ask(extra)
+  assert.equal(review.elsewhere,'unclear')
+  assert.equal(decisionAllowed(review,'once'),false)
+ }
+ assert.equal('elsewhere' in groupDecision(approval)!,false)
+ assert.equal('elsewhere' in ask({kind:'command'}),false)
+})
+test('a group request carries the facts and schedule title a chat shows, and a changed fact is a changed request',async()=>{
+ const ask=(extra:object)=>({...approval,approval:{...approval.approval,...extra}})
+ assert.equal(groupDecision(approval)!.facts,undefined)
+ const place=ask({why:'Matches `git push`',runs_on:'ssh',boundary:{availability:'verified'},effect:{action:'send',recipients:['ivy@example.com']}})
+ const {card,title,schedule}=decisionCard(groupDecision(place)!)!
+ assert.deepEqual([card.place?.name,card.why,card.effect?.recipients,title,schedule],['ssh','Matches `git push`',['ivy@example.com'],undefined,false])
+ const job=ask({kind:'schedule',command:'<cron_create> (schedule approval)',description:'Every morning: water report',jobs:[{index:1,name:'Water report',summary:'daily'}]})
+ const shown=decisionCard(groupDecision(job)!)!
+ assert.deepEqual([shown.title,shown.schedule],['Schedule this job?',true])
+ const {actions:svc,driver}=actions()
+ driver.pending_actions=[ask({runs_on:'device'})]
+ await assert.rejects(svc.perform({id,action:'respond',choice:'once',review:groupDecision(ask({runs_on:'docker'}))!}),/changed/)
+ driver.pending_actions=[place]
+ await svc.perform({id,action:'respond',choice:'once',review:groupDecision(place)!})
 })

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type HTMLAttributes, type PointerEvent } from 'react'
 
-type StripItem = { id: string; side: boolean }
+type StripItem = { id: string; side: boolean; group: number }
 type Move = (from: number, to: number) => void
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
@@ -13,7 +13,7 @@ function beginDrag(strip: HTMLElement, items: readonly StripItem[], from: number
   const origin = strip.scrollLeft
   const group = Array.from(strip.querySelectorAll<HTMLElement>('.window-tab'))
     .map((node, index) => ({ node, index, box: node.getBoundingClientRect() }))
-    .filter(({ index }) => items[index].side === items[from].side)
+    .filter(({ index }) => items[index].group === items[from].group)
     .sort((a, b) => a.box.left - b.box.left)
   const source = group.find((slot) => slot.index === from)!
   const min = group[0].box.left - source.box.left
@@ -180,7 +180,7 @@ export function useWindowTabStrip(items: readonly StripItem[], selected: number,
   function tabProps(index: number) {
     return {
       'data-session': items[index].side ? '' : undefined,
-      'data-group-start': index > 0 && items[index].side !== items[index - 1].side ? '' : undefined,
+      'data-group-start': index > 0 && items[index].group !== items[index - 1].group ? '' : undefined,
       onPointerDown(e: PointerEvent<HTMLDivElement>) {
         if (e.button !== 0 || !e.isPrimary || !(e.target instanceof Element)) return
         suppressClick.current = false

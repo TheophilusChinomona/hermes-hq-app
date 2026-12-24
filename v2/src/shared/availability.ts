@@ -52,7 +52,7 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
     case 'memory':
       return query === 'learning'
     case 'system':
-      return !query||query.startsWith('schema/')||query==='maintenance'||query==='gateway-usage'
+      return !query||query.startsWith('schema/')||query==='maintenance'||query==='gateway-usage'||query==='safety'||query==='machines'
     case 'model':
       return !query || query==='provider-accounts'||query==='custom-endpoints'||isSetupArea(query)
     case 'channels':

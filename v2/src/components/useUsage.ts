@@ -12,6 +12,7 @@ import {
   onDemand,
   openRouterRow,
   openRouterUsage,
+  pendingDelay,
   providerLimits,
 } from '../shared/usageLimits'
 import { useHQ, type State } from '../store'
@@ -180,6 +181,32 @@ export function useStatus(entry: ProfileUsage, enabled = true) {
   return { ...result, refreshExhausted }
 }
 
+function usePending(
+  entry: ProfileUsage,
+  catalog: { value?: { providers?: ModelOptionProvider[] | null }; loading: boolean },
+  live: boolean,
+) {
+  const { value, loading } = catalog
+  useEffect(() => {
+    if (!live || !value || loading) return
+    const delay = pendingDelay(value.providers ?? [], entry.pendingTries)
+    if (delay === undefined) return
+    let timer: number
+    const read = () => {
+      // Another open panel may already have asked again.
+      if (entry.catalog.snapshot().value !== value || entry.catalog.pending || entry.catalog.snapshot().loading) return
+      if (windowHidden()) timer = window.setTimeout(read, delay)
+      else {
+        entry.pendingTries++
+        entry.catalog.invalidate()
+      }
+    }
+    timer = window.setTimeout(read, delay)
+    return () => window.clearTimeout(timer)
+  }, [entry, live, value, loading])
+  return loading || pendingDelay(value?.providers ?? [], entry.pendingTries) !== undefined
+}
+
 export function readProfileCatalog(entry: ProfileUsage) {
   return entry.readCatalog(() =>
     window.hq.rpc(entry.profile, 'model.options', {
@@ -230,7 +257,10 @@ export function useUsage(
     (value, now) => entry.acceptCatalog(value, now),
     sid,
   )
-  const raw = catalog.value?.providers ?? []
+  const checking = usePending(entry, catalog, live)
+  const listed = catalog.value?.providers ?? []
+  // Once the follow-ups run out, say what an ordinary missing reading says.
+  const raw = checking ? listed : listed.map((p) => p.usage_pending ? { ...p, usage_pending: false } : p)
   const rows = select ? select(raw) : raw
   const provider =
     current || catalog.value?.provider || fallback || rows.find((p) => p.is_current)?.slug || ''

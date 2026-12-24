@@ -1,0 +1,73 @@
+diff --git a/App/Chat/Cells/ChatCells.swift b/App/Chat/Cells/ChatCells.swift
+index 8e4d545..668db44 100644
+--- a/App/Chat/Cells/ChatCells.swift
++++ b/App/Chat/Cells/ChatCells.swift
+@@ -1,5 +1,6 @@
+ import AVFoundation
+ import UIKit
++import UniformTypeIdentifiers
+ 
+ // Table cells for the chat. Every frame comes from the precomputed `RowLayout` (no Auto Layout inside cells), and each
+ // cell's contentView is flipped back upright inside the inverted table.
+@@ -3309,7 +3310,7 @@ final class ChatActionsCell: ChatBaseCell {
+     @objc private func released(_ sender: UIButton) { UIView.animate(withDuration: HQMotion.quick) { sender.backgroundColor = .clear } }   // motion-ok: colour only
+ 
+     @objc private func copyTapped() {
+-        UIPasteboard.general.string = copyText
++        ChatTapCopy.writePlainText(copyText)
+         Haptics.play(.success)
+         ChatTapCopy.acknowledge(over: self, localCheck: true)
+         copyButton.hqBlurMorph { [weak self] in self?.setGlyph("checkmark") }
+@@ -3326,8 +3327,14 @@ final class ChatActionsCell: ChatBaseCell {
+ 
+ /// One tap on code copies it: the pasteboard, a success tap, the "Copied" toast and, on a card, its check.
+ enum ChatTapCopy {
++    /// On Mac Catalyst, assigning .string can also publish a URL for text starting with "Subject:".
++    /// Mail editors may prefer that percent-encoded URL over the original text.
++    static func writePlainText(_ text: String, to pasteboard: UIPasteboard = .general) {
++        pasteboard.setData(Data(text.utf8), forPasteboardType: UTType.utf8PlainText.identifier)
++    }
++
+     static func copy(_ text: String, from block: BlockView) {
+-        UIPasteboard.general.string = text
++        writePlainText(text)
+         Haptics.play(.success)
+         acknowledge(over: block, localCheck: block.showCopied())
+     }
+diff --git a/App/Chat/Cells/ChatTextViews.swift b/App/Chat/Cells/ChatTextViews.swift
+index 9dcac16..6bda89d 100644
+--- a/App/Chat/Cells/ChatTextViews.swift
++++ b/App/Chat/Cells/ChatTextViews.swift
+@@ -1042,7 +1042,7 @@ final class BlockView: UIView, UIScrollViewDelegate {
+     }
+ 
+     @objc private func copyCode() {
+-        UIPasteboard.general.string = copyText
++        ChatTapCopy.writePlainText(copyText)
+         Haptics.play(.success)
+         setCopyGlyph(done: true)
+         copyResetWork?.cancel()
+diff --git a/Tests/Chat/Transcript/TranscriptWiringTests.swift b/Tests/Chat/Transcript/TranscriptWiringTests.swift
+index 6cf9df9..268cf8e 100644
+--- a/Tests/Chat/Transcript/TranscriptWiringTests.swift
++++ b/Tests/Chat/Transcript/TranscriptWiringTests.swift
+@@ -3,9 +3,19 @@
+ import Foundation
+ import Testing
+ import UIKit
++import UniformTypeIdentifiers
+ @testable import HermesHQNative
+ 
+ @Suite struct TranscriptWiringTests {
++    @Test func copySubjectLineAsTextWithoutAURLRepresentation() {
++        let board = UIPasteboard.withUniqueName()
++        defer { UIPasteboard.remove(withName: board.name) }
++        let draft = "Subject: Sample update\n\nProgress — 50% complete. Keep %20 literal.\n"
++        ChatTapCopy.writePlainText(draft, to: board)
++        #expect(board.string == draft)
++        #expect(!board.types.contains(UTType.url.identifier))
++    }
++
+     static let ivy = DeliveryMessages.Seat(profile: "ivy", name: "Ivy", head: nil)
+     static let own = DeliveryMessages.Seat(profile: "default", name: "Hermes", head: nil)
+ 

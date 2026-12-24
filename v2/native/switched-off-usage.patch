@@ -1,0 +1,66 @@
+diff --git a/App/Mac/MacSidebarUsage.swift b/App/Mac/MacSidebarUsage.swift
+index 1586894..77f0068 100644
+--- a/App/Mac/MacSidebarUsage.swift
++++ b/App/Mac/MacSidebarUsage.swift
+@@ -47,7 +47,9 @@ final class SidebarUsageStore {
+     private var demoOverride: (blocks: [UsageBlock], updatedAt: Date)?
+     #endif
+ 
+-    var blocks: [UsageBlock] {
++    var blocks: [UsageBlock] { SidebarUsage.shown(reported, prefs: ProviderPrefs.active) }
++
++    private var reported: [UsageBlock] {
+         #if DEBUG
+         if let demoOverride { return demoOverride.blocks }
+         #endif
+@@ -109,6 +111,9 @@ final class SidebarUsageStore {
+                     self.engine.catalogStored(account: acc, profile: prof, loaded: loaded)
+                 }
+             })
++            observers.append(center.addObserver(forName: ProviderPrefsStore.didChange, object: nil, queue: .main) { [weak self] _ in
++                MainActor.assumeIsolated { self?.announce() }
++            })
+             observers.append(center.addObserver(forName: LiveChatSession.turnCompleted, object: nil, queue: .main) { [weak self] note in
+                 let acc = note.userInfo?["account"] as? String
+                 let prof = note.userInfo?["profile"] as? String
+diff --git a/HermesKit/Chat/SidebarUsage.swift b/HermesKit/Chat/SidebarUsage.swift
+index 9cca231..9211b28 100644
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -88,6 +88,12 @@ nonisolated enum SidebarUsage {
+     /// Notes that are no news at a glance: the page says them, the foot leaves the plan out.
+     static let quietNotes: Set<String> = [UsageLimitsModel.notReported, UsageLimitsModel.refilledNote, "Signed out"]
+ 
++    /// The plans of providers switched on in Settings › Providers. One switched off is in no model menu, so it takes no
++    /// room here either. Usage & Limits still lists every plan.
++    static func shown(_ blocks: [UsageBlock], prefs: ProviderPrefs) -> [UsageBlock] {
++        blocks.filter { !prefs.isOff($0.provider) }
++    }
++
+     /// The providers to draw, and how many more there are than fit.
+     /// Multi-account credential pools for the same provider roll up into ONE clean entry showing combined remaining
+     /// capacity across the pool, so duplicate accounts never crowd out other providers or leak account labels in
+diff --git a/Tests/Chat/SidebarUsageTests.swift b/Tests/Chat/SidebarUsageTests.swift
+index 0043852..12fe419 100644
+--- a/Tests/Chat/SidebarUsageTests.swift
++++ b/Tests/Chat/SidebarUsageTests.swift
+@@ -43,6 +43,19 @@ import Testing
+         #expect(listed.rows.first?.note == "Used up · resets in 2h")
+     }
+ 
++    @Test func aProviderSwitchedOffTakesNoRoom() {
++        let blocks = [block("openai-codex", gauges: [gauge("Session", 0.6)]), block("anthropic", gauges: [gauge("Weekly", 0.3)])]
++        var prefs = ProviderPrefs()
++        prefs.hidden = [ProviderPrefs.modelKey("openai-codex", "*")]
++        #expect(prefs.isOff("OpenAI-Codex"))
++        #expect(SidebarUsage.shown(blocks, prefs: prefs).map(\.provider) == ["anthropic"])
++        prefs.hidden.insert(ProviderPrefs.modelKey("openai-codex", "one-model"))
++        prefs.hidden.remove(ProviderPrefs.modelKey("openai-codex", "*"))
++        #expect(SidebarUsage.shown(blocks, prefs: prefs) == blocks)
++        prefs.hidden = [ProviderPrefs.modelKey("openai-codex", "*"), ProviderPrefs.modelKey("anthropic", "*")]
++        #expect(SidebarUsage.rows(SidebarUsage.shown(blocks, prefs: prefs)).rows.isEmpty)
++    }
++
+     @Test func noMoreThanThreePlansAndTheRestAreCounted() {
+         let blocks = (1...5).map { block("plan\($0)", gauges: [gauge("Session", 0.5)]) }
+         let listed = SidebarUsage.rows(blocks)

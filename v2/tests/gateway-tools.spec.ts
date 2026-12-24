@@ -67,7 +67,7 @@ test('Marketplace inspects a selected skill before requesting installation', asy
   await app.evaluate(() => {
     const next = globalThis.fetch
     globalThis.fetch = async (input, init) =>
-      new URL(input instanceof Request ? input.url : input).hostname === 'hermes-agent.nousresearch.com'
+      ['hermesagent.com', 'nousresearch.github.io', 'hermes-agent.nousresearch.com'].includes(new URL(input instanceof Request ? input.url : input).hostname)
         ? Response.json([])
         : next(input, init)
   })

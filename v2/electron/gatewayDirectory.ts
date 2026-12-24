@@ -1,13 +1,14 @@
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
 import type {InboxListResult} from '../vendor/hermes/gateway-contract.generated'
+import type { Bot } from '../src/shared/types'
 import { quietPreview } from '../src/shared/chatPreview'
 import {Profiles} from './profiles'
 import { inboxPage } from '../src/shared/inbox'
 import {safePresence,type GatewayPresence,type GatewayMarker} from '../src/shared/gateways'
 
-/** The combined directory receives display labels, counts and a chat identifier.
+/** The combined directory receives display labels, Bot photos, counts and a chat identifier.
  * No account tokens, prompt contents, preview text or file grants travel with it. */
-type AgentDirectory = { roster(input: {}): Promise<import('../src/shared/types').Bot[]>; close(): void }
+type AgentDirectory = { roster(input: {}): Promise<Bot[]>; photo?(profile: string): Promise<unknown>; close(): void }
 export class DirectoryReader{
   private clients=new Map<string,GatewayClient>()
   private roster?: Promise<GatewayPresence>
@@ -18,7 +19,8 @@ export class DirectoryReader{
     private markers?: ReadonlyMap<string, GatewayMarker>,
     private openClaw?: () => AgentDirectory,
     private sleeping: () => boolean = () => false,
-    private changes?: {offline():void; reconnected():void}) {}
+    private changes?: {offline():void; reconnected():void; listing?():(names:string[])=>void},
+    private photos?: (rows: Bot[], load: (profile: string) => Promise<unknown>) => Promise<Map<string, string>>) {}
   private client(profile:string){
     if(this.disposed || this.sleeping())throw Error('Gateway changed.')
     const old=this.clients.get(profile)
@@ -42,22 +44,25 @@ export class DirectoryReader{
     return c
   }
   private async rows():Promise<GatewayPresence>{
-    const profiles=new Profiles(()=>this.client('default'))
+    const profiles=new Profiles(()=>this.client('default'),undefined,()=>this.changes?.listing?.())
     // A directory read has no UI owner for incoming chat events or approvals.
     const claw = this.openClaw?.()
     this.current = claw
-    const rows = claw
-      ? await claw.roster({}).finally(() => {
-          claw.close()
-          if (this.current === claw) this.current = undefined
-        })
-      : await profiles.list()
-    const bots=rows.filter(b=>!b.hidden).map(b=>{
+    let shown: Bot[], pictures: Map<string, string> | undefined
+    try {
+      shown = (claw ? await claw.roster({}) : await profiles.list()).filter(b=>!b.hidden)
+      pictures = await this.photos?.(shown, async profile => claw ? claw.photo?.(profile)
+        : this.client('default').request('profiles.get_asset', {name:profile, asset:'avatar'}))
+    } finally {
+      claw?.close()
+      if (claw && this.current === claw) this.current = undefined
+    }
+    const bots=shown.map(b=>{
       const mark=this.markers?.get(b.id)
       const preview = profiles.rows.get(b.id)?.canonical_session?.preview
       const unread=mark && mark.mutedUntil<=Date.now() &&
         (mark.unread || b.lastActive>mark.through+1000 && !(preview && quietPreview(preview)))
-      return {profile:b.id,name:b.name,working:false,unread:unread?1:0,face:b}
+      return {profile:b.id,name:b.name,working:false,unread:unread?1:0,face:{...b,image:pictures?.get(b.id)}}
     })
     return safePresence({state:'online',bots},true)
   }

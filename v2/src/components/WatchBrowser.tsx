@@ -151,7 +151,7 @@ function Stage({frame,state,send,name,readOnly}:{frame?:WatchFrame;state:WatchSt
      {!state.follow&&<button className="secondary" onClick={()=>send({type:'follow'})}>Follow {name}</button>}
      {!readOnly&&<button className={mine||waiting?'secondary':'pill'} disabled={other}
        onClick={()=>send({type:mine||waiting?'give':'take'})}>
-       {mine||waiting?<Check size={15}/>:<Hand size={15}/>}{mine?'Give back':waiting?uiText("Cancel"):'Take control'}
+       {mine||waiting?<Check size={15}/>:<Hand size={15}/>}{uiText(mine?'Give back':waiting?'Cancel':'Take control')}
      </button>}
    </div>
    {state.tabs.length>1&&<div className="watch-tabs" aria-label={uiText("Live browser tabs")}>

@@ -78,14 +78,14 @@ test('a saved OpenClaw gateway participates in the opted-in shared strip', (t) =
 
 test('duplicate gateway names stay distinct through reordering without renaming the saved accounts', (t) => {
   const { tabs, directory } = fixture(t)
-  directory.gateways.push({ ...studio, id: 'alex' }, { ...studio, id: 'studio3', name: 'Local Hermes' })
+  directory.gateways.push({ ...studio, id: 'studioB' }, { ...studio, id: 'studioC', name: 'Local Hermes' })
   const labels = () => Object.fromEntries(tabs.request('', {}).gateways.map((g) => [g.id, g.name]))
   const names = labels()
   assert.deepEqual(names, {
     '': 'Local Hermes',
     studio: 'Studio',
-    alex: 'Studio (2)',
-    studio3: 'Local Hermes (2)',
+    studioB: 'Studio (2)',
+    studioC: 'Local Hermes (2)',
   })
   directory.gateways.reverse()
   tabs.accountsChanged()
@@ -131,20 +131,20 @@ test('the shared bar keeps Bot, room, and session identities and pins while draf
   assert.equal(saved.index, 1)
   assert.deepEqual(
     saved.tabs.map((t) => t.title),
-    ['Jasper', 'Jasper', 'Design team', 'Proofs', 'Print order'],
+    ['Proofs', 'Jasper', 'Jasper', 'Design team', 'Print order'],
   )
   assert.deepEqual(
-    saved.tabs.slice(3).map((t) => t.gateway),
+    [saved.tabs[0], saved.tabs[4]].map((t) => t.gateway),
     ['', 'studio'],
   )
-  assert.equal(saved.tabs[3].busy, true)
-  assert.equal(saved.tabs[3].unread, true)
+  assert.equal(saved.tabs[0].busy, true)
+  assert.equal(saved.tabs[0].unread, true)
   assert.doesNotMatch(JSON.stringify(events), /Private|draftKey|prompts|messages|token|https:/)
   assert.doesNotMatch(sealed().toString(), /Jasper|Proofs/)
   assert.doesNotMatch(cipher.decryptString(sealed()), /Private|busy|unread|history|jobs|https:/)
   tabs.closed('studio')
   const closed = tabs.request('', {})
-  assert.equal(closed.tabs[3].busy, true)
+  assert.equal(closed.tabs[0].busy, true)
   assert.equal(closed.tabs[4].busy, undefined)
   const restored = start().request('studio', {})
   assert.equal(restored.enabled, true)
@@ -154,8 +154,8 @@ test('the shared bar keeps Bot, room, and session identities and pins while draf
     restored.tabs.map((t) => t.title),
     saved.tabs.map((t) => t.title),
   )
-  assert.equal(restored.tabs[3].pinned, true)
-  assert.equal(restored.tabs[3].used, 1000)
+  assert.equal(restored.tabs[0].pinned, true)
+  assert.equal(restored.tabs[0].used, 1000)
   assert.ok(restored.tabs.every((t) => !t.busy))
 })
 
@@ -300,4 +300,24 @@ test('a gateway can retire stale sessions and handles without revealing or enabl
     () => restored.request('', { destination: { profile: 'atlas', rename: 'atlas' } }),
     /available/,
   )
+})
+
+test('All Gateways keeps one set of view choices and one section order across windows and restarts', (t) => {
+  const { tabs, events, start } = fixture(t)
+  assert.equal(tabs.request('', { view: { botSort: 'manual' } }).view, undefined)
+  tabs.request('', { enabled: true })
+  const mine = { botKind: 'groups', botSort: 'manual', flatBots: true, gatewayOrder: ['studio', 'gone', 'studio'] } as const
+  events.length = 0
+  const shared = tabs.request('', { view: { ...mine, gatewayOrder: [...mine.gatewayOrder] }, seed: true })
+  const view = { botKind: 'groups', botSort: 'manual', flatBots: true, gatewayOrder: ['studio'] }
+  assert.deepEqual(shared.view, view)
+  assert.deepEqual(events.map((e) => [e.id, e.view]), [['studio', view]])
+  // A window that opens later follows the shared choices instead of replacing them.
+  assert.deepEqual(tabs.request('studio', { view: { botSort: 'recent' }, seed: true }).view, view)
+  tabs.focus('studio')
+  assert.deepEqual(events.at(-1)?.view, view)
+  const { botKind: _, ...kept } = view
+  assert.deepEqual(start().request('studio', {}).view, kept)
+  tabs.request('studio', { enabled: false })
+  assert.equal(tabs.request('', {}).view, undefined)
 })

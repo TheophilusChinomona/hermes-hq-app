@@ -1,0 +1,176 @@
+diff --git a/App/Chat/Voice/ReadAloudCenter.swift b/App/Chat/Voice/ReadAloudCenter.swift
+index ba82e3b..de44d60 100644
+--- a/App/Chat/Voice/ReadAloudCenter.swift
++++ b/App/Chat/Voice/ReadAloudCenter.swift
+@@ -59,6 +59,8 @@ import UIKit
+ 
+     private struct Reading {
+         var session: any SpeechSession
++        /// Its connection is held open while the reading lasts (`holdThroughBackground`), once per reading.
++        var client: any GatewayClient
+         var scope: String
+         var auto: Bool
+         var audible = false
+@@ -75,10 +77,10 @@ import UIKit
+         observers.append(center.addObserver(forName: .talkSpeechChanged, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.speakerChanged() }
+         })
+-        // Locking the phone or leaving the app stops the reading (§7.4, §10.1).
++        // [read-aloud-background] Locking the phone or leaving the app keeps the reading: the audio session and the
++        // held connection carry it to its end, as they do a voice chat. Only the warm-up lease goes, unless a reading is on.
+         observers.append(center.addObserver(forName: UIScene.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated {
+-                self?.stop()
+                 self?.away = true
+                 self?.applyLease()
+             }
+@@ -197,7 +199,9 @@ import UIKit
+         let profile = chat.profile.isEmpty ? nil : chat.profile
+         let session = speaker.open(messageId: messageId, profile: profile, client: chat.voiceClient, owner: auto ? .repliesAloud : .readAloud,
+                                    host: conversation ? conversationHost() : nil)
+-        reading = Reading(session: session, scope: scope, auto: auto)
++        chat.voiceClient.holdThroughBackground(true)   // [read-aloud-background] let go in `clear()`
++        reading = Reading(session: session, client: chat.voiceClient, scope: scope, auto: auto)
++        applyLease()
+         VoiceEvents.note(auto ? "read replies aloud: reading the newest reply" : "read aloud: started")
+         AppLog.trace("talk", "read aloud \(AppLog.tag(scope: scope)) started (\(auto ? "auto" : "asked"))")
+         session.onStarted = { [weak self, weak session] in
+@@ -244,7 +248,7 @@ import UIKit
+         }
+     }
+ 
+-    /// Stop on the strip, the action row, the hold menu; leaving the chat; a new message; the lock button.
++    /// Stop on the strip, the action row, the hold menu; leaving the chat; a new message.
+     func stop() { end(announce: true) }
+ 
+     /// Stops a reading that belongs to `scope` (its chat left the screen).
+@@ -262,9 +266,12 @@ import UIKit
+     }
+ 
+     private func clear() {
++        let held = reading?.client
+         reading = nil
+         watchdog?.invalidate()
+         watchdog = nil
++        held?.holdThroughBackground(false)
++        applyLease()
+     }
+ 
+     /// Something else took the speaker (a conversation started): the reading is over. Its own end arrives through
+@@ -282,8 +289,8 @@ import UIKit
+ 
+     private var leased: (client: any GatewayClient, profile: String?, key: String)?
+     private weak var shown: (any ChatVoiceTurns)?
+-    /// The app is in the background: nothing is kept warm there (a lease left held pins a local voice in the
+-    /// gateway's memory if the app is then closed).
++    /// The app is in the background: nothing is kept warm there past the reading that is on (a lease left held pins a
++    /// local voice in the gateway's memory if the app is then closed).
+     private var away = false
+ 
+     /// Held while Read Replies Aloud is on and a chat is on screen. `chat` nil: nothing is on screen.
+@@ -293,7 +300,7 @@ import UIKit
+     }
+ 
+     private func applyLease() {
+-        let wanted = TalkController.readsRepliesAloud && !away ? shown : nil
++        let wanted = TalkController.readsRepliesAloud && (!away || reading != nil) ? shown : nil
+         let key = wanted.map { "\($0.voiceClient.account.id)|\($0.profile)" }
+         guard key != leased?.key else { return }
+         if let leased, holdsLeases {
+diff --git a/HermesKit/OpenClaw/OpenClawConnection.swift b/HermesKit/OpenClaw/OpenClawConnection.swift
+index f2ac5a6..c2796bb 100644
+--- a/HermesKit/OpenClaw/OpenClawConnection.swift
++++ b/HermesKit/OpenClaw/OpenClawConnection.swift
+@@ -52,5 +52,8 @@ actor OpenClawConnection {
+     private var stopped = false
+     private var terminated = false
+     private var paused = false
+-    private var holdBackground = false
++    /// How many of Talk, dictation, a locked memo and Read Aloud hold the socket open (as `LiveGatewayClient` counts
++    /// them): the end of one never drops another's hold.
++    private var backgroundHolds = 0
++    private var holdBackground: Bool { backgroundHolds > 0 }
+     private var activeGrant = OpenClawHandshakeInfo.empty
+@@ -129,7 +132,7 @@ actor OpenClawConnection {
+     }
+ 
+     func setHoldBackground(_ hold: Bool) {
+-        holdBackground = hold
++        backgroundHolds += hold ? 1 : -1
+         if hold {
+             backgroundTask?.cancel(); backgroundTask = nil
+         }
+diff --git a/Tests/Talk/ReadAloudTests.swift b/Tests/Talk/ReadAloudTests.swift
+index d66e7c7..e18f3d6 100644
+--- a/Tests/Talk/ReadAloudTests.swift
++++ b/Tests/Talk/ReadAloudTests.swift
+@@ -3,6 +3,7 @@
+ 
+ import Foundation
+ import Testing
++import UIKit
+ @testable import HermesHQNative
+ 
+ @Suite("Read aloud", .serialized)
+@@ -152,6 +153,47 @@ struct ReadAloudTests {
+         #expect(center.state == .idle)
+     }
+ 
++    /// [read-aloud-background] #1301: locking the phone or switching apps keeps the reading, being prepared or heard.
++    @Test(arguments: [false, true]) func leavingTheAppKeepsTheReading(audible: Bool) async {
++        let (center, speaker, failures) = make()
++        let chat = FakeTalkChat()
++        let client = chat.voiceClient as! FakeGatewayClient
++        center.toggle(messageId: "m1", markdown: "Hello.", in: chat)
++        if audible { speaker.begin() }
++        #expect(client.holds == [true], "a reading holds the gateway socket through the background")
++        NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: nil)
++        #expect(center.state == (audible ? .speaking("m1") : .preparing("m1")))
++        #expect(speaker.stops == 0)
++        if !audible { speaker.begin() }
++        speaker.complete()
++        #expect(await waitUntil { center.state == .idle })
++        #expect(client.holds == [true, false], "its end lets the socket go")
++        #expect(failures.all.isEmpty)
++        NotificationCenter.default.post(name: UIScene.willEnterForegroundNotification, object: nil)
++        #expect(center.state == .idle)
++    }
++
++    @Test func everyReadingLetsItsHoldGoOnce() {
++        let (center, speaker, _) = make()
++        let chat = FakeTalkChat()
++        let client = chat.voiceClient as! FakeGatewayClient
++        center.toggle(messageId: "m1", markdown: "One.", in: chat)
++        center.toggle(messageId: "m2", markdown: "Two.", in: chat)
++        #expect(client.holds == [true, false, true], "a takeover balances the reading it replaces")
++        center.stop()
++        center.stop()
++        #expect(client.holds == [true, false, true, false])
++        // Nothing to read, nothing held.
++        center.toggle(messageId: "m3", markdown: "  ", in: chat)
++        #expect(client.holds.count == 4)
++        // A conversation taking the speaker ends the reading and its hold.
++        center.toggle(messageId: "m4", markdown: "Four.", in: chat)
++        _ = speaker.open(messageId: "m0", profile: nil, client: chat.voiceClient, owner: .conversation, host: nil)
++        NotificationCenter.default.post(name: .talkSpeechChanged, object: nil)
++        #expect(center.state == .idle)
++        #expect(client.holds == [true, false, true, false, true, false])
++    }
++
+     @Test func theButtonsThreeNames() {
+         #expect(ReadAloudCenter.Button.idle.label == "Read Aloud")
+         #expect(ReadAloudCenter.Button.preparing.label == "Preparing audio")
+diff --git a/docs/spec/3x-talk.md b/docs/spec/3x-talk.md
+index 2bd9454..02532cd 100644
+--- a/docs/spec/3x-talk.md
++++ b/docs/spec/3x-talk.md
+@@ -1297,7 +1297,8 @@ on screen").
+ - Several replies finishing while one is being read: only the newest is read next.
+ - Not during a conversation (the conversation speaks its own replies), not while a memo records, not while a
+   dictation runs (the reply is read when the dictation ends if it is still the newest).
+-- Leaving the chat stops the reading. So does sending a new message, tapping Stop on the strip, or locking the phone.
++- Leaving the chat stops the reading. So does sending a new message or tapping Stop on the strip. Locking the phone or
++  switching apps does not (#1301): the reading plays to its end.
+ - A failure shows the alert **Couldn’t Read Aloud** with the reason and does not turn the switch off.
+ - The warm-up lease `hqnative:read-aloud:<install id>` is held while the switch is on and a chat is on screen (§3.5).
+ 

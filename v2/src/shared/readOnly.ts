@@ -7,23 +7,23 @@ export const readOnlyMessage='Read-only gateway. Open Gateways to allow changes.
 const reads=new Set<keyof Ops>([
   'combinedTaskClose', 'combinedTaskSources', 'combinedTaskRead', 'combinedTaskOpen',
   'historyThumbnail','verifySession','replyAudience','settingsIndex','menuCommands',
-  'commandHistory','referenceList','referenceReview','cancelUpload',
+  'commandHistory','promptHistory','referenceList','referenceReview','cancelUpload',
   'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
-  'dockIcon','speechStatus','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskChatIndex','taskReminders','reminderSchedule','taskPage','tasks',
-  'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
+  'dockIcon','speechStatus','liveAccess','geminiModels','speechToText','systemChat','shareMenuSettings','desktopMenu','closeWindow','host','gatewayInfo','localRoster','preview','history','sessions','searchMessages','taskChatIndex','taskReminders','reminderSchedule','taskPage','tasks',
+  'connectorHealth','marketplace','skillInfo','serverFilters','toolOptions','toolModels','toolJob','computerUse','videoReady','toolsetUsage','endpoints','skillContent','learningGraph','learningRecord','clawCommands','clawRead','clawAnalytics','clawUsageDetail','clawUsage','maintenanceCheck','maintenanceReceipt','maintenanceStatus','billing','gatewayUsage','mergedChats','projectReview','agentUsage','agentLogs','agentConfig','agentCommands','agentCardEvidence','artifactList','remotePreview','replyImage','artifactPreview','tilePreview','tileWindow','getGroupFile',
   'toolOutput','modelContext','modelControls','recentChats','keepChats','clearChats','draftIndex','draftFiles','restoreFiles','recoveryList',
   'recoveryRemove','recoveryCheck','recoveryReview','recoveryDraft','gatewayRename','gatewayList','sshInspect','sshConnect','cancelSetup','gatewayProbe','gatewayAdd','openClawFind','openClawInspect','openClawAdd','gatewayCancel',
-  'gatewayUse','gatewayTabs','gatewayPresence','gatewayBackground','gatewayDirectory','gatewayBrowse','gatewayRemove','gatewayReadOnly',
+  'gatewayUse','gatewayVersions','gatewayMaintenance','gatewayTabs','gatewayPresence','gatewayBackground','gatewayDirectory','gatewayBrowse','gatewayRemove','gatewayReadOnly',
   'attachmentLimit','hardware','relaunch','notify','clearNotices','liveTool','notices','external','openWorkspace','browser','browserHistory','terminalClose',
   'screenCheck','screenShots','screenClose','folderOpen','folderClose','folderRead','folderChanges','folderDiff','folderPreview','folderReveal',
-  'pick','stage','inspect','showFile','mediaClose','memoAudio','mediaWindow','mediaThumb','fileRelease','fileExport','linkedNote','savePhoto','export','shareText','shareTable','linkPreview','hermesHelp'
+  'pick','stage','inspect','showFile','mediaClose','webVideoOpen','webVideoSave','memoAudio','mediaWindow','mediaThumb','fileRelease','fileExport','linkedNote','savePhoto','export','shareText','shareTable','linkPreview','hermesHelp'
 ])
 const queries=new Set<RpcName>([
   'complete.slash',
   'profiles.describe','profiles.get_asset','projects.list','projects.tree','projects.project_sessions','session.context_breakdown',
   'session.control.read','rollback.list','rollback.diff','inbox.list','subagent.tail','learning.frames','insights.get',
   'bot_delivery.list','delegation.status','session.foreign.list','session.foreign.preview','subagent.list','process.list','plugins.list','mcp.servers.status','commands.catalog','setup.status','setup.runtime_check','mcp.catalog',
-  'model.options','session.stats','session.account_usage','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
+  'model.options','provider.auth.status','session.stats','session.account_usage','usage.bars','connectors.catalog','connectors.list','connectors.operation.status',
   'connectors.tools','vault.list','vault.sources','display.status','display.thumbnail','groups.list','groups.log',
   'groups.state','groups.capabilities'
 ])
@@ -35,6 +35,8 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'linkedBots':return true
     case 'linkedChat':return (q.action==='side'&&record(q.request).action==='history')||['open','close','read','sessions','saveFile','remove'].includes(String(q.action))||(q.action==='select'&&!q.fresh)
     case 'favoriteStatus':return true
+    case 'skillReview':return q.action==='preview'||q.action==='scan'||q.action==='withdrawn'
+    case 'chatApproval':return q.action==='status'
     // A local, already authorized call can always be stopped, including after a mode switch.
     case 'macShortcut':return q.action==='ready'||q.action==='reply'
     case 'macPush':return q.action==='status'||q.action==='disable'
@@ -54,7 +56,7 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'readMark':return q.intent===undefined
     case 'instructions':return q.action==='read'||q.action==='forget'
     case 'environmentReveal':return q.action==='hide'
-    case 'providerSignIn':return q.action==='list'||q.action==='cancel'
+    case 'providerSignIn':return q.action==='list'||q.action==='accounts'||q.action==='cancel'
     case 'providerRotation':
     case 'mcpAccounts':return q.action==='list'||q.action==='cancel'||q.action==='configuration'||q.action==='logs'
     case 'linkWallet':return q.action==='status'||q.action==='close'
@@ -78,6 +80,11 @@ export function allowsRead(key:keyof Ops,payload:unknown){
     case 'gatewayBackup':return q.action==='export'||q.action==='discard'
     case 'modelSetup':return q.action==='load'
     case 'jobDetails':return ['catalog','builtins','choices','get','runs','output'].includes(String(q.action)) && typeof q.action==='string'
+    case 'safetyRules':return q.action==='read'
+    case 'userDevice':return q.action==='status'
+    // Testing a machine is a change: Hermes starts its own server there and leaves the tunnel open.
+    case 'agentMachines':return q.action==='list'
+    case 'jobExtras':return q.action==='support'||q.action==='exists'
     case 'tileWork':case 'tiles':return q.action==='list'
     case 'pageVersions': case 'tileVersions':return q.action==='list'||q.action==='preview'
     case 'cloud':return ['login','logout','list','detail','connect','discard'].includes(String(q.kind))

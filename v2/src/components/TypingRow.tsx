@@ -2,6 +2,7 @@ import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { waitClock, waitingText } from '../shared/chat-steps'
+import { networkWait } from '../shared/providerActivity'
 import type { Bot, Message, Thread } from '../shared/types'
 import { useHQ } from '../store'
 import { ToolGroup } from './Message'
@@ -67,7 +68,7 @@ function Waiting({ bot, t, calls, onOpen }: Props) {
         ? 'Thinking…'
         : t.compacting
           ? 'Summarizing earlier messages…'
-          : t.waitingReason
+          : t.waitingReason === networkWait ? uiText(networkWait) : t.waitingReason
   // ChatAnnouncements owns live updates. Keep the current step available on demand.
   const content = (
     <TypingContent

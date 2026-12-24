@@ -6,6 +6,7 @@ import { errorText } from '../shared/identity'
 import { get, modal, setDraft, startDraft } from '../store'
 import { SkillProtection } from './agent/ServiceSettings'
 import { Brand } from './Brand'
+import { useWithdrawnSkills, WithdrawnSkillSection } from './SkillReview'
 import { Button, Dialog, Feedback, Row, Section, Toggle, useResource } from './ui'
 
 function SkillContent({id,name}:{id:string;name:string}){
@@ -47,13 +48,22 @@ export function Skills({ bot }: { bot: Bot }) {
   const listRef = useRef<HTMLDivElement>(null)
   const backRef = useRef<HTMLDivElement>(null)
   const previous = useRef<{ name: string; top: number } | undefined>(undefined)
-  const installed = useResource(() => window.hq.rpc(id, 'profiles.describe', { name: id }), [id], true)
+  // The first read may come from the short cache. A refresh or an uninstall needs the gateway's own answer.
+  const fresh = useRef(false)
+  const installed = useResource(() => {
+    const refresh = fresh.current
+    fresh.current = false
+    return window.hq.rpc(id, 'profiles.describe', refresh ? { name: id, refresh } : { name: id })
+  }, [id], true)
+  const withdrawn = useWithdrawnSkills(id)
+  const reload = () => { fresh.current = true; installed.reload(); withdrawn.reload() }
   const [query, type] = useState('')
   const [chosen, view] = useState<string>()
   const [pending, wait] = useState<string>()
   const [error, fail] = useState('')
   const list = (installed.value?.name === id ? installed.value.skills : undefined) ?? []
   const selected = list.find((skill) => skill.name === chosen)
+  const revoked = selected && withdrawn.find(selected.name)
   useLayoutEffect(() => {
     if (selected) backRef.current?.querySelector('button')?.focus()
     else if (previous.current && listRef.current) {
@@ -82,8 +92,11 @@ export function Skills({ bot }: { bot: Bot }) {
     fail('')
   }
   const status = (skill: (typeof list)[number]) =>
+    withdrawn.find(skill.name) ? uiText('Hermes no longer allows this skill.') :
     (skill.enabled !== false ? 'Enabled' : 'Disabled') + ' for ' + bot.name + ' (@' + id + ')'
-  const action = (skill: (typeof list)[number]) => (
+  const action = (skill: (typeof list)[number]) => withdrawn.find(skill.name) ? (
+    <span className="revoked-badge">{uiText('Revoked')}</span>
+  ) : (
     <Toggle
       on={skill.enabled !== false}
       label={'Enable ' + skill.name + ' for ' + bot.name}
@@ -101,7 +114,7 @@ export function Skills({ bot }: { bot: Bot }) {
             {bot.name} (@{id})
           </small>
         </div>
-        <Button plain icon={RefreshCw} data-page-refresh label={uiText("Refresh skills")} size={16} onClick={installed.reload} />
+        <Button plain icon={RefreshCw} data-page-refresh label={uiText("Refresh skills")} size={16} onClick={reload} />
       </div>
       {error && (
         <div role="alert" className="error">
@@ -114,12 +127,14 @@ export function Skills({ bot }: { bot: Bot }) {
             <Brand slug={'skill:' + selected.name} skill />
             <h2>{selected.name}</h2>
           </div>
+          {revoked && <WithdrawnSkillSection key={'revoked:' + selected.name} profile={id} skill={revoked}
+            removed={() => { choose(); reload() }} />}
           <Section title={uiText("Skill")}>
             <SkillContent key={selected.name} id={id} name={selected.name}/>
-            <Row right={action(selected)} detail={status(selected)}>
+            {!revoked && <Row right={action(selected)} detail={status(selected)}>
               {uiText("Use this skill")}
-            </Row>
-            {selected.enabled !== false && pending !== selected.name && !installed.loading && (
+            </Row>}
+            {!revoked && selected.enabled !== false && pending !== selected.name && !installed.loading && (
               <Row
                 action={() => {
                   const { active, manage, workspace, key, threads } = get()

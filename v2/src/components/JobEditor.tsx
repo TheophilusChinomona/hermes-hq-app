@@ -17,12 +17,14 @@ import {
   type JobResponse,
   type Timing,
 } from '../shared/jobs'
+import type { JobExtrasReply } from '../shared/jobExtras'
 import {isRemote} from '../shared/availability'
 import type { Bot } from '../shared/types'
 import { toast,useHQ } from '../store'
 import {alias,modelCatalog} from '../shared/providerMenus'
 import { Feedback, Select, Spinner, Toggle, useResource } from './ui'
 import { useAction } from './agent/Workspace'
+import { JobDelay } from './JobDelay'
 
 const empty: JobFields = { name: '', prompt: '', schedule: '', deliver: 'bot-chat', model: '', provider: '' }
 type Props = {
@@ -191,6 +193,12 @@ function Form({
   const [slots, fill] = useState(() => blueprintDefaults(blueprint))
   const [skills, useSkills] = useState<string[]>(details.skills??[])
   const [immediate, runAfter] = useState(false)
+  // Hermes saves one paused job per id, so a retry after a lost reply cannot make a second one.
+  const [draftID] = useState(() => crypto.randomUUID())
+  const support = useResource<JobExtrasReply>(
+    () => window.hq.call('jobExtras', { profile, action: 'support', draft: draftID, id }).catch(() => ({})), [profile, id, draftID])
+  const canPause = !!support.value?.paused && !id && !review
+  const delay = support.value?.delay ?? 0
   const action = useAction()
   const starters=useResource<JobResponse>(()=>id||preset?Promise.resolve({}):window.hq.call('jobDetails',{profile,action:'builtins'}),[remote,profile,id,preset])
   const catalog = useResource(() => window.hq.call('jobDetails', { profile, action: 'catalog' }), [profile])
@@ -226,7 +234,7 @@ function Form({
     (scriptOnly || draft.prompt.trim() || !!id&&!initial.prompt&&(hasScript||skills.length)) &&
     draft.deliver.trim() && (!fallback || fallback.model!==draft.model || fallback.provider!==draft.provider) &&
     (!id || (revision && edited))
-  function save() {
+  function save(paused = false) {
     if (!ready) return
     void action.run(async () => {
       await beforeSave?.()
@@ -240,6 +248,8 @@ function Form({
           fallback,
           expected: revision,
         })
+      } else if (paused) {
+        saved = (await window.hq.call('jobExtras', { profile, action: 'createPaused', draft: draftID, fields: draft, skills })).id
       } else if (draft.model || skills.length || preset || immediate || review || remote || custom) {
         const created = await window.hq.call('jobDetails', {
           profile,
@@ -262,7 +272,8 @@ function Form({
         saved = added.job_id ?? added.job?.job_id
         if (added.warning) toast(added.warning)
       }
-      if (immediate && saved) {
+      if (paused) toast(uiText('Job saved paused. Resume it in Jobs to start its schedule.'))
+      if (immediate && !paused && saved) {
         try {
           const result = await window.hq.call('jobDetails', { profile, id: saved, action: 'run' })
           toast(remote || result.dispatch === 'claimed' ?'Job created. Hermes accepted the first run.':'Job created and queued for the next scheduler check.')
@@ -270,7 +281,7 @@ function Form({
           toast('Job created. Check the first run in Jobs. ' + errorText(e))
         }
       }
-      onSave(saved,{model:draft.model,provider:draft.provider},!id && !immediate ? draft : undefined)
+      onSave(saved,{model:draft.model,provider:draft.provider},!id && (paused || !immediate) ? draft : undefined)
     })
   }
   const token = routine ? 'routine' : 'job'
@@ -446,6 +457,7 @@ function Form({
               </select>
             </label>}
             {!scriptOnly&&id&&!canFallback&&draft.model&&<small className="hint">{uiText("This scheduler does not advertise a separate fallback for this job.")}</small>}
+            {delay > 0 && timing.frequency !== 'once' && <JobDelay seconds={delay} />}
             {!id && (
               <div className="job-template">
                 <span>{uiText("Also run after creation")}</span>
@@ -506,9 +518,12 @@ function Form({
             {action.busy ? <Spinner /> : <Check size={16} />}{uiText("Review blueprint")}
           </button>
         ) : (
-          <button className="primary" disabled={!ready || action.busy} onClick={save}>
+          <>
+          {canPause && <button className="secondary" disabled={!ready || action.busy} onClick={() => save(true)}>{uiText("Save Paused")}</button>}
+          <button className="primary" disabled={!ready || action.busy} onClick={() => save()}>
             {action.busy ? <Spinner /> : id ? uiText("Save changes") : 'Create ' + token}
           </button>
+          </>
         )}
       </div>
     </div>

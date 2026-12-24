@@ -4,42 +4,12 @@ import { Brain, ChevronRight, MessagesSquare } from 'lucide-react'
 import type { ModelCapabilities } from '../../vendor/hermes/gateway-contract.generated'
 import type { Bot, Thread } from '../shared/types'
 import { headerModel } from '../shared/header-model'
+import { effortLabel, effortOptions, levels } from '../shared/effort'
 import { Face } from './Face'
 import {useHQ} from '../store'
 import {alias} from '../shared/providerMenus'
 import '../model-controls.css'
-
-const levels = [
-  ['', 'Default', 'Profile default'],
-  ['none', 'Off', 'Off'],
-  ['minimal', 'Min', 'Minimal'],
-  ['low', 'Low', 'Low'],
-  ['medium', 'Med', 'Medium'],
-  ['high', 'High', 'High'],
-  ['xhigh', 'X-high', 'Extra high'],
-  ['max', 'Max', 'Maximum'],
-  ['ultra', 'Ultra', 'Ultra'],
-  ['adaptive', 'Auto', 'Adaptive'],
-  ['persistent', 'Persist', 'Persistent'],
-]
-
-const standardLevels = new Set(['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
-
-export function effortLabel(value?: string) {
-  return levels.find(([id]) => id === (value || ''))?.[2] ?? value
-}
-
-// The catalog can narrow Hermes' list for this model. Always allow returning to the profile.
-export function effortOptions(capabilities?: ModelCapabilities) {
-  const offered = capabilities?.reasoning_efforts
-  return levels.filter(([id]) => {
-    if (!id) return true
-    if (capabilities?.reasoning === false) return false
-    if (id === 'none' && capabilities?.can_disable_reasoning != null)
-      return capabilities.can_disable_reasoning
-    return offered?.length ? offered.includes(id) : standardLevels.has(id)
-  })
-}
+export { effortLabel, effortOptions }
 
 export function EffortControl({
   value,

@@ -1,0 +1,100 @@
+diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -147,3 +147,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+             return
+         }
++        // [tasks] The shared list changed somewhere: this device's due reminders follow it without being opened.
++        if let remote = opened["dispatch"] as? [String: Any], remote["kind"] as? String == "tasks" {
++            let done = UnsafeTransfer(completionHandler)
++            Task { @MainActor in
++                done.value(await TaskPushWake.woke(owner: remote["account"] as? String) ? .newData : .noData)
++            }
++            return
++        }
+         // [device-access] A bot asked this phone for something it shares: answer within the background time.
+diff --git a/App/Notifications/PushRegistrar.swift b/App/Notifications/PushRegistrar.swift
+index b847629..3d50637 100644
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -644,6 +644,7 @@ import UserNotifications
+         var asked = Dictionary(uniqueKeysWithValues: ["turnDone", "approval"].map { ($0, kinds.contains($0)) })
+         asked["outside"] = outsideChats() && prefs.kinds["outside"] != false
+         if PushPolicy.kinds(status.body).contains("input") { asked["input"] = kinds.contains("input") }   // [prompt-alerts]
++        if PushPolicy.taskChanges(status.body) { asked["tasks"] = true }   // silent: due reminders follow the shared list
+         var body: [String: Any] = ["token": token, "environment": environment, "topic": Bundle.main.bundleIdentifier ?? "",
+                                    "account": owner, "profile": "*", "kinds": asked,
+                                    "previews": prefs.previews]
+diff --git a/App/Pages/Tasks/TasksHub.swift b/App/Pages/Tasks/TasksHub.swift
+index e12fc8f..ac91160 100644
+--- a/App/Pages/Tasks/TasksHub.swift
++++ b/App/Pages/Tasks/TasksHub.swift
+@@ -661,6 +661,9 @@ enum TaskReminders {
+         .map { $0 }
+     }
+ 
++    /// Every change asked for so far is in Notification Center (a background wake-up ends only then).
++    static func settled() async { await syncTail?.value }
++
+     private static func enqueue(_ work: @escaping @MainActor @Sendable () async -> Void) {
+         let previous = syncTail
+         syncTail = Task {
+diff --git a/HermesKit/Pages/Tasks/TasksStore.swift b/HermesKit/Pages/Tasks/TasksStore.swift
+index d4ed666..4533e5f 100644
+--- a/HermesKit/Pages/Tasks/TasksStore.swift
++++ b/HermesKit/Pages/Tasks/TasksStore.swift
+@@ -42,6 +42,8 @@ nonisolated enum TaskCalendarSource {
+ /// The add-on's routes.
+ nonisolated struct TasksAPI: Sendable {
+     static let base = PushPolicy.route + "/tasks"
++    /// The add-on's own event (0.9.110+) to every connected app when the list changes.
++    static let changedEvent = "plugin.hermes-hq-push.tasks.changed"
+     let client: any GatewayClient
+ 
+     private func path(_ id: String) -> String { Self.base + "/" + PagesREST.segment(id) }
+diff --git a/HermesKit/Push/PushPolicy.swift b/HermesKit/Push/PushPolicy.swift
+index 1a65ea6..17ed3f9 100644
+--- a/HermesKit/Push/PushPolicy.swift
++++ b/HermesKit/Push/PushPolicy.swift
+@@ -162,6 +162,8 @@ nonisolated enum PushPolicy {
+     static let ideasRunVersion = "0.9.45"
+     /// [tasks] hermes-hq-push 0.9.32+ keeps the shared task list and serves `/tasks` (docs/tasks.md).
+     static func tasks(_ body: [String: Any]?) -> Bool { (body?["tasks"] as? NSNumber)?.boolValue == true }
++    /// [tasks] hermes-hq-push 0.9.110+ wakes a device that asks with one silent push when the shared list changes.
++    static func taskChanges(_ body: [String: Any]?) -> Bool { (body?["taskChanges"] as? NSNumber)?.boolValue == true }
+     /// [tool-levels] hermes-hq-push 0.9.86+ enforces a connector tool's level (`tools.permissions`): it puts
+     /// Hermes's approval in front of a tool set to ask. Older add-ons save the level and never look at it.
+     static func toolPermissions(_ body: [String: Any]?) -> Bool { (body?["toolPermissions"] as? NSNumber)?.boolValue == true }
+diff --git a/Tests/Pages/TaskDeliveredAlertsTests.swift b/Tests/Pages/TaskDeliveredAlertsTests.swift
+index 16b65de..73f4f4f 100644
+--- a/Tests/Pages/TaskDeliveredAlertsTests.swift
++++ b/Tests/Pages/TaskDeliveredAlertsTests.swift
+@@ -1,9 +1,28 @@
++import Foundation
+ import Testing
+ @testable import HermesHQNative
+ 
+ struct TaskDeliveredAlertsTests {
+     private typealias Alert = (identifier: String, userInfo: [AnyHashable: Any])
+ 
++    /// The add-on's silent "tasks" push: only a real answer with Tasks on may set (or clear) this device's reminders.
++    @Test func aWakeUpSetsRemindersOnlyFromARealList() {
++        func data(_ text: String) -> Data { Data(text.utf8) }
++        let task = #"{"id":"t_1","rev":1,"title":"Water the plants","status":"open","who":"me","due":"2027-01-04T09:00:00+00:00"}"#
++        #expect(TaskPushWake.list(status: 200, data: data(#"{"rev":4,"tasks":[\#(task)]}"#))?.map(\.id) == ["t_1"])
++        #expect(TaskPushWake.list(status: 200, data: data(#"{"rev":5,"tasks":[]}"#)) == [], "the last task went: its reminder goes")
++        #expect(TaskPushWake.list(status: 200, data: data(#"{"rev":4,"tasks":[\#(task)],"settings":{"enabled":false}}"#)) == nil)
++        #expect(TaskPushWake.list(status: 200, data: data("{}")) == nil, "an add-on without Tasks")
++        #expect(TaskPushWake.list(status: 0, data: nil) == nil)
++        #expect(TaskPushWake.list(status: 401, data: data(#"{"rev":4,"tasks":[]}"#)) == nil)
++    }
++
++    @Test func onlyAnAddOnThatTellsOfChangesIsAsked() {
++        #expect(PushPolicy.taskChanges(["taskChanges": true]))
++        #expect(!PushPolicy.taskChanges(["tasks": true]))
++        #expect(!PushPolicy.taskChanges(nil))
++    }
++
+     @Test func scopedAndLegacyReminders() {
+         let alerts: [Alert] = [
+             ("hq.task.demo.t_done", ["kind": "task", "task_id": "t_done"]),

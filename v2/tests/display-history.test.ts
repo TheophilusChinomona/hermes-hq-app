@@ -597,3 +597,13 @@ test('a typed switch may carry the public model in metadata without a usable pro
   assert.deepEqual(resolve({ ...switchRow, display_kind: undefined }), shown)
   assert.doesNotMatch(JSON.stringify(resolve(switchRow)), /PRIVATE_/)
 })
+
+test('a video left out of a compact page comes back as its card, without its prompt or provider details', async () => {
+  const call = { ...row(2, 'tool'), text: undefined, tool_name: 'video_generate', name: 'video_generate', tool_call_id: 'film' }
+  const video = 'https://media.example.org/oak.mp4'
+  const page = { rows: toMessages([row(1), call]) }
+  await new DisplayHistory(2).open('Bot', page, snapshot([], { message_count: 2 }), async () =>
+    snapshot([row(1), { ...call, content: JSON.stringify({ success: true, video, prompt: 'private words', storage_notice: 'secret' }) }], { message_count: 2 }))
+  assert.equal(page.rows.flatMap(cardsFor)[0].link, video)
+  assert.doesNotMatch(JSON.stringify(page), /private words|secret/)
+})

@@ -22,6 +22,7 @@ export type ClearNotices={profile?:string;sid?:string;eventId?:string;category?:
 export type Notice={
   profile:string; sid?:string; task?:string; delivery?:boolean; title:string; detail:string
   category?:Category; eventId?:string; occurrence?:string; expires?:number; test?:boolean
+  page?:'providers'
 }
 export function isMuted(p:Pick<NotificationPrefs,'muted'|'muteUntil'>,profile:string,now=Date.now()) {
   return p.muted.includes(profile)||(p.muteUntil?.[profile]||0)>now
@@ -90,7 +91,7 @@ export function eventNotice(ev:Extract<DesktopEvent,{kind:'chat'|'request'}>,thr
     const category=approval?'approvals':'questions'
     if(!alertsOn(prefs,profile,category) || request.expiresAt && request.expiresAt<=now)return
     return {...base(),category,eventId:'request:'+request.id+':'+request.generation,expires:request.expiresAt,
-      detail:approval?'Review an approval request':request.type==='clarify'?'A question needs your reply':request.type==='connection'?'An app needs to be connected':'Private input needed',
+      detail:approval?'Review an approval request':request.type==='clarify'?'A question needs your reply':request.type==='connection'?'An app needs to be connected':request.type==='device'?'A Bot wants to use this Mac':'Private input needed',
     }
   }
   if(type==='tool.start' && computerCall(string(payload.name || payload.tool_name))) {

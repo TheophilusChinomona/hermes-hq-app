@@ -21,7 +21,7 @@ export const groups = {
     activity: 'Subagents',
     memory: 'Memory',
     skills: 'Skills',
-    usage: 'Usage',
+    usage: 'Token Usage',
     status: 'Status',
     spawn: 'Spawn Tree',
     constellation: 'Star Map',

@@ -56,7 +56,7 @@ def version(job):
     # and repeat state so edits never silently replace a stale definition.
     keys = [*FIELDS, "skills", "skill", "script", "base_url", "repeat", "timezone", "created_at",
             "no_agent", "monitor_script", "monitor_url", "interpreter", "context_from", "enabled_toolsets",
-            "failure_deliver", "workdir", "fallback_providers", "catch_up", "grace_minutes", "wrap_response"]
+            "failure_deliver", "workdir", "fallback_providers", "catch_up", "grace_minutes", "wrap_response", "jitter_seconds"]
     raw = json.dumps({k: job.get(k) for k in keys}, sort_keys=True)
     return hashlib.sha256(raw.encode()).hexdigest()
 
@@ -171,10 +171,14 @@ def history(req, profile, job_id, home, cron):
                 data = f.read(512001)
             return {"output": safe(data[:512000].decode("utf8", "replace")) +
                     ("\n\nPreview shortened." if len(data) > 512000 else "")}
+        outcome = item.get("execution_outcome") or {}
+        delivery = outcome.get("delivery_outcome")
         runs.append({"id": rid, "started": float(item.get("started_at") or 0),
                      "title": safe(item.get("title"))[:300], "preview": safe(item.get("preview"))[:700],
                      "session": not output, "output": readable,
-                     "state": "Running" if item.get("is_active") else "Archived" if item.get("archived") else ""})
+                     "state": "Running" if item.get("is_active") else "Archived" if item.get("archived")
+                     else {"failed": "Failed", "cancelled": "Cancelled"}.get(outcome.get("status"), ""),
+                     **({"delivery": delivery} if delivery in ("failed", "unknown", "unverified", "queued") else {})})
     require(req["action"] == "runs", "That run is no longer available.")
     return {"runs": runs}
 

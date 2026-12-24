@@ -4,7 +4,7 @@ export const actionNames={
  'new-chat':'New Chat',memo:'Voice Memo',talk:'Voice Chat',send:'Send Message','open-chat':'Open Bot Chat',
  'add-task':'Add Task','run-job':'Run Job',page:'Open Page',search:'Search','dashboard-tile':'Open Tile',tasks:'Tasks',
  goal:'Goal','needs-you':'Needs You','bot-card':'Bot Status','group-chat':'Open Group','chat-session':'Open Session',
- 'job-card':'Jobs',kanban:'Kanban','gateway-status':'Gateway Status',usage:'Usage',approvals:'Approvals',
+ 'job-card':'Jobs',kanban:'Kanban','gateway-status':'Gateway Status',usage:'Token Usage',approvals:'Approvals',
  'active-runs':'Active Runs','inline-ask':'Ask Here','live-peek':'Live Update',proactivity:'Check-ins',prompt:'Saved Prompt',
  'slash-command':'Run Command','quick-ask':'Quick Ask','dashboard-page':'Tile Page','files-folder':'Files Folder',
  link:'Open Link',routine:'Routine',section:'Section',limits:'Limits'

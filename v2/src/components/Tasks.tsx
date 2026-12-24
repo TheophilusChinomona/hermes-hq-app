@@ -638,10 +638,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       : view === 'open'
         ? 'Open tasks'
         : section?.name || viewTitle(view) || 'Tasks'
-  const showSidebar = wide && sidebar && !current && !!list
+  const showSidebar = wide && sidebar && !!list
   const navigation = useMemo(
     () =>
-      !current &&
       list &&
       !panel && (
         <TaskNavigation
@@ -665,7 +664,6 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         />
       ),
     [
-      current,
       list,
       panel,
       showSidebar,
@@ -1179,7 +1177,15 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
           />
         )}
         {week}
-        {current && <h3>{uiText("Task details")}</h3>}
+        {current && (
+          <div className="task-inline">
+            <button type="button" className="secondary" disabled={busy} title={uiText("Back")} onClick={() => guardWorkspace(cancel)}>
+              <ChevronLeft size={16} />
+              {uiText(heading)}
+            </button>
+            <h3>{uiText("Task details")}</h3>
+          </div>
+        )}
         {current?.suggestedTitle && !dirty && !stale && (
           <button className="secondary" disabled={pending || list?.offline || current.queued}
             onClick={async () => {

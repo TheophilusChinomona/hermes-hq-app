@@ -1,0 +1,95 @@
+diff --git a/App/Debug/MacShots.swift b/App/Debug/MacShots.swift
+index c8c7377..51e425a 100644
+--- a/App/Debug/MacShots.swift
++++ b/App/Debug/MacShots.swift
+@@ -2878,7 +2878,7 @@ enum MacShots {
+         try? await Task.sleep(for: .seconds(4))
+         // `-HQDebugDashPlaces "Tasks,Terminal"`: other places than the three dashboards.
+         let places = UserDefaults.standard.string(forKey: "HQDebugDashPlaces")?.components(separatedBy: ",")
+-            ?? ["Status & Maintenance", "Usage", "Spawn Tree"]
++            ?? [CommandCenterNames.page, CommandCenterNames.usage, "Spawn Tree"]
+         for title in places where await open(title) {
+             try? await Task.sleep(for: .seconds(1.5))
+             step += 1
+diff --git a/App/QuickActions/FavoriteLiveCards.swift b/App/QuickActions/FavoriteLiveCards.swift
+index 8559ba7..430b064 100644
+--- a/App/QuickActions/FavoriteLiveCards.swift
++++ b/App/QuickActions/FavoriteLiveCards.swift
+@@ -1146,7 +1146,7 @@ struct FavoriteUsageCard: View {
+     var body: some View {
+         let _ = Theme.touch()
+         let report = model.usageByDays[days]
+-        let title = tile.name.isEmpty ? "Usage" : tile.name
++        let title = tile.name.isEmpty ? CommandCenterNames.usage : tile.name
+ 
+         VStack(alignment: .leading, spacing: dp(8)) {
+             LiveCardHeader(symbol: "chart.bar.fill", tint: Color.hqTint, title: title) {
+diff --git a/HermesKit/Intents/QuickTiles.swift b/HermesKit/Intents/QuickTiles.swift
+index 84b6aea..9834e20 100644
+--- a/HermesKit/Intents/QuickTiles.swift
++++ b/HermesKit/Intents/QuickTiles.swift
+@@ -135,7 +135,7 @@ nonisolated enum QuickTileKind: String, CaseIterable, Sendable {
+         case .jobCard: job.flatMap { $0.isEmpty ? nil : $0 } ?? "Upcoming Jobs"
+         case .kanban: page.flatMap { $0.isEmpty ? nil : $0 } ?? "Kanban"
+         case .gatewayStatus: "Gateway"
+-        case .usage: "Usage"
++        case .usage: CommandCenterNames.usage
+         case .limits: "Limits"
+         case .approvals: "Approvals"
+         case .activeRuns: "Active Now"
+@@ -1530,7 +1530,7 @@ nonisolated enum FavoritePreset: String, CaseIterable, Identifiable, Sendable {
+                 out.append(botTile)
+             }
+             out.append(stamp(QuickTile(kind: .gatewayStatus, name: "Gateway", size: .small)))
+-            var usage = stamp(QuickTile(kind: .usage, name: "Usage", size: .small))
++            var usage = stamp(QuickTile(kind: .usage, name: CommandCenterNames.usage, size: .small))
+             usage.days = 7
+             out.append(usage)
+             return out
+@@ -1577,7 +1577,7 @@ nonisolated enum FavoritePreset: String, CaseIterable, Identifiable, Sendable {
+             var out: [QuickTile] = [
+                 stamp(QuickTile(kind: .gatewayStatus, name: "Gateway", size: .small)),
+             ]
+-            var usage = stamp(QuickTile(kind: .usage, name: "Usage", size: .small))
++            var usage = stamp(QuickTile(kind: .usage, name: CommandCenterNames.usage, size: .small))
+             usage.days = 7
+             out.append(usage)
+             out.append(stamp(QuickTile(kind: .activeRuns, name: "Active Now", size: .wide)))
+diff --git a/HermesKit/Pages/More/CommandCenterWire.swift b/HermesKit/Pages/More/CommandCenterWire.swift
+index 0c0b76e..771ff1d 100644
+--- a/HermesKit/Pages/More/CommandCenterWire.swift
++++ b/HermesKit/Pages/More/CommandCenterWire.swift
+@@ -11,7 +11,7 @@ import Foundation
+ nonisolated enum CommandCenterNames {
+     static let page = "Status & Maintenance"
+     /// Its Usage tab, now a page of its own beside it.
+-    static let usage = "Usage"
++    static let usage = "Token Usage"
+     // Support saved shortcuts from the original app without adding another More row.
+     static let limits = "Usage & Limits"
+     static let limitsPageID = "usage-limits"
+diff --git a/Tests/Settings/UsageLimitsPlaceTests.swift b/Tests/Settings/UsageLimitsPlaceTests.swift
+index f759c4c..3a93112 100644
+--- a/Tests/Settings/UsageLimitsPlaceTests.swift
++++ b/Tests/Settings/UsageLimitsPlaceTests.swift
+@@ -8,6 +8,6 @@ import Testing
+         #expect(!TabChoice.pageIDs.contains(CommandCenterNames.limitsPageID))
+         #expect(TabChoice.pageIDs.contains("usage"))
+         #expect(QuickTileKind.limits.defaultName(bot: nil, job: nil, page: nil) == "Limits")
+-        #expect(QuickTileKind.usage.defaultName(bot: nil, job: nil, page: nil) == "Usage")
++        #expect(QuickTileKind.usage.defaultName(bot: nil, job: nil, page: nil) == "Token Usage")
+     }
+ }
+diff --git a/UITests/morepages/CommandCenterUITests.swift b/UITests/morepages/CommandCenterUITests.swift
+index 937c069..c79c9af 100644
+--- a/UITests/morepages/CommandCenterUITests.swift
++++ b/UITests/morepages/CommandCenterUITests.swift
+@@ -31,7 +31,7 @@ final class CommandCenterUITests: MorePagesCase {
+     /// More › Usage, from More's list (callers go Back to it first).
+     @MainActor private func openUsage() {
+         openMore("usage")
+-        XCTAssertTrue(app.navigationBars["Usage"].waitForExistence(timeout: 10), "the Usage page's small title")
++        XCTAssertTrue(app.navigationBars["Token Usage"].waitForExistence(timeout: 10), "the Token Usage page's small title")
+     }
+ 
+     /// Scrolls the page down until `element` is clear of the tab bar (`reach` alone stops at a row not yet made).

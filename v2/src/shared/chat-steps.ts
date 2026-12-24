@@ -3,6 +3,8 @@ import type { Message } from './types'
 import { cardsFor, cardTool, jsonRecord, type Card } from './chatCards'
 import { toolPhrase } from './tool-phrase'
 import { withoutImageEcho } from './generatedImage'
+import { savedJob, type SavedJob } from './jobExtras'
+import { videoTools } from './generatedVideo'
 
 export type Chunk = {
   activity?: Chunk[]
@@ -13,6 +15,8 @@ export type Chunk = {
   tools?: Message[]
   notes?: Message[]
   message?: Message
+  /** Jobs this reply saved without asking. They stay visible when its steps are folded or hidden. */
+  saved?: SavedJob[]
   join: boolean
 }
 
@@ -165,6 +169,12 @@ export function chunks(rows: Message[], showSteps: boolean, activeRun?: string, 
     groups.push({...changed,cards:combineEdits(changed.cards!)})
     changed=undefined
   }
+  let saved: SavedJob[] = []
+  const finishJobs = () => {
+    const at = groups.length - 1
+    if (saved.length && at >= 0) groups[at].saved = [...(groups[at].saved ?? []), ...saved]
+    saved = []
+  }
   const imageAliases = new Set<string>()
   // Revise the visible receipt within this reply. Leave the original
   // tool rows intact for the inspector, and keep closure decisions separate.
@@ -177,6 +187,9 @@ export function chunks(rows: Message[], showSteps: boolean, activeRun?: string, 
       added.clear()
       taskRun = undefined
     }
+    if (row.role === 'user') finishJobs()
+    const job = savedJob(row)
+    if (job && !saved.some((other) => other.id === job.id)) saved.push(job)
     if (row.role === 'user' || row.role === 'error' || row.author || row.update || row.decision ||
         (imageRun && row.run && row.run !== imageRun)) {
       imageAliases.clear()
@@ -229,9 +242,10 @@ export function chunks(rows: Message[], showSteps: boolean, activeRun?: string, 
       }
       if (cards.length) {
         for (const card of cards) {
-          if (card.image?.source) {
+          const made = card.image ?? card.video
+          if (made?.source) {
             imageRun = m.run ?? imageRun
-            for (const alias of card.image.aliases) imageAliases.add(alias)
+            for (const alias of made.aliases) imageAliases.add(alias)
           }
         }
         if(cards.every(c=>c.kind==='files')&&!options.reveal){
@@ -266,9 +280,11 @@ export function chunks(rows: Message[], showSteps: boolean, activeRun?: string, 
     last = m
   }
   if(!options.busy||activeRun&&changed?.source?.run&&activeRun!==changed.source.run)finishFiles()
-  const visible = groups.filter(({ message: m }, i) => {
+  if (!options.busy || groups.at(-1)?.message?.role !== 'user') finishJobs()
+  const visible = groups.filter(({ message: m, saved }, i) => {
     if (
       !m ||
+      saved ||
       !eligible(m) ||
       m.stopped ||
       m.delivery ||
@@ -466,7 +482,7 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
     const incoming = botDelivery(m) || (m && foldedReplies.has(m))
     const meaningfulStep=g.tools && g.tools.every(t=>!t.toolFailed&&!t.stopped&&!t.pending&&!['clarify','ask_to_act','draft_message','order_card','send_message'].includes(t.name||''))
     const fileOnly=g.cards?.every(c=>c.kind==='files') && options.changes!=='expanded' && !!prepared[i+1]?.message?.update&&!human(prepared[i+1]?.message)
-    const batchable=!barrier(m) && !m?.reaction && !m?.reactions?.length && (settledUpdate || incoming || meaningfulStep || fileOnly)
+    const batchable=!g.saved && !barrier(m) && !m?.reaction && !m?.reactions?.length && (settledUpdate || incoming || meaningfulStep || fileOnly)
     if(bundle.length && (!batchable || day(bundle[0])!==day(g)))flush()
     if(batchable)bundle.push(g)
     else output.push(g)
@@ -504,6 +520,11 @@ export function workSummary(rows: Message[]) {
     if (first.toolFailed) return 'Image generation failed'
     if (first.stopped) return 'Image generation stopped'
     if (first.outcomeUnavailable) return 'Image result unavailable'
+  }
+  if (rows.length === 1 && videoTools.has(first.name ?? '')) {
+    if (first.toolFailed) return 'Video generation failed'
+    if (first.stopped) return 'Video generation stopped'
+    if (first.outcomeUnavailable) return 'Video result unavailable'
   }
   const seconds = first.workSeconds
   const count = rows.length === 1 ? '1 step' : rows.length + ' steps'

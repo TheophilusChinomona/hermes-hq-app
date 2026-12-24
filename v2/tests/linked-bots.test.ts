@@ -245,7 +245,7 @@ function fixture(extended = false, hermes?: boolean) {
   return { links, open, send, state, events, sent, enable }
 }
 
-test('linked drawings are allowlisted, scoped to the source and never expose photos or controls', () => {
+test('linked faces are allowlisted, scoped to the source and never expose addresses or controls', () => {
   const head = themed(defaultHead('main'), 'robot')
   const face = {
     shape: 'private-path',
@@ -265,6 +265,25 @@ test('linked drawings are allowlisted, scoped to the source and never expose pho
   const restored = readLinkedBots([{ ...both[0], bots: [{ ...both[0].bots[0], face }] }, both[1]])
   assert.deepEqual(restored, both)
   assert.doesNotMatch(JSON.stringify(restored), /private|attention|unread|working/)
+})
+
+test('a linked Bot keeps its own photo, and only a small inline picture counts as one', () => {
+  const image = 'data:image/webp;base64,UklGRg=='
+  const face = (image: string) => ({ shape: 'cloud', color: '#123456', image })
+  const shown = (image: string) =>
+    safePresence({ ...claw, bots: [{ ...bot('main'), face: face(image) }] }, true).bots[0].face?.image
+  assert.equal(shown(image), image)
+  for (const other of ['https://example.com/a.png', 'file:///Users/me/a.png', 'data:image/svg+xml;base64,PHN2Zz4=',
+    'data:text/html;base64,PGI+', image + '"', 'data:image/png;base64,' + 'A'.repeat(100_000)])
+    assert.equal(shown(other), undefined)
+  const incoming = { ...claw, bots: [{ ...bot('main'), face: face(image) }] }
+  const saved = linkedSources([], [incoming], '', { id: 'shop', profile: 'main', enabled: true })
+  assert.equal(readLinkedBots(saved)[0].bots[0].face?.image, image)
+  const large = 'data:image/png;base64,' + 'A'.repeat(90_000)
+  const many = safePresence({ ...claw, bots: Array.from({ length: 60 }, (_, i) => ({ ...bot('b' + i), face: face(large) })) }, true)
+  assert.equal(many.bots.length, 60)
+  assert.equal(many.bots.filter((b) => b.face?.image).length, 44)
+  assert.equal(many.bots[59].face?.shape, 'cloud')
 })
 
 test('a face-only refresh keeps the linked session and approval ticket and rejects a retired link', async () => {
@@ -1116,5 +1135,26 @@ test('linked memo transcription requires opt-in, stays on the source and falls b
   }
   assert.deepEqual(state.transcriptions, ['main', 'main'])
   assert.equal(sent.length, 0)
+  links.close()
+})
+
+test('a linked chat shows the jobs in an approval and sends only the kept ones', async () => {
+  const { links, enable, open, state } = fixture()
+  await enable()
+  const token = open.token
+  const jobs = [{ index: 1, name: 'Morning brief', summary: 'daily' }, { index: 2, name: 'Water the plants', summary: 'weekly' }]
+  state.chat.prompts = [{
+    id: 'q', generation: 1, rpc: true, frame: 'f', title: 'Schedule these jobs?', type: 'approval',
+    detail: 'Schedule 2 jobs', choices: ['once', 'deny'], approval: { kind: 'schedule', jobs },
+  }]
+  const view = await links.request(open)
+  assert.deepEqual(view?.approval?.card?.jobs, jobs)
+  const once = { action: 'answer', ticket: view!.approval!.ticket, value: 'once', token } as const
+  await new Promise(resolve => setTimeout(resolve, 510))
+  for (const include of [undefined, [], [3], [1, 1]])
+    await assert.rejects(links.request({ ...once, ...(include ? { include } : {}) }), /job/i)
+  assert.equal(state.decisions.length, 0)
+  await links.request({ ...once, include: [2] })
+  assert.deepEqual(state.decisions.map(d => [d.value, d.include]), [['once', [2]]])
   links.close()
 })

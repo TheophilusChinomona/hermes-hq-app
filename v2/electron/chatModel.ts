@@ -31,7 +31,7 @@ export async function changeModel(client:Pick<GatewayClient,'request'>,snap:Cano
       payload.model=q.model
       payload.provider=q.provider
       if(q.effort){
-        if(!['none','minimal','low','medium','high','xhigh','max','ultra'].includes(q.effort))throw Error('Choose an available reasoning effort.')
+        if(!['none','minimal','low','medium','high','xhigh','max','ultra','persistent'].includes(q.effort))throw Error('Choose an available reasoning effort.')
         payload.reasoning=q.effort
       }
       if(q.confirm){

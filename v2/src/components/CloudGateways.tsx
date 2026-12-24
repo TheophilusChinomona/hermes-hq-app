@@ -1,6 +1,6 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowUpRight, Cloud, Monitor, RefreshCw, Server } from 'lucide-react'
+import { ArrowUpRight, Cloud, Copy, Monitor, RefreshCw, Server } from 'lucide-react'
 import {
   cloudLabels,
   cloudAsleep,
@@ -17,6 +17,7 @@ import { errorText } from '../shared/identity'
 import { toast, useHQ } from '../store'
 import { Button, Dialog, Row, Section, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
+import { BotCopy } from './BotCopy'
 
 function choices(form: CloudForm, agent?: CloudAgent) {
   return form.fields.map((field) => {
@@ -67,6 +68,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
   const [spelling, type] = useState(''),
     [paid, approve] = useState(false)
   const [poll, follow] = useState(0)
+  const [copying, copyBots] = useState(false)
   const request = useRef<symbol | undefined>(undefined)
   const silent = useRef(false)
   const target = useRef<HTMLDivElement>(null)
@@ -152,6 +154,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
   function back() {
     // There is no previous Cloud view during the initial read. Unmount cancels it.
     if (!state && pending === 'list') return cancel()
+    if (copying) return copyBots(false)
     interrupt()
     if (request.current) {
       const changing = pending === 'confirm'
@@ -190,7 +193,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
   const portal = (page: 'agents' | 'billing') =>
     void window.hq.call('external', { url: 'https://portal.nousresearch.com/' + page }).catch(toast)
   const forms = state?.forms.filter((item) => offer(item, agent)) ?? []
-  const heading = review ? 'Review change' : form ? cloudLabels[form.action] : (agent?.name ?? 'Hermes Cloud')
+  const heading = copying ? uiText('Copy bots here') : review ? 'Review change' : form ? cloudLabels[form.action] : (agent?.name ?? 'Hermes Cloud')
   return (
     <CloudFrame inline={inline}
       className="gateways-dialog cloud-dialog"
@@ -204,7 +207,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
               ? pending === 'confirm'
                 ? 'Stop waiting'
                 : uiText("Cancel")
-              : review || agent || form
+              : copying || review || agent || form
                 ? uiText("Back")
                 : uiText("Done")}
           </button>
@@ -224,7 +227,7 @@ export function CloudGateways({ cancel, close, inline }: Props) {
             <button className="primary" onClick={() => void run({ kind: 'login' })}>
               {uiText("Sign in with Nous")}
             </button>
-          ) : !pending && agent && account && ready ? (
+          ) : !pending && !copying && agent && account && ready ? (
             <button
               className="primary"
               onClick={() => void run({ kind: 'connect', account, agent: agent.id })}
@@ -236,7 +239,9 @@ export function CloudGateways({ cancel, close, inline }: Props) {
       }
     >
       <div className="dialog-body" ref={target}>
-        {pending ? (
+        {copying && agent?.address ? (
+          <BotCopy address={agent.address} name={agent.name} />
+        ) : pending ? (
           <p className="gateway-wait" role="status">
             <Spinner />
             {pending === 'login' || pending === 'connect'
@@ -417,6 +422,15 @@ export function CloudGateways({ cancel, close, inline }: Props) {
                           action={() => void run({ kind: 'desktop', account, agent: agent.id })}
                         >
                           Open hosted Desktop
+                        </Row>
+                      )}
+                      {ready && !locked && (
+                        <Row
+                          icon={Copy}
+                          detail={uiText('Adds bots from this window’s gateway beside the ones already there.')}
+                          action={() => copyBots(true)}
+                        >
+                          {uiText('Copy bots here…')}
                         </Row>
                       )}
                     </>

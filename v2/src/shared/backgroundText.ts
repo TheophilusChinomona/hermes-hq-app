@@ -12,6 +12,7 @@ const producers = new Set([
   'watch_match',
   'watch_disabled',
   'async_delegation',
+  'hook_wake',
   'kanban-wake',
   'loop-tick',
   'goal-continuation',

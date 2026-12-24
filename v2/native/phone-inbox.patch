@@ -1,0 +1,681 @@
+diff --git a/App/Pages/Jobs/CronInboxViewController.swift b/App/Pages/Jobs/CronInboxViewController.swift
+index 71865d5..f788181 100644
+--- a/App/Pages/Jobs/CronInboxViewController.swift
++++ b/App/Pages/Jobs/CronInboxViewController.swift
+@@ -4,9 +4,71 @@
+ import SwiftUI
+ import UIKit
+ 
+-final class CronInboxViewController: UIHostingController<CronInboxView> {
+-    init(store: CronInboxStore, profile: String?, onOpen: @escaping (CronInboxItem) -> Void) {
+-        super.init(rootView: CronInboxView(store: store, profile: profile, onOpen: onOpen))
++extension MorePages {
++    static func installInbox() {
++        factories["inbox"] = { context in
++            let store = CronInboxStore(client: context.client)
++            final class Box { weak var controller: CronInboxViewController? }
++            let box = Box()
++            let controller = CronInboxViewController.makeForTab(
++                store: store,
++                profilesProvider: { MorePages.context?.botChoices.map(\.id) ?? context.botChoices.map(\.id) },
++                botName: { MorePages.context?.botName($0) ?? context.botName($0) }
++            ) { item in
++                MorePages.openChat(CronInboxAPI.sessionSummary(for: item), on: box.controller?.navigationController)
++            }
++            box.controller = controller
++            controller.triggerRefresh()
++            return controller
++        }
++    }
++}
++
++final class CronInboxViewController: UIHostingController<CronInboxView>, KeyRefreshing {
++    private let store: CronInboxStore
++    private let profile: String?
++    private let profilesProvider: (() -> [String])?
++    private var tracksRootTabBadge = false
++
++    /// Builds an Inbox controller whose `store.onChange` keeps the tab-bar unread badge in sync
++    /// when hosted as the root of a dedicated bottom tab (leaving parent tabs untouched when pushed).
++    static func makeForTab(
++        store: CronInboxStore,
++        profilesProvider: (() -> [String])? = nil,
++        botName: ((String) -> String)? = nil,
++        onOpen: @escaping (CronInboxItem) -> Void
++    ) -> CronInboxViewController {
++        let controller = CronInboxViewController(
++            store: store,
++            profile: nil,
++            profilesProvider: profilesProvider,
++            botName: botName,
++            onOpen: onOpen
++        )
++        controller.tracksRootTabBadge = true
++        store.onChange = { [weak controller] in
++            controller?.syncTabBadgeAndAvailability()
++        }
++        return controller
++    }
++
++    init(
++        store: CronInboxStore,
++        profile: String?,
++        profilesProvider: (() -> [String])? = nil,
++        botName: ((String) -> String)? = nil,
++        onOpen: @escaping (CronInboxItem) -> Void
++    ) {
++        self.store = store
++        self.profile = profile
++        self.profilesProvider = profilesProvider
++        super.init(rootView: CronInboxView(
++            store: store,
++            profile: profile,
++            profilesProvider: profilesProvider,
++            botName: botName,
++            onOpen: onOpen
++        ))
+         title = hqText("Inbox")
+         navigationItem.largeTitleDisplayMode = .never
+     }
+@@ -14,6 +76,62 @@ final class CronInboxViewController: UIHostingController<CronInboxView> {
+     @MainActor @preconcurrency required dynamic init?(coder aDecoder: NSCoder) {
+         fatalError("init(coder:) is not used")
+     }
++
++    override func willMove(toParent parent: UIViewController?) {
++        super.willMove(toParent: parent)
++        if let nav = parent as? UINavigationController {
++            syncTabBadgeAndAvailability(in: nav)
++        }
++    }
++
++    override func didMove(toParent parent: UIViewController?) {
++        super.didMove(toParent: parent)
++        syncTabBadgeAndAvailability()
++    }
++
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++        syncTabBadgeAndAvailability()
++    }
++
++    func syncTabBadge() {
++        syncTabBadgeAndAvailability()
++    }
++
++    func triggerRefresh() {
++        let store = self.store
++        let profile = self.profile
++        let profiles = self.profilesProvider?()
++        Task {
++            if let profiles, !profiles.isEmpty {
++                await store.refresh(profiles: profiles)
++            } else {
++                await store.refresh(profile: profile)
++            }
++        }
++    }
++
++    var keyRefresh: (() -> Void)? {
++        { [weak self] in self?.triggerRefresh() }
++    }
++
++    private func syncTabBadgeAndAvailability(in explicitNav: UINavigationController? = nil) {
++        if tracksRootTabBadge {
++            if store.unsupported {
++                MorePages.noteRead("inbox", error: RPCError(code: -32601, message: "Method not found"))
++            } else if store.supported {
++                MorePages.noteRead("inbox", error: nil)
++            }
++        }
++        guard tracksRootTabBadge,
++              let nav = explicitNav ?? navigationController,
++              nav.viewControllers.first === self || nav.viewControllers.isEmpty else { return }
++        let badge = BadgeMath.backTitle(store.unreadCount)
++        if nav.tabBarItem.badgeValue != badge {
++            nav.tabBarItem.badgeValue = badge
++            (tabBarController as? MainTabController)?.badgeChanged()
++        }
++    }
+ }
+ 
+ struct CronInboxView: View {
+@@ -24,6 +142,8 @@ struct CronInboxView: View {
+ 
+     let store: CronInboxStore
+     let profile: String?
++    var profilesProvider: (() -> [String])? = nil
++    var botName: ((String) -> String)? = nil
+     let onOpen: (CronInboxItem) -> Void
+ 
+     @State private var filter: Filter = .all
+@@ -35,6 +155,19 @@ struct CronInboxView: View {
+         }
+     }
+ 
++    private var showBotLabel: Bool {
++        guard let profiles = profilesProvider?() else { return false }
++        return Set(profiles).count > 1
++    }
++
++    private func refreshList() async {
++        if let profiles = profilesProvider?(), !profiles.isEmpty {
++            await store.refresh(profiles: profiles)
++        } else {
++            await store.refresh(profile: profile)
++        }
++    }
++
+     var body: some View {
+         List {
+             Section {
+@@ -58,6 +191,18 @@ struct CronInboxView: View {
+                     }
+                     .padding(.vertical, dp(6))
+                 }
++            } else if store.unsupported {
++                Section {
++                    VStack(alignment: .leading, spacing: dp(6)) {
++                        Text(MoreWire.notAvailableTitle)
++                            .font(Font.hq(.headline))
++                            .foregroundStyle(Color.hqLabel)
++                        Text(MoreWire.notAvailableBody("Inbox"))
++                            .font(Font.hq(.footnote))
++                            .foregroundStyle(Color.hqLabel2)
++                    }
++                    .padding(.vertical, dp(8))
++                }
+             } else if visible.isEmpty {
+                 Section {
+                     VStack(alignment: .leading, spacing: dp(6)) {
+@@ -81,7 +226,7 @@ struct CronInboxView: View {
+                             }
+                             onOpen(item)
+                         } label: {
+-                            CronInboxRow(item: item)
++                            CronInboxRow(item: item, botLabel: showBotLabel ? (botName?(item.profile) ?? item.profile) : nil)
+                         }
+                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
+                             Button(item.unread ? "Mark Read" : "Mark Unread") {
+@@ -102,10 +247,10 @@ struct CronInboxView: View {
+         }
+         .settingsList()
+         .refreshable {
+-            await store.refresh(profile: profile)
++            await refreshList()
+         }
+         .task {
+-            await store.refresh(profile: profile)
++            await refreshList()
+         }
+         .accessibilityIdentifier("cron-inbox.list")
+     }
+@@ -113,6 +258,7 @@ struct CronInboxView: View {
+ 
+ private struct CronInboxRow: View {
+     let item: CronInboxItem
++    var botLabel: String? = nil
+ 
+     private static let relativeFormatter: RelativeDateTimeFormatter = {
+         let f = RelativeDateTimeFormatter()
+@@ -143,6 +289,11 @@ private struct CronInboxRow: View {
+                         Text("Running")
+                             .font(Font.hq(.caption2, weight: .semibold))
+                             .foregroundStyle(Color.hqLabel2)
++                    } else if let botLabel, !botLabel.isEmpty {
++                        Text(botLabel)
++                            .font(Font.hq(.caption2))
++                            .foregroundStyle(Color.hqLabel2)
++                            .lineLimit(1)
+                     }
+                     Spacer(minLength: 4)
+                     if !timeLabel.isEmpty {
+diff --git a/App/Pages/More/Kit/MorePages.swift b/App/Pages/More/Kit/MorePages.swift
+index 77ed6cf..dc686d5 100644
+--- a/App/Pages/More/Kit/MorePages.swift
++++ b/App/Pages/More/Kit/MorePages.swift
+@@ -60,6 +60,9 @@ enum MorePages {
+         // [tasks] The shared task list (docs/tasks.md): first in Workspace.
+         Page(id: "tasks", title: "Tasks", symbol: "checklist", tile: 0xFF9F0A, section: "workspace", header: "Workspace", order: 5,
+              keywords: ["tasks", "to do", "todo", "reminders", "checklist", "list"]),
++        // [v0.23.6] Cron Inbox (`inbox.list` / `inbox.read`): scheduled job deliveries as a More page / optional tab.
++        Page(id: "inbox", title: "Inbox", symbol: "tray.fill", tile: 0x0A84FF, section: "workspace", header: "Workspace", order: 10,
++             keywords: ["inbox", "deliveries", "scheduled", "cron", "unread", "briefings", "runs"]),
+         Page(id: "terminal", title: "Terminal", symbol: "apple.terminal.fill", tile: 0x48484A, section: "files", header: "Files & Terminal", order: 30,
+              keywords: ["terminal", "shell", "command line", "console", "ssh", "bash", "zsh"]),   // [terminal]
+         Page(id: "command-center", title: CommandCenterNames.page, symbol: "gauge.with.dots.needle.67percent", tile: 0x636366,
+@@ -121,6 +124,8 @@ enum MorePages {
+ 
+         installTasks()   // [tasks]
+ 
++        installInbox()   // [v0.23.6] Cron Inbox
++
+         for page in pages {
+             PagesTabs.appendMoreRows(key: "morepages." + page.id, section: page.section, header: page.header, order: page.order) {
+                 row(page).map { [$0] } ?? []
+@@ -273,6 +278,7 @@ enum MorePages {
+         "spawn-tree": { _ = try await $0.call("delegation.status", .object([:]), timeout: .seconds(15)) },
+         "import-sessions": { _ = try await $0.call("session.foreign.list", .object(["limit": 1]), timeout: .seconds(60)) },
+         "star-map": { try await present($0, "/api/learning/graph") },
++        "inbox": { _ = try await $0.call("inbox.list", .object(["limit": .number(1)]), timeout: .seconds(15)) },
+     ]
+ 
+     /// A probe's GET: an empty answer (`{}`, as a Hermes without the route may give) is the page not being there, as the
+diff --git a/App/Pages/PagesTabs.swift b/App/Pages/PagesTabs.swift
+index 3f77aa1..900aef7 100644
+--- a/App/Pages/PagesTabs.swift
++++ b/App/Pages/PagesTabs.swift
+@@ -560,6 +560,7 @@ final class PagesTabs {
+         if openClaw { OCLookBar.stylePinnedPage(page) }
+         nav.tabBarItem = UITabBarItem(title: hqText(row.title), image: tabImage(row), tag: placeTag(row.id))
+         nav.tabBarItem.accessibilityIdentifier = "tab-page-\(row.id)"
++        if let inbox = page as? CronInboxViewController { inbox.syncTabBadge() }
+         return nav
+     }
+ 
+@@ -839,6 +840,13 @@ final class PagesTabs {
+ 
+     // MARK: Events and lifecycle
+ 
++    private func refreshInboxPages() {
++        (pageNavs["inbox"]?.viewControllers.first as? CronInboxViewController)?.triggerRefresh()
++        if let top = moreNav?.topViewController as? CronInboxViewController {
++            top.triggerRefresh()
++        }
++    }
++
+     private func watchEvents(_ client: any GatewayClient) {
+         let events = client.events(matching: ["cron.changed", "tasks.changed", "gateway.ready", "accounts.changed", "model_catalog.changed"])
+         eventsTask = Task { [weak self] in
+@@ -852,11 +860,13 @@ final class PagesTabs {
+                     self.usageToolbar.catalogChanged()
+                 case "cron.changed":
+                     self.jobsStore?.cronChanged()
++                    self.refreshInboxPages()
+                 case "tasks.changed":
+                     TasksHub.tasksChanged(for: self.account)
+                 case "gateway.ready":
+                     let changeEvents = event.payload["change_events"]?.bool ?? false
+                     self.jobsStore?.gatewayReady(changeEvents: changeEvents)
++                    self.refreshInboxPages()
+                     self.madeKanban?.gatewayReady()
+                     self.madeArtifacts?.gatewayReady()
+                     TasksHub.gatewayReady(for: self.account)
+@@ -906,6 +916,7 @@ final class PagesTabs {
+                     GBrainAvailability.refresh(context)
+                 }
+                 self.jobsStore?.appDidBecomeActive()
++                self.refreshInboxPages()
+                 self.showJobsTab()   // [jobs-badge] a job may have turned overdue while the app was away
+                 self.madeKanban?.appDidBecomeActive()
+                 if self.lastProbe.map({ Date().timeIntervalSince($0) > 600 }) ?? true { Task { await self.probe() } }
+@@ -931,6 +942,7 @@ final class PagesTabs {
+                 guard let self else { return }
+                 if AppVisibility.shared.isVisible {
+                     self.jobsStore?.appDidBecomeActive()
++                    self.refreshInboxPages()
+                     self.madeKanban?.appDidBecomeActive()
+                 } else {
+                     self.jobsStore?.appDidEnterBackground()
+diff --git a/App/Root/TabMotion.swift b/App/Root/TabMotion.swift
+index 530988f..eabf666 100644
+--- a/App/Root/TabMotion.swift
++++ b/App/Root/TabMotion.swift
+@@ -307,6 +307,7 @@ enum TabMotion {
+         case "rectangle.3.group", "rectangle.3.group.fill": return .tiles
+         case "apple.terminal", "apple.terminal.fill", "terminal", "terminal.fill": return .terminal
+         case "checklist", "checklist.checked": return .checklist   // [tasks]
++        case "tray", "tray.fill", "tray.full", "tray.full.fill": return .bag   // [v0.23.6] Cron Inbox tab
+         case "bag", "bag.fill": return .bag   // [marketplace-row]
+         case "app.connected.to.app.below.fill": return .bag   // [composio-row] Composio: lifts and swings as the bag does
+         case "key", "key.fill": return .bag   // [passwords-page] Passwords had no motion as a tab (TabMotionTests failed on main)
+diff --git a/HermesKit/Pages/CronInbox.swift b/HermesKit/Pages/CronInbox.swift
+index 9cd541d..7273cbb 100644
+--- a/HermesKit/Pages/CronInbox.swift
++++ b/HermesKit/Pages/CronInbox.swift
+@@ -129,6 +129,8 @@ final class CronInboxStore {
+     private(set) var unreadCount: Int = 0
+     /// False until the backend answers `inbox.list`; resets to false on `-32601` (hide UI without error).
+     private(set) var supported: Bool = false
++    /// True once the backend explicitly answers `-32601` (older gateway without Cron Inbox).
++    private(set) var unsupported: Bool = false
+     private(set) var loading: Bool = false
+     private(set) var loadError: String?
+ 
+@@ -158,11 +160,13 @@ final class CronInboxStore {
+             switch outcome {
+             case .unsupported:
+                 supported = false
++                unsupported = true
+                 items = []
+                 unreadCount = 0
+                 loadError = nil
+             case .page(let page):
+                 supported = true
++                unsupported = false
+                 loadError = nil
+                 applyPage(page)
+             }
+@@ -172,6 +176,100 @@ final class CronInboxStore {
+         }
+     }
+ 
++    /// Fans out `inbox.list` across every profile in `profiles` (multi-bot gateways), merging by `deliveredAt` descending.
++    func refresh(profiles: [String], limit: Int = CronInboxAPI.defaultLimit) async {
++        var unique: [String] = []
++        for raw in profiles {
++            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
++            let id = (trimmed.isEmpty || trimmed == "all") ? "default" : trimmed
++            if !unique.contains(id) { unique.append(id) }
++        }
++        if unique.isEmpty { unique = ["default"] }
++        if unique.count == 1 {
++            await refresh(profile: unique[0] == "default" ? nil : unique[0], limit: limit)
++            return
++        }
++
++        listGeneration += 1
++        let gen = listGeneration
++        loading = true
++        onChange?()
++        defer {
++            if gen == listGeneration {
++                loading = false
++                onChange?()
++            }
++        }
++
++        let client = self.client
++        var results: [String: Result<CronInboxAPI.ListOutcome, Error>] = [:]
++        await withChildTasks(of: (String, Result<CronInboxAPI.ListOutcome, Error>).self) { group in
++            for profile in unique {
++                group.addTask {
++                    let arg: String? = profile == "default" ? nil : profile
++                    let outcome = await Result.of { try await CronInboxAPI.list(client: client, profile: arg, limit: limit) }
++                    return (profile, outcome)
++                }
++            }
++            while let (profile, result) = await group.next() {
++                results[profile] = result
++            }
++        }
++        guard gen == listGeneration else { return }
++
++        var pages: [CronInboxPage] = []
++        var sawUnsupported = false
++        var firstError: Error?
++        for profile in unique {
++            switch results[profile] {
++            case .success(.page(let page)):
++                pages.append(page)
++            case .success(.unsupported):
++                sawUnsupported = true
++            case .failure(let error):
++                if firstError == nil { firstError = error }
++            case nil:
++                break
++            }
++        }
++
++        if pages.isEmpty {
++            if sawUnsupported && firstError == nil {
++                supported = false
++                unsupported = true
++                items = []
++                unreadCount = 0
++                loadError = nil
++            } else if let firstError {
++                loadError = firstError.localizedDescription
++            }
++            return
++        }
++
++        var mergedItems: [CronInboxItem] = []
++        var seenIds = Set<String>()
++        var totalUnread = 0
++        for page in pages {
++            var dupUnread = 0
++            for item in page.items {
++                if seenIds.insert(item.sessionId).inserted {
++                    mergedItems.append(item)
++                } else if item.unread {
++                    dupUnread += 1
++                }
++            }
++            totalUnread += max(0, page.unreadCount - dupUnread)
++        }
++        mergedItems.sort {
++            if $0.deliveredAt != $1.deliveredAt { return $0.deliveredAt > $1.deliveredAt }
++            return $0.sessionId < $1.sessionId
++        }
++        supported = true
++        unsupported = false
++        loadError = nil
++        applyPage(CronInboxPage(items: mergedItems, unreadCount: totalUnread))
++    }
++
+     /// Optimistically update unread state, write `inbox.read`, and roll back if the RPC fails.
+     @discardableResult
+     func setRead(sessionId: String, read: Bool, profile: String? = nil) async -> Bool {
+diff --git a/HermesKit/Settings/TabOrder.swift b/HermesKit/Settings/TabOrder.swift
+index 3da40e1..e221bec 100644
+--- a/HermesKit/Settings/TabOrder.swift
++++ b/HermesKit/Settings/TabOrder.swift
+@@ -66,7 +66,7 @@ nonisolated enum TabChoice: Hashable, Sendable {
+                                    "openclaw-systems", "openclaw-custodian", "openclaw-meetings", "openclaw-profile", "openclaw-debug", "openclaw-live",
+                                    "openclaw-workboard", "openclaw-dreaming", "openclaw-skill-workshop", "openclaw-dashboards", "openclaw-activity", "openclaw-labs",
+                                    "shopping", "openclaw-questions", "openclaw-memory-import",
+-                                   PluginCatalogEntry.gbrainRowID, "connect-apps", "openclaw-portals"]
++                                   PluginCatalogEntry.gbrainRowID, "connect-apps", "openclaw-portals", "inbox"]
+     /// [favorites-retired] A page that is gone → the page its stored tab (key or tag) now opens. Owner 2026-11-22: the
+     /// Quick Actions page replaces Favorites.
+     static let retired = ["favorites": "quick-actions"]
+diff --git a/Tests/Hermes0236ParityTests.swift b/Tests/Hermes0236ParityTests.swift
+index e4c3e9e..b76eb1e 100644
+--- a/Tests/Hermes0236ParityTests.swift
++++ b/Tests/Hermes0236ParityTests.swift
+@@ -12,6 +12,7 @@
+ 
+ import Foundation
+ import Testing
++import UIKit
+ @testable import HermesHQNative
+ 
+ // MARK: - Helpers
+@@ -103,6 +104,7 @@ struct Hermes0236CronInboxTests {
+         let store = CronInboxStore(client: client)
+         await store.refresh()
+         #expect(!store.supported)
++        #expect(store.unsupported)
+         #expect(store.items.isEmpty)
+         #expect(store.unreadCount == 0)
+         #expect(store.loadError == nil)
+@@ -174,6 +176,153 @@ struct Hermes0236CronInboxTests {
+         #expect(runningSummary.source == "cron_inbox")
+         #expect(runningSummary.isRunning == true)
+     }
++
++    @Test @MainActor func inboxMoreFactoryRegistersTabChoiceAndUpdatesRootTabBadgeOnly() async throws {
++        MorePages.install()
++        #expect(MorePages.pages.contains { $0.id == "inbox" && $0.title == "Inbox" })
++        #expect(MorePages.factories["inbox"] != nil)
++        #expect(TabChoice.pageIDs.contains("inbox"))
++        #expect(TabMotion.kind(of: try #require(TabIcons.barSymbol("tray"))) != nil)
++        #expect(TabMotion.kind(of: try #require(TabIcons.barSymbol("tray.fill"))) != nil)
++
++        nonisolated final class UnreadState: @unchecked Sendable { nonisolated(unsafe) var unread = true }
++        let state = UnreadState()
++        let client = OfflineCapableFakeClient()
++        client.rpcHandler = { method, params in
++            if method == "inbox.list" {
++                let isUnread = state.unread
++                let item: [String: JSONValue] = [
++                    "session_id": .string("s-1"),
++                    "job_id": .string("j-1"),
++                    "job_name": .string("Morning Digest"),
++                    "delivered_at": .number(1_760_000_000),
++                    "preview": .string("Ready"),
++                    "unread": .bool(isUnread),
++                    "running": .bool(false),
++                ]
++                return .object(["items": .array([.object(item)]), "unread_count": .number(isUnread ? 1 : 0)])
++            }
++            if method == "inbox.read" {
++                state.unread = !(params["read"]?.bool ?? true)
++                return .object(["session_id": .string("s-1"), "unread": .bool(state.unread)])
++            }
++            return .object([:])
++        }
++
++        let store = CronInboxStore(client: client)
++        let rootVC = CronInboxViewController.makeForTab(store: store) { _ in }
++        let tabNav = UINavigationController(rootViewController: rootVC)
++        await store.refresh()
++        #expect(tabNav.tabBarItem.badgeValue == "1")
++        _ = await store.setRead(sessionId: "s-1", read: true)
++        #expect(tabNav.tabBarItem.badgeValue == nil)
++
++        // Cold-launch race: refresh finishes before UINavigationController wraps the root VC.
++        state.unread = true
++        let preStore = CronInboxStore(client: client)
++        let preVC = CronInboxViewController.makeForTab(store: preStore) { _ in }
++        await preStore.refresh()
++        let preNav = UINavigationController(rootViewController: preVC)
++        #expect(preNav.tabBarItem.badgeValue == "1")
++
++        // When pushed on top of another root VC (e.g. More or Jobs), must not overwrite the parent tab's badge.
++        state.unread = true
++        let pushedStore = CronInboxStore(client: client)
++        let pushedVC = CronInboxViewController.makeForTab(store: pushedStore) { _ in }
++        let parentNav = UINavigationController(rootViewController: UIViewController())
++        parentNav.tabBarItem.badgeValue = "7"
++        parentNav.pushViewController(pushedVC, animated: false)
++        await pushedStore.refresh()
++        #expect(parentNav.tabBarItem.badgeValue == "7")
++    }
++
++    @Test @MainActor func multiBotFanOutMergesByDeliveredAtDeduplicatesAndPreservesProfiles() async {
++        nonisolated final class Capture: @unchecked Sendable {
++            nonisolated(unsafe) var readProfiles: [String: String?] = [:]
++        }
++        let capture = Capture()
++        let client = OfflineCapableFakeClient()
++        client.rpcHandler = { method, params in
++            if method == "inbox.list" {
++                let profile = params["profile"]?.string ?? "default"
++                if profile == "default" {
++                    return .object([
++                        "items": .array([
++                            .object([
++                                "session_id": .string("s-default"),
++                                "job_id": .string("j-1"),
++                                "job_name": .string("Default Brief"),
++                                "delivered_at": .number(1_760_000_100),
++                                "preview": .string("From default"),
++                                "unread": .bool(true),
++                                "running": .bool(false),
++                            ]),
++                        ]),
++                        "unread_count": .number(1),
++                    ])
++                }
++                if profile == "ops" {
++                    return .object([
++                        "items": .array([
++                            .object([
++                                "session_id": .string("s-ops"),
++                                "job_id": .string("j-2"),
++                                "job_name": .string("Ops Watch"),
++                                "delivered_at": .number(1_760_000_200),
++                                "preview": .string("From ops"),
++                                "unread": .bool(true),
++                                "running": .bool(false),
++                            ]),
++                            .object([
++                                "session_id": .string("s-default"),
++                                "job_id": .string("j-1"),
++                                "job_name": .string("Default Brief"),
++                                "delivered_at": .number(1_760_000_100),
++                                "preview": .string("Dup"),
++                                "unread": .bool(true),
++                                "running": .bool(false),
++                            ]),
++                        ]),
++                        "unread_count": .number(2),
++                    ])
++                }
++                throw RPCError(code: -32601, message: "Method not found")
++            }
++            if method == "inbox.read" {
++                let sid = params["session_id"]?.string ?? ""
++                capture.readProfiles[sid] = params["profile"]?.string
++                return .object(["session_id": .string(sid), "unread": .bool(!(params["read"]?.bool ?? true))])
++            }
++            return .object([:])
++        }
++
++        let store = CronInboxStore(client: client)
++        await store.refresh(profiles: ["default", "ops", "legacy"])
++        #expect(store.supported)
++        #expect(!store.unsupported)
++        #expect(store.items.map(\.sessionId) == ["s-ops", "s-default"])
++        #expect(store.items.map(\.profile) == ["ops", "default"])
++        #expect(store.unreadCount == 2)
++
++        _ = await store.setRead(sessionId: "s-ops", read: true)
++        #expect(capture.readProfiles["s-ops"] == "ops")
++        #expect(store.unreadCount == 1)
++    }
++
++    @Test @MainActor func multiBotFanOutAllUnsupportedSetsUnsupportedFlag() async {
++        let client = OfflineCapableFakeClient()
++        client.rpcHandler = { method, _ in
++            if method == "inbox.list" { throw RPCError(code: -32601, message: "Method not found") }
++            return .object([:])
++        }
++        let store = CronInboxStore(client: client)
++        await store.refresh(profiles: ["default", "ops"])
++        #expect(!store.supported)
++        #expect(store.unsupported)
++        #expect(store.items.isEmpty)
++        #expect(store.unreadCount == 0)
++        #expect(store.loadError == nil)
++    }
+ }
+ 
+ // MARK: - P1: Prompt Cache Countdown & Window-Plan Multipliers
+diff --git a/Tests/Settings/SettingsOrganizationTests.swift b/Tests/Settings/SettingsOrganizationTests.swift
+index ec9c012..6426dba 100644
+--- a/Tests/Settings/SettingsOrganizationTests.swift
++++ b/Tests/Settings/SettingsOrganizationTests.swift
+@@ -14,7 +14,7 @@ import UIKit
+         func ordered(_ group: String) -> [String] {
+             (pages[group] ?? []).sorted { $0.order < $1.order }.map(\.id)
+         }
+-        #expect(ordered("workspace") == ["tasks"])
++        #expect(ordered("workspace") == ["tasks", "inbox"])
+         #expect(ordered("files") == ["files", "review", "terminal"])
+         #expect(ordered("channels") == ["profiles", "messaging", "import-sessions"])
+         #expect(ordered("apps") == [PluginCatalogEntry.gbrainRowID, "webhooks"])
+diff --git a/Tests/Settings/TabOrderTests.swift b/Tests/Settings/TabOrderTests.swift
+index fc6eae0..2f671c7 100644
+--- a/Tests/Settings/TabOrderTests.swift
++++ b/Tests/Settings/TabOrderTests.swift
+@@ -118,8 +118,16 @@ import Testing
+         let brain = TabChoice.page(PluginCatalogEntry.gbrainRowID)
+         #expect(brain.tag == TabChoice.page("openclaw-memory-import").tag + 1)
+         #expect(!TabOrder.defaultTabs.contains(brain))
++        let inbox = TabChoice.page("inbox")
++        #expect(inbox.tag == TabChoice.page("openclaw-portals").tag + 1)
++        #expect(TabChoice(tag: inbox.tag) == inbox)
++        #expect(TabChoice(key: "page.inbox") == inbox)
++        #expect(!TabOrder.defaultTabs.contains(inbox))
++        #expect(TabOrderPage.fallback("inbox").title == "Inbox")
++        #expect(TabOrderPage.fallback("inbox").symbol == "tray")
++        #expect(!MorePages.openClawPageIDs.contains("inbox"))
+         let saved = defaults()
+-        let tabs: [TabChoice] = [.main(.sessions), brain, files]
++        let tabs: [TabChoice] = [.main(.sessions), brain, inbox, files]
+         #expect(TabOrder.set(tabs, in: saved))
+         #expect(TabOrder.tabs(in: saved) == tabs)
+     }

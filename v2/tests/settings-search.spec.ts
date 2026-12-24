@@ -146,13 +146,13 @@ test.describe('Search with HQ Workspace installed', () => {
     const more=page.locator('#workspace-more')
     const rail=page.getByRole('navigation',{name:'Workspace'})
     await rail.getByRole('button',{name:'More',exact:true}).click()
-    await more.getByRole('button',{name:'Pin Usage',exact:true}).click()
-    await more.getByRole('button',{name:'Usage',exact:true}).click()
+    await more.getByRole('button',{name:'Pin Token Usage',exact:true}).click()
+    await more.getByRole('button',{name:'Token Usage',exact:true}).click()
     for (const route of ['more','pin','search']){
       if(route==='pin')await rail.locator('[data-place="usage"]').click()
       if(route==='search'){
         const {dialog,input}=await search(page,'usage')
-        await expect(dialog.getByRole('option').locator('strong').filter({hasText:/^Usage$/})).toHaveCount(1)
+        await expect(dialog.getByRole('option').locator('strong').filter({hasText:/^Token Usage$/})).toHaveCount(1)
         await input.press('Enter')
       }
       await expect(page.getByLabel('Reporting period')).toBeVisible()

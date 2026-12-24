@@ -10,6 +10,8 @@ import { isRemote } from '../../shared/availability'
 import { useHQ } from '../../store'
 import { Button, Row, Section, Spinner } from '../ui'
 import { useAction } from './Workspace'
+import { GoalActions } from '../GoalActions'
+import { goalOutOfTurns } from '../../shared/goalState'
 
 type GoalEdit = {
   action: ControlAction
@@ -39,6 +41,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
     beat = c.heartbeat
   const controls = (kind: 'goal' | 'loop' | 'heartbeat', status: string) => {
     const paused = status === 'paused'
+    const more = kind === 'goal' && !!goal && goalOutOfTurns(goal)
     const title = kind === 'loop' ? 'Stop loop' : kind === 'goal' ? 'Clear goal' : 'Clear heartbeat'
     return (
       <div className="agent-actions left">
@@ -50,11 +53,11 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
             onClick={() =>
               ask(
                 (kind + (paused ? '.resume' : '.pause')) as ControlAction,
-                (paused ? 'Resume ' : 'Pause ') + kind,
+                (more ? 'Continue ' : paused ? 'Resume ' : 'Pause ') + kind,
               )
             }
           >
-            {paused ? uiText("Resume") + " " : uiText("Pause") + " "}
+            {more ? uiText("Continue") + " " : paused ? uiText("Resume") + " " : uiText("Pause") + " "}
             {kind}
           </button>
         )}
@@ -176,6 +179,7 @@ export function Ongoing({ profile, sid, current: c, go, refresh }: Props) {
                   </p>
                 )}
                 {controls('goal', goal.status)}
+                <GoalActions key={sid} goal={goal} profile={profile} sid={sid} busy={false} refresh={refresh} controls={false} />
               </div>
               {(goal.subgoals || []).map((text, i) => (
                 <Row

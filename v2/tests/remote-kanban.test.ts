@@ -227,6 +227,9 @@ test('remoteKanban supports card lifecycle, multipart upload, binary evidence, e
     change: { action: 'comment', text: 'Looks good', revision: detail.revision },
   })
   assert.equal(detail.comments.length, 1)
+  // The gateway names whoever is signed in, so HQ sends no name of its own.
+  const comment = calls.find((c) => String(c.path).endsWith('/comments'))!
+  assert.deepEqual(comment.body, { body: 'Looks good' })
 
   detail = await ops.agentTask({
     profile: 'default',

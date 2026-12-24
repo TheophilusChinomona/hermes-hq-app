@@ -13,7 +13,7 @@ export function memoSpeed(value: unknown) {
 }
 export function defaultEngine(p: Pick<Preferences, 'appearance'>): VoiceEngine | 'standard' {
   const engine = p.appearance[engineKey]
-  return engine === 'gpt-live' || engine === 'grok-live' || engine === 'elevenlabs-live' ? engine : 'standard'
+  return engine === 'gpt-live' || engine === 'grok-live' || engine === 'elevenlabs-live' || engine === 'gemini-live' ? engine : 'standard'
 }
 export function talkEngine(p: Pick<Preferences, 'appearance' | 'talkEngine'>, profile: string) {
   return p.talkEngine?.[profile] ?? defaultEngine(p)

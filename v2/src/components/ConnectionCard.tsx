@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Check, ChevronDown, ChevronUp } from 'lucide-react'
 import type { Ops, Question, Thread } from '../shared/types'
 import type * as W from '../../vendor/hermes/gateway-contract.generated'
+import { connectionWords, launchFacts } from '../shared/connectionWords'
 import { uiText } from '../shared/localization'
 import { loadChat, modal, toast, update, useHQ } from '../store'
 import { appName, via } from './appDirectory'
@@ -22,26 +23,20 @@ const opened = new Set<string>()
 
 const finished = (target: Target) => target.state === 'connected' || target.state === 'skipped'
 const links = (target: Target) => target.kind === 'connector' || target.kind === 'mcp'
-function verb(target: Target) {
-  if (target.action === 'enable') return 'Turn on'
-  if (target.action === 'disable') return 'Turn off'
-  if (target.action === 'remove') return 'Remove'
-  if (!links(target)) return 'Install'
-  return target.action === 'reconnect' ? 'Reconnect' : 'Connect'
-}
 function words(target: Target, bot: string, waiting: boolean, working: boolean): [title: string, detail: string] {
   const name = target.display || appName(target.name)
   const failed = target.state === 'failed' || target.state === 'expired'
-  if (target.state === 'connected') return [fill(links(target) ? '%@ connected' : '%@ is ready', name), '']
+  const say = connectionWords(target)
+  if (target.state === 'connected') return [fill(say.done, name), '']
   if (target.state === 'skipped') return [name, uiText('Skipped')]
   if (failed)
-    return [fill('%@ didn’t connect', name),
+    return [fill(say.failed, name),
       target.state === 'expired' ? uiText('The sign-in took too long. Try again.') : target.detail || uiText('Check the account and try again.')]
   if (waiting) return [fill('Finish signing in to %@', name), fill('%@ will continue when you’re done.', bot)]
   if (working)
-    return [fill('Setting up %@…', name), fill('%@ will continue when it’s ready.', bot)]
+    return [fill(say.working, name), fill('%@ will continue when it’s ready.', bot)]
   if (target.action === 'reconnect') return [fill('Sign in to %@ again', name), uiText('Your sign-in expired.')]
-  const title = fill(verb(target) + ' %@', name)
+  const title = fill(say.title, name)
   if (target.required_env?.length) return [title, uiText('Needs a one-time setup.')]
   return [title, target.description || fill('%@ needs this to continue.', bot)]
 }
@@ -115,7 +110,12 @@ function TargetRow({ q, target, bot, disabled, single, act }: {
         <strong>{title}{target.state === 'connected' && <Check size={15} aria-hidden="true" />}</strong>
         {links(target) && <small>{uiText(target.kind === 'connector' ? via.nous : via.hermes)}</small>}
         {detail && <small role={failed ? 'alert' : undefined}>{detail}</small>}
-        {!finished(target) && target.state === 'pending' && target.launch && <code>{target.launch.target}</code>}
+        {!finished(target) && launchFacts(target.launch).map(([caption, text]) => (
+          <span key={caption} className="connection-launch">
+            {caption && <small>{uiText(caption)}</small>}
+            <code>{text}</code>
+          </span>
+        ))}
         {!finished(target) && target.scan && target.scan.status !== 'passed' && <small className="danger">{target.scan.summary}</small>}
       </span>
       {!finished(target) && (
@@ -131,7 +131,7 @@ function TargetRow({ q, target, bot, disabled, single, act }: {
           )}
           {!waiting && !working && !setup && (
             <button className={single ? 'primary' : 'secondary'} type="button" disabled={disabled} onClick={start}>
-              {failed ? uiText('Try again') : fields.length ? uiText('Set up') : uiText(verb(target))}
+              {failed ? uiText('Try again') : fields.length ? uiText('Set up') : uiText(connectionWords(target).button)}
             </button>
           )}
         </span>
@@ -150,7 +150,7 @@ function TargetRow({ q, target, bot, disabled, single, act }: {
                 onChange={(event) => setEnv({ ...env, [field.name]: event.target.value })} />
             </label>
           ))}
-          <button className="primary" type="submit" disabled={disabled || missing}>{uiText(verb(target))}</button>
+          <button className="primary" type="submit" disabled={disabled || missing}>{uiText(connectionWords(target).button)}</button>
         </form>
       )}
     </div>

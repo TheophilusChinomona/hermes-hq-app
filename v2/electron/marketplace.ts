@@ -20,7 +20,16 @@ export type Listing = {
 }
 type Market = { rows: Listing[]; unavailable: string[] }
 export type MarketOps = { marketplace: [{ refresh?: boolean }, Market] }
-const publisher = 'https://hermes-agent.nousresearch.com'
+// The catalogs moved with Hermes 1.1. The earlier address stays as a fallback.
+const earlier = 'https://hermes-agent.nousresearch.com'
+const catalogs = 'https://nousresearch.github.io/hermes-agent/docs/api'
+const addresses = {
+  page: ['https://hermesagent.com/marketplace?kind=skills', earlier + '/marketplace?kind=skills'],
+  Skill: [catalogs + '/skills.json', earlier + '/docs/api/skills.json'],
+  Plugin: [catalogs + '/plugins.json', earlier + '/docs/api/plugins.json'],
+}
+const publishers = new Set([...Object.values(addresses).flat()].map((address) => new URL(address).origin))
+const MAX_REDIRECTS = 3
 const words = (v: unknown, max = 180) =>
   string(v)
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
@@ -131,34 +140,43 @@ export function listings(input: unknown, kind: Listing['kind']): Listing[] {
   }
   return rows
 }
-async function download(path: string, mb: number) {
-  const result = await fetch(publisher + path, {
-    redirect: 'error',
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    signal: AbortSignal.timeout(30000),
-  })
-  return (await responseBytes(result, mb * 1024 * 1024)).toString('utf8')
+async function download(address: string, mb: number) {
+  const signal = AbortSignal.timeout(30000)
+  let url = new URL(address)
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const result = await fetch(url.href, {
+      redirect: 'manual',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal,
+    })
+    if (![301, 302, 303, 307, 308].includes(result.status))
+      return (await responseBytes(result, mb * 1024 * 1024)).toString('utf8')
+    await result.body?.cancel()
+    url = new URL(result.headers.get('location') ?? '', url)
+    // origin includes the scheme and port, so this also refuses plain HTTP.
+    if (!publishers.has(url.origin) || url.username || url.password)
+      throw Error('The catalog moved to an address HQ does not know.')
+  }
+  throw Error('The catalog redirected too many times.')
+}
+async function firstListing(urls: string[], mb: number, read: (text: string) => Listing[]) {
+  for (const address of urls) {
+    try {
+      const found = read(await download(address, mb))
+      if (found.length) return found
+    } catch {
+      /* try the next address */
+    }
+  }
+  return []
 }
 async function catalog(kind: Listing['kind']) {
   if (kind === 'Skill') {
-    try {
-      const page = await download('/marketplace?kind=skills', 8)
-      const found = listings(skillsInPage(page), kind)
-      if (found.length) return found
-    } catch {
-      /* try the published JSON catalog */
-    }
+    const found = await firstListing(addresses.page, 8, (text) => listings(skillsInPage(text), kind))
+    if (found.length) return found
   }
-  return listings(
-    JSON.parse(
-      await download(
-        kind === 'Skill' ? '/docs/api/skills.json' : '/docs/api/plugins.json',
-        kind === 'Skill' ? 96 : 16,
-      ),
-    ),
-    kind,
-  )
+  return firstListing(addresses[kind], kind === 'Skill' ? 96 : 16, (text) => listings(JSON.parse(text), kind))
 }
 // Public data only. Searches and installation profiles never leave the app on these requests.
 export function marketCatalog() {

@@ -3,6 +3,7 @@ import { FieldDictation } from './FieldDictation'
 import {OnePassword} from './agent/OnePassword'
 import type { ManagerResponse } from '../../electron/onePassword'
 import {available,moveToThread} from '../sideThreads'
+import { dismissSteerNote, steerNow, steerSentence, useSteerNotes } from '../lostSteer'
 import {canQueueToThread} from '../shared/threads'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { AlertCircle, Check, ChevronDown, ChevronUp, CircleHelp, Pencil, ShieldCheck, X } from 'lucide-react'
@@ -14,9 +15,12 @@ import { canCancelQueuedMessage, withoutQueuedMessage } from '../shared/messages
 import { decisionMark, requestText } from '../shared/conversationText'
 import { Button, Spinner } from './ui'
 import { DismissQuestion } from './QuestionDismissal'
+import { AlwaysNewJobs, ApprovalFacts, ApprovalWhy, JobChoices, JobText, useJobChoices } from './ApprovalDetails'
+import { scheduleTitle } from '../shared/approvalCard'
 import { load } from '../lazy'
 
 const ConnectionCard = lazy(() => load.connectionCard().then((m) => ({ default: m.ConnectionCard })))
+const DeviceRequest = lazy(() => load.deviceRequest().then((m) => ({ default: m.DeviceRequest })))
 
 function QuestionHeading({ text }: { text: string }) {
   const { context, title } = questionParts(text)
@@ -31,6 +35,7 @@ export function Prompt(props: PromptProps) {
   const { q, t, chatKey } = props
   if (q.operation)
     return <Suspense><ConnectionCard key={q.id} q={q} t={t} chatKey={chatKey ?? get().key} /></Suspense>
+  if (q.type === 'device') return <Suspense><DeviceRequest key={q.frame} {...props} chatKey={chatKey ?? get().key} /></Suspense>
   return <Request {...props} />
 }
 function Request({ q, t, chatKey, dictating }: PromptProps) {
@@ -46,6 +51,9 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
   const online=useHQ(s=>s.status==='online')
   const approval=q.type==='approval'
   const clarify = q.type === 'clarify'
+  const schedule = !!scheduleTitle(q.approval)
+  const kept = useJobChoices(q.approval, reviewKey)
+  const [everyJob, askEveryJob] = useState('')
   const needsContext = clarify && !hasQuestionContext(q)
   const container = useRef<HTMLDivElement>(null)
   const count=t.prompts.length
@@ -128,7 +136,7 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
     const dismiss = action === 'dismiss'
     if (action === 'explain' && !canExplain) return
     const latest = get().threads[key]
-    if (busy || (approval && reviewed!==reviewKey) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
+    if (busy || (approval && (reviewed!==reviewKey || (kept.none && value!=='deny'))) || latest?.sid !== t.sid || latest?.prompts[0] !== q) return
     if (q.expiresAt && q.expiresAt <= Date.now()) {
       clock(Date.now())
       return
@@ -151,6 +159,7 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
         rpc: q.rpc,
         review,
         frame: q.frame,
+        ...(kept.include && value !== 'deny' ? { include: kept.include } : {}),
         reason: q.reasonAllowed && value === 'deny' ? answer.trim() || undefined : undefined,
         value:q.protectedKind==='save' && value && identifier.trim()?JSON.stringify({identifier:identifier.trim(),password:value}):
           q.protectedKind==='code'?value.trim():value,
@@ -187,7 +196,12 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
     }
   }
   const choices = q.approvalSent ? [] : q.choices ?? (approval ? ['once', 'deny'] : [])
-  const labels: Record<string, string> = {
+  const labels: Record<string, string> = schedule ? {
+    once: uiText('Allow'),
+    session: uiText('Allow for this chat'),
+    always: uiText('Always allow new jobs…'),
+    deny: uiText('Deny'),
+  } : {
     once: 'Allow once',
     session: 'Allow this session',
     always: 'Always allow',
@@ -246,10 +260,13 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
         {q.multi && <small>{uiText("Choose any that apply.")}</small>}
       </> : <h3>
         {approval ? <ShieldCheck size={18} /> : <AlertCircle size={18} />}
-        {q.title}
+        {schedule ? uiText(q.title) : q.title}
         {sending && <Spinner />}
       </h3>}
-      {!clarify && !repeatsHost && q.detail && q.detail!==q.title && q.detail!==q.site && <pre tabIndex={0} aria-label={uiText("Request details")}>{q.detail}</pre>}
+      {approval && <ApprovalFacts card={q.approval} />}
+      {schedule && q.detail && <JobText key={reviewKey} text={q.detail} />}
+      {!clarify && !schedule && !repeatsHost && q.detail && q.detail!==q.title && q.detail!==q.site && <pre tabIndex={0} aria-label={uiText("Request details")}>{q.detail}</pre>}
+      {approval && <ApprovalWhy card={q.approval} />}
       {expired || t.promptDisconnected || t.error ? (
         <div className="prompt-options" role="status">
           <span>{expired ? uiText("This request expired.") : uiText("Reconnect to review this request.")}</span>
@@ -340,6 +357,11 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
                 )}
               </div>
             ))}
+          {approval && !q.approvalSent && <JobChoices choices={kept} disabled={!!busy} />}
+          {schedule && everyJob === reviewKey && choices.includes('always') && (
+            <AlwaysNewJobs bot={name || t.profile} disabled={!!busy || reviewed !== reviewKey || kept.none}
+              close={() => askEveryJob('')} allow={() => { askEveryJob(''); void submit('always') }} />
+          )}
           <div className="prompt-options">
             {approval && !choices.length && (
               <small role="status">
@@ -360,14 +382,14 @@ function Request({ q, t, chatKey, dictating }: PromptProps) {
               ) : (
                 <button
                   key={choice}
-                  disabled={busy || (approval && reviewed!==reviewKey)}
+                  disabled={busy || (approval && (reviewed!==reviewKey || (kept.none && choice!=='deny')))}
                   aria-pressed={approval?undefined:answer===bareChoice(choice)}
                   className={
                     choice === 'once' || (!approval&&answer===bareChoice(choice)) ? 'primary' : choice === 'deny' ? 'secondary danger' : 'secondary'
                   }
-                  onClick={() => approval?void submit(choice):setAnswer(answer===bareChoice(choice)?'':bareChoice(choice))}
+                  onClick={() => approval?schedule&&choice==='always'?askEveryJob(reviewKey):void submit(choice):setAnswer(answer===bareChoice(choice)?'':bareChoice(choice))}
                 >
-                  {approval ? (labels[choice] ?? choice) : bareChoice(choice)}
+                  {approval ? (Object.hasOwn(labels, choice) ? uiText(labels[choice]) : choice) : bareChoice(choice)}
                   {!approval && (q.recommended===choice||bareChoice(choice)!==choice) && <small>{uiText("Recommended")}</small>}
                 </button>
               ),
@@ -555,11 +577,7 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
         return
       }
       if (action === 'resume') await window.hq.rpc(t.profile, 'prompt.resume_queue', { session_id: t.sid })
-      else
-        await window.hq.rpc(t.profile, 'prompt.steer_queued', {
-          session_id: t.sid,
-          admission_id: id,
-        })
+      else if (!(await steerNow(key, id, requestText(messages.find((q) => q.admission_id === id)?.text ?? '')))) return
       update(key, (old) => ({
         ...old,
         held: action === 'resume' ? false : old.held,
@@ -577,13 +595,22 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
     }
   }
   const messages = t.queued.filter(composerMessage)
-  if (!messages.length && !t.interruptedReply) return null
+  const notes = useSteerNotes(chatKey ?? '', t.sid)
+  if (!messages.length && !t.interruptedReply && !notes.length) return null
   return (
     <div className="queue">
       {t.interruptedReply && (
         <InterruptedReply t={t} chatKey={chatKey ?? get().key}
           key={JSON.stringify([t.profile, t.sid, t.interruptedReply])} />
       )}
+      {notes.map((note) => (
+        <div key={'steer:' + note.id}>
+          <span role="status">{steerSentence(note.outcome)}{note.text && ' · ' + note.text.slice(0, 80)}</span>
+          {note.outcome && (
+            <Button plain icon={X} label={uiText("Dismiss")} onClick={() => dismissSteerNote(chatKey ?? '', note.id)} />
+          )}
+        </div>
+      ))}
       {messages.map((row) => (
         <div key={row.admission_id}>
           {edit?.id === row.admission_id ? (
@@ -652,7 +679,7 @@ export function Queue({ t, chatKey }: { t: Thread; chatKey?: string }) {
                   {uiText("Resume")}
                 </button>
               ) : (
-                !decisionMark(row.text) &&
+                !decisionMark(row.text) && !notes.some((n) => n.id === row.admission_id) &&
                 row.controls?.includes('steer') && (
                   <button disabled={busy} onClick={() => void act(row.admission_id, 'steer')}>
                     {uiText("Send now")}

@@ -75,6 +75,33 @@ def revision():
 
 
 REASONING = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+
+
+def reasoning_levels(config):
+    """Every level the main model offers. Persistent exists for few models and only on newer Hermes."""
+    model = config.get("model")
+    model = model if isinstance(model, dict) else {"default": model}
+    saved = at(config, "agent.reasoning_effort") == "persistent"
+    offered = False
+    with contextlib.suppress(Exception):
+        from hermes_cli.reasoning_persistent import persistent_available
+        offered = persistent_available(model.get("provider"), model.get("default") or model.get("model"),
+                                       model.get("base_url"), model.get("api_mode"))
+    return [*REASONING, "persistent"] if saved or offered else REASONING
+
+
+# Saved as "auto" or a real boolean. The app shows one three-way choice.
+AUTO_SWITCHES = {"compression.codex_responses_native"}
+
+
+def switch_choice(value):
+    return {True: "on", False: "off"}[value] if isinstance(value, bool) else value
+
+
+def switch_value(value):
+    return {"on": True, "off": False}.get(value, value)
+
+
 OPTIONAL_NUMBERS = {
     "agent.max_turns", "agent.budget_warning_ratio", "agent.run_budget_seconds", "max_concurrent_sessions",
     "context_file_max_chars", "compression.threshold_tokens", "compression.codex_responses_compact_threshold",
@@ -114,10 +141,11 @@ def config_snapshot():
     effective = _normalize_config_for_web(cfg.load_config())
     defaults = _normalize_config_for_web(cfg.DEFAULT_CONFIG)
     schema = dict(_schema_with_dynamic_provider_options())
+    levels = reasoning_levels(raw)
     # A supported CLI setting whose unset value is missing from some schema releases.
     schema.setdefault("agent.reasoning_effort", {
         "description": "Reasoning effort for models that support it. Blank follows the model.",
-        "type": "select", "options": REASONING,
+        "type": "select", "options": levels,
     })
     # Some releases omit these controls from the web schema. Only expose
     # options supported by this installed version's configuration defaults.
@@ -148,6 +176,8 @@ def config_snapshot():
         default = at(defaults, key)
         value = at(effective, key, default)
         kind = spec.get("type", "string")
+        if key in AUTO_SWITCHES:
+            kind, default, value = "string", switch_choice(default), switch_choice(value)
         if key in OPTIONAL_NUMBERS or key == "model_context_length":
             kind = "number"
         if key == "computer_use.no_overlay":
@@ -156,13 +186,15 @@ def config_snapshot():
             kind = "list"
         if key == "agent.reasoning_effort":
             kind = "select"
-        options = REASONING if key == "agent.reasoning_effort" else spec.get("options") or []
+        options = levels if key == "agent.reasoning_effort" else spec.get("options") or []
         # Some schemas advertise these enumerations as free text. Prefer the
         # installed options when available. Do not add unsupported fields.
         if not options and kind in ("string", "select"):
             choices = {
                 "agent.image_input_mode": ["auto", "native", "text"],
                 "code_execution.mode": ["project", "strict"],
+                "compression.codex_responses_native": ["auto", "on", "off"],
+                "compression.codex_app_server_auto": ["native", "hermes", "off"],
             }.get(key)
             if choices:
                 kind, options = "select", choices
@@ -283,7 +315,7 @@ def update_config(request):
         if key == "model_context_length" and value == 0 and isinstance(raw.get("model"), dict):
             assign(patch, "model.context_length", 0)
         else:
-            assign(patch, key, value)
+            assign(patch, key, switch_value(value) if key in AUTO_SWITCHES else value)
     save_patch(raw, patch, data["revision"], "display.language" in changes)
     updated = config_snapshot()
     for row in updated["fields"]:

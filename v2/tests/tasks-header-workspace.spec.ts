@@ -89,6 +89,27 @@ test('Tasks keeps Today, progress and waiting together across sizes and entry po
   await expect(waiting).toBeVisible()
 })
 
+test('an open task keeps the views beside it and offers a way back', async ({ hq: { page, resize } }, info) => {
+  await resize(1440, 900)
+  await jasper(page)
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'More', exact: true }).click()
+  await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Tasks', exact: true }).click()
+  const tasks = page.getByRole('main', { name: 'Tasks' })
+  const views = tasks.getByRole('group', { name: 'Task views' })
+  const row = tasks.getByRole('button', { name: /Open Print the review drawings/ })
+  await expect(views).toBeVisible()
+  await row.click()
+  await expect(tasks.getByRole('heading', { name: 'Task details' })).toBeVisible()
+  await expect(views).toBeVisible()
+  await page.screenshot({ path: info.outputPath('task-open.png'), scale: 'css' })
+  await tasks.locator('.task-inline').getByRole('button', { name: 'Today', exact: true }).click()
+  await expect(tasks.getByRole('heading', { name: 'Task details' })).toHaveCount(0)
+  await expect(row).toBeVisible()
+  await row.click()
+  await views.getByRole('button', { name: /^Upcoming/ }).click()
+  await expect(tasks.getByRole('heading', { name: 'Task details' })).toHaveCount(0)
+})
+
 // The sidebar can cache the sample tasks before the first window is ready.
 const largeListTest = test.extend({ largeTaskList: true })
 largeListTest('large task searches survive replacement, keyboard selection, Back and unrelated editor typing', async ({

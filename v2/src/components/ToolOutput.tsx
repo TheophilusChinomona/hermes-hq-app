@@ -1,5 +1,6 @@
 import { uiText } from '../shared/localization'
 import {StepCapture} from './DisplayHistory'
+import {ScreenSteps} from './ScreenSteps'
 import {useRef,useState} from 'react'
 import {ChevronDown,Copy} from 'lucide-react'
 import {errorText} from '../shared/identity'
@@ -91,13 +92,15 @@ export function StepDisclosure({call:m}:{call:Message}){
  return <details data-mid={m.id} onToggle={e=>set(e.currentTarget.open)}>
     <summary>
       {m.name||m.text}
-      {m.toolFailed?" " + uiText("· Failed"):m.stopped?" " + uiText("· Stopped"):m.outcomeUnavailable?" " + uiText("· Result unavailable"):''}
+      {m.outcomeUnknown?" · " + uiText("Outcome unknown"):m.toolFailed?" " + uiText("· Failed"):m.stopped?" " + uiText("· Stopped"):m.outcomeUnavailable?" " + uiText("· Result unavailable"):''}
       <span>{short(m.args??m.result??'',52)}</span>
       <ChevronDown size={13}/>
     </summary>
     {open&&<>
+      {m.outcomeUnknown&&<small role="status">{uiText("It may have gone through. Check the app before trying again.")}</small>}
       {m.outputWarning&&<small role="status">{m.outputWarning}</small>}
       {m.screenCapture&&<StepCapture token={m.screenCapture}/>}
+      <ScreenSteps call={m}/>
       {m.args&&<ToolValue label="Input" value={m.args}/>}
       {(m.result||m.outputToken||m.partialOutput)&&<ToolValue key={m.outputToken||m.id} label="Output" value={m.result||''} call={m}/>}
       {m.outcomeUnavailable&&<small>{uiText("This gateway supplied the step without its result. Check the original before trying again.")}</small>}

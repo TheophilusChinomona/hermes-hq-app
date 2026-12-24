@@ -65,6 +65,7 @@ import { useMentions } from './ComposerReferences'
 import { referenceMime } from '../shared/composerReferences'
 import {useClawCommands} from './ClawCommands'
 import {useHermesCommands} from './HermesCommands'
+import { useComposerGhost } from './ComposerGhost'
 import {commandInput} from '../shared/hermesCommands'
 import {sideCommand} from '../shared/clawSide'
 import {openPhone} from './PhoneControls'
@@ -165,9 +166,11 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const hermes = !claw
   const privateChat = hermes && !bot.members && !chatKey
   const slash = useMemo(() => hermes && !!commandInput(t.draft), [hermes, t.draft])
-  const completions = useHermesCommands(t, key, hermes && !t.branch && !blocked && !t.files.length &&
+  const completions = useHermesCommands(t, key, hermes && !t.branch && !blocked && !(bot.members && t.files.length) &&
     !t.links?.length && !t.quoted, input, cursor, move, revision)
   const mentions = useMentions(t, bot, key, hermes && !blocked && !slash, input, cursor, move, revision)
+  const ghost = useComposerGhost(t, key, input, cursor, !blocked && !bot.members && !chatKey &&
+    !mentions.visible && !(claw ? catalog.list : completions.list))
   const model = starting && headerModel(bot, t)
   const modelLabel = model ? alias(prefs.providerPrefs, t.modelOverride?.provider || t.provider || bot.provider, model.id) || model.name : 'Model'
   const commands = () => claw ? catalog.show() : openAgent('slash', slash ? t.draft.trim() : undefined, bot.id, slash ? t.draft : undefined)
@@ -309,7 +312,9 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     listen(true)
     try {
       const rec = await record(bot.id, false, (n) => {
-        if (id === attempt.current) meter.current?.(n)
+        if (id !== attempt.current) return
+        meter.current?.(n)
+        warn((capture.current?.left() ?? 60) < 10)
       },text=>{if(id===attempt.current)preview(text)},current, chatKey ? undefined : take => {
         if (!memoRecovery.get(takeKey)) memoRecovery.remember(takeKey, {clip: take})
       })
@@ -319,8 +324,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
         return
       }
       capture.current = rec
-      const timer = setTimeout(() => { if (current()) warn(true) }, 110000)
-      const text = await rec.done.finally(() => clearTimeout(timer))
+      const text = await rec.done
       if (text && current()) {
         const state = get()
         const submitNow = direct.current && !rec.review() && !document.hidden && document.hasFocus() &&
@@ -418,8 +422,8 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     }
     if(claw&&catalog.rejectAttached())return
     if(!blocked&&claw&&catalog.execute())return
-    if (slash && (t.files.length || t.links?.length || t.quoted))
-      return toast('Send attachments and quoted replies separately from chat commands.')
+    if (slash && (t.links?.length || t.quoted || (t.files.length && (bot.members || chatKey))))
+      return toast('Send links and quoted replies separately from chat commands.')
     if (slash && blocked) return
     if (slash && !bot.members && t.draft.trim().toLowerCase() === '/cards') {
       setDraft('', key)
@@ -603,10 +607,11 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               id={chatKey ? 'reply-composer' : 'composer'}
               aria-label={chatKey ? uiText("Reply in thread") : uiText("Prompt")}
               {...(mentions.visible ? mentions.aria : claw ? catalog.aria : completions.aria)}
+              {...ghost.aria}
               rows={1}
               ref={input}
               placeholder={
-                transcribing ? uiText("Transcribing…") : chatKey ? uiText("Reply in thread") : starting ? uiText("What would you like to work on?") : uiText('Message %@').replace('%@', () => bot.name)
+                transcribing ? uiText("Transcribing…") : ghost.placeholder ? ghost.placeholder : chatKey ? uiText("Reply in thread") : starting ? uiText("What would you like to work on?") : uiText('Message %@').replace('%@', () => bot.name)
               }
               spellCheck={prefs.spellcheck}
               value={t.draft}
@@ -638,6 +643,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                 if (e.nativeEvent.isComposing) return
                 if (mentions.keyDown(e)) return
                 if (!mentions.visible && (claw ? catalog.keyDown(e) : completions.keyDown(e))) return
+                if (ghost.keyDown(e)) return
                 if (e.key === 'Escape' && t.quoted && canEditDraft(get().host, get().threads[key])) {
                   update(key, { quoted: undefined })
                   e.stopPropagation()
@@ -655,6 +661,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               }}
             />
           )}
+          {!listening && ghost.view}
           {starting && !listening && !transcribing && <>
             {privateChat && !prefs.hideSessionProjects && <SessionProject thread={t} />}
             <span className="session-spacer" />

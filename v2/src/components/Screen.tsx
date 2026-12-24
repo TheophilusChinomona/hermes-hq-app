@@ -336,7 +336,7 @@ export function Screen({ bot }: { bot: Bot }) {
           className={owner === 'you' ? 'primary' : 'secondary'}
           onClick={() => void control()}
         >
-          {busy ? <Spinner /> : owner === 'you' ? 'Give control back' : 'Take control'}
+          {busy ? <Spinner /> : uiText(owner === 'you' ? 'Give control back' : 'Take control')}
         </button>
       </div>
     </Dialog>

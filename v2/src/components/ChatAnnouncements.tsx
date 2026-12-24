@@ -8,6 +8,7 @@ const requests = {
   connection: 'Connection approval requested.',
   secret: 'Protected input requested.',
   sudo: 'Protected input requested.',
+  device: 'A Bot asks to use this Mac.',
 }
 
 function progress(thread: Thread, offline: boolean, quietConnection?: boolean) {

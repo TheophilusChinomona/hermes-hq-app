@@ -20,9 +20,15 @@ export function lastShownMessage(rows: Message[], includeUser = false) {
 }
 
 // A folded exchange can contain an ordinary-looking assistant reply meant
-// for another Bot. Use the chat's grouping, keeping delivered job reports
-// even when they share a disclosure with other activity.
+// for another Bot. Use the chat's grouping. A scheduled report the chat keeps
+// collapsed is not unread. One it opens, because it asks something, is.
 export function unreadMessages(rows: Message[]) {
+  return alertMessages(rows).filter(m => m.update?.kind !== 'job' || !!(m.update.question || m.update.attention))
+}
+
+// Messages worth a notification: also any scheduled report with something to
+// read, even when it shares a disclosure with other activity.
+export function alertMessages(rows: Message[]) {
   const messages: Message[] = []
   for (const group of chunks(rows, true).groups) {
     for (const { message: m } of group.activity ?? [group]) {
@@ -43,7 +49,7 @@ export function unreadMessages(rows: Message[]) {
 export function replyForPerson(rows: Message[], id:string, text:string) {
   const last=rows.findLast(m=>m.role==='assistant' && !m.pending && !m.commentary)
   if(!last || (id.startsWith('row:') ? id!==last.id : !text || last.text!==text))return true
-  return unreadMessages(rows).some(m=>m.id===last.id)
+  return alertMessages(rows).some(m=>m.id===last.id)
 }
 
 export function unreadTime(rows: Message[], more: boolean) {
@@ -68,6 +74,6 @@ const botSender = /^\[?Message from (?:agent '|🤖)/i
 export function quietPreview(raw: string) {
   const text = raw.trim()
   const job = scheduled(text)
-  return job ? !readableReport(job.title, job.body) : silentRun(text) || !!wakeup(text) ||
+  return job ? !job.questions || !readableReport(job.title, job.body) : silentRun(text) || !!wakeup(text) ||
     botSender.test(text) || processNotice(text) || /^\[ASYNC DELEGATION(?: BATCH)?\b/.test(text)
 }

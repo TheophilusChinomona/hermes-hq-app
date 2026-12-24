@@ -4,6 +4,7 @@ import { RefreshCw } from 'lucide-react'
 import { errorText } from '../../../shared/identity'
 import { hideModels } from '../../../shared/providerMenus'
 import { type ModelEdit, type ModelSetupResult, type SetupArea } from '../../../shared/modelSetup'
+import { applyToBots, canShare, type ApplyResult } from '../../../shared/applyModels'
 import { get, pref, useHQ } from '../../../store'
 import { Button, Feedback, Spinner, useResource } from '../../ui'
 import type { FeatureProps } from '../AgentHub'
@@ -36,12 +37,19 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
   const box = useRef<HTMLElement>(null)
   const origin = useRef<HTMLElement | null>(null)
   const saving = useRef(false)
+  const bots = useHQ((s) => s.bots)
+  const others = bots.filter((b) => b.id !== id && !b.members)
+  const [also, include] = useState<string[]>([])
+  const [applied, report] = useState<ApplyResult[]>([])
+  const botName = (key: string) => bots.find((b) => b.id === key)?.name ?? key
   function review(edit: ModelEdit, summary: string, destructive = false) {
     if (saving.current || area !== edit.area) return
     origin.current = document.activeElement as HTMLElement | null
     fail('')
     inform('')
     confirm('')
+    include([])
+    report([])
     approve({ edit, summary, destructive })
   }
   useEffect(() => {
@@ -83,6 +91,10 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
         }
         catalog.reload()
       }
+      const edit = pending.edit
+      if (also.length && canShare(edit))
+        report(await applyToBots(also.filter((key) => others.some((b) => b.id === key)), edit,
+          (q) => window.hq.call('modelSetup', q), !!warning))
       invalidate()
       store(result)
       approve(undefined)
@@ -133,6 +145,15 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
           {status}
         </p>
       )}
+      {applied.length > 0 && (
+        <ul className="agent-banner" role="status">
+          {applied.map(({ id: key, error }) => (
+            <li key={key} className={error ? 'danger' : undefined}>
+              {botName(key)}: {error ?? uiText("Saved")}
+            </li>
+          ))}
+        </ul>
+      )}
       {pending && (
         <div
           className="setup-block"
@@ -142,6 +163,24 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
         >
           <strong>Review changes for {bot.name}</strong>
           <p className="setup-summary">{pending.summary}</p>
+          {canShare(pending.edit) && others.length > 0 && !readOnly && (
+            <details>
+              <summary>{uiText("Apply to other Bots…")}{also.length > 0 && ' (' + also.length + ')'}</summary>
+              <fieldset disabled={busy}>
+                <legend className="hint">{uiText("Replaces the same setting on each Bot you pick. Each Bot uses its own sign-ins.")}</legend>
+                <label className="setup-check">
+                  <input type="checkbox" checked={also.length === others.length}
+                    onChange={(e) => include(e.target.checked ? others.map((b) => b.id) : [])} /> {uiText("All Bots")}
+                </label>
+                {others.map((b) => (
+                  <label key={b.id} className="setup-check">
+                    <input type="checkbox" checked={also.includes(b.id)}
+                      onChange={(e) => include((list) => e.target.checked ? [...list, b.id] : list.filter((key) => key !== b.id))} /> {b.name}
+                  </label>
+                ))}
+              </fieldset>
+            </details>
+          )}
           {warning && <p role="alert">{warning}</p>}
           {error && (
             <p className="danger" role="alert">
@@ -175,7 +214,7 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
             ) : area === 'delegation' ? (
               <Defaults data={data.data as ModelSetupResult<'delegation'>['data']} {...child} />
             ) : (
-              <Routing data={data.data as ModelSetupResult<'routing'>['data']} {...child} leave={leave} />
+              <Routing data={data.data as ModelSetupResult<'routing'>['data']} {...child} profile={id} leave={leave} />
             )}
           </fieldset>
         </Catalog.Provider>

@@ -12,7 +12,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 UPSTREAM = "https://github.com/NousResearch/hermes-agent"
 SPEC = "apps/shared/src/gateway-contract.openrpc.json"
-ROUTERS = ["hermes_cli/web_routers", "hermes_cli/web_server.py"]
+ROUTERS = ["hermes_cli/web_routers", "hermes_cli/web_server.py", "hermes_cli/dashboard_auth"]
 CLIENT = [*ROUTERS, "apps/desktop/src", "apps/shared/src", "web/src", "tui_gateway/contracts",
           "gateway/session*", "gateway/plugin_cards.py", "speech/voice", "plugins/model-providers"]
 TAG = r"v\d+\.\d+\.\d+"
@@ -68,6 +68,24 @@ def events(source):
     return dict(re.findall(r"^\s*'([^']+)'\s*:\s*([^\n]+)", event_map[1], re.M))
 
 
+def routes_in(patch):
+    """Routes on the added and removed lines of a -U0 diff, whether decorated or registered by a call."""
+    found = {}
+    for sign in "+-":
+        # One side of the diff reads as source, so a decorator can continue on the next line.
+        side = "\n".join(line[1:] if line.startswith(sign) and not line.startswith(sign * 3) else ""
+                         for line in patch.splitlines())
+        rows = {f"{verb.upper()} {path}" for verb, path in re.findall(
+            r'''^\s*@\w+\.(get|post|put|patch|delete|websocket)\(\s*["']([^"']+)''', side, re.M)}
+        for path, options in re.findall(
+                r'''\.add_api_route\(\s*f?["']([^"']+)["']((?:[^()]|\([^()]*\))*)\)''', side):
+            methods = re.search(r"methods\s*=\s*[\[({]([^\])}]*)", options)
+            verbs = re.findall(r"[A-Za-z]+", methods[1]) if methods else ["GET"]
+            rows |= {f"{verb.upper()} {path}" for verb in verbs}
+        found[sign] = rows
+    return found
+
+
 def compare(repo, start, end):
     version(start)
     version(end)
@@ -91,16 +109,20 @@ def compare(repo, start, end):
                         for name in result["schemas"]["changed"]}
     # Inspect changed decorators separately from OpenRPC. A moved handler can be registered elsewhere.
     patch = source("diff", "--no-ext-diff", "-U0", f"refs/tags/{start}", f"refs/tags/{end}", "--", *ROUTERS)
-    routes = {"+": set(), "-": set()}
-    for sign, verb, path in re.findall(
-            r"""^([+-])\s*@\w+\.(get|post|put|patch|delete|websocket)\(\s*["']([^"']+)""", patch, re.M):
-        routes[sign].add(f"{verb.upper()} {path}")
+    routes = routes_in(patch)
     result["route_decorators"] = {"added": sorted(routes["+"] - routes["-"]),
                                   "removed": sorted(routes["-"] - routes["+"])}
+    note = None
     if source("rev-parse", "--is-shallow-repository").strip() == "true":
-        raise ValueError("Use a full checkout for the client commit list")
-    result["client_commits"] = source("log", "--format=%h %s", f"refs/tags/{start}..refs/tags/{end}",
-                                      "--", *CLIENT).splitlines()
+        note = "Shallow checkout: client commit list omitted"
+    elif subprocess.run(["git", "-C", str(repo), "merge-base", f"refs/tags/{start}", f"refs/tags/{end}"],
+                        capture_output=True, timeout=120).returncode:
+        note = "The tags share no history: client commit list omitted"
+    if note:
+        result["client_commits"], result["notes"] = None, [note]
+    else:
+        result["client_commits"] = source("log", "--format=%h %s", f"refs/tags/{start}..refs/tags/{end}",
+                                          "--", *CLIENT).splitlines()
     print(json.dumps(result, indent=2))
 
 

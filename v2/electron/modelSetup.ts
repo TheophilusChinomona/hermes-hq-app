@@ -275,7 +275,19 @@ export function modelSettings(http: GatewayHttp, owner: (profile: string) => str
           }
           reply = await send('/api/delegation/backends/model_map', patch)
           const expected = routes({ ...raw, model_map: patch }).models
-          verify = (data) => equal((data as Routes).models, expected)
+          verify = (data) => {
+            const saved = (data as Routes).models
+            // An older gateway can accept the route and drop these two fields.
+            const plain = (map: typeof saved) => ({
+              ...map,
+              options: map.options.map(({ instructions, toolsets, ...rest }) => rest),
+            })
+            ensure(
+              equal(saved, expected) || !equal(plain(saved), plain(expected)),
+              'Saved the route without its instructions or tool limit. Update Hermes on this gateway to use them.',
+            )
+            return equal(saved, expected)
+          }
         } else {
           ensure(
             edit.part === 'team' && !state.legacy && state.backends.some((b) => b.name === 'profile_routes'),

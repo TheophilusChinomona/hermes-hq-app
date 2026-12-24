@@ -3,6 +3,7 @@ import {attachmentOf,fileLinks} from './messages'
 import {record,string} from './identity'
 import {maskSecrets} from './maskSecrets'
 import {generatedImage} from './generatedImage'
+import {generatedVideo} from './generatedVideo'
 import {webLink} from './tiles'
 
 export type ArtifactRef={profile:string;sid:string;path:string}
@@ -86,7 +87,7 @@ export function messageArtifacts(m:Message){
       // files and request context alongside the actual product.
       text=terminal?[string(info.output),string(info.stdout)].join('\n'):''
     }
-    const image = generatedImage(m)
+    const image = generatedImage(m) ?? generatedVideo(m)
     if (image?.source) {
       for (const alias of image.aliases) results.delete(alias)
       add(image.source, true)

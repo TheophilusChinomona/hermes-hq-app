@@ -1,0 +1,30 @@
+{
+  "build": "1757",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-24",
+  "summary": "Inbox for scheduled reports, Read Aloud with the screen locked, and gateways on Tailscale addresses.",
+  "new": [
+    {"title": "Inbox", "detail": "Find reports from your scheduled jobs in one place under More, or pin Inbox as a tab. It appears if your gateway supports it.", "prs": [{"number": 1326, "by": "eddwithers"}]},
+    {"title": "Lists in the message box", "detail": "On a keyboard, Shift-Return inside a bulleted or numbered list starts the next item. On an empty item, it ends the list.", "prs": [{"number": 1241, "by": "dmkjr"}]}
+  ],
+  "improved": [
+    {"title": "Read Aloud", "detail": "Reading continues when you lock your device or switch apps."},
+    {"title": "Unread dots", "detail": "Scheduled reports that fold to one line in a chat no longer mark a bot as unread."},
+    {"title": "Opening a session", "detail": "Picking a session opens it with one smooth slide.", "prs": [{"number": 1240, "by": "sendmebits"}]}
+  ],
+  "fixed": [
+    {"title": "Tailscale addresses", "detail": "Connect to a gateway by its Tailscale IP address over plain http again. Before, HQ asked for an https address.", "prs": [{"number": 1283, "by": "eddwithers"}]},
+    {"title": "Dismissed teammate rows", "detail": "A teammate row you dismiss on one device goes away on the others.", "prs": [{"number": 1289, "by": "eddwithers"}]},
+    {"title": "Choose Folder", "detail": "Works on gateways that keep to one folder, such as Docker, instead of showing an error."},
+    {"title": "Copied chat text", "detail": "Text you copy from a chat pastes as plain text.", "prs": [{"number": 1256, "by": "dmkjr"}]},
+    {"title": "Approval lines", "detail": "An approval line stays in the new chat where you answered it."},
+    {"title": "Mac screen setup", "detail": "The setup installer works with current Hermes versions."}
+  ],
+  "test": [
+    "Add a gateway by its Tailscale IP address, like http://100.x.y.z:9119, with Tailscale connected.",
+    "Start Read Aloud on a long reply, then lock your device. Check that it plays to the end.",
+    "Open More, then Inbox. Open a report, then pin Inbox as a tab.",
+    "Dismiss a teammate row on one device and check that it goes away on another."
+  ]
+}

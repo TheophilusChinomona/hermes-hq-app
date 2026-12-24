@@ -125,7 +125,7 @@ test('goal continuation requires current review and cannot run unrelated goal op
   const request = { ...q, name: 'goal', command: '/goal Continue building' }
   await assert.rejects(service.run({ ...request, reviewed: false }), /Review/)
   await assert.rejects(service.run({ ...request, revision: 0 }))
-  for (const command of ['/goal gate add echo', '/goal clear', '/goal continue\nclear'])
+  for (const command of ['/goal gate add echo', '/goal continue\nclear'])
     await assert.rejects(service.run({ ...request, command }))
   assert.equal(calls.includes('slash.exec'), false)
   answer({ type: 'exec', output: 'No goal to resume.' })

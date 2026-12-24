@@ -282,7 +282,7 @@ for (const width of [680, 800, 1200]) test('covered chat alerts follow the visib
   await expect(input).toHaveValue('Keep my draft')
 })
 
-test('a covered chat stays quiet for silent work and alerts for a delivered report', async ({hq:{app,page,server,resize}})=>{
+test('a covered chat alerts for a collapsed report without marking it unread, and marks one that asks something', async ({hq:{app,page,server,resize}})=>{
   await app.evaluate(({Notification})=>{
     globalThis.savedAlerts=[]
     Notification.isSupported=()=>true
@@ -302,8 +302,10 @@ test('a covered chat stays quiet for silent work and alerts for a delivered repo
   const alerts=()=>app.evaluate(()=>globalThis.savedAlerts.map(n=>n.body))
   expect(await alerts()).toEqual([])
   complete('report','[Cron delivery: evening-check]\nPlease check the porch light.')
-  await expect(bot).toContainText('Unread activity')
   await expect.poll(alerts).toEqual(['Work update'])
+  await expect(bot).not.toContainText('Unread activity')
+  complete('question','[Cron delivery: evening-check]\nShould I turn on the porch light?')
+  await expect(bot).toContainText('Unread activity')
 })
 
 test('internal Bot Chat completions stay quiet while a report about the same Bot alerts', async ({hq:{app,page,server,resize}})=>{

@@ -12,7 +12,7 @@ import {
   Plus,
   X,
 } from 'lucide-react'
-import { localTabKey, moveWindowTab, sessionTab, trimWindowTabs, windowTabKey } from '../shared/windowTabs'
+import { localTabKey, moveWindowTab, pinWindowTab, sessionTab, trimWindowTabs, windowTabGroup, windowTabKey } from '../shared/windowTabs'
 import { useSessionChanges } from '../sessionChanges'
 import { command, get, hasUnread, modal, pref, set, useHQ } from '../store'
 import { editWindowBook, emptyDetail, remoteTab, tabIsBusy, visibleWindowTabs } from '../windowTabSync'
@@ -99,7 +99,7 @@ export const WindowTabs = memo(function WindowTabs() {
             : (side ? thread?.unread || (tab.sid && sideUnread.get(tab.profile)?.has(tab.sid)) : bot && hasUnread(bot, prefs))
               ? 'Unread'
               : ''
-    return [{ tab, id, side, name, owner, gateway, status }]
+    return [{ tab, id, side, group: windowTabGroup(tab), name, owner, gateway, status }]
   })
   const items = visible.map((item) =>
     item.gateway &&
@@ -169,7 +169,7 @@ export const WindowTabs = memo(function WindowTabs() {
   function move(from: number, to: number) {
     const source = items[from],
       target = items[to]
-    if (!source || !target || source.side !== target.side) return
+    if (!source || !target || source.group !== target.group) return
     if (menu) returnFocus.current = source.id
     void editWindowBook((book) => ({ ...book, tabs: moveWindowTab(book.tabs, source.id, target.id) }))
   }
@@ -181,31 +181,26 @@ export const WindowTabs = memo(function WindowTabs() {
     action: () => close(-1, 'all'),
   }
   function actions(index: number): Action[] {
-    const { tab, id, side } = items[index]
+    const { tab, id, group } = items[index]
     return [
       {
         label: tab.pinned ? 'Unpin tab' : 'Pin tab',
         icon: tab.pinned ? PinOff : Pin,
         action: () => {
           returnFocus.current = id
-          void editWindowBook((book) => ({
-            ...book,
-            tabs: book.tabs.map((t) =>
-              windowTabKey(t) === id ? { ...t, pinned: !tab.pinned, used: Date.now() } : t,
-            ),
-          }))
+          void editWindowBook((book) => ({ ...book, tabs: pinWindowTab(book.tabs, id, !tab.pinned) }))
         },
       },
       {
         label: uiText("Move tab left"),
         icon: ArrowLeft,
-        disabled: items[index - 1]?.side !== side,
+        disabled: items[index - 1]?.group !== group,
         action: () => move(index, index - 1),
       },
       {
         label: uiText("Move tab right"),
         icon: ArrowRight,
-        disabled: items[index + 1]?.side !== side,
+        disabled: items[index + 1]?.group !== group,
         action: () => move(index, index + 1),
       },
       { label: uiText("Close tab"), icon: X, divider: true, action: () => close(index) },
@@ -339,13 +334,13 @@ export const WindowTabs = memo(function WindowTabs() {
             menu.key
               ? actions(menuIndex)
               : [
-                  ...items.map(({ name, owner, side, tab, status }, index) => ({
+                  ...items.map(({ name, owner, side, group, tab, status }, index) => ({
                     label: name,
                     detail: side ? owner : undefined,
                     checked: index === selected,
                     icon: tab.pinned ? Pin : side ? MessageCircle : navigationIcons.bots,
                     hint: status || undefined,
-                    divider: side && index > 0 && !items[index - 1].side,
+                    divider: index > 0 && items[index - 1].group !== group,
                     action: () => activate(tab),
                   })),
                   ...(items.length > 1

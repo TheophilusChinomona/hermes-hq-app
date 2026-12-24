@@ -171,7 +171,7 @@ test.describe('Marketplace', () => {
     await app.evaluate(() => {
       const next = globalThis.fetch
       globalThis.fetch = async (input, init) =>
-        new URL(input instanceof Request ? input.url : input).hostname === 'hermes-agent.nousresearch.com'
+        ['hermesagent.com', 'nousresearch.github.io', 'hermes-agent.nousresearch.com'].includes(new URL(input instanceof Request ? input.url : input).hostname)
           ? Response.json([])
           : next(input, init)
     })
@@ -493,7 +493,8 @@ for (const [width, height] of [[1440, 900], [520, 500]]) {
       const draft = page.locator('#composer')
       await draft.fill('Keep this unsent')
       const entries: [string, string][] = group === 'settings'
-        ? Object.values(settings).flat().map(name => ['setting', name])
+        // A plain “Usage” search opens the gateway’s history, Token Usage.
+        ? Object.values(settings).flat().map(name => ['setting', name === 'Usage' ? 'Token Usage' : name])
         : Object.entries(destinations).map(([id, { label }]) => [id, label])
       for (const [id, label] of entries) {
         await test.step(label, async () => {

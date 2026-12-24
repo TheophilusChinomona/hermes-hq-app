@@ -90,7 +90,7 @@ export function Screen(props:Props){
     call({action:'keys',page,key:id,bytes})
   }
   const receive=(event:import('../../shared/shells').ShellEvent)=>{
-    if(event.kind!=='shells'||event.page!==page||event.type==='lock'||event.key!==id||disposed)return
+    if(event.kind!=='shells'||event.page!==page||!('key' in event)||event.key!==id||disposed)return
     if(event.type==='output'){
       term.write(event.data,()=>{
         if(!disposed)call({action:'consumed',page,key:id,bytes:event.data.byteLength})

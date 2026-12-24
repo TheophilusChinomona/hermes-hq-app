@@ -142,6 +142,11 @@ test('Grok Live pins the credential host, suppresses raw secrets, delivers audio
   await voice.run(reply)
   assert.equal(sent.at(-2)?.type, 'conversation.item.create')
   await assert.rejects(voice.run(reply))
+  const say = { ...start, action: 'say' as const, text: 'Say yes or no. sk-proj-abcdefgh12345678' }
+  await assert.rejects(voice.run({ ...say, text: ' ' }), /words to speak/)
+  await voice.run(say)
+  assert.deepEqual(sent.at(-1), { type: 'conversation.item.create', item: { type: 'force_message', role: 'assistant',
+    interruptible: true, content: [{ type: 'output_text', text: 'Say yes or no. [key]' }] } })
   packet({ type: 'error', error: { message: 'ephemeral' } })
   assert.doesNotMatch(JSON.stringify(events), /ephemeral/)
   assert.equal(closed, true)
@@ -387,11 +392,14 @@ test('ElevenLabs uses only its own host, renews on the same gateway and ignores 
     await voice.run({ ...reply, text: 'Check the files.' })
     assert.match(sent.join(' '), /working/)
     assert.match(sent.join(' '), /Check the files/)
+    await voice.run({ ...start, action: 'say', text: 'Say yes or no.' })
+    assert.match(sent.join(' '), /Say this verbatim, then stop: Say yes or no\./)
     t.mock.timers.tick(595000)
     await Promise.resolve()
     assert.equal(sockets.length, 2)
     frame({ type: 'error' })
-    assert.equal(events.at(-1)?.event.kind, 'ask')
+    // Sound meets no session while the next one opens, so nothing said around it is a whole answer.
+    assert.deepEqual(events.slice(-2).map(({ event }) => event.kind), ['ask', 'speech'])
     assert.doesNotMatch(JSON.stringify(events), /fixture/)
   } finally {
     await voice.close()

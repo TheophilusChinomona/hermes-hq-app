@@ -1,0 +1,57 @@
+.skill-instructions pre,
+.skill-files {
+  max-height: 320px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  overflow: auto;
+  font-size: var(--type-caption);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.skill-instructions > strong,
+.skill-scan > strong {
+  display: block;
+  padding: 10px 12px 0;
+}
+.skill-instructions:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.skill-scan h4 {
+  margin: 8px 12px 2px;
+}
+.skill-scan ul {
+  margin: 0;
+  padding: 0 12px 8px 28px;
+}
+.skill-scan li {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.skill-scan small {
+  display: block;
+  color: var(--muted);
+}
+.skill-revoked {
+  margin: 0;
+  padding: 10px 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.revoked-badge {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-pill);
+  color: var(--danger);
+  font-size: var(--type-badge);
+  font-weight: 600;
+}
+.skill-scan > p {
+  margin: 4px 12px 8px;
+}
+.primary.skill-install {
+  margin: 4px 12px 12px;
+}

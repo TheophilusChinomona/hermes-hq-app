@@ -78,6 +78,14 @@ export async function saveFilters(http: GatewayHttp, q: Named & { before: Filter
   })
   if (r.ok !== true || r.name !== q.name) throw Error('Check the saved tool access rules.')
 }
+function keyPage(value: unknown) {
+  try {
+    const url = new URL(string(value))
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : ''
+  } catch {
+    return ''
+  }
+}
 const toolRoot = (name: string) => '/api/tools/toolsets/' + segment(name)
 export async function toolOptions(http: GatewayHttp, { profile, name }: Named) {
   const r = await http({ profile, path: toolRoot(name) + '/config' })
@@ -88,9 +96,19 @@ export async function toolOptions(http: GatewayHttp, { profile, name }: Named) {
       name: string(p.name),
       active: p.is_active === true,
       status: string(p.status),
+      badge: string(p.badge).slice(0, 60),
+      about: string(p.tag).slice(0, 300),
+      nous: p.requires_nous_auth === true || !!p.managed_nous_feature,
+      notInPlan: p.auth_detail === 'not_entitled',
+      setup: /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/.test(string(p.post_setup)) ? string(p.post_setup) : '',
       keys: values(p.env_vars)
         .filter((k) => /^[A-Z][A-Z0-9_]{0,127}$/.test(string(k.key)))
-        .map((k) => ({ name: string(k.key), set: k.is_set === true })),
+        .map((k) => ({
+          name: string(k.key),
+          set: k.is_set === true,
+          label: string(k.prompt).slice(0, 120) || string(k.key),
+          url: keyPage(k.url),
+        })),
     }))
 }
 export async function toolModels(
@@ -102,9 +120,14 @@ export async function toolModels(
   if (r.provider && r.provider !== provider) throw Error('The provider changed.')
   return {
     current: string(r.current),
+    standard: string(r.default),
     models: values(r.models)
       .filter((m) => string(m.id))
-      .map((m) => ({ id: string(m.id), name: string(m.display) || string(m.id) })),
+      .map((m) => ({
+        id: string(m.id),
+        name: string(m.display) || string(m.id),
+        about: [m.speed, m.strengths, m.price].map((v) => string(v).trim().slice(0, 160)).filter(Boolean).join(' · '),
+      })),
   }
 }
 export async function changeTool(
@@ -138,6 +161,7 @@ export async function changeTool(
     throw Error('The gateway could not confirm this setting.')
   return r.needs_nous_auth ? 'Saved. Sign in to Nous to use this provider.' : 'Saved for @' + profile
 }
+export { installTool, toolJob, computerUse, grantComputerUse, videoReady } from './toolSetup'
 export { endpoints, editEndpoint, changeEndpoint, type Endpoint, type EndpointDraft } from './customEndpoints'
 
 type Methods = Pick<
@@ -149,6 +173,11 @@ type Methods = Pick<
   | 'toolOptions'
   | 'toolModels'
   | 'changeTool'
+  | 'installTool'
+  | 'toolJob'
+  | 'computerUse'
+  | 'grantComputerUse'
+  | 'videoReady'
   | 'endpoints'
   | 'editEndpoint'
   | 'changeEndpoint'

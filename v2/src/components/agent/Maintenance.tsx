@@ -148,7 +148,7 @@ export function Maintenance({ profile }: { profile: string }) {
           label={uiText("Hermes update channel")}
           disabled={running || check.loading}
           value={change?.action === 'channel' ? change.channel : v.channel || ''}
-          options={[...(!v.channel ? [['', 'Choose a channel'] as [string,string]] : []), ['stable',uiText("Stable")], ['canary',uiText("Canary")], ['main',uiText("Main")]]}
+          options={[...(!v.channel ? [['', 'Choose a channel'] as [string,string]] : []), ['stable',uiText("Stable")], ['canary',uiText("Canary")], ['main',uiText("Every commit")]]}
           change={(name) => reviewChange(!name || v.channel === name ? undefined :
             { action: 'channel', channel: name as UpdateChannel, review: JSON.stringify(v) })}
         />}
@@ -246,6 +246,7 @@ export function Maintenance({ profile }: { profile: string }) {
                         ? uiText("Result unavailable")
                         : 'Stopped with code ' + r.code)}
                 </Row>
+                {r.receipt.stop && <p role="alert">{uiText(r.receipt.stop)}</p>}
                 {update?.waiting && <ActiveWork work={update.work} />}
                 {update?.id && !locked && !busy && !change && (update.canCancel || update.canForce) && (
                   <Row right={<>
@@ -271,6 +272,7 @@ export function Maintenance({ profile }: { profile: string }) {
             {last.value.outcome || 'No receipt available'}
           </Row>
         )}
+        {last.value?.stop && !r?.receipt.stop && <p>{uiText(last.value.stop)}</p>}
       </Section>
     </>
   )

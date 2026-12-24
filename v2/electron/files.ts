@@ -5,14 +5,17 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, stat, writeFile, realpath, open, rmdir, unlink } from 'node:fs/promises'
 import {memoReference,type Memo} from '../src/shared/voiceMemo'
 import { attachmentOf, fileLinks } from '../src/shared/messages'
-import { safeName } from '../src/shared/identity'
+import { record, safeName } from '../src/shared/identity'
+import { isClip, maxNativeFiles } from '../src/shared/clips'
+import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
 import { attachmentLimitError, chatFileLimitMessage, defaultAttachmentMB, maxChatFiles } from '../src/shared/attachmentLimit'
 import { groupFileError } from '../src/shared/room-files'
-import { generatedImage } from '../src/shared/generatedImage'
+import { generatedSource } from '../src/shared/generatedVideo'
 import { safeArtifactPath } from '../src/shared/artifacts'
 import type { Attachment, FilePreview, Message, Outgoing, RoomFile } from '../src/shared/types'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import type {
+  AttachedMediaResult,
   CanonicalAttachment,
   CanonicalAttachedImageResult,
   FileAttachResult,
@@ -27,6 +30,13 @@ import type { Stats } from 'node:fs'
 
 const stamp = (s: Stats) => [s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs,s.isDirectory()].join(':')
 const changedFile = (file: Attachment) => Error(file.name + ' changed or is missing. Choose it again.')
+/** Only a gateway that lacks native clips, or refuses this one, falls back to a file. */
+function clipRefused(error: unknown) {
+  const rpc = error instanceof JsonRpcGatewayError ? error : undefined
+  const data = record(rpc?.data)
+  return [-32601, -32602, 4015, 4016].includes(rpc?.code ?? 0) || data.reason === 'invalid_params' || data.error_code === 'invalid_params' ||
+    /invalid_params|unknown method|method not found|no such method/i.test(error instanceof Error ? error.message : '')
+}
 export type FileGrant={file: Attachment; fingerprint:string; reference?:import('./composerReferences').ReferenceSource}
 const MiB = 1024 * 1024
 // A picture in a reply loads without a click, so keep it well below the viewer's limit.
@@ -169,6 +179,7 @@ export class Files {
       return bytes
     } finally {await handle.close()}
   }
+  private plainFiles = new WeakSet<GatewayClient>()
   private async upload<T>(client:GatewayClient,scope:string,message:string,file:Attachment,signal:AbortSignal|undefined,work:()=>Promise<T>):Promise<T>{
     // Retry only the failed part of this exact send. A new session, connection,
     // request ID, or repaired file has its own server-side attachment scope.
@@ -274,7 +285,7 @@ export class Files {
     }
     for (const row of rows) {
       if (row.toolFailed || row.commentary || row.delivery) continue
-      const generated = generatedImage(row)?.source ?? (!row.name ? row.imagePath : undefined)
+      const generated = generatedSource(row) ?? (!row.name ? row.imagePath : undefined)
       if (
         generated &&
         (isAbsolute(generated) || generated.startsWith('~/')) &&
@@ -518,6 +529,7 @@ export class Files {
     }
     if(Buffer.byteLength(context.join('\n\n'))>512*1024)throw Error('Choose a smaller set of changes to send.')
     let memo:string|undefined
+    let room = maxNativeFiles - files.filter(file => this.picks.get(file.id)?.mime.startsWith('image/')).length
     const images: CanonicalAttachment[] = [],
       refs: string[] = []
     for (const file of files) {
@@ -550,7 +562,21 @@ export class Files {
         }))
       } else {
         if(pick.memo&&memo)throw Error('Send one voice memo at a time.')
-        const ref=await this.upload(client,sid,message,pick,signal,async()=>{
+        const native = room > 0 && isClip(pick)
+        const ref=await this.upload<string|CanonicalAttachment>(client,sid,message,pick,signal,async()=>{
+        if (native && !this.plainFiles.has(client)) {
+          const content_base64 = (await this.bytesFor(pick)).toString('base64')
+          signal?.throwIfAborted()
+          try {
+            const { attached, path, mime } = await client.request<AttachedMediaResult>('media.attach_bytes',
+              { session_id: sid, filename: pick.name, content_base64 })
+            if (attached && path && mime) return { path, mime }
+          } catch (e) {
+            if (!clipRefused(e)) throw e
+            if (e instanceof JsonRpcGatewayError && e.code === -32601) this.plainFiles.add(client)
+          }
+          signal?.throwIfAborted()
+        }
         const bytes = this.remote || pick.memo ? await this.bytesFor(pick) : undefined
         signal?.throwIfAborted()
         const result = await client.request<FileAttachResult>('file.attach', {
@@ -572,7 +598,10 @@ export class Files {
         if (!result.attached || !result.ref_text) throw new Error('Hermes could not attach ' + pick.name)
         return pick.memo?memoReference(result.path,pick.memo.transcript):result.ref_text
         })
-        if(pick.memo)memo=ref
+        if (typeof ref !== 'string') {
+          images.push(ref)
+          room--
+        } else if(pick.memo)memo=ref
         else refs.push(ref)
       }
     }

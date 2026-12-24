@@ -95,6 +95,8 @@ export interface GatewayClientOptions {
    *  attribution: the gateway never grants anything on it. */
   client?: ClientIdentity
   replySurface?: JsonRpcRequestChannelOptions['replySurface']
+  /** HQ adaptation: offer this computer to a gateway on another machine (see json-rpc-channel). */
+  userDevice?: JsonRpcRequestChannelOptions['userDevice']
 }
 
 const truncateLine = (line: string) =>
@@ -205,6 +207,7 @@ export class GatewayClient extends EventEmitter {
     this.text = options.text ?? gatewayText
     this.channel = new JsonRpcRequestChannel({
       replySurface: options.replySurface,
+      userDevice: options.userDevice,
       // A mid-turn socket streams deltas every second; killing the only
       // transport that carried live traffic split sessions that completed
       // server-side (#115251). Count any inbound frame as liveness, exactly
@@ -245,6 +248,16 @@ export class GatewayClient extends EventEmitter {
         this.bufferedRequests.push(request)
       }
     })
+  }
+
+  /** HQ adaptation: the gateway answered that it can use a person's own computer. */
+  get deviceBridge(): boolean {
+    return this.channel.deviceBridge
+  }
+
+  /** HQ adaptation: send the current device offer again, or withdraw it. */
+  redeclareDevice(): void {
+    this.channel.redeclareDevice()
   }
 
   get attached(): boolean {

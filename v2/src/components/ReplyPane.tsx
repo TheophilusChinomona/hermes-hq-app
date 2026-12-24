@@ -16,6 +16,7 @@ import { ActivityGroup } from './ChatNotices'
 import { Bubble, ToolGroup } from './Message'
 import { chunks } from '../shared/chat-steps'
 import { ResultCards } from './ResultCards'
+import { SavedJobs } from './SavedJobs'
 import { TypingRow } from './TypingRow'
 import { ChatAnnouncements } from './ChatAnnouncements'
 import { HistoryWindow, useTranscriptScroll } from './HistoryWindow'
@@ -89,10 +90,11 @@ export function ReplyPane({ bot, reply }: { bot: Bot; reply: NonNullable<State['
           <HistoryWindow groups={groups} scroll={scroll} thread>
             {(index) => {
               const g = groups[index]
+              const saved = g.saved && <SavedJobs jobs={g.saved} chatKey={key} />
               if (g.activity) return <ActivityGroup group={g} chatKey={key} inThread />
-              if (g.cards && g.source) return <ResultCards chatKey={key} source={g.source} cards={g.cards} />
-              if (g.tools) return <ToolGroup rows={g.tools} notes={g.notes} />
-              return <Bubble m={g.message!} chatKey={key} join={g.join} focus={false} />
+              if (g.cards && g.source) return <><ResultCards chatKey={key} source={g.source} cards={g.cards} />{saved}</>
+              if (g.tools) return <><ToolGroup rows={g.tools} notes={g.notes} />{saved}</>
+              return <><Bubble m={g.message!} chatKey={key} join={g.join} focus={false} />{saved}</>
             }}
           </HistoryWindow>
           {t.branchProblem && (

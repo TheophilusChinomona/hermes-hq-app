@@ -8,8 +8,8 @@ import { GatewayHttpError, type GatewayHttp } from './gatewayHttp'
 // Staged from the pinned native archive. Only attach verified bytes for review.
 export async function screenSetupArchive(directory: string) {
   const bytes = await readFile(join(directory, 'HermesHQScreenSetup.zip')).catch(() => undefined)
-  const sha256 = '71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09'
-  if (!bytes || bytes.length !== 550200 || createHash('sha256').update(bytes).digest('hex') !== sha256)
+  const sha256 = '48c52262e8edc58f270af778d5182b614c11f95d57c4b704823af7106845aee3'
+  if (!bytes || bytes.length !== 537549 || createHash('sha256').update(bytes).digest('hex') !== sha256)
     throw Error('The Mac screen setup files are missing or damaged. Reinstall HQ Bot and try again.')
   return { sha256, data: Uint8Array.from(bytes).buffer }
 }

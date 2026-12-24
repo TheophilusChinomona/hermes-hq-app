@@ -43,6 +43,7 @@ import type { ModelOptionProvider } from '../../../vendor/hermes/gateway-contrac
 import { isSetupArea } from '../../shared/modelSetup'
 import { matchWords, pretty, type AgentPage, modelLinks } from '../../shared/agent'
 import { isRemote } from '../../shared/availability'
+import { compareProviders } from '../../shared/providerMenus'
 import { modal, navigate, useHQ } from '../../store'
 import { Button, copy, Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
 import type { FeatureProps } from './AgentHub'
@@ -61,6 +62,9 @@ import { Advanced } from './Advanced'
 import { ProfileSettings } from './ProfileSettings'
 import {CustomEndpoints,ProviderAccounts} from './ServiceSettings'
 import {Maintenance} from './Maintenance'
+import { SafetyRules } from './SafetyRules'
+import { UserDevice } from './UserDevice'
+import { AgentMachines, MachinesRow } from './AgentMachines'
 import {GatewayUsage} from './GatewayUsage'
 import { Logs, Analytics } from './Diagnostics'
 import { Pairing, Webhooks } from './Messaging'
@@ -93,7 +97,12 @@ export function AgentFeatures({ page, ...props }: FeatureProps & { page: AgentPa
   if (props.query?.startsWith('field/') && ['model', 'keys', 'extensions', 'channels'].includes(page))
     return <Advanced {...props} />
   if (page==='system'&&props.query==='maintenance')return <Maintenance key={props.bot.id} profile={props.bot.id}/>
+  if (page==='system'&&props.query==='safety')return <>
+    {remote&&<UserDevice key={props.bot.id} profile={props.bot.id}/>}
+    <SafetyRules key={props.bot.id+'/rules'} profile={props.bot.id} settings={remote?undefined:()=>props.go('settings','#safety')}/>
+  </>
   if (page==='system'&&props.query==='gateway-usage')return <GatewayUsage/>
+  if (page==='system'&&props.query==='machines')return <AgentMachines protect={props.protect}/>
   if (page === 'system' && props.query === 'logs') return <Logs {...props} />
   if (page === 'system' && props.query === 'usage') return <Analytics {...props} />
   if (page === 'channels' && props.query === 'pairing') return <Pairing {...props} />
@@ -349,9 +358,8 @@ function Models({ bot, go, t, leave }: FeatureProps) {
     .filter((p) => matchWords([p.name, p.slug, p.key_env, ...(p.models || [])].join(' '), q))
     .sort(
       (a, b) =>
-        Number(!!b.is_current) - Number(!!a.is_current) ||
         Number(!!b.authenticated) - Number(!!a.authenticated) ||
-        a.name.localeCompare(b.name),
+        compareProviders(a, b),
     )
   return (
     <>
@@ -758,6 +766,8 @@ function System({ bot, go }: FeatureProps) {
       {!remote && <Feedback {...data} />}
       <Feedback {...setup} />
         <Row icon={Server} action={()=>go('system','maintenance')}>{uiText("Gateway maintenance")}</Row>
+        <Row icon={ShieldCheck} action={()=>go('system','safety')}>{uiText("Tool rules")}</Row>
+        <MachinesRow open={()=>go('system','machines')}/>
         <Row icon={Activity} action={()=>go('system','gateway-usage')}>{uiText("Gateway usage history")}</Row>
       <Section
         title={uiText("Activity")}

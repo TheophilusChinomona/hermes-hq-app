@@ -1,4 +1,4 @@
-import catalog from './chinese.json'
+import catalog from './chinese.json' with { type: 'json' }
 
 export type InterfaceLanguage = 'en' | 'zh-Hans' | 'zh-Hant'
 

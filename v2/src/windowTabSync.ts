@@ -9,7 +9,9 @@ import {
   type TabBook,
   type WindowTab,
 } from './shared/windowTabs'
-import { get, set, toast, useHQ } from './store'
+import { botViewSort } from './shared/botView'
+import { rosterPrefs, type RosterView } from './shared/rosterView'
+import { get, pref, set, toast, useHQ, type Preferences } from './store'
 
 type Edit = (book: TabBook) => TabBook
 
@@ -43,6 +45,7 @@ export function receiveGatewayTabs(snapshot: GatewayTabSnapshot) {
     })
   }
   set({ gatewayTabs: snapshot, ...(removed && !protectedDetail(s) ? emptyDetail : {}) })
+  receiveRosterView(snapshot)
   if (!pendingClose) return
   if (!snapshot.enabled || pendingClose.key !== s.key || s.recording || s.guardBotInfoClose || s.workEdit)
     pendingClose = undefined
@@ -51,6 +54,53 @@ export function receiveGatewayTabs(snapshot: GatewayTabSnapshot) {
     pendingClose = undefined
     close()
   }
+}
+
+// While All Gateways is on, every window shows the Bots list with the same
+// choices, so moving to another gateway never changes the filter or the order.
+let sharingView = 0
+export function shareRosterView(seed = false) {
+  const { prefs, botKind, botActivity, gatewayTabs } = get()
+  if (!gatewayTabs?.enabled || typeof window === 'undefined' || window.hq.utility) return
+  // Spell out each default so a window with another choice follows it too.
+  const view: RosterView = {
+    botKind,
+    botActivity,
+    botSort: botViewSort(prefs.botSort, prefs.rowOrder),
+    flatBots: !!prefs.flatBots,
+    botVisibility: prefs.botVisibility ?? 'all',
+    showHiddenBots: prefs.showHiddenBots !== false,
+    pinnedLook: prefs.pinnedLook,
+    chatsUnder: prefs.chatsUnder,
+    gatewayOrder: prefs.gatewayOrder,
+  }
+  // An earlier reply must not undo a newer choice made while it was on its way.
+  sharingView++
+  void window.hq
+    .call('gatewayTabs', { view, ...(seed ? { seed } : {}) })
+    .finally(() => sharingView--)
+    .then(receiveGatewayTabs)
+    .catch(toast)
+}
+
+function receiveRosterView({ enabled, view, id, focusedId }: GatewayTabSnapshot) {
+  if (!enabled || sharingView) return
+  if (!view) {
+    if (id === focusedId) shareRosterView(true)
+    return
+  }
+  const { prefs, botKind, botActivity } = get()
+  const next = { botKind: view.botKind ?? 'all', botActivity: view.botActivity ?? 'all' }
+  if (next.botKind !== botKind || next.botActivity !== botActivity) set(next)
+  const changed = rosterPrefs.filter(
+    (key) => view[key] !== undefined && JSON.stringify(view[key]) !== JSON.stringify(prefs[key]))
+  if (changed.length)
+    pref(Object.fromEntries(changed.map((key) => [key, view[key]])) as Partial<Preferences>, false)
+}
+
+export function setRosterFilter(filter: Pick<RosterView, 'botKind' | 'botActivity'>) {
+  set(filter)
+  shareRosterView()
 }
 
 export const emptyDetail = {

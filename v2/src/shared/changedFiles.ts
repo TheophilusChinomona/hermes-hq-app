@@ -2,6 +2,7 @@ import type {Message} from './types'
 import type {Card} from './chatCards'
 import {record,string} from './identity'
 import {generatedImage} from './generatedImage'
+import {generatedVideo,videoTools} from './generatedVideo'
 
 export const editTools=new Set(['patch','apply_patch','edit_file','write_file'])
 type Extra=Pick<Message,'imagePath'|'inlineDiff'>
@@ -11,6 +12,10 @@ export function displayExtras(name:string|undefined,data:Record<string,unknown>)
     const raw = data.result ?? data.result_text ?? data.content ?? data.text
     const image = generatedImage({ name, imagePath: string(data.image_path), result: raw })
     if (image?.source && /^~?\//.test(image.source)) return { imagePath: image.source }
+  }
+  if (videoTools.has(name ?? '')) {
+    const { source } = generatedVideo({ name, result: data.result ?? data.result_text ?? data.content ?? data.text }) ?? {}
+    if (source && /^~?\//.test(source)) return { imagePath: source }
   }
   const diff=string(data.inline_diff)||string(record(data.result).inline_diff)
   if(name&&editTools.has(name)&&diff&&diff.length<=1048576)return {inlineDiff:diff}

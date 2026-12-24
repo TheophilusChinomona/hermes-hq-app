@@ -33,6 +33,7 @@ import type { ProjectInfo } from '../../../vendor/hermes/gateway-contract.genera
 import type { FeatureProps } from './AgentHub'
 import { Button, Feedback, Row, Section, Spinner, Toggle, useResource } from '../ui'
 import { AgentSearch } from './Config'
+import { ProjectBots } from './ProjectBots'
 import { Refresh, useAction } from './Workspace'
 
 export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () => void }) {
@@ -462,6 +463,11 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
             {!current.folders?.length && <Row>{uiText("No folders linked yet.")}</Row>}
           </Section>
           {remove && <p className="agent-copy">{uiText("Unlinking a folder leaves the files on disk.")}</p>}
+          <ProjectBots project={current} bot={bot} changed={(stays) => {
+            if (!stays) view()
+            invalidateSessionCache({ scope: owner, domain: 'projects' })
+            reloadProjects()
+          }} />
           <ProjectDetails
             key={JSON.stringify([profile, current.id, projectKey(current, profile)])}
             item={current}

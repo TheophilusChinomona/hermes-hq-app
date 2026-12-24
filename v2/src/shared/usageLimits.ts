@@ -121,6 +121,15 @@ export function isColdUsage(row: ModelOptionProvider) {
   return !list(row.usage?.windows).length
 }
 
+// Hermes answers from its cache and reads accounts one after another. Follow
+// up a few times only: a provider without a usage API never reports back.
+export const pendingDelays = [2000, 3000, 5000, 8000, 13000]
+export const usagePending = (row: ModelOptionProvider) =>
+  row.usage_pending === true && row.authenticated !== false && !row.usage?.accounts?.length
+export function pendingDelay(rows: ModelOptionProvider[], tries: number) {
+  return rows.some(usagePending) ? pendingDelays[tries] : undefined
+}
+
 export function onDemand(row: ModelOptionProvider) {
   const mode = (row as { fetch_mode?: unknown }).fetch_mode ??
     (row.usage as { fetch_mode?: unknown } | null | undefined)?.fetch_mode
@@ -368,6 +377,9 @@ export function providerLimits({
         }
         result.push(login)
       }
+    } else if (usagePending(row) && !usage?.last_known && !list(usage?.windows).length) {
+      group.status ??= 'Checking limits…'
+      group.notes.push({ label: 'Checking limits…' })
     } else {
       group.windows = usage?.unavailable ? [] : windows(usage?.windows, now, usage?.summary_label)
       if (!group.windows.length && usage?.last_known) {

@@ -1,0 +1,74 @@
+diff --git a/HermesKit/Screen/ScreenSetup.swift b/HermesKit/Screen/ScreenSetup.swift
+index daa8518..6da1366 100644
+--- a/HermesKit/Screen/ScreenSetup.swift
++++ b/HermesKit/Screen/ScreenSetup.swift
+@@ -57,12 +57,12 @@ nonisolated enum ScreenSetupError: Error, Equatable, Sendable {
+     }
+ }
+ 
+-/// The installer source the app ships: the exact bytes public build 240 shipped.
++/// The installer source the app ships: the exact bytes of v2/assets/HermesHQScreenSetup.zip.
+ nonisolated struct ScreenSetupBundle: Sendable, Equatable {
+     static let filename = "hermes-hq-screen-setup.zip"
+     static let resource = "HermesHQScreenSetup"
+-    static let byteCount = 550_200
+-    static let expectedSHA256 = "71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09"
++    static let byteCount = 537_549
++    static let expectedSHA256 = "48c52262e8edc58f270af778d5182b614c11f95d57c4b704823af7106845aee3"
+     static let helperAppPath = "hermes-hq-screen-setup/Hermes HQ Screen.app"
+ 
+     var filename: String
+diff --git a/Tests/Screen/ScreenSetupTests.swift b/Tests/Screen/ScreenSetupTests.swift
+index 371f5a6..4614c72 100644
+--- a/Tests/Screen/ScreenSetupTests.swift
++++ b/Tests/Screen/ScreenSetupTests.swift
+@@ -25,7 +25,7 @@ import Testing
+         let full = ScreenSetupPrompt.message(refText: "@file:/tmp/hermes-hq-screen-setup.zip", sha256: ScreenSetupBundle.expectedSHA256,
+                                              helperAppPath: ScreenSetupBundle.helperAppPath)
+         #expect(full.hasPrefix(ScreenSetupPrompt.text))
+-        #expect(full.hasSuffix("\n\nInstaller source: @file:/tmp/hermes-hq-screen-setup.zip\nSHA-256: 71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09\nSigned helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app"))
++        #expect(full.hasSuffix("\n\nInstaller source: @file:/tmp/hermes-hq-screen-setup.zip\nSHA-256: 48c52262e8edc58f270af778d5182b614c11f95d57c4b704823af7106845aee3\nSigned helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app"))
+         let bare = ScreenSetupPrompt.message(refText: "@file:/x.zip", sha256: "abc", helperAppPath: nil)
+         #expect(bare.hasSuffix("\n\nInstaller source: @file:/x.zip\nSHA-256: abc"))
+     }
+@@ -33,18 +33,18 @@ import Testing
+     @Test func theInstallerInTheAppIsTheReviewedOne() async throws {
+         let bundle = try await ScreenSetupBundle.load(from: .main)
+         #expect(bundle.filename == "hermes-hq-screen-setup.zip")
+-        #expect(bundle.sha256 == "71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09")
++        #expect(bundle.sha256 == "48c52262e8edc58f270af778d5182b614c11f95d57c4b704823af7106845aee3")
+         #expect(bundle.helperAppPath == "hermes-hq-screen-setup/Hermes HQ Screen.app")
+         #expect(bundle.dataURL.hasPrefix("data:application/zip;base64,UEsDB"))
+         let encoded = String(bundle.dataURL.dropFirst("data:application/zip;base64,".count))
+         let bytes = try #require(Data(base64Encoded: encoded))
+-        #expect(bytes.count == 550_200)
++        #expect(bytes.count == 537_549)
+         #expect(ScreenSetupBundle.hex(bytes) == ScreenSetupBundle.expectedSHA256)
+     }
+ 
+     @Test func aMissingOrAlteredInstallerIsRefused() async {
+         #expect(throws: ScreenSetupError.installer(nil)) { try ScreenSetupBundle.verified(nil) }
+-        #expect(throws: ScreenSetupError.installer(nil)) { try ScreenSetupBundle.verified(Data(repeating: 7, count: 550_200)) }
++        #expect(throws: ScreenSetupError.installer(nil)) { try ScreenSetupBundle.verified(Data(repeating: 7, count: 537_549)) }
+         #expect(throws: ScreenSetupError.installer(nil)) { try ScreenSetupBundle.verified(Data("PK".utf8)) }
+         await #expect(throws: ScreenSetupError.installer(nil)) { try await ScreenSetupBundle.load(from: Bundle(for: NSObject.self)) }
+     }
+diff --git a/UITests/screen/ScreenEndToEndTests.swift b/UITests/screen/ScreenEndToEndTests.swift
+index 26d8b20..f4254c9 100644
+--- a/UITests/screen/ScreenEndToEndTests.swift
++++ b/UITests/screen/ScreenEndToEndTests.swift
+@@ -1191,11 +1191,11 @@ final class ScreenEndToEndTests: ScreenTestCase {
+         let attached = (seen["attach"] as? [[String: Any]]) ?? []
+         XCTAssertEqual(attached.count, 1)
+         XCTAssertEqual(attached.first?["name"] as? String, "hermes-hq-screen-setup.zip")
+-        XCTAssertEqual(int(attached.first?["bytes"]), 550_200)
+-        XCTAssertEqual(attached.first?["sha256"] as? String, "71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09")
++        XCTAssertEqual(int(attached.first?["bytes"]), 537_549)
++        XCTAssertEqual(attached.first?["sha256"] as? String, "48c52262e8edc58f270af778d5182b614c11f95d57c4b704823af7106845aee3")
+         let prompt = ((seen["prompts"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+         XCTAssertTrue(prompt.hasPrefix("Set up"), "it starts with the setup prompt: \(prompt.prefix(80))")
+-        XCTAssertTrue(prompt.hasSuffix("Installer source: @file:/tmp/fixture/hermes-hq-screen-setup.zip\nSHA-256: 71ff241d0a3e803b8a457a9df5f91c14df48c1f227893d785974837af0c8de09\nSigned helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app"),
++        XCTAssertTrue(prompt.hasSuffix("Installer source: @file:/tmp/fixture/hermes-hq-screen-setup.zip\nSHA-256: 48c52262e8edc58f270af778d5182b614c11f95d57c4b704823af7106845aee3\nSigned helper inside the bundle: hermes-hq-screen-setup/Hermes HQ Screen.app"),
+                       "and ends with the three installer lines: \(prompt.suffix(220))")
+         XCTAssertFalse(prompt.localizedCaseInsensitiveContains("dispatch"), "the old product name is never sent")
+ 

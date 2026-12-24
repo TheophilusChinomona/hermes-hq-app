@@ -8,7 +8,15 @@ const polishTrailing = new Set('i a albo ale czy że żeby aby bo ponieważ gdy�
 const englishOpeners = new Set('are call can check could did do does find give how is open play read remind search send set should show start tell turn was what when where which who why will would'.split(' '))
 const polishOpeners = new Set('czy jak co gdzie kiedy dlaczego ile który która które kto jaki jaka jakie pokaż sprawdź ustaw włącz wyłącz otwórz zamknij znajdź wyszukaj przypomnij powiedz daj podaj uruchom wyślij zadzwoń odtwórz zagraj przeczytaj zrób dodaj usuń przełącz zacznij zatrzymaj napisz stwórz utwórz wyświetl przejdź zapisz opowiedz wytłumacz wyjaśnij'.split(' '))
 
-export type TalkTiming = { fixed?: number; short: number; long: number }
+export type TalkTiming = { fixed?: number; short: number; long: number; dictation: number }
+
+/** The longest dictation in seconds. 0 means no limit, and a missing or unreadable value means 120. */
+export function dictationLimit(voice: Record<string, unknown>) {
+  const raw = voice.max_recording_seconds
+  const seconds = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return 120
+  return seconds <= 0 ? 0 : Math.min(600, Math.max(1, seconds))
+}
 
 export function talkTiming(voice: Record<string, unknown>): TalkTiming {
   const limit = (value: unknown, fallback: number) =>
@@ -18,7 +26,10 @@ export function talkTiming(voice: Record<string, unknown>): TalkTiming {
   const fixed = typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 && seconds !== 3
     ? Math.min(seconds, 60) * 1000 : undefined
   const short = limit(voice.endpoint_ms, 600)
-  return { fixed, short, long: Math.max(short, limit(voice.endpoint_max_ms, 1400)) }
+  return {
+    fixed, short, long: Math.max(short, limit(voice.endpoint_max_ms, 1400)),
+    dictation: dictationLimit(voice),
+  }
 }
 
 export function isPolish(text: string, preferred = navigator.language) {

@@ -49,7 +49,7 @@ internal object Directory {
         tool("marketplace", "Skills & Plugins", "Marketplace", "market", "extension catalog"),
         tool("plugin-pages", "Plugin pages", "Marketplace", "plugins", "installed dashboards extensions", pin = false),
         tool("plugin-page.hermes-hq-gbrain", "GBrain", "Marketplace", "knowledge", "facts knowledge base recall"),
-        tool("usage", "Usage", "Insights", aliases = "tokens activity cost history"),
+        tool("usage", "Token Usage", "Insights", aliases = "tokens activity cost history"),
         tool("command-center", "Status & Maintenance", "Insights", "status", "diagnostics health gateway"),
         tool("spawn-tree", "Spawn Tree", "Insights", "spawn", "helpers subagents"),
         tool("star-map", "Star Map", "Insights", "constellation", "learning"),

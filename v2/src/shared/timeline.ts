@@ -7,6 +7,7 @@ import { assistantText, displayText, hiddenBody, hiddenMessage, typedRequest } f
 import { mediaWords } from './mediaText'
 import { backgroundResult, deliveryTarget, processNotice } from './backgroundText'
 import { injectedBotRow } from './botExchanges'
+import { declaredPresentation, provenanceFooter, wakeNotice } from './internalNotice'
 export { contentText } from './displayContent'
 export {reactionList} from './reactions'
 import {displayMetadata} from './reactions'
@@ -120,10 +121,12 @@ function pluginData(meta: Record<string,unknown>) {
 // Classify before building bubbles. An unknown gateway type may supply a
 // display label, but its raw prompt is never an acceptable fallback.
 export function visibleRow(row: Record<string, unknown>, raw: string, context?: UserContext): Visible | undefined {
-  const kind = string(row.display_kind),
-    speaker = row.role
+  const speaker = row.role
   const meta = displayMetadata(row.display_metadata)
+  const presentation = speaker === 'assistant' ? undefined : declaredPresentation(string(row.display_kind), meta, raw)
+  const kind = presentation === 'user' ? '' : string(row.display_kind)
   if (hiddenMessage(row)) return
+  if (presentation === 'user' && row.display_kind) raw = raw.replace(provenanceFooter, '')
   const exchange = injectedBotRow({...row, display_metadata:meta}, raw)
   if (exchange !== undefined) return exchange ?? undefined
   const label = safeLabel(meta.display_text)
@@ -205,12 +208,14 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
     return cron.body
       ? { ...notice(cron.body), update: { kind: 'job', title: cron.title, question: cron.questions } }
       : undefined
-  if (
+  if (presentation !== 'user' && (
+    presentation === 'notice' ||
     kind === 'async_delegation_complete' ||
     kind === 'internal_notification' ||
     kind === 'process_complete' || processNotice(ask) || (speaker === 'user' && /^\[ASYNC DELEGATION(?: BATCH)?\b/.test(ask))
-  ) {
-    const subprocess = kind === 'process_complete' || ask.startsWith('[IMPORTANT:')
+  )) {
+    const woken = presentation === 'notice' ? wakeNotice(ask) : undefined
+    const subprocess = !woken && (kind === 'process_complete' || ask.startsWith('[IMPORTANT:'))
     const n = Number(meta.task_count) || Number(/—\s*(\d+)\s+subagent/i.exec(ask)?.[1])
     // Older process reports give an exit status even when the bot has
     // already explained it. Keep that outcome in the group summary. A
@@ -221,11 +226,11 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
       /\b(?:failed|killed|crashed|timed out|non.zero exit)\b/i.test(label + ' ' + heading) ||
       /^--- [✗⚠] TASK /m.test(ask)
     const failed = attention || (subprocess && /\bexit code -?[1-9]/i.test(heading))
-    const title = subprocess
+    const title = woken ? woken.title : subprocess
       ? (failed ? 'Background task failed' : 'Background task finished')
       : label || (n ? n + ' helper' + (n === 1 ? '' : 's') + ' finished'
-        : kind === 'internal_notification' ? 'Background update' : attention ? 'Helper failed' : 'Helpers finished')
-    const body = backgroundResult(ask)
+        : kind === 'internal_notification' || presentation === 'notice' ? 'Background update' : attention ? 'Helper failed' : 'Helpers finished')
+    const body = woken ? woken.body : backgroundResult(ask)
     const target = subprocess ? deliveryTarget(ask) : undefined
     return { ...notice(body || title), update: { kind: subprocess ? 'process' : 'helper', title, attention, failed,
       ...(target !== undefined && { deliveryTarget: target }) } }

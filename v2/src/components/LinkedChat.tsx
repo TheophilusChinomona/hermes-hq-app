@@ -38,6 +38,8 @@ import { useDraftSize } from './DraftTools'
 import { Face, faceSize } from './Face'
 import { HistoryWindow, useTranscriptScroll } from './HistoryWindow'
 import { LinkedFace, openLinkedProfile } from './LinkedBots'
+import { ApprovalFacts, ApprovalWhy, JobChoices, useJobChoices } from './ApprovalDetails'
+import { scheduleTitle } from '../shared/approvalCard'
 import { LinkedDirectory } from './LinkedDirectory'
 import { MarkdownBody, StreamingMarkdown } from './Message'
 import { TypingContent } from './TypingRow'
@@ -177,6 +179,7 @@ function MainChat({
     }
   }, [target, attempt, draftKey])
   const ticket = view?.approval?.ticket
+  const jobs = useJobChoices(view?.approval?.card, ticket ?? '')
   useEffect(() => {
     review('')
     if (!ticket || choosing) return
@@ -489,15 +492,19 @@ function MainChat({
               )}
               {view?.approval && (
                 <section className="linked-approval" aria-label={uiText("Review approval")}>
-                  <strong>{view.approval.title}</strong>
+                  <strong>{scheduleTitle(view.approval.card) ? uiText(view.approval.title) : view.approval.title}</strong>
+                  <ApprovalFacts card={view.approval.card} />
                   {view.approval.detail && <pre>{view.approval.detail}</pre>}
+                  <ApprovalWhy card={view.approval.card} />
+                  <JobChoices choices={jobs} disabled={busy || !!sending} />
                   <div className="linked-actions">
                     {view.approval.choices.map((value) => (
                       <button
                         className="secondary"
                         key={value}
-                        disabled={busy || !!sending || ticket !== reviewed}
-                        onClick={() => void act({ action: 'answer', ticket: view.approval!.ticket, value })}
+                        disabled={busy || !!sending || ticket !== reviewed || (jobs.none && value !== 'deny')}
+                        onClick={() => void act({ action: 'answer', ticket: view.approval!.ticket, value,
+                          ...(jobs.include && value !== 'deny' ? { include: jobs.include } : {}) })}
                       >
                         {value === 'once' ? uiText("Allow once") : uiText("Deny")}
                       </button>

@@ -18,6 +18,17 @@ type Card = {
   command: string
   hint: string
   management?: string
+  /** Why Hermes cannot run this provider's own sign-in, in its words. */
+  missing?: string
+  /** This provider's own app can hold several sign-ins, tried in order. */
+  accounts?: boolean
+}
+type CliAccount = {
+  id: string
+  label: string
+  state: 'active' | 'ready' | 'rate_limited' | 'signed_out'
+  resetsAt?: number
+  canSignIn: boolean
 }
 type Login = {
   ticket: string
@@ -26,8 +37,10 @@ type Login = {
   code?: string
   expires: number
   canPaste: boolean
+  /** The latest line from the provider's own sign-in, once it answers a code. */
+  message?: string
 }
-type SignInResult = { cards?: Card[]; login?: Login; message?: string }
+type SignInResult = { cards?: Card[]; login?: Login; message?: string; accounts?: CliAccount[] }
 type Session = {
   login: Login
   owner: string
@@ -37,13 +50,35 @@ type Session = {
 }
 export type ProviderQuery = { profile: string } & (
   | { action: 'list' }
-  | { action: 'start' | 'sign_out' | 'disconnect' | 'manage'; provider: string; version: string }
+  | { action: 'sign_out' | 'disconnect' | 'manage'; provider: string; version: string }
+  | { action: 'start'; provider: string; version: string; account?: string }
+  | { action: 'accounts'; provider: string }
+  | { action: 'remove_account'; provider: string; account: string }
   | { action: 'cancel' | 'poll'; ticket: string }
   | { action: 'open'; ticket: string; host: string }
   | { action: 'submit'; ticket: string; code: string }
 )
 const root = '/api/providers/oauth'
 const clean = (v: unknown) => maskSecrets(string(v)).trim().slice(0, 250)
+const accountId = (v: unknown) => /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(string(v)) ? string(v) : ''
+const states = ['active', 'ready', 'rate_limited', 'signed_out'] as const
+function cliAccounts(value: unknown): CliAccount[] {
+  if (!Array.isArray(value)) throw Error('This gateway does not list these accounts.')
+  return value.flatMap((entry) => {
+    const row = record(entry)
+    const id = accountId(row.id)
+    const state = states.find((s) => s === row.state)
+    if (!id || !state) return []
+    const at = typeof row.reset_at === 'string' ? Date.parse(row.reset_at) : Number(row.reset_at) * 1000
+    return [{
+      id,
+      state,
+      label: clean(row.label) || id,
+      canSignIn: row.can_sign_in === true,
+      ...(state === 'rate_limited' && at > 0 && { resetsAt: at }),
+    }]
+  })
+}
 const stale = 'This sign-in changed or expired. Refresh the account list.'
 function project(value: unknown, hash: (input: unknown) => string) {
   const item = record(value),
@@ -76,6 +111,8 @@ function project(value: unknown, hash: (input: unknown) => string) {
     hint: clean(item.disconnect_hint ?? item.plan_notice),
     command: flow === 'external' ? clean(item.cli_command) : '',
     management: page?.host,
+    ...(flow === 'cli_login' && record(item.cli_login).accounts === true && { accounts: true }),
+    ...(item.flow === 'external' && clean(item.cli_missing) && { missing: clean(item.cli_missing) }),
   }
   // Also invalidate a pending review on an account swap with the same display label.
   const version = hash([card, status.sub, status.email, status.account, status.token_preview, page])
@@ -151,19 +188,42 @@ export class ProviderSignIns {
       check()
       if (!this.sessions.has(q.ticket) || (result.session_id && result.session_id !== id)) throw Error(stale)
       if (result.status === 'pending') {
-        if (result.auth_url) {
-          session.page = authorizationPage(result.auth_url)
+        const url = result.auth_url || result.callback_url
+        if (url) {
+          session.page = authorizationPage(url)
           login.host = session.page.host
         }
-        return { login }
+        login.message = clean(result.cli_message) || undefined
+        return { login: { ...login } }
       }
       this.sessions.delete(q.ticket)
+      const reason = clean(result.error_message)
       return {
         message:
           result.status === 'approved' || result.status === 'ok' || (!result.status && result.ok === true)
             ? 'Signed in. Account list refreshed.'
-            : 'Sign-in ended without approval. Start again to retry.',
+            : result.status === 'error' && reason
+              ? 'Sign-in failed: ' + reason
+              : 'Sign-in ended without approval. Start again to retry.',
       }
+    }
+    if (q.action === 'accounts' || q.action === 'remove_account') {
+      if (!/^[a-z0-9][a-z0-9_-]{0,99}$/.test(q.provider)) throw Error('Choose a provider.')
+      const path = root + '/' + q.provider + '/accounts'
+      const listed = async () => cliAccounts((await this.http({ ...route, path })).accounts)
+      if (q.action === 'accounts') {
+        const accounts = await listed()
+        check()
+        return { accounts }
+      }
+      const id = accountId(q.account)
+      if (!(await listed()).some((row) => row.id === id)) throw Error(stale)
+      check()
+      const result = await this.http({ ...route, path: path + '/' + encodeURIComponent(id), method: 'DELETE' })
+      check()
+      if (result.ok !== true || (result.provider && result.provider !== q.provider))
+        throw Error('Refresh to verify the account was removed.')
+      return { message: 'Account removed.' }
     }
     const raw = await this.http({ ...route, path: root })
     check()
@@ -179,6 +239,8 @@ export class ProviderSignIns {
       return {}
     }
     if (q.action === 'start' && card.flow !== 'external') {
+      if (card.missing) throw Error(card.missing)
+      if (q.account !== undefined && (!card.accounts || !accountId(q.account))) throw Error(stale)
       const key = JSON.stringify([profile, owner, card.id])
       if (
         this.opening.has(key) ||
@@ -189,7 +251,7 @@ export class ProviderSignIns {
         throw Error('A sign-in is already open for this Bot.')
       this.opening.add(key)
       try {
-        const r = await this.http({ ...route, path: path + '/start', method: 'POST', body: {} })
+        const r = await this.http({ ...route, path: path + '/start', method: 'POST', body: q.account ? { account: q.account } : {} })
         const id = string(r.session_id)
         if (!/^[a-zA-Z0-9_-]{1,256}$/.test(id)) throw Error('Hermes did not start a sign-in.')
         const login: Login = {

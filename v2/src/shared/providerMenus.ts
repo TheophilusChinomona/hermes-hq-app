@@ -9,6 +9,10 @@ export function safeName(name:unknown){
  const label=string(name).trim()
  return label.length<=100&&!/[\x00-\x1f]|:\/\/|\b(?:sk-|api[_-]?key|bearer\s|ghp_|AIza)/i.test(label)?label:''
 }
+/** One order for every model menu: Nous Portal first, then names. Hermes floats
+ * the current provider, which would move the list after each switch. */
+export const compareProviders=(a:Pick<ModelOptionProvider,'slug'|'name'>,b:Pick<ModelOptionProvider,'slug'|'name'>)=>
+  Number(b.slug==='nous')-Number(a.slug==='nous')||(a.name||a.slug).localeCompare(b.name||b.slug)
 export const alias=(prefs:AdvancedPreferences,provider:string,model?:string)=>
   safeName(model?record(prefs.models)[menuKey(provider,model)]:record(prefs.providers)[providerKey(provider)])
 export function nameChange(prefs:AdvancedPreferences,provider:string,label:string,id?:string){
@@ -21,6 +25,8 @@ export function nameChange(prefs:AdvancedPreferences,provider:string,label:strin
 }
 export const hiddenKeys=(prefs:AdvancedPreferences)=>new Set(
   Array.isArray(prefs.hidden)?prefs.hidden.filter((k):k is string=>typeof k==='string'):[])
+/** Switched off as a whole, whatever its single models say. */
+export const providerOff=(prefs:AdvancedPreferences,provider:string)=>hiddenKeys(prefs).has(menuKey(provider,'*'))
 export function hideModels(prefs:AdvancedPreferences,provider:string,ids:string[],hide:boolean):AdvancedPreferences{
  const hidden=hiddenKeys(prefs)
  for(const id of ids)if(hide)hidden.add(menuKey(provider,id));else hidden.delete(menuKey(provider,id))

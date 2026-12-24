@@ -21,7 +21,10 @@ export function terminalAccess(host:()=>BrowserWindow|null,computer:()=>string,r
     },
     async unlock(){
       await approveDevice('terminal')
-      // LocalAuthentication may complete just before the app regains focus.
+      await this.settle()
+    },
+    // A system prompt may finish just before the app regains focus.
+    async settle(){
       for(let n=0;n<15 && !host()?.isFocused();n++)await new Promise(r=>setTimeout(r,40))
     }
   }

@@ -10,6 +10,7 @@ import {
   type CommandCatalog,
   type CommandOption,
 } from '../shared/hermesCommands'
+import { freeText } from '../shared/commandPlan'
 import type { Thread } from '../shared/types'
 import { get, setDraft, useHQ } from '../store'
 import { suggestionScope, type DraftRevision } from '../composerSuggestions'
@@ -77,6 +78,7 @@ export function useHermesCommands(
       match.refusal ||
       ['skill', 'prompt', 'quick'].includes(match.kind) ||
       ['new', 'queue', 'title', 'branch', 'btw', 'bg', 'compress', 'save'].includes(match.name) ||
+      freeText(match.name, trigger.text.replace(/^\S+\s*/, '')) ||
       catalog.commands?.['/' + match.name]?.argument_mode === 'text'
     )
       return

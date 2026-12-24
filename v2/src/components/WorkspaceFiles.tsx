@@ -6,7 +6,7 @@ import { useEffect,useMemo, useRef, useState } from 'react'
 import { File, FileImage, FileText, Film, Folder, FolderOpen, Search, X,RefreshCw,Link,LayoutGrid,List } from 'lucide-react'
 import { errorText, keyFor } from '../shared/identity'
 import {PinnedFiles} from './ArtifactPins'
-import {generatedImage} from '../shared/generatedImage'
+import {generatedSource} from '../shared/generatedVideo'
 import {DIRECTORY_CONCURRENCY} from '../sessionReads'
 import {fileLinks} from '../shared/messages'
 import {groupArtifacts,type ArtifactResult,type ArtifactRecord,type ArtifactSource} from '../shared/artifacts'
@@ -260,7 +260,7 @@ export default function WorkspaceFiles({ bot, t }: { bot: Bot; t: Thread }) {
       let found=find(index.results.find(result=>result.profile===profile)?.items)
       // The main process already allows attachments, links and generated images.
       const direct=loaded.some(([,thread])=>thread.profile===profile&&(thread.sid||thread.storedId)===sid&&
-        thread.rows.some(m=>generatedImage(m)?.source===path||
+        thread.rows.some(m=>generatedSource(m)===path||
           m.role!=='tool'&&[...m.files??[],...fileLinks(m.text)].some(f=>f.path===path)))
       if(!found&&!direct){
         const {key,workspace,modal,gatewayOpen}=get()

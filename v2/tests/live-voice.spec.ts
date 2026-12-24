@@ -53,7 +53,12 @@ for (const open of [false, true]) test('a real loopback WebRTC voice call review
   await click('Settings navigation')
   await click('Voice & microphone')
   await page.getByLabel('Voice chat engine').selectOption('gpt-live')
+  // Settings reads which engines and speech services this Bot can use. Opening the call must add nothing to that.
+  for (const path of ['/api/tools/toolsets/stt/config', '/api/audio/voice-live/status'])
+    await expect.poll(() => rest.some((q) => q.path === path)).toBe(true)
   await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Settings', exact: true })).toBeHidden()
+  rest.length = 0
   await page.locator('#composer').fill('Private draft stays with Jasper')
   await click('Composer actions')
   await page.getByRole('menuitem', { name: 'Start voice chat', exact: true }).click()
@@ -323,6 +328,124 @@ test('a real loopback WebRTC frameless_bidi call translates greeting, mute, tran
         (reply.content as { type: string; text: string }[])[0]?.type === 'input_text' &&
         (reply.content as { type: string; text: string }[])[0]?.text.includes('Check the blueprints.'),
     ).toBe(true)
+  } finally {
+    await page.evaluate(() => (globalThis as VoicePeer).peer?.close())
+    if (await dialog.isVisible()) await page.keyboard.press('Escape')
+  }
+})
+
+for (const inChat of [false, true]) test(inChat
+  ? 'a live call announces a card that needs the chat and takes no spoken answer'
+  : 'a live call asks for an approval once and a spoken yes allows it once', async ({
+  hq: { page, app, server },
+}, info) => {
+  test.setTimeout(60000)
+  page.setDefaultTimeout(9000)
+  await jasper(page)
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBoxSync = () => 1
+  })
+  await fakeInput(page)
+  services(server, async (q) => {
+    if (q.path === '/api/audio/voice-live/status')
+      return { ok: true, engines: { 'gpt-live': { available: true } } }
+    if (q.path === '/api/audio/voice-live/release') return { ok: true }
+    if (q.path !== '/api/audio/voice-live/session') return 404
+    const sdp = await page.evaluate(async (offer) => {
+      const state = globalThis as VoicePeer
+      const pc = (state.peer = new RTCPeerConnection({ iceServers: [] }))
+      state.delivered = []
+      pc.ondatachannel = ({ channel }) => {
+        state.wire = channel
+        channel.onmessage = (event) => state.delivered.push(JSON.parse(event.data))
+      }
+      await pc.setRemoteDescription({ type: 'offer', sdp: offer })
+      await pc.setLocalDescription(await pc.createAnswer())
+      if (pc.iceGatheringState !== 'complete')
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 2400)
+          pc.onicegatheringstatechange = () => {
+            if (pc.iceGatheringState === 'complete') {
+              clearTimeout(timer)
+              resolve()
+            }
+          }
+        })
+      return pc.localDescription?.sdp
+    }, String(q.body.sdp))
+    return { ok: true, release_id: 'voice-approval', transport: { type: 'webrtc', sdp } }
+  })
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  const send = (...events: Record<string, unknown>[]) => page.evaluate((events) => {
+    for (const event of events) (globalThis as VoicePeer).wire.send(JSON.stringify(event))
+  }, events)
+  const heard = (text: string) => page.evaluate((text) => (globalThis as VoicePeer).delivered
+    .filter((r) => r.type === 'session.commentary.append' && String(r.content).includes(text)).length, text)
+  const calls = (method: string) => server.calls.filter((c) => c.method === method)
+  await click('Settings')
+  await click('Voice & microphone')
+  await page.getByLabel('Voice chat engine').selectOption('gpt-live')
+  await page.keyboard.press('Escape')
+  await click('Start voice chat')
+  const dialog = page.getByRole('dialog', { name: 'Live voice chat' })
+  await click('Start GPT-Live')
+  try {
+    await expect(dialog).toContainText('Listening', { timeout: 14000 })
+    await expect.poll(() => page.evaluate(() => (globalThis as VoicePeer).wire?.readyState)).toBe('open')
+    await send(
+      { type: 'session.input_transcript.delta', delta: inChat ? 'hold the plan' : 'approval demo' },
+      { type: 'session.delegation.created', delegation: { id: 'job-1' } },
+    )
+    await click('Send to Jasper')
+    await expect.poll(() => calls('prompt.submit').length).toBe(1)
+    if (inChat) {
+      server.send('jasper', 'jasper-main', 'approval.request', {
+        prompt_id: 'jobs', approval_kind: 'schedule', description: 'Two new jobs.', choices: ['once', 'always', 'deny'],
+        jobs: [{ index: 1, name: 'Morning brief', summary: 'daily' }, { index: 2, name: 'Plants', summary: 'weekly' }],
+      })
+      await expect.poll(() => heard('I need your approval in the chat.')).toBe(1)
+      await expect(dialog).toContainText('Waiting for you in the chat')
+      await send({ type: 'session.output_transcript.delta', delta: 'I need your approval in the chat.' })
+      await page.waitForTimeout(1000)
+      await send({ type: 'session.input_transcript.delta', delta: 'Yes, go ahead.' })
+      await page.waitForTimeout(2500)
+      expect(calls('approval.respond')).toHaveLength(0)
+      expect(await heard('I need your approval in the chat.')).toBe(1)
+      await page.screenshot({ path: info.outputPath('approval-in-chat.png') })
+      return
+    }
+    const question = 'Hermes wants to Read the sample notes. Should it go ahead? Say yes or no.'
+    await expect.poll(() => heard(question)).toBe(1)
+    await expect(dialog.getByRole('group', { name: 'Hermes request' })).toContainText('Read the sample notes?')
+    // Words before the question was heard decide nothing.
+    await send({ type: 'session.input_transcript.delta', delta: 'Okay.' })
+    // The voice never said the question, so it is asked once more.
+    await expect.poll(() => heard(question), { timeout: 9000 }).toBe(2)
+    expect(calls('approval.respond')).toHaveLength(0)
+    await send({ type: 'session.output_transcript.delta', delta: question })
+    await expect(dialog).toContainText('Listening for your answer…')
+    await page.screenshot({ path: info.outputPath('approval-asked.png') })
+    // This call never says that someone began to speak, so words this soon after the voice can be its own.
+    await page.waitForTimeout(1500)
+    await send(
+      { type: 'session.input_transcript.delta', delta: 'Yes, go ahead.' },
+      { type: 'session.delegation.created', delegation: { id: 'job-2' } },
+    )
+    await expect.poll(() => calls('approval.respond').length, { timeout: 9000 }).toBe(1)
+    expect(calls('approval.respond')[0].params).toMatchObject({ prompt_id: 'p1', choice: 'once' })
+    await expect.poll(() => heard('Allowed once.')).toBe(1)
+    await expect.poll(() => heard('Decision received.')).toBe(1)
+    await expect(dialog).toContainText('Listening')
+    // A second yes for the card that is gone is not a new request.
+    await send(
+      { type: 'session.input_transcript.delta', delta: 'Yes.' },
+      { type: 'session.delegation.created', delegation: { id: 'job-3' } },
+    )
+    await expect.poll(() => heard('No request was sent.'), { timeout: 9000 }).toBe(1)
+    await expect(dialog.getByText('Review spoken request')).toHaveCount(0)
+    expect(calls('prompt.submit')).toHaveLength(1)
+    expect(calls('approval.respond')).toHaveLength(1)
+    expect(await heard(question)).toBe(2)
   } finally {
     await page.evaluate(() => (globalThis as VoicePeer).peer?.close())
     if (await dialog.isVisible()) await page.keyboard.press('Escape')

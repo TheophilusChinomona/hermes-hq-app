@@ -39,13 +39,23 @@ private fun String.botLine(): String {
     return plain.take(plain.offsetByCodePoints(0, minOf(200, plain.codePointCount(0, plain.length))))
 }
 
+private val asks = Regex("[?？]")
+
+/** A scheduled report or another Bot's message that asks nothing. It leaves the chat read. */
+internal fun quietUpdate(text: String) = automated.containsMatchIn(text.trim()) && !asks.containsMatchIn(text)
+
+/** `person` is when something last arrived for the person, and `from` how far back that is known. */
 internal data class BotReplyPreview(val profile: String, val session: String, val mark: String,
-                                    val line: String, val newest: Long) {
-    fun json() = obj("bot" to profile, "session" to session, "mark" to mark, "text" to line, "newest" to newest)
+                                    val line: String, val newest: Long, val person: Long = 0, val from: Long = Long.MAX_VALUE) {
+    fun json() = obj("bot" to profile, "session" to session, "mark" to mark, "text" to line, "newest" to newest,
+        "person" to person, "from" to from)
+    /** Only reports and work between Bots arrived since the chat was read. Unknown history keeps the gateway's word. */
+    fun quietSince(read: Long, updated: Long) = newest >= updated && from <= read && person <= read
     fun shows(bot: Bot) = profile == bot.key && session.isNotBlank() && session == bot.primaryChat
 }
 
-internal data class BotTailPage(val line: String, val newest: Long, val settled: Boolean)
+internal data class BotTailPage(val line: String, val newest: Long, val settled: Boolean,
+                                val person: Long = 0, val from: Long = Long.MAX_VALUE)
 
 internal fun botTailPage(owner: BotChatMark, response: JSONObject): BotTailPage {
     if (response.opt("ok") == false || !response.isNull("error") ||
@@ -59,19 +69,25 @@ internal fun botTailPage(owner: BotChatMark, response: JSONObject): BotTailPage 
     var incoming = false
     var hasStart = false
     var settled = false
+    var person = 0L
+    var from = Long.MAX_VALUE
+    var dated = true
     for (row in rows) {
         if (listOf("profile", "profile_name").any { !row.isNull(it) && row.opt(it) != owner.profile })
             throw statusError(409)
         val at = row.optDouble("timestamp", row.optDouble("created_at", 0.0))
         if (at.isFinite() && at > 0) newest = maxOf(newest, millis(at))
         val role = row.text("role", "type")
+        if (at.isFinite() && at > 0) from = minOf(from, millis(at)) else dated = false
         if (role == "user") {
             hasStart = true
             val user = row.publicMessage().trim()
             incoming = automated.containsMatchIn(user) || row.text("source", "origin") in
                 setOf("cron", "bot_delivery", "delegate", "subagent") || row.optBoolean("is_delivery")
+            if (incoming && asks.containsMatchIn(user) && at.isFinite()) person = maxOf(person, millis(at))
             continue
         }
+        if (role == "assistant" && row.reachesPerson(incoming) && at.isFinite()) person = maxOf(person, millis(at))
         if (role != "assistant" || incoming || !row.publicBlock() ||
             listOf("partial", "streaming", "pending", "redacted", "interrupted", "is_command").any { row.optBoolean(it) } ||
             listOf("phase", "display_kind", "channel").any { row.text(it) in setOf("commentary", "command", "delivery", "tool") } ||
@@ -84,7 +100,22 @@ internal fun botTailPage(owner: BotChatMark, response: JSONObject): BotTailPage 
             settled = hasStart
         }
     }
-    return BotTailPage(body, newest, settled || rows.size < 30)
+    // A short page holds the whole chat.
+    val known = if (!dated) Long.MAX_VALUE else if (rows.size < 30) 0L else from
+    return BotTailPage(body, newest, settled || rows.size < 30, person, known)
+}
+
+/** Err toward the person: only silence, commentary, tool steps and reports that ask nothing stay quiet. */
+private fun JSONObject.reachesPerson(incoming: Boolean): Boolean {
+    if (!publicBlock() || optBoolean("is_command") ||
+        listOf("phase", "display_kind", "channel").any { text(it) in setOf("commentary", "command", "tool") } ||
+        text("finish_reason") in setOf("tool_calls", "function_call") ||
+        (optJSONArray("tool_calls")?.length() ?: 0) > 0) return false
+    val words = publicMessage()
+    if (words.isNotBlank() && replyText(words).isBlank()) return false
+    val report = incoming || automated.containsMatchIn(words.trim()) ||
+        text("source", "origin") in setOf("cron", "bot_delivery", "delegate", "subagent")
+    return !report || asks.containsMatchIn(words)
 }
 
 /** Read history only. Never resume, mark as read, request images, or start a Bot session. */
@@ -97,7 +128,7 @@ internal suspend fun readBotReply(api: HqApi, owner: BotChatMark, current: () ->
     }
     val short = read(30)
     val page = if (short.settled) short else read(160)
-    return BotReplyPreview(owner.profile, owner.session, owner.key, page.line, maxOf(owner.updated, page.newest))
+    return BotReplyPreview(owner.profile, owner.session, owner.key, page.line, maxOf(owner.updated, page.newest), page.person, page.from)
 }
 
 internal class BotPreviews {
@@ -111,7 +142,7 @@ internal class BotPreviews {
             val profile = row.text("bot")
             val bot = roster[profile] ?: continue
             val entry = BotReplyPreview(profile, row.text("session"), row.text("mark"),
-                row.text("text").botLine(), row.optLong("newest", 0))
+                row.text("text").botLine(), row.optLong("newest", 0), row.optLong("person", 0), row.optLong("from", Long.MAX_VALUE))
             if (entry.shows(bot)) saved[profile] = entry
         }
     }
@@ -125,6 +156,16 @@ internal class BotPreviews {
     }
 
     fun json() = JSONArray(saved.values.map(BotReplyPreview::json))
+
+    /** The gateway marks a chat unread for any new activity, including reports nobody has to answer. */
+    fun settle(thread: ThreadRef, marker: Long?): ThreadRef {
+        if (!thread.unread || marker == -1L) return thread
+        val read = maxOf(thread.readThrough ?: return thread, marker ?: 0L)
+        // Nothing newer arrived, so someone marked it unread on purpose.
+        if (thread.updated <= read) return thread
+        val tail = saved[thread.profile]?.takeIf { it.session == thread.sid } ?: return thread
+        return if (tail.quietSince(read, thread.updated)) thread.copy(unread = false) else thread
+    }
 
     fun show(bot: Bot, thread: ThreadRef?, live: ChatSnapshot?): ThreadRef? {
         if (thread == null || thread.sid != bot.primaryChat || thread.profile != bot.key) return thread

@@ -6,8 +6,8 @@ test('Marketplace combines trusted catalogs, filters by tool and installs only a
     const next = globalThis.fetch
     globalThis.fetch = async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : input)
-      if (url.origin !== 'https://hermes-agent.nousresearch.com') return next(input, init)
-      if (url.pathname === '/docs/api/plugins.json')
+      if (!['hermesagent.com', 'nousresearch.github.io', 'hermes-agent.nousresearch.com'].includes(url.hostname)) return next(input, init)
+      if (url.pathname.endsWith('/plugins.json'))
         return Response.json([
           {
             name: 'beacon',

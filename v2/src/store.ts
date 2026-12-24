@@ -22,6 +22,7 @@ import {splitLinks,uniqueLinks,withLinks} from './shared/draftLinks'
 import { draftTitleKey, readDraftTitle } from './draftTitle'
 import { chatTitle } from './shared/sessionReview'
 import { referenceMime } from './shared/composerReferences'
+import { replyRow, replyTarget, restoreQuote } from './shared/replyTo'
 import { persistFiles, readRecent, restoreAttachments, takeReplySelection, waitingForFiles, watchContinuity } from './continuity'
 import { trimHistory } from './historyBudget'
 import {migrateControls} from './shared/syncedControls'
@@ -43,7 +44,10 @@ import { pageCommand } from './pageCommands'
 import { defaultPins, destinations, readPins, type Destination, type Workspace } from './workspace'
 import { filterHistory, mergeDraftTabs, readWindowTabs, rememberWindowTab, type WindowTab, type WindowHistory } from './shared/windowTabs'
 import type { GatewayTabSnapshot, GatewaySelection } from './shared/gatewayTabs'
-import { editGatewayTabs, receiveGatewayTabs, removeTabDestination, renameTabDestination } from './windowTabSync'
+import { rosterPrefs } from './shared/rosterView'
+import { rosterPhoto } from './rosterPhoto'
+import type { BotActivity, BotKind } from './shared/botView'
+import { editGatewayTabs, receiveGatewayTabs, removeTabDestination, renameTabDestination, shareRosterView } from './windowTabSync'
 import { defaultRail } from './shared/rail'
 import { canOpenAgent, canOpenWork, canOpenPreference, isOpenClaw, isRemote } from './shared/availability'
 import { needsReauth } from './shared/gateways'
@@ -77,7 +81,7 @@ import { localMainBot } from './shared/mainBot'
 import { record, errorText, isHeadMirror, keyFor, mainBotProfile, millis, roomAuthor, roomBot, string } from './shared/identity'
 import { DeferredChat, emptyThread, eventIn, isStreamDelta, streamDelta, streamEvents, mergeMessages, queueCancellation, short, updateQuestion } from './shared/messages'
 import { cleanPreviewText, previewSource } from './hq/bot-preview'
-import { lastShownMessage, unreadMessages, unreadTime, quietPreview } from './shared/chatPreview'
+import { alertMessages, lastShownMessage, unreadMessages, unreadTime, quietPreview } from './shared/chatPreview'
 import { notificationPreview } from './shared/notificationPreview'
 import { decisionMark } from './shared/conversationText'
 import { reviewDetails, type Card, type CardChoice } from './shared/chatCards'
@@ -279,6 +283,8 @@ export interface State {
   windowTabs: WindowTab[]
   windowHistory: WindowHistory
   gatewayTabs?: GatewayTabSnapshot
+  botKind: BotKind
+  botActivity: BotActivity
   windowJump?: GatewaySelection
   noChat?: boolean
   talkMuted?:boolean
@@ -524,6 +530,8 @@ for(const id of ['quick-actions','terminal'] as const)if(prefs.nativePins.includ
 if (!Array.isArray(prefs.tilePreviews)) prefs.tilePreviews = []
 export const useHQ = create<State>(() => ({
   windowTabs: readWindowTabs(read('windowTabs', [])),
+  botKind: 'all',
+  botActivity: 'all',
   windowHistory: { history: [], index: -1 },
   taskSidebar: true,
   taskChats: new Map(),
@@ -681,7 +689,7 @@ export async function changeReadOnly(enabled:boolean){
 export function muteBot(profile:string,hours?:number|'forever'){
   pref(changeMute(get().prefs,profile,hours))
 }
-export function pref(changes: Partial<Preferences>) {
+export function pref(changes: Partial<Preferences>, share = true) {
   const prev=get().prefs
   const {key,host}=get()
   const keys = Object.keys(changes) as (keyof Preferences)[]
@@ -712,6 +720,7 @@ export function pref(changes: Partial<Preferences>) {
     for (const k of keys) pendingBulkKeys.add(k)
     if (settingsTimer === undefined) settingsTimer = setTimeout(flushSettings, 150)
   } else save('settings', prefs)
+  if (share && get().gatewayTabs?.enabled && rosterPrefs.some(k => Object.hasOwn(changes, k))) shareRosterView()
 }
 export const toggle = <T extends string>(list: T[], key: T) =>
   list.includes(key) ? list.filter((k) => k !== key) : [...list, key]
@@ -2156,7 +2165,8 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
         thread.loading || accountChanges.get(profile) !== account || state.host?.gatewayId !== gateway ||
         isForeground(target, state, document.hasFocus() && !windowHidden())) return
     const visible = isOpenClaw(state.host) || profile.startsWith('room:') ? undefined :
-      new Set(unreadMessages(thread.rows).map(m => m.id))
+      new Set(alertMessages(thread.rows).map(m => m.id))
+    const unread = new Set(unreadMessages(thread.rows).map(m => m.id))
     const announced = new Set<string>()
     for (const event of receipts) {
       const stored = record(event.payload.persisted_turn).final_assistant_row_id
@@ -2166,7 +2176,7 @@ function recoverGap({ profile, sid }: Pick<ChatFrame, 'profile' | 'sid'>, receip
       announced.add(row.id)
       if (thread.requested) {
         unseenSideReply(target, thread)
-      } else if (!get().prefs.unread.includes(profile)) pref({unread:[...get().prefs.unread, profile]})
+      } else if ((!visible || unread.has(row.id)) && !get().prefs.unread.includes(profile)) pref({unread:[...get().prefs.unread, profile]})
       notifyEvent(target, event, thread, row.text)
     }
   })
@@ -2275,6 +2285,7 @@ export async function loadChat(
       if(payload.profile!==profile||!chat.sid||payload.sid!==chat.sid||removedSends.has(payload.id))continue
       retries.set(payload.id,payload)
       restored.push({id:payload.id,role:'user',time,files:payload.files,...(voiceRecordMessage(payload.text) ?? {text:requestText(payload.text)}),
+        ...(payload.replyTo ? replyRow(payload.replyTo) : {}),
         delivery:'unknown',run:admission,roomThread:payload.roomThread})
     }
     let committed = false
@@ -2955,6 +2966,9 @@ function forgetRetry(id: string) {
   retries.delete(id)
 }
 const removedSends = new Set<string>()
+const openSends = new Set<string>()
+const withdrawnSends = new Set<string>()
+export const sendPayload = (id: string) => retries.get(id)
 const savedSends = new Map<string,()=>void>()
 function sendPoint(rows: Message[]) {
   let after = 0, afterAt = 0
@@ -3037,6 +3051,9 @@ export async function send(
       (thread.quoted.excerpt ? thread.quoted.text.replace(/\n/g, '\n> ') : short(thread.quoted.text, 1000)) +
       '\n\n'
     : ''
+  // A structured reply keeps the quote out of the saved text. Groups, OpenClaw and unsaved rows still need it there.
+  const replyTo = !separate && !command && !thread.profile.startsWith('room:') && !isOpenClaw(get().host)
+    ? replyTarget(thread.quoted) : undefined
   const linked=linkOf(thread)
   const note=!background&&!command&&!retry&&typed&&!voice?returnNote(thread):undefined
   const typedOptions=mode&&!background&&!command&&!retry&&!voice&&!replyThread&&!note&&!linked?.[1].seeded?
@@ -3052,7 +3069,8 @@ export async function send(
     ...(note?{threadNote:note.text}:{}),
     profile: thread.profile,
     sid: thread.sid,
-    text: withLinks((quote + typed).trim(),links),
+    text: withLinks(((replyTo ? '' : quote) + typed).trim(),links),
+    ...(replyTo ? { replyTo } : {}),
     id,
     files: separate ? background?.files ?? [] : thread.files,
     fresh: key.includes('::draft-') && !thread.sid,
@@ -3076,6 +3094,7 @@ export async function send(
     uploadAttempt,
     role: 'user',
     ...(voiceRecordMessage(payload.text) ?? { text: requestText(payload.text) }),
+    ...(payload.replyTo ? replyRow(payload.replyTo) : {}),
     files: payload.files.map(f=>({...f,upload:'waiting' as const})),
     time: Date.now(),
     delivery: 'sending',
@@ -3102,6 +3121,7 @@ export async function send(
     clearSentDraft(id)
   }
   if(!retry&&!separate)savedSends.set(id,clearOriginal)
+  openSends.add(id)
   try {
     if (thread.profile.startsWith('room:')) {
       const receipt = await window.hq.call('sendGroup', delivery)
@@ -3114,6 +3134,7 @@ export async function send(
     }
     const receipt = await window.hq.call('send', delivery)
     if(background)background.receipt=receipt
+    if(withdrawnSends.has(id))return
     if(receipt.status!=='unknown'){
       if(payload.seedThread&&linked)setLink(linked[0],{seeded:false})
       if(note)for(const ref of note.refs)setLink(ref,{pendingNote:false})
@@ -3201,6 +3222,7 @@ export async function send(
     if (receipt.status === 'terminal' || receipt.status==='unknown')
       void loadChat(payload.fresh ? keyFor(thread.profile, receipt.sid) : key, true)
   } catch (e) {
+    if(withdrawnSends.has(id))return
     const reason = errorText(e)
     const lost = /time.*out|connection|closed|network|socket|disconnected/i.test(reason)
     update(key, (t) => ({
@@ -3218,6 +3240,8 @@ export async function send(
     if (!inline) toast(reason)
   } finally {
     savedSends.delete(id)
+    openSends.delete(id)
+    if(withdrawnSends.delete(id))void window.hq.call('recoveryRemove',{profile:thread.profile,id}).catch(toast)
     replay(key)
     finishLoad(key)
   }
@@ -3279,7 +3303,7 @@ export async function quickSend(profile:string,text:string,command=false,action?
 }
 export function restoreSend(
   key: string,
-  payload: Pick<Outgoing, 'text' | 'roomThread' | 'fresh' | 'draftTitle'>,
+  payload: Pick<Outgoing, 'text' | 'roomThread' | 'fresh' | 'draftTitle' | 'replyTo'>,
   files: Attachment[] = [],
 ) {
   const t = get().threads[key]
@@ -3309,7 +3333,7 @@ export function restoreSend(
   const restored=splitLinks(payload.text)
   if (prefix && restored.text.startsWith(prefix.trimStart()))
     restored.text=restored.text.slice(prefix.trimStart().length)
-  update(key, { files, quoted, links:restored.links.length?restored.links:undefined })
+  update(key, { files, quoted: payload.replyTo ? restoreQuote(payload.replyTo, t.rows) : quoted, links:restored.links.length?restored.links:undefined })
   setDraft(restored.text, key)
   return true
 }
@@ -3322,6 +3346,23 @@ export function editFailed(id: string, key: string) {
     discardFailed(id, key)
     return true
   }
+}
+// Hermes confirmed that this message will not run. Its ID is spent, so what comes back is a new message.
+export function takeBack(id: string, key: string, payload: Outgoing) {
+  const row = get().threads[key]?.rows.find(m => m.id === id)
+  const sending = openSends.has(id)
+  if (sending) withdrawnSends.add(id)
+  removedSends.add(id)
+  update(key, t => ({ ...t, ...(sending ? { submitting: false } : {}), rows: t.rows.filter(m => m.id !== id),
+    queued: t.queued.filter(q => q.input_id !== id) }))
+  if (!restoreSend(key, { ...payload, fresh: false }, payload.files)) {
+    const next = crypto.randomUUID()
+    retries.set(next, { ...payload, id: next })
+    update(key, t => ({ ...t, rows: [...t.rows, { time: Date.now(), ...row, id: next, role: 'user', text: row?.text ?? requestText(payload.text),
+      run: undefined, uploadAttempt: undefined, delivery: 'failed', result: 'Not sent' }] }))
+  }
+  forgetRetry(id)
+  if (!sending) void window.hq.call('recoveryRemove', { profile: payload.profile, id }).catch(toast)
 }
 export async function checkFailed(id:string,key=get().key) {
   const t=get().threads[key]
@@ -3612,7 +3653,7 @@ export function receive(ev: DesktopEvent) {
     accountChanges.set(ev.profile, (accountChanges.get(ev.profile) ?? 0) + 1)
     replyPictures.clear()
   }
-  if (ev.kind === 'serviceChanged' || ev.kind === 'usageChanged' || ev.kind === 'macPushChanged') return
+  if (ev.kind === 'serviceChanged' || ev.kind === 'usageChanged' || ev.kind === 'providerAuth' || ev.kind === 'macPushChanged') return
   if(ev.kind==='clawProgress'||ev.kind==='clawChange')return
   if (ev.kind === 'reviewConnection') {
     const { host, modal, gatewayOpen, recording, discardWork, workEdit, guardBotInfoClose } = get()
@@ -3628,7 +3669,7 @@ export function receive(ev: DesktopEvent) {
     if (ev.draft && !window.hq.utility && !document.querySelector('.mac-access')) toast('An email draft is ready in Settings → Device Access.')
     return
   }
-  if(ev.kind==='vaultChanged')return
+  if(ev.kind==='vaultChanged'||ev.kind==='userDeviceChanged')return
   if(ev.kind==='utilityAccess'){
     patchHost({ readOnly: ev.readOnly })
     return
@@ -3780,9 +3821,19 @@ export function receive(ev: DesktopEvent) {
       return
     }
     if(ev.action.startsWith('desk.'))return
+    if (ev.action === 'maintenance') {
+      const { modal, recording, discardWork } = get()
+      if (modal || recording || discardWork) return toast('Finish the open action in this window first.')
+      set({ gatewayOpen: undefined })
+      return openAgent('system', 'maintenance')
+    }
     if (ev.action === 'task' && ev.task) {
       if (get().modal || get().discardWork) return toast('Finish the open dialog to view Tasks.')
       return navigate('tasks', ev.profile, ev.task)
+    }
+    if (ev.action === 'providers') {
+      if (get().modal || get().discardWork) return toast('Finish the open dialog to view Provider accounts.')
+      return openAgent('model', 'provider-accounts', ev.profile)
     }
     command(ev.action, ev.profile, ev.sid)
     return
@@ -3984,7 +4035,10 @@ export function receive(ev: DesktopEvent) {
     )
       return
     if (ev.type === 'message.complete' && last && !isOpenClaw(get().host) && !ev.profile.startsWith('room:') &&
-        !unreadMessages(next.rows).some(m => m.id === last.id)) return
+        !alertMessages(next.rows).some(m => m.id === last.id)) return
+    // A collapsed scheduled report can alert without marking the Bot unread.
+    const collapsed = ev.type === 'message.complete' && last?.update?.kind === 'job' &&
+      !unreadMessages(next.rows).some(m => m.id === last.id)
     const checkAudience=ev.type==='message.complete' && last?.role==='assistant' && !last.update &&
       !isOpenClaw(get().host) && !ev.profile.startsWith('room:')
     if(checkAudience && quietPreview(last.text))return
@@ -4014,7 +4068,7 @@ export function receive(ev: DesktopEvent) {
       if (!viewed && !isForeground(key,state,document.hasFocus() && !windowHidden())) {
         if(next.requested){
           unseenSideReply(key, next)
-        }else if (!state.prefs.unread.includes(ev.profile)) pref({ unread: [...state.prefs.unread, ev.profile] })
+        }else if (!collapsed && !state.prefs.unread.includes(ev.profile)) pref({ unread: [...state.prefs.unread, ev.profile] })
         notifyEvent(key,ev,next,shown ? last.text : '')
       } else if(next.requested)noteSeen(key)
       else markSeen(ev.profile, when)
@@ -4256,6 +4310,7 @@ export function start() {
       if (threads) set({ threads })
     }, 750)
   })
+  let mounted = true
   let publish:ReturnType<typeof setTimeout>|undefined
   let signature=''
   const stopPresence=useHQ.subscribe((s,old)=>{
@@ -4263,6 +4318,10 @@ export function start() {
       s.prefs.mainBots===old.prefs.mainBots && s.prefs.notifications===old.prefs.notifications && s.prefs.disabledAlerts===old.prefs.disabledAlerts && s.host?.macPush===old.host?.macPush &&
       s.prefs.sessionPrefs.projectNotify===old.prefs.sessionPrefs.projectNotify &&
       s.prefs.projectMembership===old.prefs.projectMembership && s.prefs.projectRoots===old.prefs.projectRoots))return
+    publishPresence()
+  })
+  function publishPresence(){
+    if(publish || !mounted)return
     publish=setTimeout(()=>{
       publish=undefined
       const state=get()
@@ -4286,8 +4345,10 @@ export function start() {
         const own=chats.get(b.id) ?? []
         const needs=own.find(t=>t.prompts.length || t.groupActions?.length)
         const head = b.usesDefaultFace && b.head ? { ...b.head, accentDot: main === b.id } : b.head
+        const image = b.members || !b.image ? undefined : rosterPhoto(b.image, publishPresence) || undefined
         return {profile:b.id,name:b.name,working:own.some(t=>t.running),
-          face:b.members ? undefined : {shape:b.shape,color:b.color,head},
+          face:b.members ? undefined : {shape:b.shape,color:b.color,head,image},
+          photoPending:!b.members && !image && (b.image ? true : !!(b.photo || b.hasAvatar) && !b.avatarChecked) || undefined,
           attention:needs?.sid,unread:!isMuted(state.prefs,b.id)&&(hasUnread(b,state.prefs)||state.sideUnread.has(b.id))?1:0}
       })}
       const next=JSON.stringify(data)
@@ -4296,8 +4357,7 @@ export function start() {
         void window.hq.call('gatewayPresence',data).catch(()=>{})
       }
     },180)
-  })
-  let mounted = true
+  }
   const myBoot = ++bootGeneration
   const hostStarted = captureHostVersion()
   const initialHost = window.hq.call('host', undefined).then((host) => {

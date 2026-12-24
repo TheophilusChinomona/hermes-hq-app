@@ -1,0 +1,301 @@
+diff --git a/App/Chat/BotSaidShown.swift b/App/Chat/BotSaidShown.swift
+index 62cd6fc..bdb7fe7 100644
+--- a/App/Chat/BotSaidShown.swift
++++ b/App/Chat/BotSaidShown.swift
+@@ -71,15 +71,14 @@ nonisolated extension BotSaidRules {
+     // MARK: [botunread] Is anything new in the chat for you?
+ 
+     /// A stored tail (any order) holds something for you newer than `since` (gateway seconds): a reply the chat draws
+-    /// as the bot's bubble, a delivered routine report with readable owner-facing content (not one the bot was woken by and answered
+-    /// with `[SILENT]`), your own message from
++    /// as the bot's bubble, your own message from
+     /// another device, a question or an error. Another bot's message, this bot's messages to it, a reply the chat folds
+-    /// into their talk and the work
+-    /// lines around them are not: a chat that only moved because two bots talked earns no unread dot (a tester,
++    /// into their talk, a scheduled report folded to its clock line and the work
++    /// lines around them are not (`reports` counts that clock line too, for an alert): a chat that only moved because two bots talked earns no unread dot (a tester,
+     /// 2026-11-14). True whenever it can't be told (no times on the rows, or every row read is newer than `since`
+     /// and there may be more behind them): a dot too many beats a missed reply.
+     static func newsForYou(rows: [JSONValue], since: Double, own: DeliveryMessages.Seat, seats: [DeliveryMessages.Seat],
+-                           whole: Bool = false) -> Bool {
++                           whole: Bool = false, reports: Bool = false) -> Bool {
+         let ordered = rows.enumerated().sorted { a, b in
+             let ia = HistoryPage.rowId(a.element), ib = HistoryPage.rowId(b.element)
+             if let ia, let ib, ia != ib { return ia < ib }
+@@ -113,7 +112,7 @@ nonisolated extension BotSaidRules {
+             if timed.isEmpty { carried = true }
+             else if message.rowId != nil || page.meta[message.id]?.firstRowId != nil { carried = fresh.contains(message.id) }
+             guard carried else { continue }
+-            for (r, row) in drawn.at(at).enumerated() where countsAsUnread(row, UpdateGroups.Member(message: at, row: r), in: drawn) {
++            for (r, row) in drawn.at(at).enumerated() where countsAsUnread(row, UpdateGroups.Member(message: at, row: r), in: drawn, reports: reports) {
+                 // A scheduled job's report that woke the bot, which then said nothing (`[SILENT]`), told you nothing.
+                 if case .backgroundResult = row.kind, let last = page.meta[message.id]?.lastRowId ?? message.rowId,
+                    answeredSilently(after: last, in: ordered) { continue }
+@@ -126,9 +125,9 @@ nonisolated extension BotSaidRules {
+     /// The newest stored turn may produce a local reply alert while the app is away. Its badge must use the same
+     /// row classification as the lists, including the bot-talk context before that turn.
+     static func latestCountsAsUnread(rows: [JSONValue], own: DeliveryMessages.Seat,
+-                                    seats: [DeliveryMessages.Seat]) -> Bool {
++                                    seats: [DeliveryMessages.Seat], reports: Bool = false) -> Bool {
+         let newest = HistoryPage.newestTimestamp(rows)
+-        return newsForYou(rows: rows, since: newest?.nextDown ?? 0, own: own, seats: seats, whole: true)
++        return newsForYou(rows: rows, since: newest?.nextDown ?? 0, own: own, seats: seats, whole: true, reports: reports)
+     }
+ 
+     /// The bot's turn right after the stored row `id` (up to the next message from outside the bot) has a reply and every
+@@ -154,8 +153,11 @@ nonisolated extension BotSaidRules {
+         return silent
+     }
+ 
+-    /// One drawn row is something you'd open the chat for.
+-    static func countsAsUnread(_ row: ChatRow, _ member: UpdateGroups.Member, in rows: UpdateGroups.Rows) -> Bool {
++    /// One drawn row is something you'd open the chat for. A scheduled report the chat folds to its clock line is not
++    /// (#966); one it draws as a bubble, because it asks you something, is. With `reports` a readable clock line passes
++    /// too: it may still alert, without a dot, a count or a badge.
++    static func countsAsUnread(_ row: ChatRow, _ member: UpdateGroups.Member, in rows: UpdateGroups.Rows,
++                               reports: Bool = false) -> Bool {
+         switch row.kind {
+         case .bubble(let bubble):
+             // The bot's reply, unless the chat folds it into a talk with another bot; yours and anyone else's count.
+@@ -166,7 +168,7 @@ nonisolated extension BotSaidRules {
+             return true
+         case .backgroundResult(let result):
+             // A clock line can hold a real message for the owner. Work/trigger notes and bot traffic cannot.
+-            guard result.cron, !result.delivery, !result.process, !result.aside, !result.note,
++            guard reports, result.cron, !result.delivery, !result.process, !result.aside, !result.note,
+                   !result.voice, !result.scheduledWake else { return false }
+             var text = Hydration.strippingOrigin(result.result)
+             let parsed = CronDeliveries.parse(text)
+diff --git a/App/Notifications/AppModel+Notifications.swift b/App/Notifications/AppModel+Notifications.swift
+index 6580c99..79d4b1f 100644
+--- a/App/Notifications/AppModel+Notifications.swift
++++ b/App/Notifications/AppModel+Notifications.swift
+@@ -622,7 +622,7 @@ extension AppModel {
+         }
+         // The legacy local-alert lane can badge while the app is away, independently of refreshBadge(). Do not let
+         // a work-only result or a reply addressed to another bot enter that extra badge set either. A routine's
+-        // delivered owner-facing report still counts even when the chat draws it as a collapsed clock line.
++        // delivered owner-facing report still alerts when the chat draws it as a collapsed clock line, without a badge.
+         guard !PushRegistrar.shared.delivers("message.complete") else { return }
+         let seats = DeliveryRoster.seats
+         let own = seats.first { $0.profile == profile }
+diff --git a/App/Notifications/NotificationHub.swift b/App/Notifications/NotificationHub.swift
+index 9817581..b41cecc 100644
+--- a/App/Notifications/NotificationHub.swift
++++ b/App/Notifications/NotificationHub.swift
+@@ -261,10 +261,10 @@ import UIKit
+         else { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids) }
+     }
+ 
+-    private func postSocket(kind: String, session: String, id: String, text: String, entry: Entry?) {
++    private func postSocket(kind: String, session: String, id: String, text: String, entry: Entry?, badges: Bool = true) {
+         if let socketAlert { socketAlert(kind, session, id, entry); return }
+         let current = epoch
+-        Task { _ = await self.post(kind: kind, session: session, id: id, text: text, entry: entry, epoch: current) }
++        Task { _ = await self.post(kind: kind, session: session, id: id, text: text, entry: entry, epoch: current, badges: badges) }
+     }
+ 
+     private var fallbackTasks: [String: Task<Void, Never>] = [:]
+@@ -370,7 +370,8 @@ import UIKit
+                                            viewing: viewing ?? viewingStored, viewingStored: viewingStored),
+               runtime != viewing else { return }
+         let shown = failed ? text : NotificationText.preview(text)
+-        postSocket(kind: kind, session: session, id: key, text: shown, entry: entry)
++        let badges = failed || NotificationReplyContent.badges(text: text, own: .init(profile: entry?.profile ?? "", name: "", head: nil), seats: [])
++        postSocket(kind: kind, session: session, id: key, text: shown, entry: entry, badges: badges)
+     }
+ 
+     /// [all-gateways] A finished or failed reply observed on a pooled secondary gateway's WebSocket.
+@@ -392,7 +393,8 @@ import UIKit
+         }
+         let session = entry.stored.isEmpty ? runtime : entry.stored
+         let shown = failed ? text : NotificationText.preview(text)
+-        postSocket(kind: kind, session: session, id: key, text: shown, entry: entry)
++        let badges = failed || NotificationReplyContent.badges(text: text, own: .init(profile: entry.profile, name: "", head: nil), seats: [])
++        postSocket(kind: kind, session: session, id: key, text: shown, entry: entry, badges: badges)
+     }
+ 
+     /// [v0.23.6] Active claim ownership per notification key (`notification.show` / `notification.clear`).
+@@ -510,7 +512,8 @@ import UIKit
+     /// the Settings test's own words or an approval's description.
+     @discardableResult
+     func post(kind: String, session: String, id: String = UUID().uuidString, title: String? = nil, text: String? = nil,
+-              about: String? = nil, request: String = "", entry: Entry? = nil, approvalInfo: [String: String] = [:], epoch: Int? = nil) async -> Bool {
++              about: String? = nil, request: String = "", entry: Entry? = nil, approvalInfo: [String: String] = [:], epoch: Int? = nil,
++              badges: Bool = true) async -> Bool {
+         let observed = epoch ?? self.epoch
+         var scopedEntry = entry ?? directory[session]
+         if scopedEntry?.accountId == nil { scopedEntry?.accountId = directoryClient?.account.id }
+@@ -571,7 +574,7 @@ import UIKit
+         // capability is not supplied by the current producer; never offer answer buttons.
+         content.categoryIdentifier = ""
+         let chat = entry?.badge ?? stored
+-        if prefs.enabled, badge.alert(kind: kind, chat: chat, active: active) {
++        if prefs.enabled, badges, badge.alert(kind: kind, chat: chat, active: active) {
+             content.badge = NSNumber(value: badge.count)
+             badgeCount = badge.count
+         }
+diff --git a/App/Notifications/NotificationReplyContent.swift b/App/Notifications/NotificationReplyContent.swift
+index f8dbb29..2d33c95 100644
+--- a/App/Notifications/NotificationReplyContent.swift
++++ b/App/Notifications/NotificationReplyContent.swift
+@@ -11,7 +11,13 @@ nonisolated enum NotificationReplyContent {
+         return [["id": 1, "role": .string(internalPrompt ? "user" : "assistant"), "content": .string(words)]]
+     }
+ 
++    /// Worth an alert: a reply to you, or a scheduled report with something to read.
+     static func counts(text: String, own: DeliveryMessages.Seat, seats: [DeliveryMessages.Seat]) -> Bool {
++        BotSaidRules.latestCountsAsUnread(rows: fallbackRows(text: text), own: own, seats: seats, reports: true)
++    }
++
++    /// Worth the icon's badge as well: a scheduled report the chat folds away alerts without one (#966).
++    static func badges(text: String, own: DeliveryMessages.Seat, seats: [DeliveryMessages.Seat]) -> Bool {
+         BotSaidRules.latestCountsAsUnread(rows: fallbackRows(text: text), own: own, seats: seats)
+     }
+ 
+@@ -24,6 +30,6 @@ nonisolated enum NotificationReplyContent {
+         } else { rows = nil }
+         // Keep ordinary replies alerting on legacy/unavailable history. Known internal markers never need a read.
+         let context = rows.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackRows(text: text)
+-        return BotSaidRules.latestCountsAsUnread(rows: context, own: own, seats: seats)
++        return BotSaidRules.latestCountsAsUnread(rows: context, own: own, seats: seats, reports: true)
+     }
+ }
+diff --git a/Tests/Bots/BackgroundUnreadTests.swift b/Tests/Bots/BackgroundUnreadTests.swift
+index 676e2e6..0d65c31 100644
+--- a/Tests/Bots/BackgroundUnreadTests.swift
++++ b/Tests/Bots/BackgroundUnreadTests.swift
+@@ -11,7 +11,9 @@ import Testing
+         ["id": 2, "role": "assistant", "content": "The lights are off.", "timestamp": .number(time - 90)],
+     ]
+     nonisolated private static let kinds = ["cron", "cronSilent", "cronEmpty", "cronNoReport", "cronJobOnly", "cronJobSilent", "cachedCron", "cachedSilent", "wake", "background", "completion", "completionSilent", "completionVisible", "bot", "normal"]
+-    private static func counts(_ kind: String) -> Bool { ["cron", "cachedCron", "completionVisible", "normal"].contains(kind) }
++    private static func counts(_ kind: String) -> Bool { ["completionVisible", "normal"].contains(kind) }
++    /// A readable scheduled report folds to its clock line: it may alert, without a dot, a count or a badge (#966).
++    private static func alerts(_ kind: String) -> Bool { counts(kind) || ["cron", "cachedCron"].contains(kind) }
+     private static func update(_ kind: String) -> [JSONValue] {
+         let bodies = ["cronSilent": "[SILENT]", "cronEmpty": "", "cronNoReport": Hydration.silentRunText,
+                       "cronJobOnly": "daily-check:", "cronJobSilent": "daily-check: [SILENT]"]
+@@ -58,13 +60,27 @@ import Testing
+         let rows = Self.seen + Self.update(kind)
+         #expect(BotSaidRules.newsForYou(rows: rows, since: Self.time, own: Self.own, seats: Self.seats, whole: true) == Self.counts(kind))
+         #expect(BotSaidRules.latestCountsAsUnread(rows: rows, own: Self.own, seats: Self.seats) == Self.counts(kind))
++        #expect(BotSaidRules.latestCountsAsUnread(rows: rows, own: Self.own, seats: Self.seats, reports: true) == Self.alerts(kind))
++    }
++
++    @Test(arguments: [("[Cron delivery: daily-check]\nCheck complete.", true, false),
++                      ("[Cron delivery: daily-check]\n[SILENT]", false, false), ("The lights are off.", true, true)])
++    func aFoldedReportAlertsWithoutABadge(text: String, alerts: Bool, badges: Bool) {
++        #expect(NotificationReplyContent.counts(text: text, own: Self.own, seats: Self.seats) == alerts)
++        #expect(NotificationReplyContent.badges(text: text, own: Self.own, seats: Self.seats) == badges)
++    }
++
++    @Test func aReportThatAsksYouSomethingStillCounts() {
++        let rows = Self.seen + [["id": 3, "role": "assistant", "timestamp": .number(Self.time + 10),
++                                 "content": "[Cron delivery: morning-questions]\n1. Should I water the plants today?\n2. Do you want the porch light on tonight?"]]
++        #expect(BotSaidRules.newsForYou(rows: rows, since: Self.time, own: Self.own, seats: Self.seats, whole: true))
+     }
+ 
+     @Test(arguments: Self.kinds)
+     func notificationHubUsesPresentationGate(kind: String) {
+         let rows = Self.seen + Self.update(kind)
+-        let forYou = BotSaidRules.latestCountsAsUnread(rows: rows, own: Self.own, seats: Self.seats)
+-        #expect(forYou == Self.counts(kind))
++        let forYou = BotSaidRules.latestCountsAsUnread(rows: rows, own: Self.own, seats: Self.seats, reports: true)
++        #expect(forYou == Self.alerts(kind))
+         // Observe the actual gate before deduplication: false does not consume the event, true does.
+         let hub = NotificationHub.shared
+         let runtime = "demo-cron-gate-" + kind
+@@ -133,18 +149,20 @@ import Testing
+         }
+         let drawn = UpdateGroups.Rows(ChatRowBuilder.Input(messages: [], isRunning: false, botName: "Herald", expanded: []))
+         let row = ChatRow(id: "demo", messageId: "demo", scope: "test", fingerprint: 0, kind: .backgroundResult(result), gapAbove: 0, variant: 0)
+-        #expect(BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn) == (kind == "visible"))
++        #expect(BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn, reports: true) == (kind == "visible"))
++        #expect(!BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn))
+     }
+ 
+     @Test(arguments: ["", "[SILENT]", "daily-check:", "daily-check: [SILENT]", "Nothing to report — this run was silent", "Please check the porch light."])
+-    func systemJobReportCountsOnlyWhenItHasContent(report: String) throws {
++    func systemJobReportAlertsOnlyWhenItHasContent(report: String) throws {
+         var message = ChatMessage(id: "routine", role: .system, parts: [.text("daily-check")])
+         message.job = "daily-check"
+         message.report = report.isEmpty ? nil : report
+         let input = ChatRowBuilder.Input(messages: [message], isRunning: false, botName: "Herald", expanded: [])
+         let drawn = UpdateGroups.Rows(input)
+         let row = try #require(drawn.at(0).first)
+-        #expect(BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn) == (report == "Please check the porch light."))
++        #expect(BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn, reports: true) == (report == "Please check the porch light."))
++        #expect(!BotSaidRules.countsAsUnread(row, .init(message: 0, row: 0), in: drawn))
+     }
+ 
+     @Test func visibleReplyAfterCronStillCounts() {
+diff --git a/Tests/Bots/BotUnreadTalkTests.swift b/Tests/Bots/BotUnreadTalkTests.swift
+index 361af59..95b1300 100644
+--- a/Tests/Bots/BotUnreadTalkTests.swift
++++ b/Tests/Bots/BotUnreadTalkTests.swift
+@@ -67,10 +67,10 @@ import Testing
+         ]
+         #expect(Self.news(after, since: Self.t0))
+         #expect(!Self.news(after, since: Self.t0 + 70))
+-        // A scheduled job's report.
++        // A scheduled job's report folds to one line: no dot (#966).
+         let job = Self.seen + [["id": 3, "role": "assistant", "content": "[Cron delivery: inbox-watch]\n1 new inbound email",
+                                 "timestamp": .number(Self.t0 + 5)]]
+-        #expect(Self.news(job, since: Self.t0))
++        #expect(!Self.news(job, since: Self.t0))
+         // A turn that began before you looked and ended after: its reply's own row is the new one.
+         let long: [JSONValue] = Self.seen + [
+             ["id": 3, "role": "user", "content": "Ship it.", "timestamp": .number(Self.t0 - 30)],
+diff --git a/Tests/Bots/CronSilentUnreadTests.swift b/Tests/Bots/CronSilentUnreadTests.swift
+index 170f49f..95cd983 100644
+--- a/Tests/Bots/CronSilentUnreadTests.swift
++++ b/Tests/Bots/CronSilentUnreadTests.swift
+@@ -3,8 +3,8 @@ import Testing
+ @testable import HermesHQNative
+ 
+ /// A scheduled job wakes the bot with its report (stored as a user `internal_notification` row); the bot answers
+-/// `[SILENT]`. Nothing was said to the owner, so the chat holds no news. A report with no bot turn after it, or one
+-/// the bot answered out loud, still does.
++/// `[SILENT]`. Nothing was said to the owner, so the chat holds no news. A report with no bot turn after it may alert,
++/// without a dot (#966); one the bot answered out loud is news.
+ @Suite(.serialized) struct CronSilentUnreadTests {
+     nonisolated private static let time = 1_791_000_000.0
+     private static let own = DeliveryMessages.Seat(profile: "herald", name: "Herald", head: nil)
+@@ -26,7 +26,7 @@ import Testing
+     private static func news(_ tail: [JSONValue]) -> (list: Bool, alert: Bool) {
+         let rows = seen + tail
+         return (BotSaidRules.newsForYou(rows: rows, since: time, own: own, seats: seats, whole: true),
+-                BotSaidRules.latestCountsAsUnread(rows: rows, own: own, seats: seats))
++                BotSaidRules.latestCountsAsUnread(rows: rows, own: own, seats: seats, reports: true))
+     }
+ 
+     @Test(arguments: ["[SILENT]", "NO_REPLY", "NO_REPLY.", "*NO_REPLY*", "[Notification processed; no additional user-facing response.]",
+@@ -41,9 +41,9 @@ import Testing
+         }
+     }
+ 
+-    @Test func cronReportWithNoBotTurnAfterItIsNews() {
++    @Test func cronReportWithNoBotTurnAfterItAlertsWithoutADot() {
+         let result = Self.news([Self.cron(3)])
+-        #expect(result.list)
++        #expect(!result.list)
+         #expect(result.alert)
+     }
+ 
+@@ -59,13 +59,13 @@ import Testing
+         #expect(!result.alert)
+     }
+ 
+-    @Test func silentThenLaterCronDeliveredStillCounts() {
++    @Test func silentThenLaterCronDeliveredStillAlerts() {
+         // An earlier silent run does not hide a later report that nobody answered.
+         var later = Self.cron(5)
+         later = ["id": 5, "role": "user", "display_kind": "internal_notification", "content": .string(Self.report),
+                  "timestamp": .number(Self.time + 100)]
+         let result = Self.news([Self.cron(3), Self.reply(4, "[SILENT]"), later])
+-        #expect(result.list)
++        #expect(!result.list)
+         #expect(result.alert)
+     }
+ 

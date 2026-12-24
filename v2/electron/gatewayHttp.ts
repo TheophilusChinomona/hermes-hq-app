@@ -5,16 +5,21 @@ import {record,string} from '../src/shared/identity'
 import {bootstrap,gatewayBinding,localCommand,validProfile} from './connection'
 import type {Hermes} from './gateway'
 import type {AuthenticatedFetch} from './remoteTransport'
+import {refusal,type GatewayReason} from './gatewayReason'
+import {revalidation} from './revalidation'
 
 export type Purpose='native-http'|'native-profile-create'|'native-profile-registry'
 export type BoundGateway={origin:string;profile_id:string;instance_id:string}
-export type HttpRequest={profile:string;method?:'GET'|'POST'|'PATCH'|'PUT'|'DELETE';path:string;body?:unknown;query?:Record<string,string>;purpose?:Purpose;timeout?:number;includeDefaultProfile?:boolean;largeToolOutput?:boolean;current?:()=>boolean}
+export type HttpRequest={profile:string;method?:'GET'|'POST'|'PATCH'|'PUT'|'DELETE';path:string;body?:unknown;query?:Record<string,string>;purpose?:Purpose;timeout?:number;includeDefaultProfile?:boolean;largeToolOutput?:boolean;limit?:number;current?:()=>boolean
+ /** Keep the gateway's own sentence about a refusal on the error, for services that explain themselves. */
+ explain?:boolean}
 export type GatewayHttp=(request:HttpRequest)=>Promise<Record<string,unknown>>
 export type GatewayBytes=(request:HttpRequest,limit?:number)=>Promise<Buffer>
 export type GatewayUploadRequest=Omit<HttpRequest,'body'>&{rawBody:Buffer;contentType:string}
 export type GatewayUpload=(request:GatewayUploadRequest)=>Promise<Record<string,unknown>>
 
 export class GatewayHttpError extends Error{
+ reason?:GatewayReason
  constructor(readonly status:number,detail?:string){
   super(detail||({
    401:'Sign in to the gateway again.',
@@ -145,7 +150,7 @@ export async function responseJSON(response:Response,limit=2*1024*1024){
 // header, ticket, HTTP verb or unfiltered service response from the renderer.
 export function gatewayHttp(hermes:Hermes,remote?:AuthenticatedFetch):GatewayHttp{
   return q=>gatewayRequest(hermes,remote,q,
-    r=>responseJSON(r,q.largeToolOutput?8*1024*1024+65536:undefined))
+    r=>responseJSON(r,q.limit??(q.largeToolOutput?8*1024*1024+65536:undefined)))
 }
 export function gatewayBytes(hermes:Hermes,remote?:AuthenticatedFetch):GatewayBytes{
   return (q,limit=25*1024*1024)=>gatewayRequest(hermes,remote,q,r=>responseBytes(r,limit))
@@ -172,7 +177,7 @@ export function dashboardTransport(hermes:Hermes,remote?:AuthenticatedFetch){
 // the result of a service operation (even a GET may be an action check).
 const connecting=new WeakMap<object,{profile:string;id:number|undefined;ready:Promise<void>}>()
 async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefined,
-    {profile,method='GET',path,query,body,purpose='native-http',timeout=25000,includeDefaultProfile,current}:HttpRequest,
+    {profile,method='GET',path,query,body,purpose='native-http',timeout=25000,includeDefaultProfile,current,explain}:HttpRequest,
     read:(response:Response)=>Promise<T>,asset=false,raw?:{body:Buffer;contentType:string}):Promise<T>{
    if(!validProfile(profile)||!path.startsWith(asset?'/dashboard-plugins/':'/api/')||/[?#\\\x00-\x20]/.test(path)||new URL(path,'https://app.invalid').pathname!==path ||
       query && 'profile' in query)throw Error('Invalid gateway operation.')
@@ -193,8 +198,19 @@ async function gatewayRequest<T>(hermes:Hermes,remote:AuthenticatedFetch|undefin
    if(raw)headers['content-type']=raw.contentType
    else if(body!==undefined)headers['content-type']='application/json'
    const init:import('./requestAdmission').GuardedRequestInit={current,method,headers,body:raw?new Uint8Array(raw.body):body===undefined?undefined:JSON.stringify(body),credentials:'omit',redirect:'error',signal:AbortSignal.timeout(timeout)}
+   // Only the parsed lists. Files and raw bytes are always read in full.
+   const saved=remote&&method==='GET'&&!asset&&!raw?revalidation(remote,route):undefined
+   const kept=saved?.kept(route)
+   if(kept)headers['if-none-match']=kept.tag
    const receive=async(response:Response)=>{
+     if(saved&&[401,403].includes(response.status))saved.clear()
+     if(kept&&response.status===304){note?.(200);return JSON.parse(kept.text) as T}
+     if(explain&&!response.ok){
+       const reason=await refusal(response)
+       throw Object.assign(new GatewayHttpError(response.status,reason.message),{reason})
+     }
      const result=await read(response)
+     saved?.save(route,response.headers.get('etag'),result)
      note?.(response.status)
      return result
    }

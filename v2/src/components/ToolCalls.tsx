@@ -10,6 +10,7 @@ import { toolRows } from './utilityIndex'
 import { ToolStatus } from './Message'
 
 import {StepCapture} from './DisplayHistory'
+import {ScreenSteps} from './ScreenSteps'
 import {ToolValue} from './ToolOutput'
 
 const Step = memo(function Step({ call, date }: { call: Message; date: Intl.DateTimeFormat }) {
@@ -17,7 +18,7 @@ const Step = memo(function Step({ call, date }: { call: Message; date: Intl.Date
   const action = call.pending ? toolPhrase(call) : undefined
   const title = action && action !== 'using a tool' ? action[0].toUpperCase() + action.slice(1) : call.text
   const duration = call.durationSeconds
-  const status = call.pending ? 'Running' : call.stopped ? 'Stopped' : call.toolFailed ? 'Failed' : call.outcomeUnavailable ? 'Result unavailable' : ''
+  const status = call.pending ? 'Running' : call.stopped ? 'Stopped' : call.outcomeUnknown ? uiText('Outcome unknown') : call.toolFailed ? 'Failed' : call.outcomeUnavailable ? 'Result unavailable' : ''
   const detail = [
     status,
     call.progress,
@@ -38,9 +39,11 @@ const Step = memo(function Step({ call, date }: { call: Message; date: Intl.Date
       </summary>
       {open && (
         <div className="tool-details">
+          {call.outcomeUnknown&&<small role="status">{uiText("It may have gone through. Check the app before trying again.")}</small>}
           {call.outputWarning&&<small role="status">{call.outputWarning}</small>}
           {call.name && call.name !== title && <code>{call.name}</code>}
           {call.screenCapture&&<StepCapture token={call.screenCapture}/>}
+          <ScreenSteps call={call}/>
           {call.args && <ToolValue key={call.id+"-input"} label="Input" value={call.args} />}
           {call.result || call.outputToken || call.partialOutput ? (
             <ToolValue key={call.outputToken||call.id} label="Output" value={call.result||""} call={call} />
