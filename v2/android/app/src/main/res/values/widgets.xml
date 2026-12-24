@@ -1,0 +1,8 @@
+<resources>
+    <string name="widget_tasks_label">HQ Tasks</string>
+    <string name="widget_tile_label">HQ Tile</string>
+    <string name="widget_setup">Open HQ to refresh or choose a widget.</string>
+    <string name="widget_tile_art">Tile preview</string>
+    <string name="widget_tasks_description">See open tasks from a list you choose.</string>
+    <string name="widget_tile_description">Show an approved picture or report from Tiles.</string>
+</resources>

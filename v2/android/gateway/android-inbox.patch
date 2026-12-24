@@ -1,0 +1,34 @@
+diff --git a/hermes-hq-push/push.py b/hermes-hq-push/push.py
+--- a/hermes-hq-push/push.py
++++ b/hermes-hq-push/push.py
+@@ -55,2 +55,5 @@
+ _copy_spec.loader.exec_module(alert_copy)
++_android_spec = importlib.util.spec_from_file_location("hermes_hq_android_inbox", Path(__file__).with_name("android_inbox.py"))
++android_inbox = importlib.util.module_from_spec(_android_spec)
++_android_spec.loader.exec_module(android_inbox)
+ _steps_spec = importlib.util.spec_from_file_location("hermes_hq_push_live_steps", Path(__file__).with_name("live_steps.py"))
+@@ -1667,3 +1670,4 @@
+         sender = self.sender_factory()
+-        if sender is None:
++        initial = not attempt and not only
++        if sender is None and (not initial or not (self.store.path.parent / "android-inbox.db").exists()):
+             return 0
+@@ -1689,2 +1693,4 @@
+                 continue
++            if sender is None:
++                break
+             # Registered before relay mode, without a key: the relay takes only sealed alerts.
+@@ -1693,2 +1699,4 @@
+             sent += self._send(sender, device, push, attempt)
++        if initial:
++            sent += android_inbox.dispatch(sys.modules[__name__], self.store.path.parent, push)
+         if sent and push.kind == "turnDone" and push.session and not push.settled:
+diff --git a/hermes-hq-push/dashboard/plugin_api.py b/hermes-hq-push/dashboard/plugin_api.py
+--- a/hermes-hq-push/dashboard/plugin_api.py
++++ b/hermes-hq-push/dashboard/plugin_api.py
+@@ -230,4 +230,5 @@
+ push.start_reply_watcher()
++push.android_inbox.mount(router, push)
+
+
+ class DeviceIn(BaseModel):

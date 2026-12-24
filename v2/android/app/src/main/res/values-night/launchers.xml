@@ -1,0 +1,22 @@
+<resources>
+    <item type="mipmap" name="launcher_appicon_system">@mipmap/launcher_appicon_dark</item>
+    <item type="mipmap" name="launcher_lagoon_system">@mipmap/launcher_lagoon_dark</item>
+    <item type="mipmap" name="launcher_mint_system">@mipmap/launcher_mint_dark</item>
+    <item type="mipmap" name="launcher_ember_system">@mipmap/launcher_ember_dark</item>
+    <item type="mipmap" name="launcher_rose_system">@mipmap/launcher_rose_dark</item>
+    <item type="mipmap" name="launcher_slate_system">@mipmap/launcher_slate_dark</item>
+    <item type="mipmap" name="launcher_halo_system">@mipmap/launcher_halo_dark</item>
+    <item type="mipmap" name="launcher_hermes_system">@mipmap/launcher_hermes_dark</item>
+    <item type="mipmap" name="launcher_feather_system">@mipmap/launcher_feather_dark</item>
+    <item type="mipmap" name="launcher_pearl_system">@mipmap/launcher_pearl_dark</item>
+    <item type="mipmap" name="launcher_blackwhite_system">@mipmap/launcher_blackwhite_dark</item>
+    <item type="mipmap" name="launcher_shapes_system">@mipmap/launcher_shapes_dark</item>
+    <item type="mipmap" name="launcher_matrix_system">@mipmap/launcher_matrix_dark</item>
+    <item type="mipmap" name="launcher_robot_system">@mipmap/launcher_robot_dark</item>
+    <item type="mipmap" name="launcher_flux_system">@mipmap/launcher_flux_dark</item>
+    <item type="mipmap" name="launcher_afterimage_system">@mipmap/launcher_afterimage_dark</item>
+    <item type="mipmap" name="launcher_replycut_system">@mipmap/launcher_replycut_dark</item>
+    <item type="mipmap" name="launcher_turntaking_system">@mipmap/launcher_turntaking_dark</item>
+    <item type="mipmap" name="launcher_swoop_system">@mipmap/launcher_swoop_dark</item>
+    <item type="mipmap" name="launcher_silhouette_system">@mipmap/launcher_silhouette_dark</item>
+</resources>

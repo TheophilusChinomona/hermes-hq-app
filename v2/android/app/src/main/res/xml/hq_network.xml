@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false"/>
+    <!-- This private OkHttp origin has a custom SocketFactory. Its only route is an authenticated SSH channel. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">hq-ssh.invalid</domain>
+    </domain-config>
+</network-security-config>

@@ -1,0 +1,37 @@
+{
+  "libraries": [
+    {
+      "group": "hq.pluginhost",
+      "name": "react",
+      "version": "19.3.1",
+      "title": "React (plugin pages)",
+      "license": "MIT",
+      "source": "https://github.com/facebook/react",
+      "files": [
+        "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93.txt"
+      ]
+    },
+    {
+      "group": "hq.pluginhost",
+      "name": "react-dom",
+      "version": "19.3.1",
+      "title": "ReactDOM (plugin pages)",
+      "license": "MIT",
+      "source": "https://github.com/facebook/react",
+      "files": [
+        "da6d3703ed11cbe42bd212c725957c98da23cbff1998c05fa4b3d976d1a58e93.txt"
+      ]
+    },
+    {
+      "group": "hq.pluginhost",
+      "name": "tailwindcss-browser",
+      "version": "4.3.4",
+      "title": "Tailwind CSS (plugin pages)",
+      "license": "MIT",
+      "source": "https://github.com/tailwindlabs/tailwindcss",
+      "files": [
+        "60e0b68c0f35c078eef3a5d29419d0b03ff84ec1df9c3f9d6e39a519a5ae7985.txt"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_body" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@drawable/widget_surface" android:paddingHorizontal="16dp"
+    android:paddingVertical="10dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <ImageView android:layout_width="28dp" android:layout_height="28dp"
+            android:contentDescription="@string/app_name" android:src="@drawable/hq_icon" />
+        <TextView android:id="@+id/widget_heading" android:text="@string/app_name" android:textSize="18sp"
+            android:layout_marginStart="8dp" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:maxLines="1" android:ellipsize="end"
+            android:textColor="#FAF9FF" android:textStyle="bold" />
+    </LinearLayout>
+    <TextView android:id="@+id/widget_info" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginVertical="4dp" android:maxLines="2" android:ellipsize="end"
+        android:textColor="#C7BBFF" android:textSize="13sp" android:text="@string/widget_setup" />
+    <ImageView android:id="@+id/widget_art" android:layout_width="match_parent" android:layout_height="0dp"
+        android:layout_weight="2" android:scaleType="fitCenter" android:contentDescription="@string/widget_tile_art"
+        android:visibility="gone" />
+    <TextView android:id="@+id/widget_line1" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical"
+        android:maxLines="1" android:ellipsize="end" android:visibility="gone"
+        android:textColor="#FAF9FF" android:textSize="14sp" />
+    <TextView android:id="@+id/widget_line2" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical"
+        android:maxLines="1" android:ellipsize="end" android:visibility="gone"
+        android:textColor="#FAF9FF" android:textSize="14sp" />
+    <TextView android:id="@+id/widget_line3" android:layout_width="match_parent"
+        android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical"
+        android:maxLines="1" android:ellipsize="end" android:visibility="gone"
+        android:textColor="#FAF9FF" android:textSize="14sp" />
+</LinearLayout>

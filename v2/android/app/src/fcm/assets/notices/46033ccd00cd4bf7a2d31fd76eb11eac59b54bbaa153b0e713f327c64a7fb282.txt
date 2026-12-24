@@ -1,0 +1,5 @@
+Google LLC
+Android Software Development Kit License
+
+Google lists this agreement for this library in its published package metadata. Read the terms at the address below.
+https://developer.android.com/studio/terms.html

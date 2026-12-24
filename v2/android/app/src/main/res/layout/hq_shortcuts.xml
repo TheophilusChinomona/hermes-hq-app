@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal"
+    android:background="@drawable/widget_surface" android:gravity="center_vertical" android:paddingHorizontal="6dp">
+    <ImageView android:id="@+id/widget_bots" android:layout_width="52dp" android:layout_height="52dp"
+        android:contentDescription="@string/widget_bots" android:padding="6dp" android:src="@drawable/hq_icon" />
+    <TextView android:id="@+id/widget_chats" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="match_parent" android:gravity="center" android:text="@string/widget_chats"
+        android:textStyle="bold" android:textColor="#FAF9FF" android:textSize="15sp" />
+    <TextView android:id="@+id/widget_new" android:layout_width="0dp" android:layout_weight="1"
+        android:layout_height="match_parent" android:gravity="center" android:text="@string/widget_new"
+        android:textColor="#C7BBFF" android:textStyle="bold" android:textSize="15sp" />
+</LinearLayout>

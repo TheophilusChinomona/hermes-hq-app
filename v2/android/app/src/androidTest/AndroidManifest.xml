@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- These components live only in the separate instrumentation package. -->
+    <application>
+        <activity android:name="com.hqbot.android.ShareFixture" android:exported="true"
+            android:excludeFromRecents="true" android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+        <provider android:name="com.hqbot.android.ShareFixture$Photos" android:exported="false"
+            android:authorities="${applicationId}.studio.photos" android:grantUriPermissions="true"/>
+    </application>
+</manifest>

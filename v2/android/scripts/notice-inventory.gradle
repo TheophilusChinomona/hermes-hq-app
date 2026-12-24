@@ -1,0 +1,25 @@
+// Only applied on demand when regenerating Android open-source notices.
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.project(':app')
+    app.tasks.register('writeHqNoticeInventory') {
+        doLast {
+            def out = app.layout.buildDirectory.file('notices/artifacts.tsv').get().asFile
+            out.parentFile.mkdirs()
+            def modules = [:]
+            ['debugRuntimeClasspath', 'releaseRuntimeClasspath', 'coreLibraryDesugaring'].each { variant ->
+                def config = app.configurations.getByName(variant)
+                if (!config.canBeResolved) config = config.copyRecursive()
+                config.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+                    def id = artifact.moduleVersion.id
+                    if (!id.name.startsWith('desugar_jdk_libs_configuration')) {
+                        modules[id.toString()] = [id.group, id.name, id.version, artifact.file.canonicalPath].join('\t')
+                    }
+                }
+            }
+            out.withWriter('UTF-8') { writer ->
+                writer.println(gradle.gradleUserHomeDir.canonicalPath)
+                modules.sort().each { key, value -> writer.println(value) }
+            }
+        }
+    }
+}

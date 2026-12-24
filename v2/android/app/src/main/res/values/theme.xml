@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">HQ Bot</string>
+    <string name="widget_bots">Bots</string>
+    <string name="widget_new">New chat</string>
+    <string name="widget_chats">Sessions</string>
+    <style name="HqTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#6751DB</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#FAF9FE</item>
+    </style>
+</resources>
