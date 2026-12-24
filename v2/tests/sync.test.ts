@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {dismissTeammates,teammateDismissalsKey,teammateDismissed} from '../src/shared/teammateDismissals'
 import test from 'node:test'
 import {mkdtempSync,rmSync} from 'node:fs'
 import {join} from 'node:path'
@@ -146,4 +147,25 @@ test('sync leaves native date records intact during unrelated edits',()=>{
  const raw={at:8,v:1,data:{'hqn.composerStyle':tag,'hqn.head.style':nested,'hqn.appearance':{at:7,v:{s:'dark'}}}}
  const result=reconcile('settings',{'hqn.appearance':'light','hqn.composerStyle':'old'}, {'hqn.appearance':'dark'},raw,10)
  assert.deepEqual(result.update?.data, {...raw.data,'hqn.appearance':{at:10,v:{s:'light'}}})
+})
+
+test('teammate dismissals from two devices merge, use the phone wire format, and return when the state changes',()=>{
+ const phone={v:1,at:10,data:{[teammateDismissalsKey]:{at:10,v:{o:{one:{o:{state:{s:'failed'},at:{n:100}}},both:{o:{state:{s:'failed'},at:{n:300}}}}}}}}
+ const mine=dismissTeammates(undefined,[{id:'two',state:'working'},{id:'both',state:'working'}],200000)
+ const {merged,update}=reconcile('settings',{[teammateDismissalsKey]:mine},undefined,phone,20)
+ const known=(merged as Record<string,unknown>)[teammateDismissalsKey]
+ assert.deepEqual(known,{one:{state:'failed',at:100},two:{state:'working',at:200},both:{state:'failed',at:300}})
+ const wire=(update?.data as Record<string,{v:{o:Record<string,unknown>}}>)[teammateDismissalsKey].v.o
+ assert.deepEqual(wire.two,{o:{state:{s:'working'},at:{n:200}}})
+ // After a shared baseline, both devices add one.
+ const base={[teammateDismissalsKey]:known}
+ const next=mergeDocument('settings',base,{[teammateDismissalsKey]:dismissTeammates(known,[{id:'mac',state:'failed'}],400000)},
+   {[teammateDismissalsKey]:dismissTeammates(known,[{id:'phone',state:'failed'}],400000)}) as Record<string,Record<string,unknown>>
+ assert.deepEqual(Object.keys(next[teammateDismissalsKey]).sort(),['both','mac','one','phone','two'])
+ assert.equal(teammateDismissed(known,{id:'two',state:'working'}),true)
+ assert.equal(teammateDismissed(known,{id:'two',state:'waiting_on_you'}),false)
+ assert.equal(teammateDismissed(undefined,{id:'two',state:'working'}),false)
+ const many=dismissTeammates(known,Array.from({length:300},(_,i)=>({id:'n'+i,state:'failed'})),900000)
+ assert.equal(Object.keys(many).length,256)
+ assert.equal(Object.hasOwn(many,'one'),false)
 })

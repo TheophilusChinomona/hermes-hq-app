@@ -1,8 +1,10 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { allowance, planLeft, spentLine, usageBarsKey, usageDirection } from '../shared/allowance'
 import { Background } from './Background'
 import { forgetPicture } from '../wallpaper'
 import { clearBackgrounds } from '../shared/wallpaper'
+import { isNousSlug } from '../shared/usageLimits'
 import { useUsage, useUsageProfile } from './useUsage'
 import {kanbanKey,kanbanMode,railAvailable} from '../shared/rail'
 import { hqLinks, interfaceFonts, textSizes } from '../shared/desktop'
@@ -814,7 +816,7 @@ export function SettingsContent(props: PageProps) {
       return <Voice key={props.bot.id} {...props} />
     case 'Backup & recovery':
       return (
-        <><Section title={uiText("This Mac")}>
+        <><Section title={uiText(thisComputer(macAppearance ? 'darwin' : undefined))}>
           <Backup />
           {!claw && <HQImport leave={props.leave}/>}
           <Switch title={uiText("Keep recent chats offline")} field="offlineChats"
@@ -961,7 +963,7 @@ function Usage({ bot, t, go }: FeatureProps) {
       u.topup_remaining_display ||
       u.total_spendable_display)
   )
-  const reported = groups.filter((group) => !(hasBars && group.slug === 'nous' && !group.windows.length))
+  const reported = groups.filter((group) => !(hasBars && isNousSlug(group.slug) && !group.windows.length))
   const num = (n?: number | null) => (n == null ? '—' : new Intl.NumberFormat().format(n))
   const ready = !limits.loading && !limits.error && !stats.loading
   return (
@@ -1102,7 +1104,7 @@ function About({ bot, leave }: FeatureProps) {
       {page && page!=='notes' && <Dialog header label={page==='privacy'?uiText("Privacy in HQ Bot"):uiText("Open source licenses")} onClose={()=>show(undefined)}>
         <div className="dialog-body">
           {page==='privacy'?<>
-            <Section title={uiText("On this Mac")}>
+            <Section title={uiText(host?.platform === 'darwin' ? "On this Mac" : "On this computer")}>
               <Row detail={uiText("Unsent drafts and approval decisions stay on this device. Check notification previews before sharing your screen.")}>{uiText("Drafts and notifications")}</Row>
               <Row detail={uiText("Review the support report before copying it. Remove any personal information you don’t want to share.")}>{uiText("Diagnostics")}</Row>
             </Section>

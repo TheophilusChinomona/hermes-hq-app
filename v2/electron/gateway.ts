@@ -1424,6 +1424,25 @@ export class Hermes {
     if (fresh) return load()
     return this.readCache.get('sessions', profile, JSON.stringify([target, query ?? '', target === 'stored' ? (cursor ?? '') : '']), 0, load)
   }
+  // The user's row may come from the stored search, the live list or a remote
+  // host's combined list, which count one chat differently. Compare like with
+  // like: it is unchanged if any of those, read now, still matches.
+  private async checkShown(profile: string, sid: string, row: W.CanonicalSessionListRow,
+    shown: Ops['sessionAction'][0]['listed'], action?: Ops['sessionAction'][0]['action']) {
+    try { return checkListed(shown, row, action) } catch (first) {
+      const match = (rows?: W.CanonicalSessionListRow[]) => {
+        const other = rows?.find(item => storedId(item) === sid)
+        if (!other) return false
+        try { checkListed(shown, other, action); return true } catch { return false }
+      }
+      if (match((await this.readSessions({ profile, scope: 'live' }, true)).sessions)) return
+      if (this.remote) {
+        this.readCache.invalidateDomain('sessions', '*')
+        if (match((await this.remoteSessions(profile, 'stored'))?.sessions)) return
+      }
+      throw first
+    }
+  }
   async sessionAction(q: Ops['sessionAction'][0]): Promise<Ops['sessionAction'][1]> {
     const { action, profile, sid } = q
     if (typeof sid !== 'string' || !sid.trim() || sid.length > 200 || sid === 'draft-new')
@@ -1444,7 +1463,7 @@ export class Hermes {
         listed=live.sessions.find(row=>storedId(row)===sid)
       }
       if(!listed)throw new Error('This chat is hidden or no longer available. Refresh the list.')
-      checkListed(q.listed,listed)
+      await this.checkShown(profile,sid,listed,q.listed,action)
     }
     const snap = await this.subscribe(profile, sid, action === 'rewind' && !!q.replay)
     const change = actionPayload(q, snap, primary)
@@ -2093,7 +2112,7 @@ export class Hermes {
       const row = page.sessions.find((item) => storedId(item) === sid)
         ?? (await this.readSessions({ profile, scope: 'live' }, true)).sessions.find((item) => storedId(item) === sid)
       if (!row) throw Error('This chat is hidden or no longer available. Refresh the list.')
-      checkListed(listed, row)
+      await this.checkShown(profile, sid, row, listed)
     }
     const snapshot = await this.subscribe(profile, sid)
     checkSessionEdit({ profile, sid, listed }, snapshot)

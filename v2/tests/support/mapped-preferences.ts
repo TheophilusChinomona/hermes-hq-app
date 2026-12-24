@@ -35,6 +35,7 @@ export function mappedPreferences(upgraded: boolean): Preferences {
     draft: 'Keep my note local',
     appearance: {
       'hqn.usageBars': 'used',
+      'hermes.teammate-waits.dismissed.v2': { delivery: { state: 'failed', at: 1700000000 } },
       'hqn.theme.skin': 'portal',
       'hqn.theme.openClawSkin': 'oc-claw',
       'hqn.theme.chosen': 'picked',

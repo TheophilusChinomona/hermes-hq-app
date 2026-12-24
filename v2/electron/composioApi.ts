@@ -21,6 +21,7 @@ export type Project = Connection & {
 }
 export type Toolkit = {
   slug: string
+  alias?: string
   name: string
   description: string
   noAuth: boolean
@@ -178,7 +179,9 @@ export class ComposioApi {
     })
     const results: Toolkit[] = items(response).map((r) => {
       const meta = record(r.meta),
-        status = string(record(r.connected_account).status).toUpperCase()
+        account = record(r.connected_account),
+        status = string(account.status).toUpperCase(),
+        alias = clean(account.alias)
       const schemes = Array.isArray(r.auth_schemes) ? r.auth_schemes : []
       const noAuth = r.is_no_auth === true || r.no_auth === true || meta.isNoAuth === true
       return {
@@ -186,6 +189,7 @@ export class ComposioApi {
         name: clean(r.name) || identifier(r.slug),
         description: clean(meta.description),
         status,
+        ...(status && alias ? { alias } : {}),
         noAuth,
         custom:
           !noAuth &&

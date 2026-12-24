@@ -9,14 +9,14 @@ import names from '../shared/composioDirectory.json'
 import { uiText } from '../shared/localization'
 import { searchText } from '../shared/searchText'
 
-/* One list for every way an app can connect. People pick an app, and HQ picks the
-   method: an app that is already connected keeps its method, then the one built into
-   Hermes, then the gateway's own server catalog, then Composio. */
+// An app can have independent connections through more than one provider.
 export type AppSource = 'nous' | 'hermes' | 'composio'
 export type AppState = 'connected' | 'attention' | 'pending' | 'off' | 'available'
 export type AppEntry = {
-  /** The same for every method, so one app never appears twice. */
+  /** Sign-in, status and management are scoped to the provider. */
   id: string
+  /** Shared only for matching names, categories and example prompts. */
+  appId: string
   source: AppSource
   /** The name the chosen method uses for this app. */
   slug: string
@@ -59,7 +59,7 @@ const featured = new Map([
   ['asana', 'Follow projects and tasks'],
   ['hubspot', 'Look up contacts and deals'],
 ])
-export const popularCount = 8
+const featuredOrder = new Map([...featured.keys()].map((id, index) => [id, index]))
 
 const examples = new Map<string, string[]>([
   ['gmail', ['Summarize my unread email from today', 'Draft a reply to the latest message from my accountant']],
@@ -76,7 +76,7 @@ const examples = new Map<string, string[]>([
   ['outlook', ['Summarize my unread email from today', 'What’s on my calendar tomorrow?']],
 ])
 export const tryPrompts = (app: AppEntry) =>
-  examples.get(app.id) ?? [uiText('What can you help me do with %@?').replace('%@', () => app.name)]
+  examples.get(app.appId) ?? [uiText('What can you help me do with %@?').replace('%@', () => app.name)]
 
 const issues: Record<string, string> = {
   expired: 'Sign-in expired',
@@ -88,8 +88,7 @@ function nousEntry(row: ConnectorCatalogRow, account: ConnectorRow | undefined, 
   const status = account?.connection_status ?? ''
   const issue = account && account.enabled !== false ? issues[status] : undefined
   return {
-    id: appId(row.slug),
-    source: 'nous',
+    ...identity('nous', appId(row.slug)),
     slug: row.slug,
     name: row.name,
     description: row.description,
@@ -125,8 +124,7 @@ function hermesEntry(row: McpCatalogEntry, server: McpServerRuntimeRow | undefin
   const known = directory.get(id)
   const issue = server?.needs_auth ? 'Sign in to finish' : server?.status === 'failed' ? 'Connection failed' : undefined
   return {
-    id,
-    source: 'hermes',
+    ...identity('hermes', id),
     slug: row.name,
     name: known ? index[known] : title(row.name),
     description: row.description,
@@ -139,10 +137,10 @@ function composioEntry(slug: string, linked: Toolkit | undefined, ready: boolean
   const id = appId(slug)
   const issue = linked && linked.status !== 'ACTIVE' ? issues[linked.status.toLowerCase()] : undefined
   return {
-    id,
-    source: 'composio',
+    ...identity('composio', id),
     slug,
     name: linked?.name || index[slug] || slug,
+    account: linked?.alias,
     description: linked?.description || '',
     category: '',
     issue,
@@ -163,26 +161,28 @@ export type AppData = {
   composioReady: boolean
 }
 const states: AppState[] = ['connected', 'attention', 'pending', 'off', 'available']
-const sources: AppSource[] = ['nous', 'hermes', 'composio']
-const rank = (app: AppEntry) => states.indexOf(app.state) * 10 + sources.indexOf(app.source)
+const sources: AppSource[] = ['nous', 'composio', 'hermes']
+export const providerName = { nous: 'Nous', composio: 'Composio', hermes: 'Bot server' }
+export const via = { nous: 'Via Nous', composio: 'Via Composio', hermes: 'Via Bot server' }
+const identity = (source: AppSource, appId: string) => ({ id: source + '-' + appId, appId, source })
 
 export function mergeApps(data: AppData): AppEntry[] {
   const best = new Map<string, AppEntry>()
   const about = new Map<string, Pick<AppEntry, 'description' | 'category'>>()
   const add = (app?: AppEntry) => {
-    if (!app?.id) return
-    const known = about.get(app.id)
-    about.set(app.id, {
+    if (!app?.appId) return
+    const known = about.get(app.appId)
+    about.set(app.appId, {
       description: known?.description || app.description,
       category: known?.category || app.category,
     })
     const current = best.get(app.id)
-    if (!current || rank(app) < rank(current)) best.set(app.id, app)
+    if (!current || states.indexOf(app.state) < states.indexOf(current.state)) best.set(app.id, app)
   }
   const accounts = new Map(data.accounts?.map((row) => [row.connector, row]))
   for (const row of data.catalog ?? []) {
     const app = nousEntry(row, accounts.get(row.slug), data.labels?.[row.slug])
-    if (data.nousReady === false && app.state === 'available') about.set(app.id, app)
+    if (data.nousReady === false && app.state === 'available') about.set(app.appId, app)
     else add(app)
   }
   const servers = new Map(data.servers?.map((row) => [row.name, row]))
@@ -191,21 +191,48 @@ export function mergeApps(data: AppData): AppEntry[] {
   const linked = new Map(
     data.linked?.filter((row) => row.status === 'ACTIVE' || issues[row.status.toLowerCase()]).map((row) => [row.slug, row]),
   )
-  for (const slug of new Set([...linked.keys(), ...Object.keys(index)]))
+  for (const slug of new Set([...linked.keys(), ...directory.values()]))
     add(composioEntry(slug, linked.get(slug), data.composioReady))
   return Array.from(best.values(), (app) => ({
     ...app,
-    description: featured.get(app.id) || about.get(app.id)?.description || app.description,
-    category: about.get(app.id)?.category || '',
+    description: featured.get(app.appId) || about.get(app.appId)?.description || app.description,
+    category: about.get(app.appId)?.category || '',
   }))
 }
 
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 export const sortApps = (apps: AppEntry[]) =>
   apps.toSorted((a, b) => byName.compare(a.name, b.name) || a.id.localeCompare(b.id))
-export function popularApps(apps: AppEntry[]) {
-  const rows = new Map(apps.filter((app) => app.state === 'available').map((app) => [app.id, app]))
-  return [...featured.keys()].flatMap((id) => rows.get(id) ?? []).slice(0, popularCount)
+const displayOrder: AppState[] = ['attention', 'connected', 'pending', 'off', 'available']
+
+/** Search keeps its best match first. At home, show every existing connection and fill empty slots with suggestions. */
+export function providerGroups(apps: AppEntry[], searching = false) {
+  const grouped = new Map<AppSource, AppEntry[]>()
+  for (const app of apps) {
+    const rows = grouped.get(app.source)
+    if (rows) rows.push(app)
+    else grouped.set(app.source, [app])
+  }
+  const builtIn = new Set(grouped.get('nous')?.map((app) => app.appId))
+  const urgent = new Set(apps.filter((app) => app.state === 'attention').map((app) => app.source))
+  const order = searching ? [...grouped.keys()] : sources.toSorted((a, b) => Number(urgent.has(b)) - Number(urgent.has(a)))
+  return order.flatMap((source) => {
+    const rows = grouped.get(source)
+    if (!rows) return []
+    if (!searching) rows.sort((a, b) => {
+      if (a.state !== b.state) return displayOrder.indexOf(a.state) - displayOrder.indexOf(b.state)
+      if (a.state === 'available') {
+        // Give other services room to show apps that Nous doesn't offer.
+        const duplicate = Number(builtIn.has(a.appId)) - Number(builtIn.has(b.appId))
+        if (duplicate) return duplicate
+        const rank = (featuredOrder.get(a.appId) ?? featured.size) - (featuredOrder.get(b.appId) ?? featured.size)
+        if (rank) return rank
+      }
+      return byName.compare(a.name, b.name)
+    })
+    const previewCount = Math.max(3, rows.filter((app) => app.state !== 'available').length)
+    return [{ source, rows, previewCount }]
+  })
 }
 /** Names first, so typing "git" lists GitHub before an app that only mentions it. */
 export function searchApps(apps: AppEntry[], query: string) {
@@ -217,14 +244,15 @@ export function searchApps(apps: AppEntry[], query: string) {
       ? 0
       : name.split(/\s+/).some((word) => word.startsWith(text))
         ? 1
-        : name.includes(text) || app.id.includes(text)
+        : name.includes(text) || app.appId.includes(text)
           ? 2
-          : searchText(app.description + ' ' + app.category).includes(text)
+          : searchText(app.description + ' ' + app.category + ' ' + providerName[app.source]).includes(text)
             ? 3
             : 9
     if (place === 9) return
     // Prefer something the person already uses, then the well-known apps.
-    return place * 10 + (app.state !== 'available' ? 0 : featured.has(app.id) ? 1 : 2)
+    const priority = app.state === 'connected' ? 0 : app.state !== 'available' ? 10 : featured.has(app.appId) ? 20 : 30
+    return place * 100 + priority + sources.indexOf(app.source)
   }
   return apps
     .flatMap((app) => {

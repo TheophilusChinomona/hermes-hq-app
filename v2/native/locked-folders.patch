@@ -1,0 +1,250 @@
+diff --git a/App/Pages/More/Workspace/MoreWorkspacePages.swift b/App/Pages/More/Workspace/MoreWorkspacePages.swift
+index 1e9d9d2..97b4b8f 100644
+--- a/App/Pages/More/Workspace/MoreWorkspacePages.swift
++++ b/App/Pages/More/Workspace/MoreWorkspacePages.swift
+@@ -72,6 +72,11 @@ final class MoreWorkspace {
+     /// The gateway user's home, for "~" in paths; nil until `/api/profiles` answered (or when it is not under ".hermes").
+     private(set) var home: String?
+     private var homeAsked = false
++    /// The one folder a hosted gateway shows; nil when it shows any, or until it has said.
++    private(set) var lockedRoot: String?
++    private var lockedRootKnown = false
++    /// Folders the gateway would not show: Choose Folder does not offer them again.
++    var refused: Set<String> = []
+     var onHome: (() -> Void)?
+ 
+     init(context: MorePages.Context, kind: Kind) {
+@@ -92,6 +97,7 @@ final class MoreWorkspace {
+         profile = next
+         MoreBotChoice.save(next, page: "workspace", context: context)
+         root = nil
++        refused = []
+     }
+ 
+     func setChosen(_ path: String?) {
+@@ -125,6 +131,17 @@ final class MoreWorkspace {
+         }
+     }
+ 
++    /// Asks once per visit; a gateway that cannot say is asked again by the next folder.
++    func askLockedRoot() async {
++        guard !lockedRootKnown else { return }
++        do {
++            lockedRoot = try await workspace.lockedRoot()
++            lockedRootKnown = true
++        } catch {
++            AppLog.trace("pages", "workspace: the gateway did not say which folder it keeps to")
++        }
++    }
++
+     func display(_ path: String) -> String { MoreWorkspaceRoot.display(path, home: home) }
+ 
+     /// Whether `path` is inside a repository: nil when the gateway cannot say.
+@@ -207,7 +224,7 @@ final class MoreWorkspaceController: UITableViewController {
+     private enum HeaderRow { case bot, root }
+ 
+     private let space: MoreWorkspace
+-    private let mode: Mode
++    private var mode: Mode
+     private var content: Content = .loading
+     private var load: Task<Void, Never>?
+     private var opening: Task<Void, Never>?
+@@ -238,6 +255,8 @@ final class MoreWorkspaceController: UITableViewController {
+     private static let live = NSHashTable<MoreWorkspaceController>.weakObjects()
+     /// Chooser pages: called with the folder to use.
+     var onUse: ((String) -> Void)?
++    /// Choose Folder's first page: it opens on a folder the gateway does show when the enclosing one is refused.
++    private var isFirstChooser = false
+     private var useItem: UIBarButtonItem?
+ 
+     init(space: MoreWorkspace, mode: Mode) {
+@@ -436,6 +455,7 @@ final class MoreWorkspaceController: UITableViewController {
+ 
+     private func read(_ directory: String) async {
+         let space = self.space
++        async let lockedRoot: Void = isChooser ? space.askLockedRoot() : ()
+         do {
+             if showsChanges {
+                 let changes = MoreWorkspaceRoot.deduped(try await space.workspace.changes(in: directory))
+@@ -468,7 +488,11 @@ final class MoreWorkspaceController: UITableViewController {
+                 var entries = MoreWorkspaceRoot.deduped(try await space.workspace.list(directory))
+                 guard !Task.isCancelled else { return }
+                 noteFirstRead(nil)
+-                if isChooser { entries = entries.filter(\.isDirectory) }
++                if isChooser {
++                    entries = entries.filter(\.isDirectory)
++                    await lockedRoot   // whether there is an enclosing folder to offer
++                    guard !Task.isCancelled else { return }
++                }
+                 if entries.isEmpty && !isChooser {
+                     show(.state(.init(title: "Empty Folder", body: "There is nothing in this folder."), symbol: "folder", retry: false, choose: false))
+                 } else {
+@@ -478,6 +502,18 @@ final class MoreWorkspaceController: UITableViewController {
+             }
+         } catch {
+             guard !Task.isCancelled, !(error is CancellationError) else { return }
++            if isChooser, PagesREST.status(error) == 403 {
++                space.refused.insert(directory)
++                await lockedRoot
++                guard !Task.isCancelled else { return }
++                if isFirstChooser, let next = MoreWorkspaceRoot.chooserFallback(refused: directory, root: space.root?.path,
++                                                                               lockedRoot: space.lockedRoot) {
++                    mode = .chooser(next)
++                    title = MoreWorkspaceRoot.name(next)
++                    await read(next)
++                    return
++                }
++            }
+             let reason = (error as? MenusError)?.message ?? PagesREST.reason(error)
+             if !(error is MenusError), noteFirstRead(error) {
+                 // [mac] Stress test 2026-10-28 #10: the page's own line, and no Try Again for a page Hermes doesn't have.
+@@ -753,13 +789,14 @@ final class MoreWorkspaceController: UITableViewController {
+ 
+     // MARK: Choosing
+ 
+-    private func chooseFolder() {
++    func chooseFolder() {
+         let start = space.root.flatMap { MoreWorkspaceRoot.parent($0.path) ?? $0.path } ?? space.home ?? "/"
+-        pushChooser(start, animated: true)
++        pushChooser(start, first: true, animated: true)
+     }
+ 
+-    private func pushChooser(_ path: String, animated: Bool) {
++    private func pushChooser(_ path: String, first: Bool = false, animated: Bool) {
+         let page = MoreWorkspaceController(space: space, mode: .chooser(path))
++        page.isFirstChooser = first
+         page.onUse = onUse ?? { [weak self] chosen in
+             guard let self else { return }
+             self.space.setChosen(chosen)
+@@ -813,8 +850,12 @@ final class MoreWorkspaceController: UITableViewController {
+ 
+     /// Each header row is a card of its own: the bot is not a property of the folder (UX study #49).
+     private var contentSection: Int { headerRows.count }
+-    /// Chooser pages list the enclosing folder first, so any folder on the computer can be reached.
+-    private var parentRow: String? { isChooser ? directory.flatMap(MoreWorkspaceRoot.parent) : nil }
++    /// Chooser pages list the enclosing folder first, so any folder the gateway shows can be reached.
++    private var parentRow: String? {
++        guard isChooser, let directory,
++              let parent = MoreWorkspaceRoot.parent(directory, lockedRoot: space.lockedRoot) else { return nil }
++        return space.refused.contains(parent) ? nil : parent
++    }
+ 
+     override func numberOfSections(in tableView: UITableView) -> Int { contentSection + 1 }
+ 
+diff --git a/App/Sessions/ProjectFolderPicker.swift b/App/Sessions/ProjectFolderPicker.swift
+index 6b3e543..02df616 100644
+--- a/App/Sessions/ProjectFolderPicker.swift
++++ b/App/Sessions/ProjectFolderPicker.swift
+@@ -15,6 +15,8 @@ import UIKit
+     private(set) var folders: [WorkspaceEntry] = []
+     private(set) var phase: Phase = .loading
+     private(set) var home: String?
++    /// The one folder a hosted gateway shows: "Up" stops there.
++    private(set) var lockedRoot: String?
+     @ObservationIgnored private var visit = 0
+ 
+     init(workspace: ChatWorkspace, typed: String) {
+@@ -22,7 +24,7 @@ import UIKit
+         self.typed = typed
+     }
+ 
+-    var parent: String? { path.flatMap(ProjectFolderWords.parent(of:)) }
++    var parent: String? { path.flatMap { MoreWorkspaceRoot.parent($0, lockedRoot: lockedRoot) } }
+     var shownPath: String { path.map { MoreWorkspaceRoot.display($0, home: home) } ?? "" }
+ 
+     /// The first open: the home (for "~" and the Projects folder) and the gateway's default folder, then the first
+@@ -33,10 +35,13 @@ import UIKit
+         let profile = workspace.profile.map { [URLQueryItem(name: "profile", value: $0)] } ?? []
+         async let profiles = try? client.rest("GET", "/api/profiles", query: [], body: nil)
+         async let cwd = try? client.rest("GET", "/api/fs/default-cwd", query: profile, body: nil)
++        async let locked = try? workspace.lockedRoot()
+         let (profilesData, cwdData) = await (profiles, cwd)
++        lockedRoot = await locked ?? nil
+         home = profilesData.flatMap { try? JSONValue.parse($0) }.flatMap(MoreWorkspaceRoot.gatewayHome(profiles:))
+         let defaultFolder = cwdData.flatMap { try? JSONValue.parse($0) }?["cwd"]?.nonEmptyString
+-        let starts = ProjectFolderWords.starts(typed: typed, home: home, defaultFolder: defaultFolder)
++        let starts = ProjectFolderWords.starts(typed: typed, home: home, defaultFolder: defaultFolder,
++                                              lockedRoot: lockedRoot)
+         for candidate in starts {
+             if let listed = try? await workspace.list(candidate) {
+                 show(candidate, listed)
+diff --git a/HermesKit/Chat/ChatWorkspace.swift b/HermesKit/Chat/ChatWorkspace.swift
+index 88fd5c1..7737b05 100644
+--- a/HermesKit/Chat/ChatWorkspace.swift
++++ b/HermesKit/Chat/ChatWorkspace.swift
+@@ -73,6 +73,12 @@ nonisolated struct ChatWorkspace: Sendable {
+         return Self.sorted(entries)
+     }
+ 
++    /// The one folder a hosted (Docker) gateway shows, nil when it shows any. Short, so a folder list never waits long.
++    func lockedRoot() async throws -> String? {
++        let data = try await client.rest("GET", "/api/files", query: query([]), body: nil, timeout: 5)
++        return MoreWorkspaceRoot.lockedRoot(files: try ChatJSON.parse(data))
++    }
++
+     static func sorted(_ entries: [WorkspaceEntry]) -> [WorkspaceEntry] {
+         entries.sorted { a, b in
+             if a.isDirectory != b.isDirectory { return a.isDirectory }
+diff --git a/HermesKit/Model/ProjectFolderWords.swift b/HermesKit/Model/ProjectFolderWords.swift
+index 672ba76..9ea4a59 100644
+--- a/HermesKit/Model/ProjectFolderWords.swift
++++ b/HermesKit/Model/ProjectFolderWords.swift
+@@ -21,8 +21,9 @@ nonisolated enum ProjectFolderWords {
+     }
+ 
+     /// Where the browser opens, best first: what was already typed, the Projects folder in the gateway user's home,
+-    /// that home, the gateway's own default folder, then the top. The first that lists is used.
+-    static func starts(typed: String, home: String?, defaultFolder: String?) -> [String] {
++    /// that home, the gateway's own default folder, the one folder a hosted gateway keeps to, then the top. The first
++    /// that lists is used.
++    static func starts(typed: String, home: String?, defaultFolder: String?, lockedRoot: String? = nil) -> [String] {
+         var out: [String] = []
+         func add(_ path: String?) {
+             guard let path, case let clean = normalized(path), clean.hasPrefix("/"), !out.contains(clean) else { return }
+@@ -36,6 +37,7 @@ nonisolated enum ProjectFolderWords {
+         }
+         if let home { add(home + "/Projects"); add(home) }
+         add(defaultFolder)
++        add(lockedRoot)
+         add("/")
+         return out
+     }
+diff --git a/HermesKit/Pages/More/MoreWorkspaceRoot.swift b/HermesKit/Pages/More/MoreWorkspaceRoot.swift
+index d37fc94..d280804 100644
+--- a/HermesKit/Pages/More/MoreWorkspaceRoot.swift
++++ b/HermesKit/Pages/More/MoreWorkspaceRoot.swift
+@@ -107,6 +107,34 @@ nonisolated enum MoreWorkspaceRoot {
+         return parent.isEmpty ? "/" : parent
+     }
+ 
++    // MARK: The folder a hosted gateway keeps to
++
++    /// Whether `path` is `folder` or inside it.
++    static func within(_ path: String, _ folder: String) -> Bool {
++        path == folder || path.hasPrefix(folder == "/" ? "/" : folder + "/")
++    }
++
++    /// A Docker gateway may only show one folder ("/opt/data") and what is in it: `locked_root` in its
++    /// `GET /api/files` answer. nil for a gateway that shows any folder.
++    static func lockedRoot(files json: JSONValue) -> String? { folder(json["locked_root"]?.string) }
++
++    /// The folder holding `path`, nil at the top or at the folder the gateway keeps to.
++    static func parent(_ path: String, lockedRoot: String?) -> String? {
++        guard let path = folder(path), path != lockedRoot else { return nil }
++        return parent(path)
++    }
++
++    /// Where Choose Folder opens instead of `refused`, a folder the gateway would not show: the page's own folder,
++    /// or the one the gateway keeps to when the page's is outside it. nil when there is nowhere better.
++    static func chooserFallback(refused: String, root: String?, lockedRoot: String?) -> String? {
++        if let lockedRoot {
++            guard !within(refused, lockedRoot) else { return nil }
++            if let root, within(root, lockedRoot) { return root }
++            return lockedRoot
++        }
++        return root == refused ? nil : root
++    }
++
+     /// Where the root comes from, under its path (`PhoneFilesHeader`'s source line).
+     static func sourceLine(_ source: Source, chatTitle: String?) -> String {
+         switch source {

@@ -384,6 +384,8 @@ def assemble(src, mobile, *, profile=False):
     if mobile:
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1327-usage-availability.patch', cwd=BASE)
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1328-gbrain-installed.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/usage-widgets-shared.patch',
+        BASE / ('native/usage-widgets-mobile.patch' if mobile else 'native/usage-widgets-mac.patch'), cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1150-authority-rewind.patch', cwd=BASE)
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/a tester-1226-talk-transcription.patch', cwd=BASE)
     if not mobile:
@@ -418,6 +420,12 @@ def assemble(src, mobile, *, profile=False):
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-grocery-order.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/GroceryOrder.swift', src / 'HermesKit/Shopping/GroceryOrder.swift')
         shutil.copy2(BASE / 'native/CartQuantitiesSheet.swift', src / 'App/Shopping/CartQuantitiesSheet.swift')
+    # Choose Folder stays inside the one folder a hosted gateway shows.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/locked-folders.patch', cwd=BASE)
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
+        BASE / 'native/teammate-dismissals.patch',
+        BASE / 'native/tailscale-addresses.patch',
+        cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

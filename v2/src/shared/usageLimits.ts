@@ -25,6 +25,7 @@ export type ProviderLimits = {
   slug: string
   name: string
   account?: string
+  pooled?: boolean
   windows: Window[]
   notes: Note[]
   status?: string
@@ -56,8 +57,43 @@ function reset(value?: string | number | null) {
 export function activePlanWindows(groups: ProviderLimits[], now: number) {
   return groups.flatMap((group) => {
     const windows = group.windows.filter((w) => !w.resetsAt || w.resetsAt > now)
-    return windows.length ? [{ ...group, windows }] : []
+    if (windows.length) return [{ ...group, windows }]
+    return !group.windows.length && group.notes.length ? [group] : []
   })
+}
+
+const nousSlugs = new Set(['nous', 'nous-portal'])
+const warmableSubscriptions = new Set([
+  'nous',
+  'nous-portal',
+  'openai-codex',
+  'codex',
+  'opencode-go',
+  'copilot',
+  'github-copilot',
+  'copilot-acp',
+  'minimax',
+  'minimax-oauth',
+  'minimax-cn',
+  'minimax-coding',
+  'minimax-coding-plan',
+  'zai',
+  'glm',
+  'zhipu',
+  'kimi',
+  'moonshot',
+  'kimi-coding',
+  'kimi-coding-cn',
+  'qwen-oauth',
+  'xai-oauth',
+  'google-ai-ultra',
+  'google-account',
+  'solstice',
+  'cursor',
+])
+
+export function isNousSlug(slug?: string | null) {
+  return !!slug && nousSlugs.has(slug.trim().toLowerCase())
 }
 
 function claudeSubscription(row: ModelOptionProvider) {
@@ -71,15 +107,28 @@ export function canWarmUsage(row: ModelOptionProvider) {
   if (row.authenticated === false || row.is_user_defined || onDemand(row) || row.usage?.unavailable ||
       row.usage?.last_known || row.limit?.scope === 'account')
     return false
-  return ['nous', 'nous-portal', 'openai-codex', 'codex'].includes(row.slug.toLowerCase())
+  return warmableSubscriptions.has(row.slug.toLowerCase())
+}
+
+export function isColdUsage(row: ModelOptionProvider) {
+  if (!canWarmUsage(row)) return false
+  if (row.plan_usage?.paused_reason || list(row.plan_usage?.gauges).length) return false
+  const accounts = list(row.usage?.accounts)
+  if (accounts.length)
+    return accounts.some((a) => a.state === 'unknown' && !list(a.windows).length)
+  // Pay-as-you-go Nous accounts report `{ windows: [] }` and load credits from `usage.bars`.
+  if (isNousSlug(row.slug)) return !row.usage || row.free_tier_pending === true
+  return !list(row.usage?.windows).length
 }
 
 export function onDemand(row: ModelOptionProvider) {
+  const mode = (row as { fetch_mode?: unknown }).fetch_mode ??
+    (row.usage as { fetch_mode?: unknown } | null | undefined)?.fetch_mode
   return (
     row.authenticated !== false &&
     !row.is_user_defined &&
     !row.usage?.accounts?.length &&
-    row.usage?.on_demand === true
+    (row.usage?.on_demand === true || mode === 'on_demand')
   )
 }
 
@@ -190,12 +239,13 @@ export function openRouterUsage(report: SessionAccountUsage) {
   const lines = report.lines.filter((line) => typeof line === 'string' && line.length <= 256)
   const providers = lines.filter((line) => /^Provider:/i.test(line))
   if (providers.length !== 1 || !/^Provider: openrouter$/i.test(providers[0])) return
+  const money = '-?\\$(?:\\d{1,15}|\\d{1,3}(?:,\\d{3}){1,4})\\.\\d{2}'
   const balance = lines
-    .find((line) => /^Credits balance: \$\d{1,15}\.\d{2}$/.test(line))
+    .find((line) => new RegExp(`^Credits balance: (?:${money}|unlimited)$`, 'i').test(line))
     ?.slice('Credits balance: '.length)
   const spend = lines
     .find((line) =>
-      /^API key usage: \$\d{1,15}\.\d{2} total(?: • \$\d{1,15}\.\d{2} (?:today|this week|this month)){0,3}$/.test(line),
+      new RegExp(`^API key usage: ${money} total(?: • ${money} (?:today|this week|this month)){0,3}$`).test(line),
     )
     ?.slice('API key usage: '.length)
     .replace(' total', ' spent on this key')
@@ -237,7 +287,7 @@ export function providerLimits({
   const rows = catalog.filter((p) => p.authenticated !== false)
   const rate = rateWindows(stats, now)
   const fallback = stats?.plan_gauge ?? gauge
-  if ((fallback || bars?.available) && !catalog.some((p) => p.slug === 'nous'))
+  if ((fallback || bars?.available) && !catalog.some((p) => isNousSlug(p.slug)))
     rows.push({ slug: 'nous', name: 'Nous' })
   if (rate && !catalog.some((p) => matchesProvider(p, rate.provider)) && !rows.some((p) => matchesProvider(p, rate.provider)))
     rows.push({ slug: rate.provider, name: rate.provider })
@@ -304,6 +354,7 @@ export function providerLimits({
       for (const [i, account] of accounts.entries()) {
         const login = base(row, usage)
         login.account = label(account.label) || 'Account ' + (i + 1)
+        login.pooled = true
         if (account.state === 'ready' || account.state === 'limited')
           login.windows = windows(account.windows, now)
         const resetsAt = reset(account.resets_at)
@@ -317,13 +368,8 @@ export function providerLimits({
         }
         result.push(login)
       }
-    } else if (usage?.unavailable) {
-      if (usage.show_unavailable !== false) {
-        group.status ??= 'Unavailable'
-        group.notes.push({ label: 'Usage temporarily unavailable' })
-      }
     } else {
-      group.windows = windows(usage?.windows, now, usage?.summary_label)
+      group.windows = usage?.unavailable ? [] : windows(usage?.windows, now, usage?.summary_label)
       if (!group.windows.length && usage?.last_known) {
         const last = usage.last_known
         const asOf = reset(last.as_of)
@@ -346,6 +392,10 @@ export function providerLimits({
           }
         }
       }
+      if (!group.windows.length && usage?.unavailable && usage.show_unavailable !== false) {
+        group.status ??= 'Unavailable'
+        group.notes.push({ label: 'Usage temporarily unavailable' })
+      }
       if (group.windows.some((w) => w.left < 100 && !w.stale))
         group.shares = list(usage?.model_shares).flatMap((s) =>
           label(s.model_id) && Number.isFinite(s.percent) && s.percent > 0 && s.percent <= 100
@@ -354,7 +404,7 @@ export function providerLimits({
         )
     }
     if (
-      row.slug === 'nous' &&
+      isNousSlug(row.slug) &&
       !row.is_user_defined &&
       !group.windows.length &&
       !plan?.paused_reason &&
@@ -368,7 +418,7 @@ export function providerLimits({
           modelOnly: fallback.id === 'top_tier',
           resetsAt,
         })
-      else if (bars?.available && !plan) addBalance(group, bars, now)
+      else if (bars?.available) addBalance(group, bars, now)
     }
     if (openRouter && row === router) {
       group.balance = openRouter.balance

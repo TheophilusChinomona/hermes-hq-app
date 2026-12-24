@@ -83,17 +83,34 @@ extension PhoneDock {
         apps.tap()
         let options = app.buttons["connect-apps.options"].firstMatch
         let hidden = Bundle(for: PhoneDock.self).url(forResource: "page-toggle", withExtension: "txt") != nil
-        let broken = app.buttons["app-connect-github"].firstMatch, linked = app.buttons["app-manage-gmail"].firstMatch
+        let broken = app.buttons["app-connect-composio-github"].firstMatch, linked = app.buttons["app-manage-composio-gmail"].firstMatch
         XCTAssertTrue(broken.wait(for: \.isHittable, toEqual: true, timeout: 12))
         XCTAssertTrue(linked.waitForExistence(timeout: 6))
-        XCTAssertEqual(broken.label, "Reconnect GitHub")
+        XCTAssertEqual(broken.label, "Reconnect GitHub via Composio")
         XCTAssertLessThan(broken.frame.minY, linked.frame.minY)
         shot("Connect Apps")
         linked.tap()
         XCTAssertTrue(all["app-page"].firstMatch.waitForExistence(timeout: 8))
         XCTAssertTrue(all["app-page.connected"].firstMatch.waitForExistence(timeout: 6))
+        XCTAssertTrue(app.staticTexts["Via Composio"].firstMatch.exists)
         shot("Connected app")
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        if !hidden {
+            let searchField = app.textViews["connect-apps.search.field"].firstMatch
+            XCTAssertTrue(searchField.wait(for: \.isHittable, toEqual: true, timeout: 6))
+            searchField.tap()
+            searchField.typeText("Gmail")
+            let builtIn = app.buttons["app-manage-nous-gmail"].firstMatch
+            XCTAssertTrue(builtIn.waitForExistence(timeout: 6))
+            XCTAssertTrue(linked.exists)
+            XCTAssertEqual(builtIn.label, "Manage Gmail via Nous")
+            shot("Gmail through both providers")
+            builtIn.tap()
+            XCTAssertTrue(app.staticTexts["Via Nous"].firstMatch.waitForExistence(timeout: 6))
+            app.navigationBars.buttons["BackButton"].firstMatch.tap()
+            XCTAssertEqual(searchField.value as? String, "Gmail")
+            app.buttons["connect-apps.search.cancel"].firstMatch.tap()
+        }
         func openComposio() {
             XCTAssertTrue(options.wait(for: \.isHittable, toEqual: true, timeout: 6))
             options.tap()

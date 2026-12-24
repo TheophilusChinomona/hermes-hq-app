@@ -37,7 +37,7 @@ export function QuickUsage({ chat, current, fallback }: { chat: Thread; current?
   const direction = useUsageDirection()
   const { profile, sid, usage } = chat
   const entry = useUsageProfile(profile)
-  const { stats, groups, activeSlug, source } = useUsage(entry, {
+  const { stats, groups, activeSlug } = useUsage(entry, {
     sid,
     current: current || chat.modelOverride?.provider || chat.provider,
     fallback,
@@ -50,13 +50,16 @@ export function QuickUsage({ chat, current, fallback }: { chat: Thread; current?
   const context =
     used != null && max != null && Number.isFinite(used) && Number.isFinite(max) && used >= 0 && max > 0
   const target = activeSlug.trim().toLowerCase()
-  const brand = source === 'status' && target ? providerMark(target) : ''
-  const matched = groups.filter(
-    (g) => g.slug.toLowerCase() === target || (!!brand && providerMark(g.slug) === brand),
-  )
-  const group = matched.length === 1 && !matched[0].account ? matched[0] : undefined
+  const exact = groups.filter((g) => g.slug.toLowerCase() === target)
+  const brand = !exact.length && target ? providerMark(target) : ''
+  const matched = exact.length
+    ? exact
+    : brand
+      ? groups.filter((g) => providerMark(g.slug) === brand)
+      : []
+  const group = matched.length === 1 && !matched[0].pooled ? matched[0] : undefined
   const plan =
-    group?.status === 'Rate limited'
+    group?.status === 'Rate limited' || group?.status === 'Paused'
       ? undefined
       : group && primaryWindow({ ...group, windows: group.windows.filter((w) => !w.modelOnly) })
   const reading = plan && group && allowance(plan.left, group.precision, direction)

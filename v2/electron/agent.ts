@@ -15,7 +15,8 @@ const source = readFileSync(
   'utf8',
 )
 const missing =
-  'This feature needs the local Hermes Agent source installation and a matching profile on this Mac.'
+  'This feature needs the local Hermes Agent source installation and a matching profile on this ' +
+  (process.platform === 'darwin' ? 'Mac.' : 'computer.')
 
 export function localRoster(profiles: Profiles) {
   const install = localSource()
@@ -43,6 +44,19 @@ export function localRoster(profiles: Profiles) {
     profiles.local.set(name, path)
     return toBot({ name, path })
   })
+}
+
+// Windows limits a command line to 32,767 characters, which this helper exceeds,
+// and its Python reads pipes in the local code page unless told otherwise.
+const stdinLoader =
+  'import sys; n = int(sys.stdin.buffer.readline()); exec(compile(sys.stdin.buffer.read(n), "hq_helper", "exec"))'
+
+export function pythonHelper(code: string, args: string[], payload: string, platform = process.platform) {
+  if (platform !== 'win32') return { args: ['-I', '-c', code, ...args], input: payload }
+  return {
+    args: ['-I', '-X', 'utf8', '-c', stdinLoader, ...args],
+    input: Buffer.byteLength(code) + '\n' + code + payload,
+  }
 }
 
 export function localProfile(profiles: Profiles, name: string) {
@@ -108,10 +122,11 @@ function call<M extends keyof LocalOperations>(
   if (op === 'agentDelivery') timeout = 150_000
   if (op === 'agentRun') timeout = 180_000
   if (op === 'agentCardEstimate') timeout = 75_000
+  const helper = pythonHelper(source, [root, home, op], payload)
   return new Promise((done, fail) => {
     const child = execFile(
       python,
-      ['-I', '-c', source, root, home, op],
+      helper.args,
       {
         env,
         cwd,
@@ -139,7 +154,7 @@ function call<M extends keyof LocalOperations>(
       },
     )
     child.stdin?.on('error', () => {})
-    child.stdin?.end(payload)
+    child.stdin?.end(helper.input)
   })
 }
 

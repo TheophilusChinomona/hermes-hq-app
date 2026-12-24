@@ -1,0 +1,76 @@
+diff --git a/HermesKit/Chat/UsageLimits.swift b/HermesKit/Chat/UsageLimits.swift
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -371,18 +371,32 @@ nonisolated enum UsageLimitsModel {
+     static let refilledNote = "Refilled"
+     static let limitsUnavailable = "Limits unavailable"
+ 
++    static func isNousSlug(_ slug: String) -> Bool {
++        ["nous", "nous-portal"].contains(slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
++    }
++
++    private static let warmableSubscriptions: Set<String> = [
++        "nous", "nous-portal", "openai-codex", "codex", "opencode-go",
++        "copilot", "github-copilot", "copilot-acp",
++        "minimax", "minimax-oauth", "minimax-cn", "minimax-coding", "minimax-coding-plan",
++        "zai", "glm", "zhipu",
++        "kimi", "moonshot", "kimi-coding", "kimi-coding-cn",
++        "qwen-oauth", "xai-oauth", "google-ai-ultra", "google-account", "solstice", "cursor"
++    ]
++
+     /// inventory omits usage on an OAuth fetch error; that is not a pay-as-you-go login.
+     static func isClaude(_ row: ModelProviderRow) -> Bool {
+-        ["anthropic", "claude", "claude-code"].contains(row.slug.lowercased())
++        ["anthropic", "claude", "claude-code", "claude-subscription",
++         "claude-subscription-directsdk-experimental"].contains(row.slug.lowercased())
+     }
+ 
+     /// The catalog has no upstream error/Retry-After field. Do not amplify missing Claude usage with
+     /// the warm-up retry; the ordinary event-driven refresh cadence can recover it later.
+     static func canWarmUsage(_ row: ModelProviderRow) -> Bool {
+-        guard !isClaude(row) else { return false }
++        guard row.authenticated != false, !row.models.isEmpty, row.limit?.account != true else { return false }
+         // A missing usage key on an arbitrary API provider is a complete catalog answer, not an endless
+-        // pending quota. These subscription backends alone use inventory's omitted-usage warm-up contract.
+-        return row.usage != nil || ["nous", "nous-portal", "openai-codex", "codex"].contains(row.slug.lowercased())
++        // pending quota. Built-in subscription backends use inventory's warm-up contract.
++        return warmableSubscriptions.contains(row.slug.lowercased())
+     }
+ 
+     private static func passed(_ date: Date?, _ now: Date) -> Bool { date.map { $0 <= now } ?? false }
+@@ -448,8 +462,12 @@ nonisolated enum UsageLimitsModel {
+     static func worthAskingAgain(_ options: ModelOptions) -> Bool {
+         options.providers.contains { row in
+             guard row.authenticated != false, !row.models.isEmpty, canWarmUsage(row) else { return false }
+-            if let accounts = row.usage?.accounts { return accounts.contains { $0.state == .unknown && $0.windows.isEmpty } }
+-            return row.usage == nil && row.plan == nil
++            if let plan = row.plan, !plan.gauges.isEmpty || !(plan.pausedReason?.isEmpty ?? true) { return false }
++            if let accounts = row.usage?.accounts, !accounts.isEmpty {
++                return accounts.contains { $0.state == .unknown && $0.windows.isEmpty }
++            }
++            if isNousSlug(row.slug) { return row.usage == nil || row.freeTierPending }
++            return row.usage?.windows.isEmpty ?? true
+         }
+     }
+ 
+diff --git a/HermesKit/Chat/SidebarUsage.swift b/HermesKit/Chat/SidebarUsage.swift
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -258,14 +258,13 @@ nonisolated enum SidebarUsage {
+     static func hasPendingUsage(_ row: ModelProviderRow) -> Bool {
+         guard row.authenticated != false, !row.models.isEmpty else { return false }
+         if row.limit?.account == true { return false }
+-        // Missing usage is not evidence that an API-key quota is loading. Only known subscription providers
+-        // have a bounded warm-up when inventory omits usage; an omitted OpenRouter usage clears its old cap too.
+-        if row.usage == nil, !UsageLimitsModel.canWarmUsage(row) { return false }
+-        if row.slug == "openrouter", let usage = row.usage, usage.windows.isEmpty, usage.accounts?.isEmpty != false { return false }
+         if row.plan != nil || UsageLimitsModel.isClaude(row) { return false }
++        if !UsageLimitsModel.canWarmUsage(row) { return false }
++        if row.slug == "openrouter", let usage = row.usage, usage.windows.isEmpty, usage.accounts?.isEmpty != false { return false }
+         if let accounts = row.usage?.accounts, !accounts.isEmpty {
+             return accounts.contains { $0.state == .unknown && $0.windows.isEmpty }
+         }
++        if UsageLimitsModel.isNousSlug(row.slug) { return row.usage == nil || row.freeTierPending }
+         return row.usage?.windows.isEmpty ?? true
+     }
+ 

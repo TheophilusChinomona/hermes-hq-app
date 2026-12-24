@@ -68,9 +68,10 @@ internal fun nousBars(json: JSONObject, owner: ProviderKey, now: Long): Suppleme
     return Supplement(owner, block, expiry)
 }
 
-private val balance = Regex("""Credits balance: \$[0-9]{1,15}\.[0-9]{2}""")
+private const val MONEY = """-?\$(?:[0-9]{1,15}|[0-9]{1,3}(?:,[0-9]{3}){1,4})\.[0-9]{2}"""
+private val balance = Regex("""Credits balance: (?:$MONEY|unlimited)""", RegexOption.IGNORE_CASE)
 private val spend = Regex(
-    """API key usage: \$[0-9]{1,15}\.[0-9]{2} total(?: • \$[0-9]{1,15}\.[0-9]{2} (?:today|this week|this month)){0,3}""",
+    """API key usage: $MONEY total(?: • $MONEY (?:today|this week|this month)){0,3}""",
 )
 
 /** Never render lines from /usage. Only the two exact numeric forms on a unique OpenRouter route. */
@@ -99,13 +100,15 @@ internal fun parseClaw(json: JSONObject, provider: String, now: Long): ClawStatu
     val brand = providerBrand(route)
     val blocks = json.rows("providers", MAX_PROVIDERS).mapIndexedNotNull { index, row ->
         val gauges = row.windows(claw = true).filter { it.live(now) }
-        if (gauges.isEmpty()) return@mapIndexedNotNull null
         val slug = row.string("provider")?.lowercase().orEmpty()
-        val title = providerTitle(slug, row.string("displayName"))
+        val display = row.string("displayName") ?: row.string("display_name")
+        val hasError = row.string("error") != null
+        if (gauges.isEmpty() && !(hasError && (slug.isNotEmpty() || display != null))) return@mapIndexedNotNull null
+        val title = providerTitle(slug, display)
         val plan = safeLabel(row.string("plan"))
         val name = listOfNotNull(title, plan).joinToString(" · ")
         val current = route.isNotEmpty() && (route == slug || brand != "custom" && brand == providerBrand(slug))
-        val notes = if (row.string("error") == null) emptyList() else listOf("Some usage couldn’t be refreshed")
+        val notes = if (!hasError) emptyList() else listOf("Some usage couldn’t be refreshed")
         QuotaBlock(identity(slug, name, index.toString()), providerBrand(slug), name, current, gauges, notes)
     }
     val updated = parseTime(json.opt("updatedAt"), openClaw = true)?.coerceAtMost(now) ?: now
@@ -126,7 +129,9 @@ internal data class QuotaSnapshot(
         if (claw != null) {
             claw.blocks.forEach { block ->
                 val gauges = output.live(block.gauges)
-                if (gauges.isNotEmpty()) output.add(block.copy(gauges = gauges))
+                if (gauges.isNotEmpty() || (block.gauges.isEmpty() && block.notes.isNotEmpty())) {
+                    output.add(block.copy(gauges = gauges))
+                }
             }
         } else if (catalog != null) {
             val active = catalog.active(provider)
@@ -135,7 +140,11 @@ internal data class QuotaSnapshot(
             }
             val bars = extras.bars
             if (bars != null && bars.owner == catalog.nousKey() && output.future(bars.expiresAt) && !output.hasNous) {
-                val current = if (active == null) catalog.selected == "nous" else active.slug == "nous"
+                val current = if (active == null) {
+                    catalog.selected == "nous" || catalog.selected == "nous-portal"
+                } else {
+                    active.slug == "nous" || active.slug == "nous-portal"
+                }
                 output.add(bars.value.copy(current = current))
             }
         }
@@ -204,7 +213,7 @@ private class Projection(private val now: Long) {
         ) {
             if (gauges.isEmpty() && details.isEmpty()) return
             val name = listOfNotNull(row.title, account).joinToString(" · ")
-            if (row.slug == "nous") hasNous = true
+            if (row.slug == "nous" || row.slug == "nous-portal") hasNous = true
             add(QuotaBlock(id, brand, name, current, gauges, details, shares))
         }
 
@@ -234,18 +243,18 @@ private class Projection(private val now: Long) {
 
         val picker = extras.picker[row.key]?.takeIf { row.onDemand && future(it.expiresAt) }
         val usage = base.merge(picker)
-        if (usage.unavailable) {
-            append(emptyList(), if (usage.showUnavailable) notes + "Usage temporarily unavailable" else notes)
-            return
-        }
         val validUntil = if (row.onDemand) picker?.expiresAt ?: readAt?.plus(SUPPLEMENT_LIFETIME) else null
-        val windows = if (validUntil == null || validUntil > now) live(usage.windows) else emptyList()
+        val windows = if (!usage.unavailable && (validUntil == null || validUntil > now)) live(usage.windows) else emptyList()
         val last = usage.lastKnown
         val stale = if (windows.isEmpty() && last != null && last.expiresAt > now) {
             last.windows.filter { it.live(now) }.map {
                 it.copy(expiresAt = minOf(last.expiresAt, it.resetsAt ?: Long.MAX_VALUE))
             }
         } else emptyList()
+        if (windows.isEmpty() && stale.isEmpty() && usage.unavailable) {
+            append(emptyList(), if (usage.showUnavailable) notes + "Usage temporarily unavailable" else notes)
+            return
+        }
         val visible = if (windows.isNotEmpty()) {
             future(validUntil)
             windows

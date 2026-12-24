@@ -53,3 +53,21 @@ test('a matching digest without delivery IDs stays uncertain on current submissi
   assert.deepEqual([...doubtful], ['a'])
   assert.deepEqual([...delivered([current], [{...echo, input_id:'a'}])], ['a'])
 })
+
+test('stored history confirms a send by its submission ID wherever the gateway puts it', () => {
+  const current = {...entry, submitted: sendDigest('Yes')}
+  for (const ids of [
+    {submission_id: 'a'},
+    {display_metadata: {submission_id: 'a'}},
+    {display_metadata: {input_id: 'a'}},
+    {admission_id: 'new', display_metadata: {submission_id: 'a'}},
+    // Two sends joined into one turn are both stored.
+    {display_metadata: {submission_id: 'other', submission_ids: ['other', 'a']}},
+  ]) assert.deepEqual([...delivered([current], [{...echo, ...ids}])], ['a'], JSON.stringify(ids))
+  // Another device's identical words neither confirm this send nor cast doubt on it.
+  const doubtful = new Set<string>()
+  assert.equal(delivered([current], [{...echo, display_metadata: {submission_id: 'other'}}], doubtful).size, 0)
+  assert.equal(doubtful.size, 0)
+  assert.equal(delivered([{...current, admission: 'ours'}],
+    [{...echo, admission_id: 'foreign', display_metadata: {submission_id: 'a'}}]).size, 0)
+})

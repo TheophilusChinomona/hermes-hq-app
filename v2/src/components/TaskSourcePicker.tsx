@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
@@ -7,9 +8,10 @@ import { openGateways } from '../native'
 
 export function TaskSourcePicker({ value, change }: { value: string; change: (value: string) => void }) {
   const [menu, showMenu] = useState<MenuPoint>()
-  const gateway = useHQ(s => s.host?.gatewayName || 'This Mac')
+  const gateway = useHQ(s => s.host?.gatewayName || thisComputer(s.host?.platform))
+  const local = useHQ(s => thisComputer(s.host?.platform))
   const catalog = useResource(() => window.hq.call('gatewayList', undefined), [], true)
-  const roots = [{ id: '', name: 'This Mac' }, ...(catalog.value?.gateways ?? [])]
+  const roots = [{ id: '', name: local }, ...(catalog.value?.gateways ?? [])]
   const names = new Map(roots.map((row, i) => [row.id, row.name +
     (roots.filter(other => other.name === row.name).length > 1 ? ' ' + (roots.slice(0, i).filter(other => other.name === row.name).length + 1) : '')]))
   const current = catalog.value?.active ?? ''

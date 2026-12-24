@@ -244,6 +244,53 @@ export function localInstallation() {
   return bootstrap('default') ? 'installed' : 'missing'
 }
 
+// Windows keeps Hermes data in Local AppData. The code is installed beside it
+// by the script installer, or inside a package only the CLI can point to.
+let installedRoot: string | undefined
+
+export function hermesHomeDir() {
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    const local = join(process.env.LOCALAPPDATA, 'hermes')
+    if (existsSync(local)) return local
+  }
+  return join(homedir(), '.hermes')
+}
+
+export async function hydrateWindowsInstall() {
+  if (process.platform !== 'win32' || process.env.HQ_BOT_HERMES || process.env.HQ_BOT_TEST_HOME) return
+  const { bin, env, cwd } = localCommand()
+  try {
+    const { stdout } = await exec(bin, ['--version'], { cwd, env, timeout: 15000, windowsHide: true })
+    installedRoot = /^Install directory: (.+?)\r?$/m.exec(stdout)?.[1]
+  } catch {
+    // Without a CLI there is no packaged install to find.
+  }
+}
+
+function findWindowsSource(base: string) {
+  for (const root of [join(base, 'hermes-agent'), installedRoot]) {
+    if (!root || !existsSync(join(root, 'hermes_constants.py'))) continue
+    // The data folder's copy comes first: Windows blocks running one inside a Store package.
+    const bundled = [join(base, 'tools'), join(root, '..', 'tools')].flatMap((tools) => {
+      try {
+        return readdirSync(tools)
+          .filter((name) => /^python-3\.\d+\.\d+/.test(name))
+          .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))
+          .map((name) => join(tools, name, 'python.exe'))
+      } catch {
+        return []
+      }
+    })
+    const python = [
+      join(root, 'venv/Scripts/python.exe'),
+      join(root, '.venv/Scripts/python.exe'),
+      ...bundled,
+    ].find((candidate) => isExecutableFile(candidate))
+    // The faster attach script isn't shipped here, so attaching uses the CLI.
+    if (python) return { python, script: undefined, base, root }
+  }
+}
+
 function findSourceAt(base: string) {
   let realBase: string
   try {
@@ -251,6 +298,7 @@ function findSourceAt(base: string) {
   } catch {
     return
   }
+  if (process.platform === 'win32') return findWindowsSource(realBase)
   const script = join(realBase, 'hermes-agent/ui-tui/scripts/gateway_bootstrap.py')
   if (!existsSync(script)) return
   let realScript: string
@@ -287,9 +335,9 @@ function findSourceAt(base: string) {
 // Only run a helper under the local Hermes installation, never in a bot workspace.
 export function bootstrap(profile: string) {
   if (process.env.HQ_BOT_HERMES) return
-  const targetBase = resolve(process.env.HERMES_HOME || join(homedir(), '.hermes'))
+  const targetBase = resolve(process.env.HERMES_HOME || hermesHomeDir())
   const source = findSourceAt(targetBase)
-  if (!source) return
+  if (!source?.script) return
   const { base, python, script, root } = source
   const home = profile === 'default' ? base : join(base, 'profiles', profile)
   if (!existsSync(home)) return
@@ -298,7 +346,7 @@ export function bootstrap(profile: string) {
 
 export function localSource() {
   if (process.env.HQ_BOT_HERMES && !process.env.HERMES_HOME) return
-  const defaultBase = join(homedir(), '.hermes')
+  const defaultBase = hermesHomeDir()
   if (process.env.HERMES_HOME) {
     const fromEnv = findSourceAt(resolve(process.env.HERMES_HOME))
     if (fromEnv) return fromEnv

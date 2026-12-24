@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type * as W from '../vendor/hermes/gateway-contract.generated'
-import {checkSnapshot,protectedChat} from '../src/shared/sessionReview'
+import {allowedWhileWorking,checkSnapshot,protectedChat} from '../src/shared/sessionReview'
 import { storedId } from '../src/shared/identity'
 import type { Ops } from '../src/shared/types'
 import { localProfile } from './agent'
@@ -98,7 +98,7 @@ export async function filteredSessions(
 type Request = Ops['sessionAction'][0]
 
 export function checkSessionEdit(
-  q: Pick<Request, 'profile' | 'sid' | 'listed'>,
+  q: Pick<Request, 'profile' | 'sid' | 'listed'> & { action?: Request['action'] },
   snapshot: W.CanonicalSnapshot,
 ) {
   const { sid } = q
@@ -109,17 +109,17 @@ export function checkSessionEdit(
     !Number.isSafeInteger(snapshot.execution_generation)
   )
     throw new Error('The conversation changed. Refresh and try again.')
-  checkSnapshot(q.listed,snapshot)
+  checkSnapshot(q.listed,snapshot,q.action)
   if (protectedChat(snapshot.info))
     throw new Error('The main chat and task conversations are protected.')
-  if (
+  if (!allowedWhileWorking(q.action) && (
     snapshot.running ||
     snapshot.queue_held ||
     snapshot.pending?.length ||
     snapshot.prompts?.length ||
     snapshot.pending_connection ||
     snapshot.open_requests?.length
-  )
+  ))
     throw new Error('Finish the current reply, queue or request before changing this chat.')
 }
 

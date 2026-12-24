@@ -96,8 +96,14 @@ internal data class QuotaCatalog(
 
     fun nousKey(): ProviderKey? {
         if (truncated) return null
-        if ("nous" !in bySlug && selected == "nous") return ProviderKey("nous", null, null, null, null, null)
-        val row = unique("nous") ?: return null
+        val slug = when {
+            "nous" in bySlug -> "nous"
+            "nous-portal" in bySlug -> "nous-portal"
+            selected == "nous" || selected == "nous-portal" ->
+                return ProviderKey(selected, null, null, null, null, null)
+            else -> return null
+        }
+        val row = unique(slug) ?: return null
         return row.key.takeIf {
             row.builtInSingle && !row.onDemand && row.plan?.paused != true && row.plan?.gauges.isNullOrEmpty()
         }
@@ -147,8 +153,15 @@ private fun JSONObject.meterStyle(): MeterStyle {
 
 internal fun JSONObject.windows(claw: Boolean = false): List<Gauge> =
     rows("windows", 32).mapIndexedNotNull { index, item ->
-        val used = item.number(if (claw) "usedPercent" else "used_percent") ?: return@mapIndexedNotNull null
-        val dateKey = if (claw) "resetAt" else "resets_at"
+        val used = item.number(if (claw) "usedPercent" else "used_percent")
+            ?: if (claw) item.number("used_percent") else null
+        used ?: return@mapIndexedNotNull null
+        val dateKey = when {
+            !claw -> "resets_at"
+            !item.isNull("resetAt") -> "resetAt"
+            !item.isNull("resets_at") -> "resets_at"
+            else -> "resetsAt"
+        }
         val reset = parseTime(item.opt(dateKey), claw)
         if (reset == null && !item.isNull(dateKey)) return@mapIndexedNotNull null
         val label = safeLabel(item.string("label")) ?: if (claw) "Window ${index + 1}" else "Allowance"

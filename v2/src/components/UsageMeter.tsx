@@ -1,7 +1,7 @@
 import { uiText } from '../shared/localization'
 import { allowance, usageTitle, type UsageDirection } from '../shared/allowance'
 import { useUsageDirection } from './useUsage'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowUpDown, CalendarDays, Clock3, RefreshCw, X } from 'lucide-react'
 import { providerMark } from '../shared/header-model'
@@ -41,7 +41,9 @@ function Rings({ groups }: { groups: ProviderLimits[] }) {
   const direction = useUsageDirection()
   const group = groups[0]
   const more = groups.length > 1
-  const main = !more && !group.status && primaryWindow(group)
+  const blocked = !more && group.status === 'Rate limited'
+  const paused = !more && group.status === 'Paused'
+  const main = !more && !blocked && !paused && primaryWindow(group)
   const windows = main
     ? group.windows.filter((w) => w === main || (!w.modelOnly && (!w.expiresAt || w.stale)))
     : []
@@ -84,7 +86,7 @@ function Rings({ groups }: { groups: ProviderLimits[] }) {
         ) : (
           <circle
             className="limit-track"
-            data-blocked={(group.status?.endsWith('limited') && !more) || undefined}
+            data-blocked={blocked || undefined}
             cx="17"
             cy="17"
             r="15.75"
@@ -436,34 +438,16 @@ export function ProviderDetails({
   )
 }
 
-export function UsageMeter({
-  host,
-  groups,
-  accounts,
-  loading,
-  reload,
-}: {
-  host: HTMLElement | null
-  groups: ProviderLimits[]
-  accounts: Account[]
-  loading: boolean
-  reload: () => void
-}) {
-  const id = useId()
-  const direction = useUsageDirection()
-  const trigger = useRef<HTMLButtonElement>(null)
-  const popup = useRef<HTMLDivElement>(null)
-  const focused = useRef<HTMLElement | null>(null)
-  const timer = useRef<number>(undefined)
-  const [mode, setMode] = useState<'closed' | 'preview' | 'pinned'>('closed')
-  const pinned = mode === 'pinned'
+export type PinnedMeter = {
+  triggerKey: string
+  sourceKey: string
+  button: HTMLButtonElement | null
+}
+
+function useLiveClock(active: boolean) {
   const [now, setNow] = useState(Date.now)
-  const single = groups.length === 1
-  const title = single ? name(groups[0]) : 'Usage for ' + groups.length + ' providers'
-  const cancel = () => window.clearTimeout(timer.current)
-  useEffect(() => cancel, [])
   useEffect(() => {
-    if (mode === 'closed') return
+    if (!active) return
     let clock: number | undefined
     const sync = () => {
       window.clearInterval(clock)
@@ -477,44 +461,173 @@ export function UsageMeter({
       offVisibilityChange(sync)
       window.clearInterval(clock)
     }
-  }, [mode])
+  }, [active])
+  return now
+}
+
+export function PinnedUsageDialog({
+  id,
+  host,
+  pinned,
+  accounts,
+  source,
+  loading,
+  reload,
+  onClose,
+  closeRef,
+}: {
+  id: string
+  host: HTMLElement
+  pinned: PinnedMeter | null
+  accounts: Account[]
+  source: ProviderLimits
+  loading: boolean
+  reload: () => void
+  onClose: () => void
+  closeRef: MutableRefObject<() => void>
+}) {
+  const direction = useUsageDirection()
+  const popup = useRef<HTMLDivElement>(null)
+  const focused = useRef<HTMLElement | null>(null)
+  const now = useLiveClock(!!pinned)
+
+  function close() {
+    if (popup.current?.matches(':popover-open')) popup.current.hidePopover()
+    const target =
+      (pinned?.button?.isConnected ? pinned.button : null) ??
+      host.querySelector<HTMLButtonElement>('.limit-meter')
+    onClose()
+    target?.focus({ preventScroll: true })
+  }
+  closeRef.current = close
+
   useLayoutEffect(() => {
     const el = popup.current
-    if (!el || mode === 'closed') return
+    if (!el) return
+    if (!pinned) {
+      if (el.matches(':popover-open')) el.hidePopover()
+      return
+    }
     if (!el.matches(':popover-open')) el.showPopover()
-    if (mode === 'pinned') {
-      // Start the reveal at the chosen mark on either edge of the window.
-      const button = trigger.current!.getBoundingClientRect()
+    // Start the reveal at the chosen mark on either edge of the window.
+    const anchor =
+      (pinned.button?.isConnected ? pinned.button : null) ??
+      host.querySelector<HTMLButtonElement>('.limit-meter')
+    if (anchor) {
+      const button = anchor.getBoundingClientRect()
       el.style.setProperty('--unfold-x', button.left + button.width / 2 - el.offsetLeft + 'px')
       el.style.setProperty('--unfold-y', button.top + button.height / 2 - el.offsetTop + 'px')
-      const target = el.querySelector<HTMLElement>('[data-source]') ?? el.querySelector('button')
-      target?.focus({ preventScroll: true })
     }
-  }, [mode])
+    const target = el.querySelector<HTMLElement>('[data-source]') ?? el.querySelector('button')
+    target?.focus({ preventScroll: true })
+  }, [pinned, host])
+
   useLayoutEffect(() => {
     // A timed reset can remove the focused allowance while the popover stays open.
     if (pinned && focused.current?.isConnected === false && document.activeElement === document.body)
       popup.current?.querySelector<HTMLButtonElement>('header .icon-button')?.focus({ preventScroll: true })
   })
+
+  return createPortal(
+    <div
+      className="limit-detail"
+      id={id}
+      popover="auto"
+      role="dialog"
+      aria-label={usageTitle(direction)}
+      ref={popup}
+      onFocus={(e) => {
+        focused.current = e.target
+      }}
+      onBeforeToggle={(e) => {
+        if (e.newState === 'closed') onClose()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          close()
+        }
+      }}
+      onBlur={(e) => {
+        if (
+          e.relatedTarget &&
+          e.relatedTarget !== pinned?.button &&
+          !e.currentTarget.contains(e.relatedTarget)
+        )
+          popup.current?.hidePopover()
+      }}
+    >
+      {pinned && (
+        <UsageOverview
+          accounts={accounts}
+          source={source}
+          now={now}
+          reload={reload}
+          loading={loading}
+          close={close}
+        />
+      )}
+    </div>,
+    host,
+  )
+}
+
+export function UsageMeter({
+  triggerKey,
+  sourceKey,
+  host,
+  groups,
+  pinnedId,
+  isPinned,
+  onPin,
+  onClosePinned,
+}: {
+  triggerKey: string
+  sourceKey: string
+  host: HTMLElement | null
+  groups: ProviderLimits[]
+  pinnedId: string
+  isPinned: boolean
+  onPin: (pinned: PinnedMeter) => void
+  onClosePinned: () => void
+}) {
+  const previewId = useId()
+  const direction = useUsageDirection()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  const timer = useRef<number>(undefined)
+  const [previewing, setPreviewing] = useState(false)
+  const now = useLiveClock(previewing)
+  const single = groups.length === 1
+  const title = single ? name(groups[0]) : 'Usage for ' + groups.length + ' providers'
+  const cancel = () => window.clearTimeout(timer.current)
+  useEffect(() => cancel, [])
+  useLayoutEffect(() => {
+    const el = popup.current
+    if (!el) return
+    if (previewing && !isPinned) {
+      if (!el.matches(':popover-open')) el.showPopover()
+    } else if (el.matches(':popover-open')) {
+      el.hidePopover()
+    }
+  }, [previewing, isPinned])
   function preview() {
     cancel()
-    if (mode !== 'closed') return
+    if (previewing || isPinned) return
     timer.current = window.setTimeout(() => {
-      if (!document.querySelector(':popover-open,dialog[open],[role="menu"]')) setMode('preview')
+      const blocked = Array.from(
+        document.querySelectorAll(':popover-open,dialog[open],[role="menu"]'),
+      ).some((el) => !el.contains(trigger.current))
+      if (!blocked) setPreviewing(true)
     }, 250)
   }
   function leave() {
     cancel()
-    if (mode !== 'preview') return
+    if (!previewing) return
     timer.current = window.setTimeout(() => {
       if (!trigger.current?.matches(':hover') && !popup.current?.matches(':hover'))
         popup.current?.hidePopover()
     }, 120)
-  }
-  function close() {
-    cancel()
-    popup.current?.hidePopover()
-    trigger.current?.focus({ preventScroll: true })
   }
   return (
     <>
@@ -522,10 +635,10 @@ export function UsageMeter({
         type="button"
         className="limit-meter"
         ref={trigger}
-        data-preview={mode === 'preview' || undefined}
-        popoverTarget={id}
+        data-preview={(previewing && !isPinned) || undefined}
+        popoverTarget={isPinned ? pinnedId : previewId}
         aria-haspopup="dialog"
-        aria-expanded={mode !== 'closed'}
+        aria-expanded={previewing || isPinned}
         aria-label={single ? summary(groups[0], direction) : title}
         onPointerEnter={(e) => {
           if (e.pointerType === 'mouse') preview()
@@ -535,8 +648,13 @@ export function UsageMeter({
           // Promote an existing preview instead of letting the native trigger dismiss it.
           e.preventDefault()
           cancel()
-          if (pinned) close()
-          else setMode('pinned')
+          if (isPinned) {
+            onClosePinned()
+          } else {
+            if (popup.current?.matches(':popover-open')) popup.current.hidePopover()
+            setPreviewing(false)
+            onPin({ triggerKey, sourceKey, button: trigger.current })
+          }
         }}
       >
         <span className="limit-mark"><Rings groups={groups} /></span>
@@ -546,49 +664,30 @@ export function UsageMeter({
         createPortal(
           <div
             className="limit-detail"
-            data-preview={mode === 'preview' || undefined}
-            id={id}
+            data-preview=""
+            id={previewId}
             popover="auto"
             role="dialog"
-            aria-label={pinned ? usageTitle(direction) : title}
+            aria-label={title}
             ref={popup}
-            onFocus={(e) => {
-              focused.current = e.target
-            }}
             onPointerEnter={cancel}
             onPointerLeave={leave}
-            // Escape restores focus immediately. Enter can arrive before the queued toggle event.
             onBeforeToggle={(e) => {
               if (e.newState === 'closed') {
                 cancel()
-                setMode('closed')
+                setPreviewing(false)
               }
             }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault()
-                close()
+                cancel()
+                popup.current?.hidePopover()
+                trigger.current?.focus({ preventScroll: true })
               }
             }}
-            onBlur={(e) => {
-              if (
-                e.relatedTarget &&
-                e.relatedTarget !== trigger.current &&
-                !e.currentTarget.contains(e.relatedTarget)
-              )
-                popup.current?.hidePopover()
-            }}
           >
-            {pinned ? (
-              <UsageOverview
-                accounts={accounts}
-                source={groups[0]}
-                now={now}
-                reload={reload}
-                loading={loading}
-                close={close}
-              />
-            ) : mode === 'preview' && (
+            {previewing && !isPinned && (
               <>
                 <header><h3>{uiText("Usage")}</h3></header>
                 <div className="limit-providers">

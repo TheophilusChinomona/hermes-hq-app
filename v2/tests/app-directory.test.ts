@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { AppData } from '../src/components/appDirectory'
-import { mergeApps, popularApps, searchApps, signInLinks } from '../src/components/appDirectory'
+import { mergeApps, providerGroups, searchApps, signInLinks } from '../src/components/appDirectory'
 import type { Toolkit } from '../electron/composioApi'
 
 const nous = (slug: string, name: string) => ({ slug, name, description: 'About ' + name, category: 'Work' })
@@ -13,26 +13,31 @@ const preset = (name: string, extra = {}) => ({
   name, description: 'About ' + name, installed: false, enabled: false, requires: [], transport: 'http', ...extra,
 })
 const find = (data: Partial<AppData>, id: string) =>
-  mergeApps({ composioReady: false, nousReady: true, ...data }).filter((app) => app.id === id)
+  mergeApps({ composioReady: false, nousReady: true, ...data }).filter((app) => app.appId === id)
 
-test('one app appears once, with the built-in connection ahead of a server and Composio', () => {
+test('each provider keeps its own connection and setup status', () => {
   const data = { catalog: [nous('linear', 'Linear')], accounts: [], presets: [preset('linear')] }
-  assert.deepEqual(find(data, 'linear').map((app) => app.source), ['nous'])
+  assert.deepEqual(find(data, 'linear').map((app) => app.id), ['nous-linear', 'hermes-linear', 'composio-linear'])
   assert.equal(find({ presets: [preset('linear')] }, 'linear')[0].source, 'hermes')
   assert.deepEqual(find({}, 'linear').map((app) => [app.source, app.setup]), [['composio', true]])
   assert.equal(find({ composioReady: true }, 'linear')[0].setup, false)
 })
-test('spelling differences between services do not list an app twice', () => {
+test('aliases merge within each provider only', () => {
   const rows = find({ catalog: [nous('google-calendar', 'Google Calendar')], presets: [preset('google_calendar_mcp')] }, 'googlecalendar')
-  assert.equal(rows.length, 1)
-  assert.equal(rows[0].source, 'nous')
+  assert.deepEqual(rows.map((app) => app.id), ['nous-googlecalendar', 'hermes-googlecalendar', 'composio-googlecalendar'])
+  assert.equal(find({}, 'notion').length, 1)
 })
 test('an app that already works keeps its connection, and an expired one never hides it', () => {
-  const linked = [toolkit('gmail', 'ACTIVE')]
+  const linked = [{ ...toolkit('gmail', 'ACTIVE'), alias: 'Work' }]
   const catalog = [nous('gmail', 'Gmail')]
-  assert.equal(find({ catalog, linked, composioReady: true }, 'gmail')[0].source, 'composio')
-  const [row] = find({ catalog, accounts: [account('gmail', 'expired')], linked, composioReady: true }, 'gmail')
-  assert.deepEqual([row.source, row.state], ['composio', 'connected'])
+  const both = find({ catalog, accounts: [account('gmail', 'active')], linked, composioReady: true }, 'gmail')
+  assert.equal(both.find((app) => app.source === 'composio')?.account, 'Work')
+  assert.deepEqual(searchApps(both, 'gmail').map((app) => app.id), ['nous-gmail', 'composio-gmail'])
+  assert.deepEqual(searchApps(both, 'composio').map((app) => app.id), ['composio-gmail'])
+  const rows = find({ catalog, accounts: [account('gmail', 'expired')], linked, composioReady: true }, 'gmail')
+  assert.deepEqual(rows.map((app) => [app.source, app.state]), [['nous', 'attention'], ['composio', 'connected']])
+  assert.equal(searchApps(rows, 'gmail')[0].source, 'composio')
+  assert.equal(providerGroups(rows)[0].source, 'nous')
   const [expired] = find({ catalog, accounts: [account('gmail', 'expired')] }, 'gmail')
   assert.deepEqual([expired.state, expired.issue], ['attention', 'Sign-in expired'])
   assert.equal(find({ linked: [toolkit('gmail', 'INITIATED')], composioReady: true }, 'gmail')[0].state, 'available')
@@ -51,13 +56,13 @@ test('servers that need keys or run commands are not offered as one-click apps',
   assert.equal(find({ presets: [preset('studio_notes_demo', { installed: true })], servers: [server] }, 'studionotesdemo')[0].issue,
     'Sign in to finish')
 })
-test('popular apps leave out what is connected, and search puts names first', () => {
+test('provider previews lead with connected apps and search puts names first', () => {
   const apps = mergeApps({ composioReady: true, nousReady: true, linked: [toolkit('gmail', 'ACTIVE')] })
-  const popular = popularApps(apps)
-  assert.equal(popular.length, 8)
-  assert.ok(!popular.some((app) => app.id === 'gmail'))
-  assert.equal(searchApps(apps, 'git')[0].id, 'github')
-  assert.equal(searchApps(apps, 'gmail')[0].id, 'gmail')
+  const [group] = providerGroups(apps)
+  assert.equal(group.previewCount, 3)
+  assert.equal(group.rows[0].id, 'composio-gmail')
+  assert.equal(searchApps(apps, 'git')[0].appId, 'github')
+  assert.equal(searchApps(apps, 'gmail')[0].id, 'composio-gmail')
   assert.deepEqual(searchApps(apps, 'no such app anywhere'), [])
 })
 

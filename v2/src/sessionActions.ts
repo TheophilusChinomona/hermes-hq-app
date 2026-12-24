@@ -5,7 +5,7 @@ import {isTaskRow} from './shared/taskChatIndex'
 import {ordinaryChat} from './shared/sessionVisibility'
 import { readDraftTitle } from './draftTitle'
 import {threadLinks} from './shared/threads'
-import {reviewStamp} from './shared/sessionReview'
+import {allowedWhileWorking,reviewStamp} from './shared/sessionReview'
 import type { CanonicalSessionListRow } from '../vendor/hermes/gateway-contract.generated'
 import { keyFor, storedId } from './shared/identity'
 import type { Thread } from './shared/types'
@@ -126,7 +126,7 @@ function assertIdle(profile: string, sid: string, action: SideAction) {
   const matching = Object.values(threads).filter(
     (t) => t.profile === profile && (t.sid === sid || t.requested === sid),
   )
-  if (matching.some(t=>t.running ||
+  if (!allowedWhileWorking(action) && matching.some(t=>t.running ||
       t.submitting ||
       t.loading ||
       t.queued.length ||

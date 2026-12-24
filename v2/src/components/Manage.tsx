@@ -419,7 +419,7 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
               <Section title={uiText("Profile")}>
                 <Row
                   icon={Pencil}
-                  detail={connections === 'gateway' ? uiText("On this Mac") : undefined}
+                  detail={connections === 'gateway' ? uiText(host?.platform === 'darwin' ? "On this Mac" : "On this computer") : undefined}
                   action={() => modal('edit', bot.id)}
                 >
                   Name and face

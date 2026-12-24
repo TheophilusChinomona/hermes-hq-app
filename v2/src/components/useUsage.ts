@@ -5,6 +5,9 @@ import type { ModelOptionProvider, PlanGauge } from '../../vendor/hermes/gateway
 import { gatewayStatus, usageSource } from '../gatewayUsage'
 import {
   activePlanWindows,
+  canWarmUsage,
+  isColdUsage,
+  isNousSlug,
   matchesProvider,
   onDemand,
   openRouterRow,
@@ -13,12 +16,12 @@ import {
 } from '../shared/usageLimits'
 import { useHQ, type State } from '../store'
 import {
+  demandDeadline,
   demandLifetime,
   type MeterRead,
   SessionReading,
   ProfileUsage,
   RailUsage,
-  resetDeadline,
   usageIdentity,
   usageRows,
 } from './railUsage'
@@ -63,12 +66,24 @@ function watchAccounts() {
     } else if (event.kind === 'chat' && event.type === 'message.complete') {
       const state = useHQ.getState()
       const active = state.workspace?.profile || state.active
-      if (state.railHidden || event.profile !== active || event.sid !== threadFor(state, active)?.sid)
+      if (
+        state.railHidden ||
+        !state.prefs.railUsage ||
+        event.profile !== active ||
+        event.sid !== threadFor(state, active)?.sid
+      )
         cache.changed(event.profile)
     } else if (event.kind === 'awake') {
       const state = useHQ.getState()
       cache.changed(state.workspace?.profile || state.active)
-    } else if (event.kind === 'connection' && event.state !== 'online') forget(event.profile)
+    } else if (event.kind === 'connection') {
+      if (event.state !== 'online') {
+        cache.setOffline(event.profile, true)
+        forget(event.profile)
+      } else if (cache.setOffline(event.profile, false)) {
+        forget(event.profile)
+      }
+    }
   })
   return () => {
     off()
@@ -138,21 +153,28 @@ export function useStatus(entry: ProfileUsage, enabled = true) {
     const reset = Math.min(...value.groups.flatMap(g => g.windows.map(w => w.resetsAt ?? Infinity)).filter(at => at > value.at))
     const next = Math.min(reset, delay === undefined ? Infinity : value.at + delay)
     if (!Number.isFinite(next)) return
-    let timer: number
+    let timer: number | undefined
+    const trigger = () => {
+      if (windowHidden()) return
+      offVisibilityChange(trigger)
+      if (entry.status.snapshot().value !== value || entry.status.pending || entry.status.snapshot().loading) return
+      if (reset <= Date.now()) entry.resetAt(reset)
+      else {
+        entry.statusTries++
+        entry.status.invalidate()
+      }
+    }
     const schedule = () => {
       const remaining = next - Date.now()
       if (remaining > 0) timer = window.setTimeout(schedule, Math.min(2_147_483_647, remaining))
-      else if (!windowHidden() && entry.status.snapshot().value === value &&
-          !entry.status.pending && !entry.status.snapshot().loading) {
-        if (reset <= Date.now()) entry.resetAt(reset)
-        else {
-          entry.statusTries++
-          entry.status.invalidate()
-        }
-      }
+      else if (windowHidden()) onVisibilityChange(trigger)
+      else trigger()
     }
     schedule()
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      offVisibilityChange(trigger)
+    }
   }, [entry, result.value, result.loading])
   const refreshExhausted = !result.loading && !!result.value?.refreshing && entry.statusTries >= usageDelays.length
   return { ...result, refreshExhausted }
@@ -195,7 +217,7 @@ export function useUsage(
 ) {
   const { profile } = entry
   const source = useHQ((s) => usageSource(s.host))
-  const online = useHQ((s) => s.status === 'online') && !offline
+  const online = useHQ((s) => s.status === 'online') && !offline && !entry.offline
   const live = online && source === 'providers'
   const status = useStatus(entry, online && source === 'status')
   const catalog = useReading(
@@ -226,7 +248,7 @@ export function useUsage(
           include_unconfigured: false,
         }),
       ),
-    resetDeadline,
+    demandDeadline,
     sid,
     catalog.loading && entry.demand.pending,
   )
@@ -244,28 +266,43 @@ export function useUsage(
       )
     },
   )
+  const openRouterEnabled = live && !!sid && !quick && !!openRouterRow(rows, provider)
   const router = useReading(
     session.openRouter,
-    live && !!sid && !quick && !!openRouterRow(rows, provider),
+    openRouterEnabled,
     async () => openRouterUsage(await window.hq.rpc(profile, 'session.account_usage', { session_id: sid! })),
     undefined,
     sid,
     catalog.loading && session.openRouter.pending,
   )
+  const retriedRouter = useRef<string>('')
+  useEffect(() => {
+    const key = entry.id + ':' + (sid ?? '') + ':' + stats.at
+    if (
+      openRouterEnabled &&
+      stats.at > 0 &&
+      router.error &&
+      !router.loading &&
+      retriedRouter.current !== key
+    ) {
+      retriedRouter.current = key
+      session.openRouter.invalidate()
+    }
+  }, [openRouterEnabled, stats.at, router.error, router.loading, entry.id, sid, session])
   const now = Date.now()
   const liveGauge =
     live && gauge && cache.valid(gauge) && (!gauge.resets_at_ms || gauge.resets_at_ms > now)
       ? gauge
       : undefined
-  const nous = rows.find((row) => row.slug === 'nous')
+  const nous = rows.find((row) => isNousSlug(row.slug))
   const nousHasPlan = !!(nous?.plan_usage?.gauges?.length || nous?.plan_usage?.paused_reason)
   const activeSlug = active?.slug ?? provider
   const credits =
     !liveGauge &&
-    (!quick || activeSlug.toLowerCase() === 'nous') &&
+    (!quick || isNousSlug(activeSlug)) &&
     (nous
       ? !nous.is_user_defined && nous.authenticated !== false && !nousHasPlan
-      : provider.toLowerCase() === 'nous')
+      : isNousSlug(provider))
   const bars = useReading(
     entry.bars,
     live && (!!settings || credits),
@@ -278,6 +315,34 @@ export function useUsage(
     catalog.loading && entry.bars.pending,
   )
 
+  // Warm cold built-in subscription providers across every surface (even when railUsage is off).
+  useEffect(() => {
+    if (!live || !catalog.value || catalog.loading) return
+    const manualPending = entry.manualWarm && !entry.warmTries
+    const ordinary = raw.filter(canWarmUsage)
+    const cold = ordinary.some(isColdUsage)
+    if (!cold && !(manualPending && ordinary.length)) return
+    const warmDelays = cold ? [1000, 3000, 6000] : [4000]
+    const attempt = entry.warmTries
+    if (entry.warmTries >= warmDelays.length) return
+    const delay = Math.max(0, catalog.at + warmDelays[entry.warmTries] - Date.now())
+    const retry = () => {
+      if (windowHidden()) return
+      offVisibilityChange(retry)
+      if (entry.warmTries !== attempt || entry.catalog.snapshot().at !== catalog.at) return
+      entry.warmTries++
+      entry.catalog.invalidate()
+    }
+    const timer = window.setTimeout(() => {
+      if (windowHidden()) onVisibilityChange(retry)
+      else retry()
+    }, delay)
+    return () => {
+      window.clearTimeout(timer)
+      offVisibilityChange(retry)
+    }
+  }, [live, catalog.value, catalog.loading, catalog.at, entry])
+
   const staleAt = demand.at && demand.at + demandLifetime
   const renewal = Date.parse(bars.value?.renews_at ?? '')
   const balance = bars.value && renewal <= now
@@ -288,7 +353,7 @@ export function useUsage(
     ? providerLimits({
         providers: rows,
         current: provider,
-        demand: demand.error || (staleAt && staleAt <= now) ? [] : demand.value,
+        demand: staleAt && staleAt <= now ? [] : demand.value ?? (demand.error ? [] : undefined),
         stats: stats.value,
         gauge: liveGauge,
         bars: settings ? undefined : balance,
@@ -334,7 +399,12 @@ export function useUsage(
 
   const reload = () => entry.refresh(true)
   const loading = catalog.loading || demand.loading || bars.loading || status.loading || router.loading
-  const failed = catalog.error || bars.error || demand.error || status.error
+  const failed = live
+    ? !!(
+        catalog.error ||
+        (!groups.length && (demand.error || (bars.error && (!settings || !bars.value))))
+      )
+    : !!status.error
   return {
     source,
     rows,

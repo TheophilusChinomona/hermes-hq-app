@@ -37,6 +37,7 @@ import {
   type ActivityEntry,
   type ActivityKind,
 } from '../shared/activityPill'
+import { dismissTeammates, teammateDismissalsKey, teammateDismissed } from '../shared/teammateDismissals'
 import { cardRunning, cardSummary, type ChatCard } from '../shared/kanbanCards'
 import type { GoalSnapshot } from '../../vendor/hermes/gateway-contract.generated'
 import { canOpenAgent } from '../shared/availability'
@@ -58,6 +59,15 @@ type Job = ReturnType<typeof workRows>[number]
 const noHelpers: Helper[] = []
 function dismiss(...keys: string[]) {
   pref({ dismissedActivity: rememberDismissals(get().prefs.dismissedActivity, keys) })
+}
+function dismissRows(...rows: TeammateWait[]) {
+  const { appearance } = get().prefs
+  pref({
+    appearance: {
+      ...appearance,
+      [teammateDismissalsKey]: dismissTeammates(appearance[teammateDismissalsKey], rows),
+    },
+  })
 }
 /** Braille frames, as on iPhone. Reduce Motion holds a still mark. */
 const Working = () => <span className="activity-spinner" aria-hidden="true" />
@@ -267,7 +277,7 @@ function Teammates({ rows, stale }: { rows: TeammateWait[]; stale: boolean }) {
                 <button
                   className="activity-quiet"
                   aria-label={'Dismiss ' + name}
-                  onClick={() => dismiss(row.key)}
+                  onClick={() => dismissRows(row)}
                 >
                   {uiText('Dismiss')}
                 </button>
@@ -461,6 +471,7 @@ export function WorkShelf({
   const online = useHQ((s) => s.status === 'online') && !t.cachedAt && !t.error
   const readable = online && !claw
   const dismissed = useHQ((s) => s.prefs.dismissedActivity)
+  const dismissedRows = useHQ((s) => s.prefs.appearance[teammateDismissalsKey])
   const profile = t.profile
   const phone = useChatPhone({ profile, sid }, !claw)
   const [waits, list] = useState<TeammateWait[]>([])
@@ -588,7 +599,7 @@ export function WorkShelf({
     }
   }, [main, sid, profile, readable, visible, canRead, chatKey])
   const hidden = (key: string) => Array.isArray(dismissed) && dismissed.includes(key)
-  const rows = waits.filter((row) => !hidden(row.key))
+  const rows = waits.filter((row) => !hidden(row.key) && !teammateDismissed(dismissedRows, row))
   const progress = claw ? undefined : progressCard(t)
   const p = progress && !hidden(progress.key) ? progress : undefined
   const helpers = claw ? noHelpers : (t.helpers ?? noHelpers)
@@ -744,7 +755,7 @@ export function WorkShelf({
     detail?.kind === 'teammates'
       ? {
           label: rows.length === 1 ? 'Dismiss' : 'Dismiss all',
-          run: () => dismiss(...rows.map((row) => row.key)),
+          run: () => dismissRows(...rows),
         }
       : p && (detail?.kind === 'tasks' || detail?.kind === 'previousTasks')
         ? { label: 'Hide from chat', run: () => dismiss(p.key) }

@@ -45,6 +45,7 @@ extension PhoneDock {
         XCTAssertEqual(connect.frame.width, skip.frame.width, accuracy: 1)
         XCTAssertLessThan(connect.frame.maxY, composer.frame.minY)
         XCTAssertFalse(system.alerts.firstMatch.exists, "Nothing opens before the tap")
+        XCTAssertTrue(text("Via Nous").exists)
         shot("Connection card")
         tap(connect)
         finishSignIn("Connection sign-in")
@@ -66,6 +67,7 @@ extension PhoneDock {
         let link = app.buttons["connection-card.connect-link"].firstMatch
         XCTAssertTrue(link.wait(for: \.isHittable, toEqual: true, timeout: 12))
         XCTAssertTrue(text("Connect Notion").exists)
+        XCTAssertTrue(text("Via Composio").exists)
         shot("Sign-in link")
     }
 }

@@ -172,7 +172,7 @@ index b8b0cf7..18ef75d 100644
                      Text(selectedApp.map { "Connect \($0)" } ?? "Set up Composio").font(Font.hq(.title2, weight: .hqBold))
 -                    Text(gatewaySelected ? "Use the key already on your gateway to connect apps and manage bot access on this device." : Self.blurb)
 +                    Text(gatewaySelected ? "Use the key already on your gateway to connect apps and manage bot access on this device."
-+                         : selectedApp.map { "\($0) connects through a service called Composio. You set it up once, and then every app that uses it connects with one tap." } ?? Self.blurb)
++                         : selectedApp.map { "\($0) uses a separate Composio project. Add its key once, then sign in to the app." } ?? Self.blurb)
                          .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
                          .fixedSize(horizontal: false, vertical: true).frame(maxWidth: dp(380))
                  }
@@ -183,8 +183,8 @@ index b8b0cf7..18ef75d 100644
 +                if let botName {
 +                    Toggle(isOn: allow) {
 +                        VStack(alignment: .leading, spacing: dp(2)) {
-+                            Text("Let \(botName) use these apps").foregroundStyle(Color.hqLabel)
-+                            Text("You can choose other bots later.").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
++                            Text("Let \(botName) use this Composio project").foregroundStyle(Color.hqLabel)
++                            Text("This gives the Bot access to every app connected to this project.").font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
 +                        }
 +                    }
 +                    .disabled(model.settingUp)

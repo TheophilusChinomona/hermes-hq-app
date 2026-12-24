@@ -29,18 +29,29 @@ export function protectedChat(info:unknown){
  return !!(s.hidden||s.readonly||s.read_only||s.task_id||s.kanban_task_id||s.task_owned||s.managed_by_task||s.access==='read_only'||
     ['task','task_chat','kanban','kanban_task','task_session'].includes(String(s.source)))
 }
-export function checkListed(before:ReviewStamp|undefined,current:CanonicalSessionListRow){
- if(protectedChat(current)||current.running)throw Error('This conversation is protected or busy. Refresh the list.')
- if(!before)return
+// Pins and read marks are harmless and undone in one click. Identity and
+// protection still apply to them; what the chat has done since does not.
+export const reversibleChange=(action?:string)=>action==='pin'||action==='unpin'||action==='read'||action==='unread'
+// A pin changes nothing a running turn reads or writes, and Hermes accepts it then.
+export const allowedWhileWorking=(action?:string)=>action==='pin'||action==='unpin'
+// Compare a list row only with a list row. A snapshot computes counts, activity
+// and source differently, so its values can never stand in for the list's.
+export function checkListed(before:ReviewStamp|undefined,current:CanonicalSessionListRow,action?:string){
+ if(protectedChat(current)||current.running&&!allowedWhileWorking(action))throw Error('This conversation is protected or busy. Refresh the list.')
+ if(!before||reversibleChange(action))return
  if(before.count!==current.message_count||
    before.title && before.title!==current.title && before.title!==current.root_title||
    before.source && current.source && before.source!==current.source||
    before.time && current.last_active_at && millis(current.last_active_at)>before.time+1)throw Error(changed)
 }
-export function checkSnapshot(before:ReviewStamp|undefined,snapshot:CanonicalSnapshot){
- if(!before)return
+// What a snapshot can still tell about a change since the list was read. Its
+// count includes rows archived by a compaction when it carries them, and its
+// activity time may be older than the list's. Its source names the surface
+// that created the chat, not the list's storage label, so it is never compared.
+export function checkSnapshot(before:ReviewStamp|undefined,snapshot:CanonicalSnapshot,action?:string){
+ if(!before||reversibleChange(action))return
  const {info}=snapshot
- if((Number.isFinite(snapshot.message_count)&&before.count<snapshot.message_count)||
-   before.time && info.last_active_at && millis(info.last_active_at)>before.time+1||
-   before.source && info.source && before.source!==info.source) throw Error(changed)
+ const archived=snapshot.messages?.filter(row=>row.archived).length??0
+ if((Number.isFinite(snapshot.message_count)&&before.count<snapshot.message_count-archived)||
+   before.time && info.last_active_at && millis(info.last_active_at)>before.time+1) throw Error(changed)
 }

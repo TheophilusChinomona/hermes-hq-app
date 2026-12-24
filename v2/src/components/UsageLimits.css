@@ -1,5 +1,9 @@
 #workspace-more .rail-limits { padding: 6px 12px; }
-#workspace-more .limit-stack { flex-direction: row; flex-wrap: wrap; }
+#workspace-more .limit-stack { flex-direction: row; flex-wrap: wrap; padding: 2px 6px; gap: 2px; }
+#workspace-more .limit-meter { width: auto; min-height: 36px; padding: 0; }
+#workspace-more .limit-meter:first-child { padding-top: 0; }
+#workspace-more .limit-meter:last-child { padding-bottom: 0; }
+#workspace-more .limit-meter > .limit-mark { margin: 0; }
 .rail-limits {
   flex: none;
   display: flex;

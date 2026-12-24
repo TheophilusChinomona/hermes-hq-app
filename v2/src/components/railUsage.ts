@@ -15,22 +15,36 @@ export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
   if (!Array.isArray(value?.providers)) return []
   return value.providers
     .filter(Boolean)
-    .map(({ slug, name, authenticated, is_user_defined, is_current, aliases, limit, usage, plan_usage }) => ({
+    .map(({
       slug,
       name,
       authenticated,
       is_user_defined,
       is_current,
       aliases,
+      free_tier_pending,
       limit,
       usage,
       plan_usage,
+      fetch_mode,
+    }) => ({
+      slug,
+      name,
+      authenticated,
+      is_user_defined,
+      is_current,
+      aliases,
+      free_tier_pending,
+      limit,
+      usage,
+      plan_usage,
+      ...(fetch_mode !== undefined ? { fetch_mode } : {}),
     }))
 }
 
 export const demandLifetime = 15 * 60_000
 // Recheck ordinary readings on a later visit. This is not a polling interval.
-const visitLifetime = 60_000
+export const visitLifetime = 60_000
 
 type Reading<T> = { value?: T; at: number; loading: boolean; error?: boolean }
 
@@ -94,7 +108,9 @@ export class MeterRead<T> {
       }
     } catch {
       this.until = 0
-      if (!this.dirty) this.publish({ at: 0, loading: false, error: true })
+      // Preserve the last settled reading on transient refresh failures; expired
+      // windows are still filtered out by `now`, and account changes call `forget`.
+      if (!this.dirty) this.publish({ ...this.state, loading: false, error: true })
     }
     if (this.dirty) this.publish({ ...this.state, loading: false })
   }
@@ -103,6 +119,13 @@ export class MeterRead<T> {
 // On a return after a reset there was no mounted timer to invalidate the read.
 export function resetDeadline(rows: ModelOptionProvider[], now: number) {
   const groups = providerLimits({ providers: rows, current: '', now })
+  return Math.min(...groups.flatMap((g) => [...g.windows, ...g.notes].map((w) => Math.min(w.expiresAt ?? Infinity, w.resetsAt ?? Infinity))))
+}
+
+// Keep empty on-demand replies from pinning the cache for 15 minutes.
+export function demandDeadline(rows: ModelOptionProvider[], now: number) {
+  const groups = providerLimits({ providers: rows, current: '', now })
+  if (!groups.length) return now + visitLifetime
   return Math.min(...groups.flatMap((g) => [...g.windows, ...g.notes].map((w) => Math.min(w.expiresAt ?? Infinity, w.resetsAt ?? Infinity))))
 }
 
@@ -123,7 +146,7 @@ export class ProfileUsage {
   statusTries = 0
   manualWarm = false
 
-  constructor(readonly id: number, readonly profile: string) {}
+  constructor(readonly id: number, readonly profile: string, readonly offline = false) {}
 
   // A picker without a session can join the very same request. Never keep
   // full models, capabilities or prices in the meter cache after it settles.
@@ -207,16 +230,24 @@ export function usageIdentity(host?: HostInfo) {
 export class RailUsage {
   private next = 0
   private profiles = new Map<string, ProfileUsage>()
+  private offlineProfiles = new Set<string>()
   private obsolete = new WeakSet<object>()
   private unsettled = new Map<string, string>()
 
   profile(profile: string) {
     let entry = this.profiles.get(profile)
     if (!entry) {
-      entry = new ProfileUsage(++this.next, profile)
+      entry = new ProfileUsage(++this.next, profile, this.offlineProfiles.has(profile))
       this.profiles.set(profile, entry)
     }
     return entry
+  }
+
+  setOffline(profile: string, offline: boolean) {
+    const had = this.offlineProfiles.has(profile)
+    if (offline) this.offlineProfiles.add(profile)
+    else this.offlineProfiles.delete(profile)
+    return had !== offline
   }
 
   changed(profile: string) {
@@ -224,8 +255,10 @@ export class RailUsage {
   }
 
   forget(threads: Record<string, Thread>, profile?: string) {
-    if (profile === undefined) this.profiles.clear()
-    else this.profiles.delete(profile)
+    if (profile === undefined) {
+      this.profiles.clear()
+      this.offlineProfiles.clear()
+    } else this.profiles.delete(profile)
     // Chat snapshots can outlive a provider login in the store.
     for (const [key, thread] of Object.entries(threads)) {
       if (profile !== undefined && thread.profile !== profile) continue

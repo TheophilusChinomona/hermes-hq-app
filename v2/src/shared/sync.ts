@@ -1,6 +1,7 @@
 import {record} from './identity'
 import {defaultPage,keepFavoriteExtensions} from './quickActions'
 import {favoriteKey,modelKey,modelKeys} from './modelPreferences'
+import {mergeTeammateDismissals,teammateDismissalsKey} from './teammateDismissals'
 
 export const syncLabels={
   bots:'Bot and section order',
@@ -61,6 +62,7 @@ export function mergeDocument(name:SyncName,baseline:SyncValue|undefined,local:S
   for(const k of new Set([...Object.keys(base),...Object.keys(mine)])){
     const was=base[k],left=mine[k],right=other[k]
     if(sameValue(left,was))continue
+    if(name==='settings'&&k===teammateDismissalsKey){out[k]=mergeTeammateDismissals(left,right);continue}
     if(Array.isArray(left) && Array.isArray(right)){
       // On first sync a synthesized Home page is not a local edit. Keep
       // the native page's name, symbol and ordering exactly as received.
@@ -116,7 +118,7 @@ export const hqSettingKeys=new Set((
   'hqn.thinkingDrive hqn.newChatKeyBot hqn.newChatKeyMode hqn.newChatKeyProject hqn.shortcutDefaultBot hqn.newChatAsksProject '+
   'hqn.sendWhileBusy hqn.composerStyle hq.models.waitForCatalog hqn.completionSoundOn hqn.completionSoundVariant hq.voice.sendOnRelease '+
   'hq.voice.micButtonMode hq.voice.readRepliesAloud hq.voice.engine hq.voice.replyVoice hq.voice.memoSpeed hq.voice.liveWords '+
-  'hq.artifactPins.view hq.artifactPins.gridNames pages.more.starmap.view capabilities.tools.sort'
+  'hq.artifactPins.view hq.artifactPins.gridNames pages.more.starmap.view capabilities.tools.sort '+teammateDismissalsKey
 ).split(' '))
 export const accountKeys=['hq.favorite-commands|','hermes.desktop.favorite-models|','hermes.desktop.model-presets|','dispatch.chat.recentModels|',
   'hq.models.folded-providers|','pages.kanbanTab.override.','hqn.defaultProjectFolder.','pages.filesRoot.','hqn.botMessageColour.','hq.tileModels.']

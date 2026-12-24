@@ -4,7 +4,7 @@ import type { Ops, Question, Thread } from '../shared/types'
 import type * as W from '../../vendor/hermes/gateway-contract.generated'
 import { uiText } from '../shared/localization'
 import { loadChat, modal, toast, update, useHQ } from '../store'
-import { appName } from './appDirectory'
+import { appName, via } from './appDirectory'
 import { Brand } from './Brand'
 import { Button, Spinner } from './ui'
 import './connection-card.css'
@@ -113,6 +113,7 @@ function TargetRow({ q, target, bot, disabled, single, act }: {
       <Brand slug={target.name} />
       <span className="connection-copy">
         <strong>{title}{target.state === 'connected' && <Check size={15} aria-hidden="true" />}</strong>
+        {links(target) && <small>{uiText(target.kind === 'connector' ? via.nous : via.hermes)}</small>}
         {detail && <small role={failed ? 'alert' : undefined}>{detail}</small>}
         {!finished(target) && target.state === 'pending' && target.launch && <code>{target.launch.target}</code>}
         {!finished(target) && target.scan && target.scan.status !== 'passed' && <small className="danger">{target.scan.summary}</small>}

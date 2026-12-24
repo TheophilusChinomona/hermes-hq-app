@@ -1,0 +1,32 @@
+diff --git a/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift b/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift
+--- a/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift
++++ b/App/Pages/More/CommandCenter/OpenClawUsageEnhancements.swift
+@@ -42,11 +42,11 @@ nonisolated struct OpenClawUsageStatusSnapshot: Equatable, Sendable {
+         let refreshing = json["refreshing"]?.bool ?? false
+         let providers: [OpenClawProviderQuota] = (json["providers"]?.array ?? []).enumerated().compactMap { idx, p in
+             let slug = RosterText.trimmed(p["provider"]) ?? "provider-\(idx)"
+-            let display = RosterText.trimmed(p["displayName"]) ?? ModelNames.readableProviderName(slug: slug, catalogName: nil)
++            let display = RosterText.trimmed(p["displayName"]) ?? RosterText.trimmed(p["display_name"]) ?? ModelNames.readableProviderName(slug: slug, catalogName: nil)
+             let windows: [OpenClawProviderQuotaWindow] = (p["windows"]?.array ?? []).enumerated().compactMap { wIdx, w in
+                 let label = RosterText.trimmed(w["label"]) ?? "Window \(wIdx + 1)"
+-                guard let used = w["usedPercent"]?.double, used.isFinite else { return nil }
+-                let resetAt = OpenClawTranslation.unixSeconds(w["resetAt"]).map { Date(timeIntervalSince1970: $0) }
++                guard let used = w["usedPercent"]?.double ?? w["used_percent"]?.double, used.isFinite else { return nil }
++                let resetAt = OpenClawTranslation.unixSeconds(w["resetAt"] ?? w["resets_at"] ?? w["resetsAt"]).map { Date(timeIntervalSince1970: $0) }
+                 return OpenClawProviderQuotaWindow(
+                     id: "\(slug)-\(wIdx)-\(label)",
+                     label: label,
+@@ -79,10 +79,11 @@ nonisolated struct OpenClawUsageStatusSnapshot: Equatable, Sendable {
+                     resetsAt: w.resetAt
+                 )
+             }
+-            guard !gauges.isEmpty else { return nil }
++            let hasError = prov.error?.isEmpty == false
++            guard !gauges.isEmpty || hasError else { return nil }
+             var notes: [String] = []
+             if let plan = prov.plan, !plan.isEmpty { notes.append(plan) }
+-            if let err = prov.error, !err.isEmpty { notes.append(err) }
++            if hasError { notes.append("Some usage couldn’t be refreshed") }
+             return UsageBlock(
+                 id: prov.id,
+                 provider: prov.provider,

@@ -1,6 +1,4 @@
-// Connect Apps: every app in one list, connected with one tap. The rows come from the Nous apps, the gateway's own
-// servers and Composio together (`AppDirectory`); the person never picks between them. An app's page is where a sign-in
-// ends: what to try, which bots can use it, and the way to its account.
+// Connect Apps keeps one search across providers. Each sign-in belongs to a specific provider.
 
 import SwiftUI
 import UIKit
@@ -21,6 +19,7 @@ final class ConnectAppsList {
     var query = ""
     var category = ""
     var browsing = false
+    private(set) var groups: [AppDirectory.Group] = []
     /// The app being connected, from the tap until its sign-in ended.
     private(set) var busy: String?
     private(set) var errors: [String: String] = [:]
@@ -61,6 +60,7 @@ final class ConnectAppsList {
 
     func rebuild(_ input: AppDirectory.Input) {
         apps = AppDirectory.merge(input, index: Self.index, slugs: Self.slugs)
+        groups = AppDirectory.groups(apps)
         categories = Set(apps.map(\.category)).filter { !$0.isEmpty }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
@@ -321,6 +321,7 @@ struct ConnectAppsListView: View {
     let input: BotChatInput
     var open: (String) -> Void = { _ in }
     @State private var shown = 60
+    @State private var expanded: [AppEntry.Source: Int] = [:]
 
     private var search: String { model.query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var filtering: Bool { !search.isEmpty || !model.category.isEmpty || model.browsing }
@@ -334,7 +335,7 @@ struct ConnectAppsListView: View {
             if filtering {
                 found(results)
             } else if model.loading {
-                Section { ForEach(0..<6, id: \.self) { _ in SkeletonLine() } } header: { HQSectionLabel { Text("Popular") } }
+                Section { ForEach(0..<6, id: \.self) { _ in SkeletonLine() } } header: { HQSectionLabel { Text("Connect Apps") } }
             } else {
                 home
             }
@@ -346,7 +347,7 @@ struct ConnectAppsListView: View {
         .refreshable { await model.refresh() }
         .onChange(of: model.input, initial: true) { _, input in model.rebuild(input) }
         .onChange(of: search) { shown = 60 }
-        .onChange(of: results.first?.id, initial: true) {
+        .onChange(of: search.isEmpty ? nil : results.first?.id, initial: true) {
             input.onChange = { [weak model] text in if model?.query != text { model?.query = text } }
             input.firstMatch(search.isEmpty ? nil : results.first) { open($0.id) }
         }
@@ -359,36 +360,66 @@ struct ConnectAppsListView: View {
         return search.isEmpty ? AppDirectory.sorted(rows) : AppDirectory.search(rows, search)
     }
 
+    @ViewBuilder private func providerHeader(_ source: AppEntry.Source) -> some View {
+        let setup = model.composio.phase != .ready
+        VStack(alignment: .leading, spacing: dp(5)) {
+            HStack(spacing: dp(6)) {
+                Image(systemName: source.symbol).foregroundStyle(source == .composio ? Color.purple : Color.hqTint)
+                    .accessibilityHidden(true)
+                Text(LocalizedStringKey(source.title)).font(Font.hq(.headline)).foregroundStyle(Color.hqLabel)
+                Spacer(minLength: dp(4))
+                Text(source == .nous ? "Built into Hermes" : source == .hermes ? "One Bot" : setup ? "Project key" : "Key saved")
+                    .font(Font.hq(.caption, weight: .medium)).foregroundStyle(Color.hqLabel2)
+                    .padding(.horizontal, dp(7)).padding(.vertical, dp(3))
+                    .background(Color.hqLabel2.opacity(0.10), in: Capsule())
+            }
+            Text(LocalizedStringKey(source.explanation(bot: model.botName, setup: setup)))
+                .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+                .fixedSize(horizontal: false, vertical: true)
+        }.textCase(nil)
+    }
+
     @ViewBuilder private var home: some View {
-        let attention = model.apps.filter { $0.state == .attention }
-        let connected = AppDirectory.sorted(model.apps.filter { [.connected, .pending, .off].contains($0.state) })
-        if !attention.isEmpty || keyIssue {
+        if keyIssue {
+            Section { keyRow } header: { HQSectionLabel { Text("Needs attention") } }
+        }
+        if let managed = model.managed, managed.phase == .signedOut, !model.readOnly {
             Section {
-                if keyIssue { keyRow }
-                ForEach(attention, content: row)
-            } header: { HQSectionLabel { Text("Needs attention") } }
-        }
-        if !connected.isEmpty {
-            Section { ForEach(connected, content: row) } header: { HQSectionLabel { Text("Connected") } }
-        }
-        Section { ForEach(AppDirectory.popular(model.apps), content: row) } header: { HQSectionLabel { Text("Popular") } }
-        Section {
-            if model.composio.connectedError != nil || composioFailed {
-                Button("Some connected apps couldn’t be checked. Try again.") { Task { await model.refresh() } }
-                    .foregroundStyle(Color.hqTint)
-            }
-            Button { model.browsing = true } label: {
-                BrowseRowLabel(title: "Browse all apps", count: model.apps.count)
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("connect-apps.browse")
-            if let managed = model.managed, managed.phase == .signedOut, !model.readOnly {
                 NousAccountBox(nous: managed.nous, botName: model.botName, unavailable: false, readOnly: model.readOnly)
                     .task {
                         managed.nous.presenter = model.presenter
                         await managed.nous.refresh(profile: managed.profile)
                     }
+            } header: { providerHeader(.nous) }
+        }
+        ForEach(model.groups) { group in
+            let limit = max(expanded[group.id] ?? 0, group.previewCount)
+            Section {
+                ForEach(group.rows.prefix(limit), content: row)
+                if limit < group.rows.count {
+                    Button { expanded[group.id] = limit + 60 } label: {
+                        Text(expanded[group.id] == nil ? "All \(group.id.title) apps" : "Show more apps")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .foregroundStyle(Color.hqTint)
+                    .accessibilityIdentifier("connect-apps.browse-\(group.id.rawValue)")
+                }
+                if expanded[group.id] != nil {
+                    Button("Show fewer") { expanded[group.id] = nil }
+                        .frame(maxWidth: .infinity).foregroundStyle(Color.hqTint)
+                }
+            } header: { providerHeader(group.id) }
+        }
+        Section {
+            if model.composio.connectedError != nil || composioFailed {
+                Button("Some Composio apps couldn’t be checked. Try again.") { Task { await model.refresh() } }
+                    .foregroundStyle(Color.hqTint)
             }
+            Button { model.browsing = true } label: {
+                BrowseRowLabel(title: "Browse all apps", count: Set(model.apps.map(\.appID)).count)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("connect-apps.browse")
         }
     }
 
@@ -406,7 +437,7 @@ struct ConnectAppsListView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button("Update key") {
-                model.setup = AppEntry(id: "", source: .composio, slug: "", name: "", about: "", state: .attention)
+                model.setup = AppEntry(appID: "", source: .composio, slug: "", name: "", about: "", state: .attention)
             }
             .hqRowActionButtonStyle().disabled(model.readOnly)
             .accessibilityIdentifier("connect-apps.update-key")
@@ -424,13 +455,15 @@ struct ConnectAppsListView: View {
                 .accessibilityIdentifier("connect-apps.category")
             }
             if search.isEmpty {
-                Button("Show popular apps") { model.browsing = false; model.category = "" }
+                Button("Back to apps") { model.browsing = false; model.category = "" }
                     .foregroundStyle(Color.hqTint)
                     .accessibilityIdentifier("connect-apps.popular")
             }
         }
+        ForEach(AppDirectory.groups(Array(results.prefix(shown)), searching: true)) { group in
+            Section { ForEach(group.rows, content: row) } header: { providerHeader(group.id) }
+        }
         Section {
-            ForEach(results.prefix(shown), content: row)
             if results.count > shown {
                 Button("Show more apps") { shown += 60 }.foregroundStyle(Color.hqTint)
             }
@@ -440,13 +473,16 @@ struct ConnectAppsListView: View {
         }
     }
 
-    private func row(_ app: AppEntry) -> some View { ConnectAppCell(model: model, app: app) { open(app.id) } }
+    private func row(_ app: AppEntry) -> some View {
+        ConnectAppCell(model: model, app: app, showSource: filtering || expanded[app.source] != nil) { open(app.id) }
+    }
 }
 
 /// One app: its name opens its page, its button connects it.
 struct ConnectAppCell: View {
     @Bindable var model: ConnectAppsList
     let app: AppEntry
+    let showSource: Bool
     let open: () -> Void
 
     var body: some View {
@@ -456,6 +492,7 @@ struct ConnectAppCell: View {
                     AppLogo(slug: app.slug, name: app.name, logo: app.logo, size: dp(34))
                     VStack(alignment: .leading, spacing: dp(2)) {
                         Text(app.name).foregroundStyle(Color.hqLabel)
+                        if showSource { words(app.source.via, Color.hqLabel2) }
                         detail
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -478,11 +515,15 @@ struct ConnectAppCell: View {
         } else if let issue = app.issue {
             words(issue, Color.hqOrange)
         } else if app.state == .connected {
-            words(app.account.flatMap { $0.isEmpty ? nil : $0 } ?? "Connected", Color.hqLabel2)
+            HStack(spacing: dp(4)) {
+                Image(systemName: "checkmark.circle").foregroundStyle(Color.hqGreen).accessibilityHidden(true)
+                if let account = app.account, !account.isEmpty { Text(verbatim: account) } else { Text("Connected") }
+            }
+            .font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+        } else if app.state == .pending {
+            words("Sign-in pending", Color.hqLabel2)
         } else if !app.about.isEmpty {
             words(app.about, Color.hqLabel2).lineLimit(2)
-        } else if app.setup {
-            words("Needs a one-time setup", Color.hqLabel2)
         }
     }
 
@@ -517,7 +558,7 @@ struct ConnectAppAction: View {
         } else if app.state == .connected || app.state == .pending {
             if !wide {
                 Button("Manage", action: manage).hqRowActionButtonStyle()
-                    .accessibilityLabel("Manage \(app.name)")
+                    .accessibilityLabel("Manage \(app.name) via \(app.source.title)")
                     .accessibilityIdentifier("app-manage-\(app.id)")
             }
         } else if app.state == .off {
@@ -525,11 +566,11 @@ struct ConnectAppAction: View {
         } else {
             let again = app.state == .attention
             let button = Button { model.connect(app) } label: {
-                Text(again ? "Reconnect" : "Connect").font(Font.hq(wide ? .body : .subheadline, weight: .semibold))
+                Text(again ? "Reconnect" : app.setup ? "Set up" : "Connect").font(Font.hq(wide ? .body : .subheadline, weight: .semibold))
                     .frame(maxWidth: wide ? .infinity : nil, minHeight: wide ? 30 : nil)
             }
             .disabled(model.busy != nil || model.readOnly)
-            .accessibilityLabel(again ? "Reconnect \(app.name)" : "Connect \(app.name)")
+            .accessibilityLabel(again ? "Reconnect \(app.name) via \(app.source.title)" : app.setup ? "Set up \(app.name) via Composio" : "Connect \(app.name) via \(app.source.title)")
             .accessibilityIdentifier("app-connect-\(app.id)")
             if wide { button.hqProminentButtonStyle() } else { button.hqRowActionButtonStyle() }
         }
@@ -548,7 +589,7 @@ private struct ConnectAppSetupSheet: View {
             ConnectAppsSetupView(model: model.composio, selectedApp: app.name.isEmpty ? nil : app.name,
                                  botName: app.name.isEmpty ? nil : model.botName, allow: $allow)
                 .task { await model.composio.findGatewayKey() }
-                .navigationTitle(app.name.isEmpty ? "Update key" : "One-time setup")
+                .navigationTitle(app.name.isEmpty ? "Update Composio key" : "Set up Composio")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -618,6 +659,8 @@ struct ConnectAppPageView: View {
             VStack(spacing: dp(10)) {
                 AppLogo(slug: app.slug, name: app.name, logo: app.logo, size: dp(72))
                 Text(app.name).font(Font.hq(.title2, weight: .hqBold)).foregroundStyle(Color.hqLabel)
+                quiet(app.setup ? "Composio · Project key required" : app.source.via)
+                if app.state == .available || app.source == .composio { quiet(app.source.explanation(bot: model.botName, setup: app.setup)) }
                 if model.waiting(app) {
                     quiet("Finish signing in in your browser. HQ notices when you’re done.")
                 } else if app.state == .connected {
@@ -639,7 +682,6 @@ struct ConnectAppPageView: View {
                 if app.state != .connected || model.busy == app.id {
                     ConnectAppAction(model: model, app: app, wide: true).padding(.top, dp(6))
                 }
-                if app.setup, app.state == .available { quiet("Needs a one-time setup") }
                 if let error = model.errors[app.id] {
                     Text(error).font(Font.hq(.subheadline)).foregroundStyle(Color.hqRed).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("app-page.error")
@@ -659,7 +701,7 @@ struct ConnectAppPageView: View {
     @ViewBuilder private func tryIt(_ app: AppEntry) -> some View {
         if let bot = model.bot {
             Section {
-                ForEach(ComposioCatalog.tryIt(slug: app.id, name: app.name), id: \.self) { prompt in
+                ForEach(ComposioCatalog.tryIt(slug: app.appID, name: app.name), id: \.self) { prompt in
                     Button {
                         asking = prompt
                         ConnectAppsChat.open(bot: bot, prefill: prompt, from: host()) { asking = nil }

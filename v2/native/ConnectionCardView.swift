@@ -211,7 +211,7 @@ struct ConnectionCardView: View {
         VStack(alignment: .leading, spacing: dp(12)) {
             HStack(spacing: dp(12)) {
                 AppLogo(slug: target.name, name: Self.name(target), size: dp(40))
-                copy(words.title, words.detail, alert: target.failed)
+                copy(words.title, words.detail, alert: target.failed, provider: target.kind == "connector" ? "Via Nous" : target.kind == "mcp" ? "Via Bot server" : nil)
                 if target.state == .connected {
                     Image(systemName: "checkmark").foregroundStyle(Color.hqGreen).accessibilityHidden(true)
                 } else if waiting || working {
@@ -286,7 +286,7 @@ struct ConnectionCardView: View {
                 AppLogo(slug: link.slug ?? "composio", name: name ?? "Composio", size: dp(40))
                 copy(waiting ? name.map { "Finish signing in to \($0)" } ?? "Finish signing in in your browser"
                         : name.map { "Connect \($0)" } ?? "Connect your app",
-                     waiting ? "Come back here when you’re done." : "\(model.bot) needs this to continue.")
+                     waiting ? "Come back here when you’re done." : "\(model.bot) needs this to continue.", provider: "Via Composio")
                 if !single {
                     Button(waiting ? "Open again" : "Connect") { model.open(link) }.hqRowActionButtonStyle()
                 }
@@ -331,9 +331,10 @@ struct ConnectionCardView: View {
 
     // MARK: Words
 
-    private func copy(_ title: LocalizedStringKey, _ detail: LocalizedStringKey?, alert: Bool = false) -> some View {
+    private func copy(_ title: LocalizedStringKey, _ detail: LocalizedStringKey?, alert: Bool = false, provider: LocalizedStringKey? = nil) -> some View {
         VStack(alignment: .leading, spacing: dp(2)) {
             Text(title).font(Font.hq(.body, weight: .semibold)).foregroundStyle(Color.hqLabel)
+            if let provider { Text(provider).font(Font.hq(.subheadline, weight: .medium)).foregroundStyle(Color.hqLabel2) }
             if let detail {
                 Text(detail).font(Font.hq(.subheadline)).foregroundStyle(alert ? Color.hqRed : Color.hqLabel2)
             }

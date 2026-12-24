@@ -24,24 +24,29 @@ export function openClawLimits(status: unknown, now = Date.now()) {
   }
   const groups = rows(source.providers).slice(0, 64).flatMap((p, i): ProviderLimits[] => {
     const windows = rows(p.windows).slice(0, 24).flatMap((w, index) => {
-      if (typeof w.usedPercent !== 'number' || !Number.isFinite(w.usedPercent)) return []
-      const reset = typeof w.resetAt === 'string' ? Date.parse(w.resetAt) : millis(w.resetAt)
+      const used = typeof w.usedPercent === 'number' ? w.usedPercent : w.used_percent
+      if (typeof used !== 'number' || !Number.isFinite(used)) return []
+      const rawReset = w.resetAt ?? w.resets_at ?? w.resetsAt
+      const reset = typeof rawReset === 'string' ? Date.parse(rawReset) : millis(rawReset)
       const resetsAt = reset > 0 && Number.isFinite(new Date(reset).getTime()) ? reset : undefined
       if (resetsAt && resetsAt <= now) return []
       return [{
         label: label(w.label) || 'Window ' + (index + 1),
-        left: 100 - Math.min(100, Math.max(0, w.usedPercent)),
+        left: 100 - Math.min(100, Math.max(0, used)),
         resetsAt,
       }]
     })
-    if (!windows.length) return []
     const slug = label(p.provider)
+    const display = label(p.displayName ?? p.display_name)
+    const hasError = !!p.error
+    if (!windows.length && !(hasError && (slug || display))) return []
     return [{
       slug: /^[\w.-]+$/.test(slug) ? slug : 'provider-' + i,
-      name: label(p.displayName) || slug || 'Provider ' + (i + 1),
+      name: display || slug || 'Provider ' + (i + 1),
       account: label(p.plan) || undefined,
       windows,
-      notes: p.error ? [{ label: 'The provider could not update these limits.' }] : [],
+      status: !windows.length && hasError ? 'Unavailable' : undefined,
+      notes: hasError ? [{ label: 'The provider could not update these limits.' }] : [],
       shares: [],
       warn: 70,
       danger: 90,
@@ -82,9 +87,12 @@ export async function clawSection(
       )
     case 'usage':
       return rows((await request('usage.status')).providers).map((p) => ({
-        ...detail(string(p.displayName) || string(p.provider), p.plan),
-        allowances: rows(p.windows).flatMap(w => typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
-          ? [{label: clean(w.label), left: 100 - w.usedPercent}] : []),
+        ...detail(string(p.displayName ?? p.display_name) || string(p.provider), p.plan),
+        allowances: rows(p.windows).flatMap(w => {
+          const used = typeof w.usedPercent === 'number' ? w.usedPercent : w.used_percent
+          return typeof used === 'number' && Number.isFinite(used)
+            ? [{ label: clean(w.label), left: 100 - Math.min(100, Math.max(0, used)) }] : []
+        }),
       }))
     case 'logs': {
       const data = await request('logs.tail', { limit: 100 })

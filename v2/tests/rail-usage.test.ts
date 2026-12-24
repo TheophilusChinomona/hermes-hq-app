@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  demandDeadline,
   demandLifetime,
   MeterRead,
   RailUsage,
   resetDeadline,
   usageIdentity,
+  visitLifetime,
 } from '../src/components/railUsage'
 import type { HostInfo, Thread } from '../src/shared/types'
 
@@ -216,4 +218,42 @@ test('a matching unscoped picker joins the raw catalog only in flight and within
   await original
   const fresh = await newer.readCatalog(fetch)
   assert.deepEqual(fresh.providers[0].models, ['3'])
+})
+
+test('transient refresh failures preserve settled data, empty on-demand reads use visitLifetime, and offline profiles recover', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-01T00:00:00Z') })
+  const read = new MeterRead<string>()
+  await read.load(async () => 'settled')
+  assert.equal(read.snapshot().value, 'settled')
+  read.invalidate()
+  await read.load(async () => {
+    throw Error('network glitch')
+  })
+  assert.equal(read.snapshot().value, 'settled')
+  assert.equal(read.snapshot().error, true)
+  assert.equal(read.expired, true)
+
+  const cache = new RailUsage()
+  const jasper = cache.profile('jasper')
+  let demandCalls = 0
+  const loadEmpty = () =>
+    jasper.demand.load(async () => {
+      demandCalls++
+      return [{ slug: 'studio', name: 'Studio', usage: { on_demand: true, windows: [] } }]
+    }, demandDeadline)
+  await loadEmpty()
+  assert.equal(demandCalls, 1)
+  t.mock.timers.tick(visitLifetime - 1)
+  await loadEmpty()
+  assert.equal(demandCalls, 1)
+  t.mock.timers.tick(1)
+  await loadEmpty()
+  assert.equal(demandCalls, 2)
+
+  assert.equal(cache.setOffline('jasper', true), true)
+  cache.forget({}, 'jasper')
+  assert.equal(cache.profile('jasper').offline, true)
+  assert.equal(cache.setOffline('jasper', false), true)
+  cache.forget({}, 'jasper')
+  assert.equal(cache.profile('jasper').offline, false)
 })

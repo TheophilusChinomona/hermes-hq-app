@@ -17,7 +17,7 @@ for (const upgraded of [false, true]) {
       migrateControls(first)
       const sent = outgoing(first)
       const settings = Object.keys(sent.settings!)
-      assert.equal(settings.length, 59)
+      assert.equal(settings.length, 60)
       const exact = new Set(settings.filter((k) => hqSettingKeys.has(k)))
       assert.deepEqual(
         [...hqSettingKeys].filter((k) => !exact.has(k)),

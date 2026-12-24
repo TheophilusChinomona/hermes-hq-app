@@ -1,14 +1,14 @@
 import { uiText } from '../shared/localization'
-import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
+import { windowHidden } from '../windowVisibility'
 import { usageSource } from '../gatewayUsage'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ProfileUsage } from './railUsage'
 import { threadFor, useStatus, useUsage, useUsageProfile } from './useUsage'
 import { RefreshCw } from 'lucide-react'
 import { useHQ } from '../store'
 import { providerMark } from '../shared/header-model'
-import { activePlanWindows, canWarmUsage, type ProviderLimits } from '../shared/usageLimits'
-import { usageAccounts, UsageMeter } from './UsageMeter'
+import { activePlanWindows, type ProviderLimits } from '../shared/usageLimits'
+import { PinnedUsageDialog, usageAccounts, UsageMeter, type PinnedMeter } from './UsageMeter'
 import { Button } from './ui'
 import './UsageLimits.css'
 
@@ -22,70 +22,68 @@ function MeterList({
   reload: () => void
 }) {
   const [list, setList] = useState<HTMLDivElement | null>(null)
+  const [pinned, setPinned] = useState<PinnedMeter | null>(null)
+  const pinnedId = useId()
+  const closePinnedRef = useRef<() => void>(() => setPinned(null))
   const accounts = usageAccounts(groups)
   // Cap the capsule at three marks, including the overflow count.
   const visible = groups.length > 3 ? 2 : groups.length
+  const visibleAccounts = accounts.slice(0, visible)
+  const hasMore = visible < groups.length
+  const slotKeys = [...visibleAccounts.map((a) => a.key), ...(hasMore ? ['more'] : [])]
+  const activeTriggerKey = pinned
+    ? slotKeys.includes(pinned.triggerKey)
+      ? pinned.triggerKey
+      : slotKeys.find((k) => k === pinned.sourceKey) ?? slotKeys[slotKeys.length - 1]
+    : undefined
+  const pinnedSource =
+    (pinned && accounts.find((a) => a.key === pinned.sourceKey)?.item) ?? accounts[0]?.item
+
   return (
     <div className="limit-list" ref={setList}>
       <div className="limit-stack">
-        {accounts.slice(0, visible).map(({ key, item }) => (
+        {visibleAccounts.map(({ key, item }) => (
           <UsageMeter
             key={key}
+            triggerKey={key}
+            sourceKey={key}
             host={list}
             groups={[item]}
-            accounts={accounts}
-            reload={reload}
-            loading={loading}
+            pinnedId={pinnedId}
+            isPinned={activeTriggerKey === key}
+            onPin={setPinned}
+            onClosePinned={() => closePinnedRef.current()}
           />
         ))}
-        {visible < groups.length && (
+        {hasMore && (
           <UsageMeter
             key="more"
+            triggerKey="more"
+            sourceKey={accounts[visible].key}
             host={list}
             groups={groups.slice(visible)}
-            accounts={accounts}
-            reload={reload}
-            loading={loading}
+            pinnedId={pinnedId}
+            isPinned={activeTriggerKey === 'more'}
+            onPin={setPinned}
+            onClosePinned={() => closePinnedRef.current()}
           />
         )}
       </div>
+      {list && pinnedSource && (
+        <PinnedUsageDialog
+          id={pinnedId}
+          host={list}
+          pinned={pinned}
+          accounts={accounts}
+          source={pinnedSource}
+          loading={loading}
+          reload={reload}
+          onClose={() => setPinned(null)}
+          closeRef={closePinnedRef}
+        />
+      )}
     </div>
   )
-}
-
-export function useWarmUsage(entry: ProfileUsage, catalog: ReturnType<typeof useUsage>['catalog'], rows: ReturnType<typeof useUsage>['rows']) {
-  // Check for a cold allowance after one second. Keep the later readbacks
-  // for slow pools without polling the separate on-demand endpoint.
-  useEffect(() => {
-    if (!catalog.value || catalog.loading) return
-    const manualPending = entry.manualWarm && !entry.warmTries
-    const ordinary = rows.filter(canWarmUsage)
-    const cold = ordinary.some((p) =>
-      (!p.usage && !p.plan_usage && p.limit?.scope !== 'account') ||
-      (Array.isArray(p.usage?.accounts) && p.usage.accounts.some((a) => a?.state === 'unknown' && !a.windows?.length)),
-    )
-    if (!cold && !(manualPending && ordinary.length)) return
-    const warmDelays = cold ? [1000, 3000, 6000] : [4000]
-    const attempt = entry.warmTries
-    if (entry.warmTries >= warmDelays.length) return
-    const delay = Math.max(0, catalog.at + warmDelays[entry.warmTries] - Date.now())
-    const retry = () => {
-      if (windowHidden()) return
-      offVisibilityChange(retry)
-      if (entry.warmTries !== attempt || entry.catalog.snapshot().at !== catalog.at) return
-      entry.warmTries++
-      entry.catalog.invalidate()
-    }
-    const timer = window.setTimeout(() => {
-      if (windowHidden()) onVisibilityChange(retry)
-      else retry()
-    }, delay)
-    return () => {
-      window.clearTimeout(timer)
-      offVisibilityChange(retry)
-    }
-  }, [catalog.value, catalog.loading, catalog.at, entry])
-
 }
 
 function Limits({ profile, sid, entry }: {
@@ -99,15 +97,14 @@ function Limits({ profile, sid, entry }: {
     return t?.modelOverride?.provider || t?.provider || s.bots.find((b) => b.id === profile)?.provider
   })
   const gauge = useHQ((s) => threadFor(s, profile)?.usage?.plan_gauge)
-  const { catalog, rows, requested, stats, groups, limits } = useUsage(entry, { sid, current, gauge })
+  const { requested, stats, groups, limits } = useUsage(entry, { sid, current, gauge })
 
   const previous = useRef({ sid, running })
   useEffect(() => {
     if (previous.current.sid === sid && previous.current.running && running === false) entry.refresh()
     previous.current = { sid, running }
   }, [sid, running, entry])
-  useWarmUsage(entry, catalog, rows)
-  const loading = limits.loading || stats.loading
+  const loading = limits.loading || (!groups.length && stats.loading)
   const failed = !!limits.error
   if (!groups.length && !failed && !requested && !loading) return null
   const reload = () => { if (!loading) limits.reload() }
@@ -228,13 +225,22 @@ function OpenClawLimits({ profile, entry }: { profile: string; entry: ProfileUsa
 }
 
 export function UsageLimits() {
-  const profile = useHQ((s) => s.workspace?.profile || s.active)
+  const profile = useHQ((s) => {
+    const candidate = s.workspace?.profile || s.active
+    if (s.bots.some((b) => b.id === candidate && !b.members)) return candidate
+    return (
+      s.bots.find((b) => b.primary && !b.members)?.id ??
+      s.bots.find((b) => !b.members && !b.hidden)?.id ??
+      candidate
+    )
+  })
   const sid = useHQ((s) => threadFor(s, profile)?.sid)
   const enabled = useHQ(
     (s) =>
-      !s.railHidden && s.status === 'online' &&
-      s.bots.some((b) => b.id === profile && !b.members) &&
-      (!!s.workspace || s.threads[s.key]?.profile === profile),
+      !s.railHidden &&
+      s.status === 'online' &&
+      !!profile &&
+      s.bots.some((b) => b.id === profile && !b.members),
   )
   const source = useHQ((s) => usageSource(s.host))
   const entry = useUsageProfile(profile)

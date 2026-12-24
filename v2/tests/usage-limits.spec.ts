@@ -914,3 +914,114 @@ test('Usage Bars changes the ring and spoken value together while preserving war
   await expect(ring).toHaveAccessibleName(/Weekly.*8% left/)
   await expect(composer).toHaveValue('Keep this draft')
 })
+
+test('partial model rate limits keep rings drawn and pinned dialog survives overflow shrink', async ({
+  hq: { page, server, resize },
+}) => {
+  const answer = server.answer.bind(server)
+  const resets_at = new Date(Date.now() + 3_600_000).toISOString()
+  let shrink = false
+  server.answer = (profile, method, params) => {
+    if (method !== 'model.options' || profile !== 'jasper') return answer(profile, method, params)
+    const list = [
+      {
+        slug: 'anthropic',
+        name: 'Claude',
+        authenticated: true,
+        models: ['claude-opus'],
+        limit: { scope: 'models', models: { 'claude-opus': resets_at } },
+        usage: { windows: [{ label: 'Session', used_percent: 25, resets_at }] },
+      },
+      { slug: 'openai-codex', name: 'Codex', authenticated: true, models: ['gpt'], usage: { windows: [{ label: 'Weekly', used_percent: 40 }] } },
+      { slug: 'google', name: 'Gemini', authenticated: true, models: ['gem'], usage: { windows: [{ label: 'Daily', used_percent: 15 }] } },
+      ...(shrink ? [] : [{ slug: 'xai', name: 'Grok', authenticated: true, models: ['grok'], usage: { windows: [{ label: 'Session', used_percent: 50 }] } }]),
+    ]
+    return { provider: 'anthropic', providers: list }
+  }
+  await jasper(page)
+  await resize(1200, 800)
+  const stack = page.locator('.limit-stack')
+  const claude = stack.getByRole('button', { name: /Claude.*75% left/ })
+  await expect(claude).toBeVisible()
+  await expect(claude.locator('circle.limit-arc')).toHaveCount(1)
+  await expect(claude.locator('circle[data-blocked]')).toHaveCount(0)
+
+  const more = stack.getByRole('button', { name: 'Usage for 2 providers' })
+  await expect(more).toBeVisible()
+  await more.click()
+  const panel = page.getByRole('dialog', { name: 'Usage remaining' })
+  await expect(panel).toContainText('claude-opus rate limited')
+  await expect(panel.locator('.limit-summary')).toHaveCount(4)
+
+  shrink = true
+  await panel.getByRole('button', { name: 'Refresh usage limits' }).click()
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.limit-summary')).toHaveCount(3)
+  await expect(more).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+})
+
+test('OpenClaw plans work in Quick thinking and errored OpenClaw providers stay visible in the rail', async ({ hq }) => {
+  const studio = await gateway(false)
+  try {
+    studio.methods['usage.status'] = () => ({
+      providers: [
+        {
+          provider: 'sample',
+          displayName: 'Sample',
+          plan: 'Max',
+          windows: [{ label: 'Session', usedPercent: 32, resetAt: Date.now() + 3_600_000 }],
+        },
+        {
+          provider: 'openai-codex',
+          displayName: 'Codex',
+          error: 'sk-private-token-error',
+          windows: [],
+        },
+      ],
+    })
+    const page = await openStudio(hq, studio)
+    const stack = page.locator('.limit-stack')
+    await expect(stack.getByRole('button', { name: /Sample.*Max.*68% left/ })).toBeVisible()
+    const codex = stack.getByRole('button', { name: /Codex.*Unavailable/ })
+    await expect(codex).toBeVisible()
+    await codex.click()
+    const panel = page.getByRole('dialog', { name: 'Usage remaining' })
+    await expect(panel).toContainText('The provider could not update these limits.')
+    await expect(panel).not.toContainText('sk-private-token-error')
+    await page.keyboard.press('Escape')
+
+    await page.getByRole('button', { name: 'Composer actions' }).click()
+    await page.getByRole('menuitem', { name: 'Quick thinking' }).click()
+    const quick = page.locator('.quick-thinking')
+    await expect(quick).toBeVisible()
+    await expect(quick).toContainText('68% left')
+  } finally {
+    studio.close()
+  }
+})
+
+test('Usage moved into More renders cleanly and opens details without clipping', async ({
+  hq: { page, server },
+}) => {
+  usageCatalog(server)
+  await jasper(page)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
+  const toggle = settings.getByRole('switch', { name: 'Usage on Bots & Sessions' })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('navigation', { name: 'Workspace' }).getByRole('button', { name: 'More', exact: true }).click()
+  const more = page.locator('#workspace-more')
+  const codex = more.locator('.limit-stack').getByRole('button', { name: /Codex.*8% left/ })
+  await expect(codex).toBeVisible()
+  await codex.click()
+  const panel = page.getByRole('dialog', { name: 'Usage remaining' })
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('8% left')
+  await page.keyboard.press('Escape')
+})

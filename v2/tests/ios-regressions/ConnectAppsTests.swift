@@ -8,19 +8,19 @@ struct AppDirectoryTests {
                          "linear": "Linear", "notion": "Notion", "notion_mcp": "Notion MCP"]
     private var slugs: [String: String] { AppDirectory.slugs(index) }
     private func find(_ input: AppDirectory.Input, _ id: String) -> [AppEntry] {
-        AppDirectory.merge(input, index: index, slugs: slugs).filter { $0.id == id }
+        AppDirectory.merge(input, index: index, slugs: slugs).filter { $0.appID == id }
     }
     private func preset(_ name: String, transport: String = "http", requires: [JSONValue] = [], installed: Bool = false) throws -> AppPreset {
         try #require(AppPreset(["name": .string(name), "description": "About", "transport": .string(transport),
                                 "requires": .array(requires), "installed": .bool(installed)]))
     }
 
-    @Test func aServerComesBeforeComposioAndAnAppAppearsOnce() throws {
+    @Test func eachProviderHasItsOwnConnectionAndAliasesStayTogether() throws {
         let rows = find(.init(presets: [try preset("linear")]), "linear")
-        #expect(rows.map(\.source) == [.hermes])
+        #expect(Set(rows.map(\.id)) == ["hermes-linear", "composio-linear"])
         #expect(find(.init(), "linear").map(\.setup) == [true])
         #expect(find(.init(composioReady: true), "linear").map(\.setup) == [false])
-        #expect(find(.init(presets: [try preset("google_calendar_mcp")]), "googlecalendar").count == 1)
+        #expect(find(.init(presets: [try preset("google_calendar_mcp")]), "googlecalendar").count == 2)
         #expect(find(.init(), "notion").map(\.name) == ["Notion"])
     }
 
@@ -31,14 +31,31 @@ struct AppDirectoryTests {
     }
 
     @Test func aGatewayWithoutComposioListsOnlyItsOwnApps() throws {
-        #expect(AppDirectory.merge(.init(presets: [try preset("linear")], composio: false), index: index, slugs: slugs).map(\.id) == ["linear"])
+        #expect(AppDirectory.merge(.init(presets: [try preset("linear")], composio: false), index: index, slugs: slugs).map(\.id) == ["hermes-linear"])
     }
 
     @Test func searchPutsNamesFirst() {
         let apps = AppDirectory.merge(.init(composioReady: true), index: index, slugs: slugs)
-        #expect(AppDirectory.search(apps, "git").first?.id == "github")
+        #expect(AppDirectory.search(apps, "git").first?.appID == "github")
         #expect(AppDirectory.search(apps, "no such app anywhere").isEmpty)
-        #expect(AppDirectory.popular(apps).first?.id == "gmail")
+        #expect(AppDirectory.groups(apps).first?.rows.first?.id == "composio-gmail")
+    }
+
+    @Test func sharedSearchKeepsBothAccountsAndPrioritizesRepairs() {
+        let nous = AppEntry(appID: "gmail", source: .nous, slug: "gmail", name: "Gmail", about: "", state: .connected)
+        var project = nous
+        project.source = .composio
+        project.state = .attention
+        let entries = [nous, project]
+        #expect(AppDirectory.groups(entries).map(\.id) == [.composio, .nous])
+        let matches = AppDirectory.search(entries, "gmail")
+        #expect(matches.map(\.id) == ["nous-gmail", "composio-gmail"])
+        #expect(AppDirectory.groups(matches, searching: true).flatMap(\.rows) == matches)
+        #expect(AppDirectory.search(entries, "composio") == [project])
+        var expired = nous
+        expired.state = .attention
+        project.state = .connected
+        #expect(AppDirectory.search([expired, project], "gmail").first == project)
     }
 
     @Test func aSignInLinkNamesAnAppOnlyWhenItIsCertain() {

@@ -1,15 +1,51 @@
-// One list for every way an app can connect. People pick an app and HQ picks the method: an app that is already
-// connected keeps its method, then the one built into Hermes, then the gateway's own servers, then Composio.
+// Keep each provider’s connections independent, including when the same app uses both.
 // The desktop's `appDirectory.ts` has the same rules.
 
 import Foundation
 
 nonisolated struct AppEntry: Identifiable, Sendable, Equatable {
-    enum Source: Int, Sendable { case nous, hermes, composio }
+    enum Source: String, Sendable, CaseIterable {
+        case nous, composio, hermes
+
+        var title: String {
+            switch self {
+            case .nous: "Nous"
+            case .hermes: "Bot server"
+            case .composio: "Composio"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .nous: "person.crop.circle"
+            case .composio: "key"
+            case .hermes: "server.rack"
+            }
+        }
+
+        var via: String {
+            switch self {
+            case .nous: "Via Nous"
+            case .hermes: "Via Bot server"
+            case .composio: "Via Composio"
+            }
+        }
+
+        func explanation(bot: String, setup: Bool) -> String {
+            switch self {
+            case .nous: "Bots signed in to the same Nous account share these apps."
+            case .hermes: "These apps connect directly to \(bot) on this gateway."
+            case .composio: setup
+                ? "Composio is a separate service. Bots with the project key can use every app in the project."
+                : "Bots with this Composio project key can use every app in the project."
+            }
+        }
+    }
     enum State: Int, Sendable { case connected, attention, pending, off, available }
 
-    /// The same for every method, so one app never appears twice.
-    var id: String
+    /// The app ID matches names and prompts. The connection ID routes actions and sign-in results.
+    var id: String { "\(source.rawValue)-\(appID)" }
+    var appID: String
     var source: Source
     /// The name the chosen method uses for this app.
     var slug: String
@@ -23,7 +59,15 @@ nonisolated struct AppEntry: Identifiable, Sendable, Equatable {
     /// Connecting needs the one-time Composio key first.
     var setup = false
 
-    fileprivate var rank: Int { state.rawValue * 10 + source.rawValue }
+    fileprivate var rank: Int {
+        switch state {
+        case .attention: 0
+        case .connected: 1
+        case .pending: 2
+        case .off: 3
+        case .available: 4
+        }
+    }
 }
 
 /// A server the gateway can add without asking for keys (`mcp.catalog`, or the older catalog page's entries).
@@ -92,7 +136,6 @@ nonisolated enum AppDirectory {
         ("asana", "Follow projects and tasks"),
         ("hubspot", "Look up contacts and deals"),
     ]
-    static let popularCount = 8
     private static let about = Dictionary(uniqueKeysWithValues: featured.map { ($0.id, $0.about) })
 
     /// Slugs by app. "notion" and "notion_mcp" are one app; the plain listing gives it its name.
@@ -110,12 +153,12 @@ nonisolated enum AppDirectory {
         var best: [String: AppEntry] = [:]
         var words: [String: (about: String, category: String, logo: String)] = [:]
         func add(_ app: AppEntry) {
-            guard !app.id.isEmpty else { return }
-            let known = words[app.id]
-            words[app.id] = (known?.about.isEmpty == false ? known!.about : app.about,
+            guard !app.appID.isEmpty else { return }
+            let known = words[app.appID]
+            words[app.appID] = (known?.about.isEmpty == false ? known!.about : app.about,
                              known?.category.isEmpty == false ? known!.category : app.category,
                              known?.logo.isEmpty == false ? known!.logo : app.logo)
-            if let current = best[app.id], current.rank <= app.rank { return }
+            if let current = best[app.id], current.state.rawValue <= app.state.rawValue { return }
             best[app.id] = app
         }
         for app in input.managed { add(nous(app)) }
@@ -127,15 +170,15 @@ nonisolated enum AppDirectory {
         if input.composio {
             for toolkit in input.linked where toolkit.connected { add(composio(toolkit, ready: input.composioReady)) }
             for (id, slug) in slugs where !input.hidden.contains(slug) {
-                add(AppEntry(id: id, source: .composio, slug: slug, name: index[slug] ?? slug, about: "", state: .available,
+                add(AppEntry(appID: id, source: .composio, slug: slug, name: index[slug] ?? slug, about: "", state: .available,
                              setup: !input.composioReady))
             }
         }
         return best.values.map { app in
             var app = app
-            app.about = about[app.id] ?? words[app.id]?.about ?? app.about
-            app.category = words[app.id]?.category ?? ""
-            app.logo = words[app.id]?.logo ?? ""
+            app.about = about[app.appID] ?? words[app.appID]?.about ?? app.about
+            app.category = words[app.appID]?.category ?? ""
+            app.logo = words[app.appID]?.logo ?? ""
             return app
         }
     }
@@ -150,7 +193,7 @@ nonisolated enum AppDirectory {
         }
         let issue: String? = state != .attention ? nil : app.state == .broken ? "Connection failed"
             : app.connectionStatus == "revoked" ? "Access was removed" : app.connectionStatus == "inactive" ? "Account inactive" : "Sign-in expired"
-        return AppEntry(id: id(app.slug), source: .nous, slug: app.slug, name: app.name, about: app.description, category: app.category,
+        return AppEntry(appID: id(app.slug), source: .nous, slug: app.slug, name: app.name, about: app.description, category: app.category,
                         state: state, issue: issue, account: state == .available ? nil : app.accountLabel, logo: app.logoURL ?? "")
     }
 
@@ -161,29 +204,62 @@ nonisolated enum AppDirectory {
         let id = id(preset.connectorSlug ?? preset.name)
         let signIn = server?.status == "needs_auth" || (server?.auth == "oauth" && server?.oauthTokensPresent == false)
         let issue: String? = !installed ? nil : signIn ? "Sign in to finish" : server?.status == "failed" ? "Connection failed" : nil
-        return AppEntry(id: id, source: .hermes, slug: preset.name,
+        return AppEntry(appID: id, source: .hermes, slug: preset.name,
                         name: slugs[id].flatMap { index[$0] } ?? McpCatalog.title(connectorSlug: preset.connectorSlug, name: preset.name),
                         about: preset.about,
                         state: !installed ? .available : server?.enabled == false ? .off : issue != nil ? .attention : .connected, issue: issue)
     }
 
     private static func composio(_ toolkit: ComposioToolkit, ready: Bool) -> AppEntry {
-        AppEntry(id: id(toolkit.slug), source: .composio, slug: toolkit.slug, name: toolkit.name, about: toolkit.description,
+        AppEntry(appID: id(toolkit.slug), source: .composio, slug: toolkit.slug, name: toolkit.name, about: toolkit.description,
                  state: toolkit.needsSignIn ? .attention : .connected, issue: toolkit.needsSignIn ? "Sign-in expired" : nil,
-                 logo: toolkit.logo, setup: !ready)
+                 account: toolkit.account.map { ComposioAlias.shown($0.alias) }, logo: toolkit.logo, setup: !ready)
     }
 
     static func sorted(_ apps: [AppEntry]) -> [AppEntry] {
         apps.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
-            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            return order == .orderedSame ? $0.rank < $1.rank : order == .orderedAscending
         }
     }
 
-    static func popular(_ apps: [AppEntry]) -> [AppEntry] {
-        let rows = Dictionary(apps.filter { $0.state == .available }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return Array(featured.compactMap { rows[$0.id] }.prefix(popularCount))
+    struct Group: Identifiable, Sendable {
+        let id: AppEntry.Source
+        let rows: [AppEntry]
+        var previewCount: Int { max(3, rows.prefix { $0.state != .available }.count) }
     }
+
+    /// Keep search order within each provider and show the best match’s provider first.
+    static func groups(_ apps: [AppEntry], searching: Bool = false) -> [Group] {
+        let grouped = Dictionary(grouping: apps, by: \.source)
+        let builtIn = Set(apps.filter { $0.source == .nous }.map(\.appID))
+        var order = AppEntry.Source.allCases
+        if searching {
+            var seen = Set<AppEntry.Source>()
+            order = apps.compactMap { seen.insert($0.source).inserted ? $0.source : nil }
+        } else {
+            let urgent = Set(apps.filter { $0.state == .attention }.map(\.source))
+            order = order.filter(urgent.contains) + order.filter { !urgent.contains($0) }
+        }
+        return order.compactMap { source in
+            guard let rows = grouped[source] else { return nil }
+            if searching { return Group(id: source, rows: rows) }
+            let sortedRows = rows.sorted { left, right in
+                if left.rank != right.rank { return left.rank < right.rank }
+                if left.state == .available {
+                    // Give other services room to show apps that Nous doesn't offer.
+                    if source != .nous, builtIn.contains(left.appID) != builtIn.contains(right.appID) {
+                        return !builtIn.contains(left.appID)
+                    }
+                    let a = featuredOrder[left.appID] ?? Int.max, b = featuredOrder[right.appID] ?? Int.max
+                    if a != b { return a < b }
+                }
+                return left.name.localizedStandardCompare(right.name) == .orderedAscending
+            }
+            return Group(id: source, rows: sortedRows)
+        }
+    }
+    private static let featuredOrder = Dictionary(uniqueKeysWithValues: featured.enumerated().map { ($0.element.id, $0.offset) })
 
     /// Names first, so typing "git" lists GitHub before an app that only mentions it.
     static func search(_ apps: [AppEntry], _ query: String) -> [AppEntry] {
@@ -192,10 +268,11 @@ nonisolated enum AppDirectory {
         return apps.compactMap { app -> (AppEntry, Int)? in
             let name = plain(app.name)
             let place = name.hasPrefix(text) ? 0 : name.split(separator: " ").contains { $0.hasPrefix(text) } ? 1
-                : name.contains(text) || app.id.contains(text) ? 2 : plain(app.about + " " + app.category).contains(text) ? 3 : 9
+                : name.contains(text) || app.appID.contains(text) ? 2 : plain(app.about + " " + app.category + " " + app.source.title).contains(text) ? 3 : 9
             guard place < 9 else { return nil }
             // Something the person already uses first, then the well-known apps.
-            return (app, place * 10 + (app.state != .available ? 0 : about[app.id] != nil ? 1 : 2))
+            let priority = app.state == .connected ? 0 : app.state != .available ? 10 : about[app.appID] != nil ? 20 : 30
+            return (app, place * 100 + priority + (AppEntry.Source.allCases.firstIndex(of: app.source) ?? 0))
         }
         .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.0.name.localizedStandardCompare($1.0.name) == .orderedAscending }
         .map(\.0)

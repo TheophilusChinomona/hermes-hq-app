@@ -10,17 +10,20 @@ const visible:CanonicalSessionListRow={session_id:'side',id:'side',title:'Review
 const listed=reviewStamp(visible)
 const snap={session_id:'side',stored_session_id:'side',info:{source:'gui',title:'Review',profile_name:'studio'},running:false,revision:2,execution_generation:4,message_count:1} as CanonicalSnapshot
 
-test('the last live row and the snapshot must still describe what was shown before marking or staging destructive changes',()=>{
+test('the fresh list row and the snapshot must still allow what was shown before marking or staging destructive changes',()=>{
  checkListed(listed,visible)
  checkSnapshot(listed,snap)
  for(const change of [{message_count:2},{last_active_at:151},{title:'Another'},{source:'task_chat'},{hidden:true},{running:true}]){
    assert.throws(()=>checkListed(listed,{...visible,...change}))
  }
- for(const change of [{task_id:'changed'},{source:'kanban'},{read_only:true},{last_active_at:170},{profile_name:'other'}]){
+ for(const change of [{task_id:'changed'},{source:'kanban'},{read_only:true},{profile_name:'other'}]){
    for (const action of ['archive','read','prepareDelete'] as const)
      assert.throws(()=>actionPayload({action,sid:'side',profile:'studio',listed},{...snap,info:{...snap.info,...change}}))
  }
- assert.throws(()=>actionPayload({action:'read',sid:'side',profile:'studio',listed},{...snap,message_count:2}))
+ for(const action of ['archive','prepareDelete'] as const){
+  assert.throws(()=>actionPayload({action,sid:'side',profile:'studio',listed},{...snap,info:{...snap.info,last_active_at:170}}))
+  assert.throws(()=>actionPayload({action,sid:'side',profile:'studio',listed},{...snap,message_count:2}))
+ }
  assert.throws(()=>actionPayload({action:'delete',sid:'side',profile:'studio',revision:1,generation:4},snap))
  assert.throws(()=>actionPayload({action:'archive',sid:'side',profile:'studio'},snap,visible))
  assert.deepEqual(actionPayload({action:'archive',sid:'side',profile:'studio',listed},snap),{operation:'archive',payload:{archived:true}})

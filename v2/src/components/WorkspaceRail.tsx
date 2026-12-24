@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import { labelMatches, uiText } from '../shared/localization'
 import {useGBrainDiscovery} from './brainAvailability'
 import { PageActionField, usePageQuery } from './PageActionField'
@@ -244,7 +245,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         </button>
       </div>
       {mac && compact && host.canSwitchGateways && (
-        <GatewaySwitcher className="icon-button rail-gateway" label={'Switch gateway, ' + (host.gatewayName || 'This Mac')} above>
+        <GatewaySwitcher className="icon-button rail-gateway" label={'Switch gateway, ' + (host.gatewayName || thisComputer(host.platform))} above>
           <ArrowRightLeft size={19} />
         </GatewaySwitcher>
       )}

@@ -191,7 +191,7 @@ import { SSHSignIn } from './sshIdentity'
 import { sshPreviewTarget } from '../src/shared/ssh'
 import { SSHGateway } from './sshGateway'
 import { remoteAttach } from './remoteTransport'
-import { clientFor, hydrateMacLoginEnv, localInstallation } from './connection'
+import { clientFor, hydrateMacLoginEnv, hydrateWindowsInstall, localInstallation } from './connection'
 import {
   createProxyTlsSocket,
   installSystemCACertificates,
@@ -2148,9 +2148,34 @@ function desktop(id: string) {
     linkWallet:q=>wallet.run(q),
     vault:vaultManager(serviceRpc,localOwnerRoot,vaultChanged),
     onePassword:q=>passwords.run(q),
-    providerSignIn:q=>providerAuth.run(q),
-    providerRotation:q=>providerRotation(service,q),
-    providerPool:q=>providerPool(service,q),
+    providerSignIn: async (q) => {
+      const result = await providerAuth.run(q)
+      if (
+        q.action === 'sign_out' ||
+        q.action === 'disconnect' ||
+        ((q.action === 'poll' || q.action === 'submit') && result.message === 'Signed in. Account list refreshed.')
+      ) {
+        hermes.readCache.invalidateDomain('misc')
+        emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
+      }
+      return result
+    },
+    providerRotation: async (q) => {
+      const result = await providerRotation(service, q)
+      if (q.edit) {
+        hermes.readCache.invalidateDomain('misc')
+        emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
+      }
+      return result
+    },
+    providerPool: async (q) => {
+      const result = await providerPool(service, q)
+      if (q.edit) {
+        hermes.readCache.invalidateDomain('misc')
+        emit({ kind: 'usageChanged', profile: q.profile, accounts: true })
+      }
+      return result
+    },
     browserCloud:({edit})=>browserCloud(service,edit,base=>watcher.checkViewers(base)),
     browserPolicy:browserPolicy(service,localOwnerRoot,profile=>watcher.changing(profile)),
     watchConfig:({profile,change,sources,review})=>{
@@ -3090,7 +3115,10 @@ function setup() {
     }
   })
   ipcMain.handle('hq:window',(event,q)=>trusted(event).utilities.command(event.sender,q))
-  ipcMain.handle('hq:call', (event, key: keyof Ops, payload) => {
+  // Asking the Windows CLI where it lives takes seconds, so the window doesn't wait.
+  const installFound = hydrateWindowsInstall()
+  ipcMain.handle('hq:call', async (event, key: keyof Ops, payload) => {
+    await installFound
     return trusted(event).call(key, payload as never,event.sender)
   })
   ipcMain.handle('hq:rpc', (event, profile: string, method: RpcName, params) => {

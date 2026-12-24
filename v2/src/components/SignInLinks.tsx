@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Message } from '../shared/types'
 import { uiText } from '../shared/localization'
 import { send, toast, useHQ } from '../store'
-import { appName, signInLinks } from './appDirectory'
+import { appName, signInLinks, via } from './appDirectory'
 import { Brand } from './Brand'
 import './connection-card.css'
 
@@ -47,6 +47,7 @@ export function SignInLinks({ m, chatKey }: { m: Message; chatKey: string }) {
                   ? name ? uiText('Finish signing in to %@').replace('%@', () => name) : uiText('Finish signing in in your browser')
                   : name ? uiText('Connect %@').replace('%@', () => name) : uiText('Connect your app')}
               </strong>
+              <small>{uiText(via.composio)}</small>
               <small>{waiting ? uiText('Come back here when you’re done.') : uiText('%@ needs this to continue.').replace('%@', () => bot)}</small>
             </span>
             <span className="connection-actions">

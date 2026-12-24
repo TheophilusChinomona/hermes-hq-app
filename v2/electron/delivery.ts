@@ -26,15 +26,19 @@ export function delivered(entries:SendEvidence[],rows:StoredTranscriptRow[],doub
     if(row.role!=='user'||row.display_kind==='hidden'||row.display_kind==='internal'||
       row.row_kind==='compaction'||row.truncated||row.archived||record(row.display_metadata).model_only||
       !Number.isSafeInteger(n)||n==null||n<=0)continue
-    const input=string(row.input_id)
+    // The gateway may store a send's ID on the row or in its display metadata,
+    // and one row holds several IDs when it joined queued sends into one turn.
+    const meta=record(row.display_metadata)
+    const inputs=[row.input_id,row.submission_id,meta.submission_id,meta.input_id,
+      ...(Array.isArray(meta.submission_ids)?meta.submission_ids:[])].map(string).filter(Boolean)
     const admission=string(row.admission_id)
     const body=string(row.text)||string(row.content)
     const digest=body&&sendDigest(body)
     for(const entry of entries){
-      if(input||admission){
-        if (input && input !== entry.id) continue
+      if(inputs.length||admission){
+        if (inputs.length && !inputs.includes(entry.id)) continue
         if (admission && entry.admission && admission !== entry.admission) continue
-        if (input || admission === entry.admission) accepted.add(entry.id)
+        if (inputs.length || admission === entry.admission) accepted.add(entry.id)
         continue
       }
       if(!digest||n<=(entry.after??0))continue

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { openClawLimits } from '../electron/clawSections'
-import { canWarmUsage, openRouterRow, openRouterUsage, primaryWindow, providerLimits } from '../src/shared/usageLimits'
+import {
+  activePlanWindows,
+  canWarmUsage,
+  isColdUsage,
+  onDemand,
+  openRouterRow,
+  openRouterUsage,
+  primaryWindow,
+  providerLimits,
+} from '../src/shared/usageLimits'
 import type { ModelOptionProvider, UsageModel } from '../vendor/hermes/gateway-contract.generated'
 
 const now = Date.parse('2026-11-25T12:00:00Z')
@@ -342,4 +351,101 @@ test('a missing Claude read keeps the signed-in provider visible without inventi
     { id: 'two', state: 'unavailable', windows: [] },
   ] } })
   assert.deepEqual(pool.map((p) => p.status), ['Limits unavailable', 'Signed out'])
+  assert.ok(pool.every((p) => p.pooled === true))
+})
+
+test('built-in subscription backends warm on cold/empty catalogs while Claude and API keys do not', () => {
+  for (const slug of [
+    'opencode-go',
+    'github-copilot',
+    'copilot',
+    'minimax-oauth',
+    'zai',
+    'kimi-coding',
+    'xai-oauth',
+    'google-ai-ultra',
+    'solstice',
+    'openai-codex',
+  ]) {
+    assert.equal(canWarmUsage({ slug, name: slug }), true, slug)
+    assert.equal(isColdUsage({ slug, name: slug }), true, slug)
+    assert.equal(isColdUsage({ slug, name: slug, usage: { windows: [] } }), true, slug)
+    assert.equal(isColdUsage({ slug, name: slug, usage: { windows: [weekly] } }), false, slug)
+  }
+  // Pay-as-you-go Nous accounts return `{ windows: [] }` and rely on `usage.bars`, not catalog retries.
+  assert.equal(isColdUsage({ slug: 'nous', name: 'Nous' }), true)
+  assert.equal(isColdUsage({ slug: 'nous', name: 'Nous', usage: { windows: [] } }), false)
+  assert.equal(isColdUsage({ slug: 'nous-portal', name: 'Nous', free_tier_pending: true, usage: { windows: [] } }), true)
+  for (const slug of ['anthropic', 'claude-code', 'openrouter', 'openai', 'custom-api']) {
+    assert.equal(canWarmUsage({ slug, name: slug }), false, slug)
+    assert.equal(isColdUsage({ slug, name: slug }), false, slug)
+  }
+})
+
+test('fetch_mode on_demand, last_known over unavailable, nous-portal, comma OpenRouter balances, and OpenClaw error providers', () => {
+  assert.equal(onDemand({ slug: 'studio', name: 'Studio', fetch_mode: 'on_demand' }), true)
+  assert.equal(
+    onDemand({ slug: 'studio', name: 'Studio', usage: { fetch_mode: 'on_demand' } as ModelOptionProvider['usage'] }),
+    true,
+  )
+
+  const as_of = new Date(now - 120_000).toISOString()
+  const expires_at = new Date(now + 600_000).toISOString()
+  const withLastKnown: ModelOptionProvider = {
+    slug: 'anthropic',
+    name: 'Claude',
+    authenticated: true,
+    usage: {
+      unavailable: true,
+      windows: [],
+      last_known: { as_of, expires_at, reason: 'throttled', retry_at: '', windows: [weekly] },
+    },
+  }
+  const [stale] = providerLimits({ now, current: 'anthropic', providers: [withLastKnown] })
+  assert.equal(primaryWindow(stale)?.left, 25)
+  assert.match(stale.notes[0].label, /Last read 2m ago/)
+  const [afterExpiry] = providerLimits({ now: Date.parse(expires_at), current: 'anthropic', providers: [withLastKnown] })
+  assert.equal(afterExpiry.status, 'Unavailable')
+  assert.deepEqual(afterExpiry.windows, [])
+
+  const bars: UsageModel = {
+    available: true,
+    renews_at: resets_at,
+    plan_bar: { kind: 'plan', remaining_display: '$10', total_display: '$20', spent_display: '$10', fill_fraction: 0.5 },
+  }
+  const [portal] = providerLimits({
+    now,
+    current: 'nous-portal',
+    providers: [{ slug: 'nous-portal', name: 'Nous', plan_usage: { kind: 'usage_window', gauges: [{ label: 'day', left_fraction: 0.9, style: 'green', resets_at_ms: now }] } }],
+    bars,
+  })
+  assert.equal(portal.slug, 'nous-portal')
+  assert.equal(primaryWindow(portal)?.left, 50)
+
+  assert.deepEqual(
+    openRouterUsage({
+      nous_route: false,
+      lines: ['Provider: openrouter', 'Credits balance: $1,234.50', 'API key usage: $1,000.00 total • $12.34 today'],
+    }),
+    { balance: '$1,234.50', spend: '$1,000.00 spent on this key • $12.34 today' },
+  )
+  assert.deepEqual(
+    openRouterUsage({ nous_route: false, lines: ['Provider: openrouter', 'Credits balance: unlimited'] }),
+    { balance: 'unlimited', spend: undefined },
+  )
+
+  const claw = openClawLimits({
+    providers: [
+      { provider: 'anthropic', display_name: 'Claude', plan: 'Max', error: 'sk-secret-err', windows: [] },
+      { provider: 'openai-codex', display_name: 'Codex', windows: [{ label: 'Session', used_percent: 30, resets_at }] },
+    ],
+  }, now)
+  assert.equal(claw.groups.length, 2)
+  assert.equal(claw.groups[0].status, 'Unavailable')
+  assert.equal(claw.groups[0].pooled, undefined)
+  assert.doesNotMatch(JSON.stringify(claw), /sk-secret/)
+  assert.equal(claw.groups[1].windows[0].left, 70)
+  // Windowless error providers survive activePlanWindows, while expired-window providers are pruned.
+  assert.equal(activePlanWindows(claw.groups, later).length, 1)
+  assert.equal(activePlanWindows(claw.groups, later)[0].slug, 'anthropic')
 })

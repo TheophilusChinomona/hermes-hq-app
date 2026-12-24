@@ -85,3 +85,55 @@
   margin-top: 10px;
   color: var(--muted);
 }
+
+.connect-apps-dialog .provider-heading,
+.connect-apps-dialog .provider-heading h3,
+.connect-apps-dialog .provider-more {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+}
+.connect-apps-dialog .provider-heading {
+  justify-content: space-between;
+  margin: 16px 0 6px;
+}
+.connect-apps-dialog .provider-heading h3 {
+  margin: 0;
+  font-size: var(--type-heading);
+  font-weight: 600;
+}
+.connect-apps-dialog .provider-heading svg {
+  color: var(--accent-ink);
+}
+.connect-apps-dialog [data-provider='composio'] .provider-heading svg {
+  color: var(--more-indigo);
+}
+.connect-apps-dialog .provider-heading span {
+  padding: 3px 8px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: var(--type-caption);
+  border-radius: 8px;
+}
+.connect-apps-dialog .provider-scope {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: var(--type-control);
+  line-height: 1.4;
+}
+.connect-apps-dialog .provider-more {
+  color: var(--accent-ink);
+  font-size: var(--type-control);
+  min-height: 32px;
+}
+.connect-apps-dialog .provider-via {
+  font-size: var(--type-control);
+  font-weight: 550;
+}
+.connect-apps-dialog .app-provider {
+  font-weight: 550;
+  color: var(--accent-ink);
+}
+.connect-apps-dialog [data-provider='composio'] .app-provider {
+  color: var(--more-indigo);
+}

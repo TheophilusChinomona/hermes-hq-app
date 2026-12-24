@@ -1,3 +1,4 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { PageActionField, usePageQuery } from './PageActionField'
 import { useShallow } from 'zustand/react/shallow'
@@ -911,7 +912,7 @@ function BotFooter() {
     const timer = setTimeout(() => refresh((n) => n + 1), Math.min(2_000_000_000, deadline - Date.now() + 1))
     return () => clearTimeout(timer)
   }, [deadline, tick])
-  const gateway = host?.gatewayName || uiText('This Mac')
+  const gateway = host?.gatewayName || uiText(thisComputer(host?.platform))
   const mac = host?.platform === 'darwin'
   const Icon = status === 'offline' ? CloudOff : isRemote(host) ? Server : Laptop
   const summary =

@@ -140,11 +140,13 @@ extension PhoneDock {
             XCTAssertFalse(key.exists)
         }
         func checkConnectApps() {
-            // One list. No service to choose first, and nothing connects without a tap.
+            // Each action identifies its provider before a key or sign-in is requested.
             XCTAssertTrue(all["connect-apps.list"].firstMatch.waitForExistence(timeout: 10))
             XCTAssertFalse(app.secureTextFields["connect-apps.key"].firstMatch.exists)
-            let connect = app.buttons["app-connect-notion"].firstMatch
+            let connect = app.buttons["app-connect-composio-googlecalendar"].firstMatch
             XCTAssertTrue(connect.waitForExistence(timeout: 6))
+            XCTAssertEqual(connect.label, "Set up Google Calendar via Composio")
+            XCTAssertTrue(app.buttons["app-manage-nous-gmail"].firstMatch.exists)
             XCTAssertGreaterThanOrEqual(connect.frame.height, 28)
             tap(app.buttons["connect-apps.options"].firstMatch)
             let servers = app.buttons["Servers and Connectors"].firstMatch

@@ -115,4 +115,62 @@ struct UsageWarmupTests {
         #expect(!UsageLimitsModel.worthAskingAgain(options))
         #expect(UsageLimitsModel.blocks(options, currentProvider: "", now: now.addingTimeInterval(3600)).flatMap(\.gauges).isEmpty)
     }
+
+    @Test func builtInSubscriptionBackendsWarmAndFetchModeOnDemandParses() {
+        for slug in ["opencode-go", "github-copilot", "kimi-coding", "minimax-oauth", "openai-codex"] {
+            let missing = catalog(slug, usage: nil)
+            let empty = catalog(slug, usage: ["windows": []])
+            #expect(UsageLimitsModel.canWarmUsage(missing.providers[0]))
+            #expect(UsageLimitsModel.worthAskingAgain(missing))
+            #expect(UsageLimitsModel.worthAskingAgain(empty))
+            #expect(SidebarUsage.hasPendingUsage(empty.providers[0]))
+        }
+        // Pay-as-you-go Nous with empty windows array does not spin catalog warm retries.
+        let nousEmpty = catalog("nous", usage: ["windows": []])
+        #expect(!UsageLimitsModel.worthAskingAgain(nousEmpty))
+        #expect(ModelOptions(json: ["provider": "nous-portal", "providers": []]).needsNousBars)
+
+        let rowDemand = ModelOptions(json: [
+            "providers": [
+                ["slug": "studio", "name": "Studio", "authenticated": true, "fetch_mode": "on_demand", "models": ["demo"]]
+            ]
+        ])
+        #expect(rowDemand.providers[0].usage?.isOnDemand == true)
+        #expect(rowDemand.demandProviders.count == 1)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let lastKnownWithUnavailable = catalog("anthropic", usage: [
+            "unavailable": true,
+            "windows": [],
+            "last_known": [
+                "as_of": .string(now.addingTimeInterval(-120).ISO8601Format()),
+                "expires_at": .string(now.addingTimeInterval(600).ISO8601Format()),
+                "reason": "throttled",
+                "windows": [["label": "Session", "used_percent": 30]],
+            ],
+        ])
+        let stale = UsageLimitsModel.blocks(lastKnownWithUnavailable, currentProvider: "anthropic", now: now).first
+        #expect(stale?.gauges.first?.left == 0.7)
+        let expired = UsageLimitsModel.blocks(lastKnownWithUnavailable, currentProvider: "anthropic", now: now.addingTimeInterval(600)).first
+        #expect(expired?.gauges.isEmpty == true)
+        #expect(expired?.notes == ["Usage temporarily unavailable"])
+
+        let openRouter = OpenRouterUsage.notes([
+            "nous_route": false,
+            "lines": ["Provider: openrouter", "Credits balance: $1,234.50", "API key usage: $1,000.00 total • $12.34 today"],
+        ])
+        #expect(openRouter == ["$1,234.50 credits left", "$1,000.00 spent on this key • $12.34 today"])
+        #expect(OpenRouterUsage.notes(["nous_route": false, "lines": ["Provider: openrouter", "Credits balance: unlimited"]]) == ["unlimited credits left"])
+
+        let claw = OpenClawUsageStatusSnapshot.parse([
+            "providers": [
+                ["provider": "anthropic", "display_name": "Claude", "error": "raw-secret", "windows": []],
+                ["provider": "openai-codex", "display_name": "Codex", "windows": [["label": "Session", "used_percent": 20]]],
+            ],
+        ])
+        let clawBlocks = claw.toUsageBlocks(now: now)
+        #expect(clawBlocks.count == 2)
+        #expect(clawBlocks[0].notes == ["Some usage couldn’t be refreshed"])
+        #expect(abs((clawBlocks[1].gauges.first?.left ?? 0) - 0.8) < 0.001)
+    }
 }

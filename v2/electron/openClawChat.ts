@@ -23,7 +23,7 @@ import { millis, record, safeName, string, toBot } from '../src/shared/identity'
 import { shortResult, toolTitle } from '../src/shared/messages'
 import { catalog, effort, modelPair, modelSelection } from './claw/models'
 import { promptReview } from '../src/shared/questions'
-import { checkListed } from '../src/shared/sessionReview'
+import { allowedWhileWorking, checkListed } from '../src/shared/sessionReview'
 import type {
   Bot,
   Chat,
@@ -1059,8 +1059,8 @@ export class OpenClawChat {
     const { profile, sid, action } = q
     const chat = this.opened.get(sid)
     const row = this.entries.get(sid)
-    if (sid === this.bot(profile).session || chat?.run || !row) throw Error(changed)
-    checkListed(q.listed, sessionRow(row, false))
+    if (sid === this.bot(profile).session || chat?.run && !allowedWhileWorking(action) || !row) throw Error(changed)
+    checkListed(q.listed, sessionRow(row, false), action)
     const patch =
       action === 'archive' || action === 'restore'
         ? { archived: action === 'archive' }

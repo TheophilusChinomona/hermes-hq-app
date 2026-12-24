@@ -1,3 +1,4 @@
+import { thisComputer } from '../../shared/computer'
 import { uiText } from '../../shared/localization'
 import { useState } from 'react'
 import { useHQ } from '../../store'
@@ -15,7 +16,7 @@ type Props = {
 
 export function Review({ action, run, close, completed }: Props) {
   const bots = useHQ((s) => s.bots)
-  const gateway = useHQ((s) => s.host?.gatewayName || 'This Mac')
+  const gateway = useHQ((s) => s.host?.gatewayName || thisComputer(s.host?.platform))
   const snippets = useHQ((s) => s.prefs.snippets)
   const preset = action.kind === 'send' || action.kind === 'prompt'
   const mode = delivery(action)

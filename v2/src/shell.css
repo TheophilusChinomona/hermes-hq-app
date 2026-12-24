@@ -641,3 +641,13 @@
 .bot-filters { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-compact); padding: 4px 12px; font-size: var(--type-caption); }
 .bot-filters button { color: var(--blue); }
 .bot-filter-empty, .bot-filter-scope { display: block; padding: 8px 12px; color: var(--muted); font-size: var(--type-caption); }
+
+/* Without inset window controls, the toggle sits in the space at the top of the rail. */
+.shell:not(.mac-shell) { --sidebar-toggle-x: calc((var(--nav-width) - var(--control-size)) / 2); }
+.shell:not(.mac-shell) .chat-layout > .compact-toggle { z-index: 7; }
+/* The usage meters pull the rail to the top, so keep the toggle's space clear. */
+.shell:not(.mac-shell):not(.rail-hidden) > .workspace-rail:has(> .rail-limits + .place-bar) { padding-top: calc(8px + var(--control-size)); }
+.shell:not(.mac-shell):not(.rail-hidden) .head-left { left: 12px; }
+/* With the rail hidden, it leads the Bot list header instead. */
+.shell.rail-hidden:not(.mac-shell) { --sidebar-toggle-x: 8px; }
+.shell.rail-hidden:not(.mac-shell) .side-top { padding-left: calc(8px + var(--control-size) + var(--gap-compact)); }

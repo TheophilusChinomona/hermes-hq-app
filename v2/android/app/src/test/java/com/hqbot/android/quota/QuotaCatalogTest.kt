@@ -197,4 +197,40 @@ class QuotaCatalogTest {
         assertNotEquals(old.providers.single().key, catalog(row("two", "")).providers.single().key)
         assertNotNull(old.providers.single().key.login)
     }
+
+    @Test fun lastKnownBeatsUnavailableNousPortalAndClawErrorsStayVisible() {
+        val mixed = catalog(
+            """
+            {"slug":"anthropic","usage":{
+              "unavailable":true,"windows":[],
+              "last_known":{"as_of":"${iso(-3)}","expires_at":"${iso(5)}","reason":"throttled",
+                "windows":[{"label":"Session","used_percent":25}]}}},
+            {"slug":"nous-portal","models":["demo"]}
+            """,
+            "nous-portal",
+        )
+        assertNotNull(mixed.nousKey())
+        assertEquals("75%", mixed.view().blocks.single().gauges.single().remaining)
+        assertEquals(listOf("Usage temporarily unavailable"), mixed.view(now + 5 * MINUTE).blocks.single().notes)
+
+        assertEquals(
+            listOf("$1,234.50 credits left", "$1,000.00 spent on this key • $12.34 today"),
+            routerNotes(JSONObject("""{"nous_route":false,"lines":["Provider: openrouter","Credits balance: $1,234.50","API key usage: $1,000.00 total • $12.34 today"]}""")),
+        )
+        assertEquals(
+            listOf("unlimited credits left"),
+            routerNotes(JSONObject("""{"nous_route":false,"lines":["Provider: openrouter","Credits balance: unlimited"]}""")),
+        )
+
+        val claw = requireNotNull(parseClaw(JSONObject(
+            """{"providers":[
+              {"provider":"anthropic","display_name":"Claude","error":"private-err","windows":[]},
+              {"provider":"openai-codex","display_name":"Codex","windows":[{"label":"Session","used_percent":40,"resets_at":"${iso(10)}"}]}
+            ]}""",
+        ), "anthropic", now))
+        val frame = QuotaSnapshot(claw = claw).project("anthropic", now)
+        assertEquals(2, frame.blocks.size)
+        assertEquals(listOf("Some usage couldn’t be refreshed"), frame.blocks.first().notes)
+        assertEquals("60%", frame.blocks.last().gauges.single().remaining)
+    }
 }

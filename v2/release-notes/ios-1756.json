@@ -1,0 +1,28 @@
+{
+  "build": "1756",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-24",
+  "summary": "Reliable model usage widgets, one-tap interactive tiles, grocery cart cards, Connect Apps and 20 new fonts.",
+  "new": [
+    {"title": "Grocery cart card", "detail": "See your cart grouped by meal, with every price and the total. Tap Change Items to adjust quantities, and your bot sends back a new total before you pay."},
+    {"title": "One Connect Apps page", "detail": "Find every app in one searchable list. Tap Connect, sign in, and HQ notices when you’re done."},
+    {"title": "Connect from a chat", "detail": "When your bot needs an app, a card lets you sign in. Your bot then carries on by itself."},
+    {"title": "Interface fonts", "detail": "Choose from 20 more fonts in Appearance."}
+  ],
+  "improved": [
+    {"title": "Interactive tiles", "detail": "Interactive tiles open immediately in one tap without waiting for an extra step."},
+    {"title": "Expired sign-ins", "detail": "Apps that need you to sign in again move to the top with a Reconnect button."},
+    {"title": "Composio setup", "detail": "You’re asked for a key once, and only when you pick an app that needs it."}
+  ],
+  "fixed": [
+    {"title": "Model usage widgets", "detail": "Subscription providers warm up reliably, dated fallback limits stay visible when refreshes fail, and OpenClaw errors stay readable."},
+    {"title": "Cards in chat", "detail": "Cards from your bot show again instead of plain text."}
+  ],
+  "test": [
+    "Check model usage rings and details across providers, refresh after a reply, and confirm limits stay visible across reconnects and errors.",
+    "Tap an interactive tile in Favorites or Tiles and check that it opens immediately in one tap.",
+    "Ask your bot to fill a grocery cart. Open a group, change a quantity, and check that Pay waits for the new total.",
+    "Open More, then Connect Apps, or sign in from a chat connection card and check that your bot carries on."
+  ]
+}

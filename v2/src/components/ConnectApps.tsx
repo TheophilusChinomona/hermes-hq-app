@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ArrowLeft, ArrowUpRight, Check, ChevronRight, KeyRound, Plus, RefreshCw, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CircleUserRound, KeyRound, Server, Plus, RefreshCw, Search, X } from 'lucide-react'
 import type { Bot, Ops } from '../shared/types'
 import { uiText } from '../shared/localization'
 import { errorText } from '../shared/identity'
@@ -11,7 +11,7 @@ import { NousAccounts, type AccountTask } from './NousAccounts'
 import { PageActionField } from './PageActionField'
 import { useAction } from './agent/Workspace'
 import { Button, Dialog, Feedback, Row, Section, Select, Spinner, Toggle, useResource } from './ui'
-import { mergeApps, popularApps, searchApps, sortApps, tryPrompts, type AppEntry } from './appDirectory'
+import { mergeApps, providerGroups, providerName, searchApps, sortApps, tryPrompts, via, type AppEntry, type AppSource } from './appDirectory'
 import {
   cancelConnect,
   connectApp,
@@ -28,6 +28,14 @@ const composio = (q: Ops['composio'][0]) => window.hq.call('composio', q)
 const fill = (text: string, value: string) => uiText(text).replace('%@', () => value)
 const owner = { type: 'account' } as const
 const pageStep = 60
+const providerIcons = { nous: CircleUserRound, composio: KeyRound, hermes: Server }
+function explanation(source: AppSource, bot: string, setup?: boolean) {
+  if (source === 'nous') return uiText('Bots signed in to the same Nous account share these apps.')
+  if (source === 'hermes') return fill('These apps connect directly to %@ on this gateway.', bot)
+  return setup
+    ? uiText('Composio is a separate service. Bots with the project key can use every app in the project.')
+    : uiText('Bots with this Composio project key can use every app in the project.')
+}
 
 /** Every way to connect, read together. One that fails never hides the others. */
 function useApps(id: string) {
@@ -107,6 +115,7 @@ export function ConnectApps({ bot }: { bot: Bot }) {
   const [category, pick] = useState('')
   const [browse, all] = useState(false)
   const [shown, more] = useState(pageStep)
+  const [expanded, expand] = useState<Partial<Record<AppSource, number>>>({})
   const [place, go] = useState<Place>()
   const [fresh, celebrate] = useState('')
   const list = useRef<HTMLDivElement>(null)
@@ -152,9 +161,10 @@ export function ConnectApps({ bot }: { bot: Bot }) {
   const action = (app: AppEntry): ReactNode => {
     if (progress.busy === app.id) return <Spinner />
     if (waiting(app)) return <Waiting quiet />
+    const label = (text: string) => fill(text, app.name) + ' · ' + uiText(via[app.source])
     if (app.state === 'connected')
       return (
-        <button className="connected" aria-label={fill('Manage %@', app.name)} onClick={() => show({ page: 'app', id: app.id })}>
+        <button className="connected" aria-label={label('Manage %@')} onClick={() => show({ page: 'app', id: app.id })}>
           <Check size={15} /> {uiText('Manage')}
         </button>
       )
@@ -164,25 +174,26 @@ export function ConnectApps({ bot }: { bot: Bot }) {
       <button
         className="pill small connect-btn"
         disabled={locked || !!progress.busy || !!progress.flow}
-        aria-label={fill(again ? 'Reconnect %@' : 'Connect %@', app.name)}
+        aria-label={label(again ? 'Reconnect %@' : app.setup ? 'Set up %@' : 'Connect %@')}
         onClick={() => connect(app)}
       >
-        {uiText(again ? 'Reconnect' : 'Connect')}
+        {uiText(again ? 'Reconnect' : app.setup ? 'Set up' : 'Connect')}
       </button>
     )
   }
-  const cell = (app: AppEntry) => {
+  const cell = (app: AppEntry, showSource: boolean) => {
     const failed = progress.error?.id === app.id ? progress.error.text : ''
     const detail = failed || (app.issue && uiText(app.issue)) ||
       (app.state === 'connected' ? app.account || uiText('Connected')
-        : app.setup && !query ? uiText('Needs a one-time setup')
-          : [app.description && uiText(app.description), app.setup && uiText('Needs a one-time setup')].filter(Boolean).join(' · '))
+        : app.state === 'pending' ? uiText('Sign-in pending')
+          : app.description ? uiText(app.description) : app.setup ? uiText('Project key required') : '')
     return (
       <div className="app-cell" key={app.id}>
         <button data-app={app.id} className="app-name" onClick={() => show({ page: 'app', id: app.id })}>
           <Brand slug={app.slug} />
           <span>
             <strong className="ellipsis">{app.name}</strong>
+            {showSource && <small className="app-provider">{uiText(via[app.source])}</small>}
             {waiting(app)
               ? <small role="status" className="connect-status"><Spinner size={13} /> {uiText('Finish signing in in your browser')}</small>
               : <small role={failed ? 'alert' : undefined} className={failed || app.issue ? 'app-issue' : undefined}>{detail}</small>}
@@ -192,15 +203,6 @@ export function ConnectApps({ bot }: { bot: Bot }) {
       </div>
     )
   }
-  const group = (name: string, rows: AppEntry[], extra?: ReactNode) =>
-    (rows.length > 0 || extra) && (
-      <section>
-        {name && <h3>{uiText(name)}</h3>}
-        <div className="app-grid">{extra}{rows.map(cell)}</div>
-      </section>
-    )
-  const attention = apps.filter((app) => app.state === 'attention')
-  const connected = sortApps(apps.filter((app) => ['connected', 'pending', 'off'].includes(app.state)))
   const categories = [...new Set(apps.map((app) => app.category).filter(Boolean))].sort()
   const filtering = !!(query.trim() || category || browse)
   const results = useMemo(() => {
@@ -208,8 +210,43 @@ export function ConnectApps({ bot }: { bot: Bot }) {
     const rows = category ? apps.filter((app) => app.category === category) : apps
     return query.trim() ? searchApps(rows, query) : sortApps(rows)
   }, [apps, query, category, filtering])
-  // An app keeps its place in Popular while its sign-in is open, whatever else changes around it.
-  const popular = popularApps(apps)
+  const groups = useMemo(() => providerGroups(filtering ? results.slice(0, shown) : apps, filtering),
+    [filtering, results, shown, apps])
+  const providerHeader = (source: AppSource) => {
+    const Icon = providerIcons[source]
+    const badge = source === 'nous' ? 'Built into Hermes' : source === 'hermes' ? 'One Bot'
+      : data.project?.linked ? 'Key saved' : 'Project key'
+    return (
+      <>
+        <div className="provider-heading">
+          <h3><Icon size={17} aria-hidden="true" />{uiText(providerName[source])}</h3>
+          <span>{uiText(badge)}</span>
+        </div>
+        <p className="provider-scope">{explanation(source, bot.name, !data.project?.linked)}</p>
+      </>
+    )
+  }
+
+  const sections = groups.map(({ source, rows, previewCount }) => {
+    const limit = filtering ? rows.length : Math.max(expanded[source] ?? 0, previewCount)
+    return (
+      <section key={source} data-provider={source} aria-label={uiText(providerName[source])}>
+        {providerHeader(source)}
+        <div className="app-grid">{rows.slice(0, limit).map((app) => cell(app, filtering || !!expanded[source]))}</div>
+        {!filtering && limit < rows.length && (
+          <button className="link provider-more" onClick={() => expand({ ...expanded, [source]: limit + pageStep })}>
+            {expanded[source] ? uiText('Show more apps') : fill('All %@ apps', uiText(providerName[source]))}
+            <ChevronRight size={14} />
+          </button>
+        )}
+        {!filtering && expanded[source] && (
+          <button className="link provider-more" onClick={() => expand({ ...expanded, [source]: undefined })}>
+            {uiText('Show fewer')}
+          </button>
+        )}
+      </section>
+    )
+  })
   const narrow = (run: () => void) => {
     run()
     more(pageStep)
@@ -277,9 +314,9 @@ export function ConnectApps({ bot }: { bot: Bot }) {
             {filtering ? (
               <>
                 {browse && !query.trim() && !category && (
-                  <button className="link connect-more" onClick={() => narrow(() => all(false))}><ArrowLeft size={14} />{uiText('Show popular apps')}</button>
+                  <button className="link connect-more" onClick={() => narrow(() => all(false))}><ArrowLeft size={14} />{uiText('Back to apps')}</button>
                 )}
-                {group('', results.slice(0, shown))}
+                {sections}
                 {results.length > shown && (
                   <button className="link connect-more" onClick={() => more(shown + pageStep)}>{uiText('Show more apps')}</button>
                 )}
@@ -294,23 +331,25 @@ export function ConnectApps({ bot }: { bot: Bot }) {
               <Feedback loading />
             ) : (
               <>
-                {group('Needs attention', attention, keyIssue)}
-                {group('Connected', connected)}
-                {group('Popular', popular)}
+                {keyIssue}
+                {data.nousReady === false && !locked && !groups.some((group) => group.source === 'nous') && (
+                  <section data-provider="nous">
+                    {providerHeader('nous')}
+                    <button className="link provider-more" onClick={() => openAgent('model', 'provider-accounts', id)}>
+                      {uiText('Sign in to Nous to connect more apps without a key')}<ChevronRight size={14} />
+                    </button>
+                  </section>
+                )}
+                {sections}
                 {data.composioError && !data.badKey && (
                   <p className="hint" role="status">
-                    {uiText('Some connected apps couldn’t be checked.')}{' '}
+                    {uiText('Some Composio apps couldn’t be checked.')}{' '}
                     <button className="link" onClick={data.refresh}>{uiText('Try again')}</button>
                   </p>
                 )}
                 <button className="link connect-more" onClick={() => narrow(() => all(true))}>
                   {uiText('Browse all apps')}<ChevronRight size={14} />
                 </button>
-                {data.nousReady === false && !locked && (
-                  <button className="link connect-more" onClick={() => openAgent('model', 'provider-accounts', id)}>
-                    {uiText('Sign in to Nous to connect more apps without a key')}<ChevronRight size={14} />
-                  </button>
-                )}
                 {(data.project?.configured || data.project?.linked) && (
                   <button className="link connect-more" onClick={() => modal('composio', id)}>
                     {uiText('Composio settings')}<ChevronRight size={14} />
@@ -346,6 +385,8 @@ function AppPage(props: PageProps) {
       <div className="app-hero">
         <Brand slug={app.slug} />
         <h2>{app.name}</h2>
+        <strong className="provider-via">{uiText(via[app.source])}</strong>
+        {(app.state === 'available' || app.source === 'composio') && <p>{explanation(app.source, bot.name, app.setup)}</p>}
         {connected && !waiting ? (
           <span className="connected-text" role="status">
             <Check size={15} />
@@ -361,7 +402,6 @@ function AppPage(props: PageProps) {
                     : app.description && uiText(app.description)}
             </p>
             {waiting ? <Waiting /> : action(app)}
-            {app.setup && !waiting && <small className="muted">{uiText('Needs a one-time setup')}</small>}
           </>
         )}
         {error && <p role="alert" className="danger">{error}</p>}
@@ -646,9 +686,9 @@ function Setup({ bot, app, project, ready }: {
     <div className="app-detail dialog-body">
       <div className="app-hero">
         {app ? <Brand slug={app.slug} /> : <span className="brand"><KeyRound size={34} /></span>}
-        <h2>{app ? fill('Connect %@', name) : uiText('Update your Composio key')}</h2>
+        <h2>{app ? uiText('Set up Composio') : uiText('Update your Composio key')}</h2>
         <p>{app
-          ? fill('%@ connects through a service called Composio. You set it up once, and then every app that uses it connects with one click.', name)
+          ? fill('%@ uses a separate Composio project. Add its key once, then sign in to the app.', name)
           : uiText('Paste a new key from the same Composio project. HQ also updates the Bots that use it.')}</p>
       </div>
       <form className="connect-steps" onSubmit={(e) => { e.preventDefault(); if (source || filled) void submit() }}>
