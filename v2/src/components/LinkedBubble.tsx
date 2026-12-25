@@ -27,6 +27,7 @@ import { LinkedFileChip } from './LinkedFileViewer'
 import { linkedFile, linkedMessage, useLinkedReading } from './linkedReading'
 import { lookUp } from './selectionMenu'
 import { LongText } from './LongText'
+import { reportReply } from './ReportReply'
 import { SentHistoryStatus } from './SentHistoryStatus'
 import {
   formatClock,
@@ -223,6 +224,7 @@ export function LinkedBubble({
           ]
         : []),
       ...(user && row.text.trim() ? [savePrompt(row.text)] : []),
+      ...(user || row.role === 'error' ? [] : reportReply(row.text)),
     ])
   }
   const chips = files?.map((file) => <LinkedFileChip file={file} key={file.id} />)

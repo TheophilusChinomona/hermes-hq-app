@@ -9,6 +9,7 @@ import {
   type VaultChange,
   type VaultKind,
 } from '../../shared/vault'
+import { paymentsAvailable } from '../../shared/payments'
 import { useHQ } from '../../store'
 import { isRemote } from '../../shared/availability'
 import { Button, Feedback, Row, Section, Select, useResource } from '../ui'
@@ -102,7 +103,7 @@ export function VaultEditor({ item, close, save, busy, profile, loginOrigin }: E
                 ) : (
                   <Select
                     label={uiText("Item type")}
-                    options={kinds}
+                    options={kinds.filter(([id]) => id !== 'payment' || paymentsAvailable())}
                     value={kind}
                     change={(value) => {
                       choose(value as VaultKind)
@@ -394,14 +395,16 @@ export function Vault({ bot, go, protect }: FeatureProps) {
         Manage saved items for {bot.name}. Hermes shows their names and website access. Protected values stay
         in the vault.
       </p>
-      <Section>
-        <Row
-          action={() => go('extensions', 'shopping')}
-          detail={uiText("Stripe Link, Shop Pay, saved cards and addresses")}
-        >
-          {uiText("Shopping & payments")}
-        </Row>
-      </Section>
+      {paymentsAvailable() && (
+        <Section>
+          <Row
+            action={() => go('extensions', 'shopping')}
+            detail={uiText("Stripe Link, Shop Pay, saved cards and addresses")}
+          >
+            {uiText("Shopping & payments")}
+          </Row>
+        </Section>
+      )}
       <div className="agent-vault-links">
         {!locked && data && (
           <button className="secondary" onClick={() => open({ mode: 'item' })}>

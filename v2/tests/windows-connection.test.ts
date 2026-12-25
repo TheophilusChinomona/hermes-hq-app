@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { pythonHelper } from '../electron/agent'
-import { bootstrap, localSource } from '../electron/connection'
+import { bootstrap, localCommand, localInstallation, localSource } from '../electron/connection'
 
 test('Windows finds the installed Hermes code and its Python', { skip: process.platform !== 'win32' }, async (t) => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'hq-win-')))
@@ -23,6 +23,25 @@ test('Windows finds the installed Hermes code and its Python', { skip: process.p
   assert.deepEqual(localSource(), { python, script: undefined, base: home, root })
   // Without the attach script, connections go through the CLI.
   assert.equal(bootstrap('default'), undefined)
+})
+
+test('Windows finds Hermes installed since HQ opened', { skip: process.platform !== 'win32' }, async (t) => {
+  const local = await realpath(await mkdtemp(join(tmpdir(), 'hq-win-')))
+  const before = { ...process.env }
+  t.after(async () => {
+    process.env = before
+    await rm(local, { recursive: true, force: true })
+  })
+  delete process.env.HQ_BOT_HERMES
+  delete process.env.HERMES_HOME
+  process.env.LOCALAPPDATA = local
+  process.env.PATH = ''
+  assert.equal(localInstallation(), 'missing')
+  const program = join(local, 'hermes', 'bin', 'hermes.exe')
+  await mkdir(join(local, 'hermes', 'bin'), { recursive: true })
+  await writeFile(program, '')
+  assert.equal(localCommand().bin, program)
+  assert.equal(localInstallation(), 'installed')
 })
 
 test('Windows sends a large Python helper over stdin', () => {

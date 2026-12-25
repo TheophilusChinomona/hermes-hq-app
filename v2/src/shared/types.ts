@@ -320,7 +320,6 @@ export interface Thread extends Chat {
   attention?: { key: string; text: string; detail?: string; until?: number; level?: string }[]
   browserScope?: string
   suggestedPage?: { url: string; label: string }
-  suggestion?: import('./promptSuggestion').SuggestionTrack
   branch?: {
     parent: string
     row: number
@@ -973,10 +972,6 @@ export type Ops = import('./diagnostics').DiagnosticsOps &
     chatReport: [{ profile: string; sid: string; name: string }, string]
     chatApproval: [import('./chatApprovals').ChatApprovalRequest, import('./chatApprovals').ChatApprovalState]
     chatCommand: [import('./hermesCommands').CommandRequest, import('./hermesCommands').CommandReply]
-    promptHistory: [
-      { profile?: string; add?: import('./pastPrompts').PastPrompt[]; clear?: boolean },
-      string[],
-    ]
     commandHistory: [{ profile: string; sid: string }, import('./hermesCommands').CommandEntry[]]
     modelContext: [
       { profile: string },
@@ -1515,6 +1510,8 @@ export type Ops = import('./diagnostics').DiagnosticsOps &
     ]
   }
 export interface Bridge {
+  /** This window belongs to the Microsoft Store version. */
+  storeApp?: boolean
   utility?: import('./utilityWindows').WindowView['kind']
   windowAction(
     command: import('./utilityWindows').UtilityCommand,

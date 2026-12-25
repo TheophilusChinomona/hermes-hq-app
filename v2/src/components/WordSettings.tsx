@@ -1,8 +1,10 @@
-import { computerText } from '../computerText'
+import { computerText, computerWords } from '../computerText'
+import { macOrWindows } from '../shared/computer'
+import { voiceWords } from '../shared/availability'
 import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { pref, useHQ } from '../store'
-import { liveWordsKey, wordsMode, type Recognition, type LanguageStatus } from '../shared/liveWords'
+import { liveWordsKey, type Recognition, type LanguageStatus } from '../shared/liveWords'
 import { languageOptions } from '../shared/speechLanguages'
 import { Row, Select, Spinner, Toggle } from './ui'
 
@@ -46,6 +48,8 @@ function SpeechModel({ language }: { language: string }) {
   const [model, show] = useState<LanguageStatus>()
   const [busy, wait] = useState(false)
   const [error, fail] = useState(false)
+  // Without Apple's speech models HQ downloads its own, and shows how far that is.
+  const own = useHQ((s) => s.host?.platform === 'win32')
   const offered = useSpeechLanguages()
   const options = languageOptions(offered, language, navigator.languages, languages)
   async function check(install = false) {
@@ -61,9 +65,31 @@ function SpeechModel({ language }: { language: string }) {
       wait(false)
     }
   }
+  async function removeModel() {
+    show(await window.hq.call('languageModel', { language, remove: true }).catch(() => model))
+  }
   useEffect(() => {
     void check()
   }, [])
+  const downloading = own && (busy || model?.received !== undefined)
+  useEffect(() => {
+    if (!downloading) return
+    let active = true
+    const timer = setInterval(() => {
+      void window.hq.call('languageModel', { language }).then((now) => { if (active) show(now) }).catch(() => {})
+    }, 1000)
+    return () => { active = false; clearInterval(timer) }
+  }, [downloading, language])
+  const megabytes = (bytes = 0) => String(Math.round(bytes / 1e6))
+  const ownDetail = !model
+    ? uiText('Checking this language…')
+    : model.received !== undefined
+      ? uiText('Downloading… %1$@ of %2$@ MB').replace('%1$@', megabytes(model.received)).replace('%2$@', megabytes(model.size))
+      : model.state === 'missing'
+        ? uiText('Download the speech model to use this language (%@ MB). Your voice stays on this computer.').replace('%@', megabytes(model.size))
+        : model.state === 'installed'
+          ? uiText('Ready on this computer')
+          : uiText('HQ can’t recognize this language on this computer. Choose another one.')
   const missing = model?.state === 'missing'
   return (
     <>
@@ -83,6 +109,8 @@ function SpeechModel({ language }: { language: string }) {
         detail={
           error
             ? 'Couldn’t prepare this language. Try again or choose another language.'
+            : own
+              ? ownDetail
             : missing
               ? 'Download the speech model from Apple to use this language.'
               : model?.state === 'installed'
@@ -92,8 +120,10 @@ function SpeechModel({ language }: { language: string }) {
                   : 'Checking this language…'
         }
         right={
-          busy ? (
+          busy || model?.received !== undefined ? (
             <Spinner />
+          ) : own && model?.state === 'installed' ? (
+            <button className="secondary" onClick={() => void removeModel()}>{uiText('Remove')}</button>
           ) : (
             <button className="secondary" onClick={() => void check(missing)}>
               {missing ? 'Download model' : uiText("Check again")}
@@ -120,21 +150,22 @@ export function ClawWordSettings() {
   )
 }
 
-export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean }) {
+export function WordSettings({ remote }: { remote: boolean }) {
   const p = useHQ((s) => s.prefs)
-  const mode = wordsMode(p,mac)
+  const host = useHQ((s) => s.host)
+  const mode = voiceWords(host, p)
   const options: [string, string][] = [
     ['clip', remote && !p.gatewayTranscription ? 'Recording off' : 'After recording'],
   ]
   if (!remote || p.gatewayTranscription) options.push(['preview', 'Preview every 5s'])
-  if (mac) options.push(['mac', 'On this Mac'])
+  if (macOrWindows(host?.platform)) options.push(['mac', computerWords('On this Mac')])
   if (p.gatewayTranscription) options.push(['gateway', 'Stream to gateway'])
   return (
     <>
       <Row
         detail={
           mode === 'mac'
-            ? 'Recognize on this Mac as you speak. Voice memos still include audio when sent.'
+            ? computerWords('Recognize on this Mac as you speak. Voice memos still include audio when sent.')
             : mode === 'gateway'
               ? 'Stream audio to this Bot’s gateway as you speak. If the stream fails, its speech service receives the completed clip. Charges may apply.'
               : mode === 'preview'
@@ -158,7 +189,7 @@ export function WordSettings({ remote, mac }: { remote: boolean; mac: boolean })
         {uiText("Live words")}
       </Row>
       {mode === 'mac' && p.gatewayTranscription && (
-        <Row detail={uiText("If this Mac returns no transcript, send the completed clip to the gateway’s speech service. Charges may apply.")}
+        <Row detail={computerText("If this Mac returns no transcript, send the completed clip to the gateway’s speech service. Charges may apply.")}
           right={<Toggle label={uiText("Gateway fallback")} on={!!p.gatewayFallback} change={gatewayFallback => pref({gatewayFallback})}/>}>
           {uiText("Gateway fallback")}
         </Row>

@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { record, string } from '../src/shared/identity'
+import { noPayments, paymentsAvailable } from '../src/shared/payments'
 import type { GatewayHttp } from './gatewayHttp'
 import { authorizationPage, openAuthorizationPage } from './authorizationPage'
 import { maskSecrets } from '../src/shared/maskSecrets'
@@ -208,6 +209,7 @@ export class McpAccounts {
       if (content == null) throw Error('Connector logs are unavailable on this gateway.')
       return { content: content || 'No recent entries for this connector.' }
     }
+    if (q.action === 'shop' && !paymentsAvailable()) throw Error(noPayments)
     if ((q.action === 'shop' || q.action === 'removeShop') && profile !== 'default')
       throw Error('Manage Shop Pay on the default Bot.')
     if ('ticket' in q) {
@@ -304,6 +306,7 @@ export class McpAccounts {
       const server = index.servers.find((s) => s.name === q.name)
       if (!server) throw Error(stale)
       const { name } = server
+      if (q.action === 'start' && server.shop && !paymentsAvailable()) throw Error(noPayments)
       if (q.action === 'start' && server.oauth && server.enabled) {
         let active: Flow | undefined
         const listener = await mcpCallback(server.shop ? 12345 : 0, (answer) => {

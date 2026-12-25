@@ -2,6 +2,7 @@ import { alertDestination, ambiguousHeader, draftHeaders, money, priceNumber, va
 import { decisionMark } from './conversationText'
 import { isEstimate, quantityChanges } from './groceryOrder'
 import { record, string, millis } from './identity'
+import { paymentsAvailable } from './payments'
 import type { Message } from './types'
 
 export { cardReceipt } from './conversationText'
@@ -55,7 +56,14 @@ export function slackDraft(card: Card) {
   return { file, note, shareOnly: !!note || !word(card.data, 'to') }
 }
 
+// An answer given on another device still counts, even one this version doesn't offer.
 export function cardChoices(card: Card, previous?: Card): CardChoice[] {
+  const choices = everyChoice(card, previous)
+  if (paymentsAvailable()) return choices
+  return choices.filter(({ action }) => !(card.kind === 'order' && action === 'pay') && action !== 'buy')
+}
+
+function everyChoice(card: Card, previous?: Card): CardChoice[] {
   const data = card.data
   if (card.readOnly) return []
   const option = (
@@ -239,7 +247,7 @@ export function cardMessage(card: Card, id: string, choice: CardChoice, entry: s
   const travel = card.kind === 'flight' || card.kind === 'hotel'
   const { action } = choice
   const header = '[Hermes HQ ' + (travel ? 'travel' : card.kind==='clarify'?'question':card.kind) + ' ' + id + ': ' + action + ']\n'
-  if (!decisionMark(header) || !cardChoices(card, previous).some((c) => c.action === action))
+  if (!decisionMark(header) || !everyChoice(card, previous).some((c) => c.action === action))
     throw Error('This action is unavailable.')
   const value = entry.trim()
   if (choice.input && !value) throw Error('Enter a message first.')

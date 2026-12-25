@@ -11,6 +11,7 @@ import { cardEditKey, readAnswers, readCardEdit, saveAnswers, saveCardEdit, useC
 import { cardReviews, cardRevision, reviewScope, reviewThread, type ReviewThread } from '../cardReview'
 import { useGatewayScope } from './sessionDirectory'
 import { gatewayScope } from '../sessionReads'
+import { noPayments, paymentsAvailable } from '../shared/payments'
 import {
   ArrowUpRight,
   BadgeCheck,
@@ -949,7 +950,7 @@ function ChoiceControls({
             : 'Expired · Request a new total'}
         </small>
         <div className="result-actions">
-          {!card.totalMismatch && (
+          {!card.totalMismatch && paymentsAvailable() && (
             <button type="button" className="secondary" disabled>
               {pay}
             </button>
@@ -976,7 +977,7 @@ function ChoiceControls({
       <small className="result-receipt" data-keep-history={!!(sending || error || opened) || undefined}>
         <BadgeCheck size={14} />
         {status}
-        {card.approval &&
+        {card.approval && paymentsAvailable() &&
           status === 'Sent to ' + card.approval.service + ' for approval' &&
           expires > Date.now() &&
           !thread.queued.length &&
@@ -1396,6 +1397,7 @@ function ChoiceControls({
           {error && <p role="alert">{errorWords(error)}</p>}
         </div>
       )}
+      {card.kind === 'order' && !paymentsAvailable() && <small>{uiText(noPayments)}</small>}
       {!online ? (
         <small>{uiText('Reconnect to answer.')}</small>
       ) : readOnly || thread.readonly || thread.archived ? (

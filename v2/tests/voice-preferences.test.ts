@@ -26,6 +26,9 @@ test('synced speech and recognition choices never grant permission for a gateway
   )
   assert.equal(wordsMode({ appearance }), 'mac')
   assert.equal(wordsMode({ appearance }, false), 'clip')
+  // On Windows the model is a download, so a synced choice alone never turns it on.
+  assert.equal(wordsMode({ appearance }, true, false), 'clip')
+  assert.equal(wordsMode({ appearance, recognition: 'mac' }, true, false), 'mac')
   assert.equal(wordsMode({ appearance, recognition: 'gateway', gatewayTranscription: false }), 'clip')
   assert.equal(wordsMode({ appearance, recognition: 'gateway', gatewayTranscription: true }), 'gateway')
   assert.equal(wordsMode({ appearance: { 'hq.voice.liveWords': false }, recognition: 'mac' }), 'clip')

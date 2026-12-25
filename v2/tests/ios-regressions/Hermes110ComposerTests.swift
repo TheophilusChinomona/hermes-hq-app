@@ -165,85 +165,15 @@ private actor HeldAnswer {
         #expect(ReplyTarget(["author": "user", "excerpt": "x"]) == nil)
     }
 
-    // MARK: Suggested next message
+    // MARK: No typing suggestions
 
-    @Test func suggestionBelongsToTheTurnThatJustFinished() {
-        var s = PromptSuggestion()
-        s.track("message.start", ["turn_id": "t1"])
-        s.track("prompt.suggestion", ["turn_id": "t1", "text": "Too early"])
-        #expect(s.text == nil)
-        s.track("message.complete", [:])
-        s.track("prompt.suggestion", ["turn_id": "t0", "text": "Another turn"])
-        s.track("prompt.suggestion", ["turn_id": "t1", "text": "  "])
-        #expect(s.text == nil)
-        s.track("prompt.suggestion", ["turn_id": "t1", "text": " Book it "])
-        #expect(s.text == "Book it")
-        s.track("message.start", ["turn_id": "t2"])
-        #expect(s.text == nil)
-    }
-
-    @Test func suggestionHidesWhileAnythingWaits() async throws {
-        let chat = Chat(FakeGateway())
-        defer { chat.close() }
-        try #require(await chat.open())
-        chat.session.promptSuggestion.track("message.start", ["turn_id": "t1"])
-        chat.session.promptSuggestion.track("message.complete", [:])
-        chat.session.promptSuggestion.track("prompt.suggestion", ["turn_id": "t1", "text": "Book it"])
-        #expect(chat.session.suggestedPrompt == "Book it")
-        chat.session.queuedMessages = [QueuedMessage(id: "q", text: "Wait")]
-        #expect(chat.session.suggestedPrompt == nil)
-        chat.session.queuedMessages = []
-        #expect(chat.session.suggestedPrompt == "Book it")
-        #expect(chat.client.calls("prompt.submit").isEmpty)
-    }
-
-    // MARK: Past messages
-
-    @Test func pastMessagesCompleteTheNewestMatchForThatBotOnly() {
+    @Test func pastMessagesFromAnEarlierBuildAreDeleted() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "hq-past-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let list = PastPrompts(base: folder)
-        let day = Date(timeIntervalSince1970: 1_700_000_000)
-        list.note([.init(text: "Water the ferns", at: day), .init(text: "Water the roses", at: day.addingTimeInterval(60))], accountId: "a", bot: "otto")
-        #expect(list.completion(of: "Water", accountId: "a", bot: "otto") == " the roses")
-        #expect(list.completion(of: "Wa", accountId: "a", bot: "otto") == nil)
-        #expect(list.completion(of: "water", accountId: "a", bot: "otto") == nil)
-        #expect(list.completion(of: "Water the roses", accountId: "a", bot: "otto") == nil)
-        #expect(list.completion(of: "Water", accountId: "a", bot: "ivy") == nil)
-        #expect(list.completion(of: "Water", accountId: "b", bot: "otto") == nil)
-        list.flush()
-        let again = PastPrompts(base: folder)
-        #expect(again.completion(of: "Water", accountId: "a", bot: "otto") == " the roses")
-        again.clearAll()
-        #expect(PastPrompts(base: folder).completion(of: "Water", accountId: "a", bot: "otto") == nil)
-    }
-
-    @Test func pastMessagesLeaveOutSecretsAndCommands() {
-        #expect(PastPrompts.keeps("Water the ferns"))
-        #expect(!PastPrompts.keeps("/goal water the ferns"))
-        #expect(!PastPrompts.keeps("> quoted\n\nyes"))
-        #expect(!PastPrompts.keeps("Use Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789"))
-        #expect(!PastPrompts.keeps(String(repeating: "a", count: PastPrompts.maxCharacters + 1)))
-    }
-
-    @Test func onlyWordsToOfferLayTheBoxOutAgain() {
-        let composer = ComposerView(frame: CGRect(x: 0, y: 0, width: 402, height: 60))
-        composer.ghost.completion = { $0 == "please" ? " check the build" : nil }
-        composer.text = "x"
-        composer.layoutIfNeeded()
-        composer.text = "xy"
-        #expect(!composer.layer.needsLayout())   // nothing to offer: a keystroke costs no layout
-        composer.text = "please"
-        #expect(composer.layer.needsLayout())
-        composer.layoutIfNeeded()
-        #expect(composer.ghost.offered == " check the build")
-        composer.text = "pleased"
-        #expect(composer.layer.needsLayout())    // the offer goes with the words it followed
-        composer.layoutIfNeeded()
-        #expect(composer.ghost.offered == nil)
-        composer.ghost.suggestion = { "Run it again" }
-        composer.text = ""
-        composer.layoutIfNeeded()
-        #expect(composer.ghost.offered == "Run it again")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: folder.appending(path: "a.json"))
+        ForgottenFiles.delete(folder)
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(!SettingsSearch.appRows.contains { $0.id == "app:past-messages" })
     }
 
     // MARK: Whole report pages

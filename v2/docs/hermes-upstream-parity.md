@@ -3,6 +3,28 @@
 HQ 2 tracks the published Hermes Agent release in [the source acknowledgements](../THIRD_PARTY.md).
 The daily check reads that version and commit. Updating the HQ client does not upgrade a gateway or install a new app.
 
+## Review on 25 December 2026
+
+The previous vendored client was [v1.1.0](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0).
+This review covers [the changes through v1.1.1](https://github.com/NousResearch/hermes-agent/compare/v1.1.0...v1.1.1)
+and [the release notes](https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.1).
+The comparisons found no added or removed RPC methods or events. New fields are optional, and one field, the `started_at` of a queued helper, can now be null. The route list adds `GET /api/tools/browser/real-profile`.
+
+| Area | HQ behavior |
+| --- | --- |
+| Sign-in | The login ID moved from the response body to a header. HQ never read it, so sign-in is unchanged. |
+| Helpers | A queued helper has no start time. The Mac shows no running time for it. |
+| Message start | The event can carry the text of a message sent from another device. HQ ignores the new fields. |
+| Usage | Hermes explains prompt-cache misses. HQ does not show this. |
+
+Left for later: finished results for each helper after a reload (`outcomes`), live text from another device through `message.start`, prompt-cache misses, and the browser and profile choice for real-profile browsing. On iPhone and iPad a queued helper counts time from when it was first seen.
+
+### Verification for this interval
+
+A throwaway v1.1.1 install answered `scripts/isolated.ts`. `--registry`, `--release`, `--sync`, `--scheduler`, `--decisions`, `--imports`, `--backup`, `--workflows`, `--mcp`, `--providers`, `--plugins`, `--remote` and `--commands` passed. `--memo`, `--history` and the default window run stopped at the same steps on v1.1.0 and v1.1.1, so this release did not cause them. They are not fixed here.
+
+The push add-on's tests had the same results on v1.0.8 and v1.1.1, 1,630 passed and 11 failed on both. One test stub was given the new optional `effect` argument first, and `test_dashboard_tile.py` was left out because it stalled in the test setup. Native tests were not run for this interval.
+
 ## Review on 23 December 2026
 
 The previous vendored client was [v1.0.8](https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.8).
@@ -91,8 +113,8 @@ Resolving a released turn takes two, **Review** then **End reply**. Pins, search
 
 ### Separate feature decisions
 
-- Keep prompt history and drafts local. HQ does not call `prompt.history.list` or `prompt.history.add`. The Mac completes a draft from its own encrypted list, kept per gateway and Bot.
-- `prompt.suggestion` shares no history, so HQ shows it in an empty draft. Each Bot’s `display.prompt_suggestions` setting turns it off.
+- Keep prompt history and drafts local. HQ does not call `prompt.history.list` or `prompt.history.add`. HQ keeps no list of past messages.
+- HQ never suggests text in the message box: no completion from past messages and no `prompt.suggestion` (owner, 2026-12-25). Don’t add either again without asking the owner. Each Bot’s `display.prompt_suggestions` setting stops Hermes from making suggestions for its other apps.
 - Evaluate `groups.list_all` and `projects.set_agents` when expanding cross-profile room discovery and project membership. Use the current profile for existing views.
 - Existing attachment flows still work. The additional `media.attach`, `media.attach_bytes` and web upload APIs can be evaluated separately for richer media.
 - Multiple OAuth accounts, paused cron drafts, report export and profile transfer have new REST interfaces. This review does not add those management screens.
@@ -109,7 +131,7 @@ python3 -B v2/tests/hermes-upstream-audit.py
 Use an upstream checkout with both tags for a comparison. A shallow checkout works but leaves out the client commit list. Omit `--from` to start at the vendored version.
 
 ```sh
-python3 -B v2/scripts/hermes-upstream-audit.py --repo /path/to/hermes-agent --from v1.0.8 --to v1.1.0
+python3 -B v2/scripts/hermes-upstream-audit.py --repo /path/to/hermes-agent --from v1.1.0 --to v1.1.1
 ```
 
 Read the schema and event changes alongside the upstream implementation. The route list compares literal decorators and `add_api_route` calls, and the commit list is path-filtered. Check moved handlers, dynamic registration and server-side defaults manually.

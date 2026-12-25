@@ -67,3 +67,17 @@ test('live words show interim text, preserve an unsent draft and settle through 
   await expect(page.locator('html')).toHaveAttribute('data-live', '0')
   expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
 })
+
+test('long live words leave the recording buttons within reach', async ({ hq: { page, resize } }) => {
+  await jasper(page)
+  await resize(1100, 700)
+  await fakeInput(page)
+  await page.getByRole('button', { name: 'Start voice input' }).click()
+  const bar = page.locator('.compose-bar')
+  const words = bar.locator('.listening .ellipsis')
+  await expect(words).toBeVisible()
+  await words.evaluate((el) => (el.textContent = 'Please leave the front door open. '.repeat(6)))
+  expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  await page.getByRole('button', { name: 'Discard recording' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-live', '0')
+})

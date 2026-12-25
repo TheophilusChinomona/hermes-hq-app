@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { LocateFixed, MapPin, Minus, Plus } from 'lucide-react'
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { dragged, scaleFor, spotAt, startSpan, zoomed, type Spot } from '../shared/placeMap'
 import { useHQ } from '../store'
@@ -8,7 +9,7 @@ import { Button, Spinner, useMedia } from './ui'
 const height = 190
 type Picture = { url?: string; center: Spot; per: number; width: number; failed?: boolean }
 
-/** A hotel on Apple's map: drag to move, step closer or back, and return to the hotel. */
+/** A hotel on Apple's map, or on OpenStreetMap's on a PC: drag to move, step closer or back, and return to the hotel. */
 export function PlaceMap({
   name,
   latitude,
@@ -18,7 +19,8 @@ export function PlaceMap({
   latitude: number
   longitude: number
 }) {
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const maps = useHQ((s) => macOrWindows(s.host?.platform))
+  const street = useHQ((s) => s.host?.platform === 'win32')
   const theme = useHQ((s) => s.prefs.theme)
   const system = useMedia('(prefers-color-scheme: dark)')
   const dark = theme === 'system' ? system : theme === 'dark'
@@ -38,7 +40,7 @@ export function PlaceMap({
     )
     observer.observe(box.current)
     return () => observer.disconnect()
-  }, [mac])
+  }, [maps])
   useEffect(() => {
     if (width < 80) return
     let active = true
@@ -60,7 +62,7 @@ export function PlaceMap({
       active = false
     }
   }, [view, width, dark, tries])
-  if (!mac) return null
+  if (!maps) return null
   // Until the next picture is drawn, the last one moves and scales to where it belongs.
   const offset = { x: drag?.dx ?? 0, y: drag?.dy ?? 0 }
   const at = (spot: Spot) => {
@@ -137,6 +139,14 @@ export function PlaceMap({
           </p>
         )}
       </div>
+      {street && (
+        <button
+          className="place-map-source"
+          onClick={() => void window.hq.call('external', { url: 'https://www.openstreetmap.org/copyright' })}
+        >
+          © OpenStreetMap contributors
+        </button>
+      )}
       <div className="place-map-tools">
         <Button
           plain

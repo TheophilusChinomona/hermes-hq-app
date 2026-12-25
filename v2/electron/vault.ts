@@ -8,6 +8,7 @@ import {
   requiredFields,
   websiteOrigin,
 } from '../src/shared/vault'
+import { noPayments, paymentsAvailable } from '../src/shared/payments'
 import type { VaultItem, VaultSource } from '../vendor/hermes/gateway-contract.generated'
 import { validProfile } from './connection'
 type Rpc = (profile: string, method: string, body: Record<string, unknown>) => Promise<unknown>
@@ -70,6 +71,7 @@ export function sourceMetadata(raw: unknown): VaultSource[] {
 }
 function checkedRecord(input: VaultRecord, before?: VaultItem) {
   const { kind, label, origin } = input
+  if (kind === 'payment' && !paymentsAvailable()) throw Error(noPayments)
   if (
     !Object.hasOwn(vaultFields, kind) ||
     (before && before.kind !== kind) ||
@@ -139,6 +141,7 @@ export function vaultManager(
       const [sourceData, itemData] = await Promise.all([call('sources'), call('list')])
       const sources = sourceMetadata(sourceData.sources ?? [])
       const items = itemMetadata(itemData.items ?? []).filter((item) => {
+        if (item.kind === 'payment' && !paymentsAvailable()) return false
         const source = sources.find((s) => s.name === item.backend)
         return !source || (source.enabled && (!source.needs_unlock || source.unlocked))
       })

@@ -1,0 +1,636 @@
+diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
+index 540f7481e..6696d1103 100644
+--- a/App/AppDelegate.swift
++++ b/App/AppDelegate.swift
+@@ -50,6 +50,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
+         MacFileWindow.forgetRestored(application)         // [mac-files] nor are file windows
+         MacTasksWindow.forgetRestored(application)        // [mac-tasks-window] nor is the Tasks window
+         #endif
++        ForgottenFiles.remove()                        // past messages an earlier build kept for typing suggestions
+         LaunchChatMemory.shared.launch()               // [restore] a chat on screen when the last run ended is not reopened
+         // [notifications] Before launch finishes, or a tap (or Approve/Deny) that cold-launched the app is dropped.
+         NotificationHub.shared.install()
+diff --git a/App/AppModel.swift b/App/AppModel.swift
+index 6a6386fcc..f294ce97e 100644
+--- a/App/AppModel.swift
++++ b/App/AppModel.swift
+@@ -778,7 +778,6 @@ final class AppModel: AppServices {
+             TranscriptCache.shared.purge(account: leaving.id)
+             QueueStash.shared.purge(accountId: leaving.id)            // verify round 3: messages kept queued
+             LostSends.shared.purge(accountId: leaving.id)             // [sessions-m9] the rows' "Not Delivered:" words
+-            PastPrompts.shared.purge(accountId: leaving.id)           // [v1.1.0] your past messages
+             SideResultStash.shared.purge(accountId: leaving.id)       // /btw and /bg results kept for the launch
+             AttachmentCenter.signedOut(accountId: leaving.id)       // [attachments] drafts, phone copies, media cache
+             MemoDisk.flush(); MemoPaths.purge(accountId: leaving.id)   // VOICE: recordings, drafts, played memos
+diff --git a/App/Chat/Attachments/ComposerTextView.swift b/App/Chat/Attachments/ComposerTextView.swift
+index 800a07ea0..e4e559069 100644
+--- a/App/Chat/Attachments/ComposerTextView.swift
++++ b/App/Chat/Attachments/ComposerTextView.swift
+@@ -176,16 +176,6 @@ final class ComposerTextView: UITextView {
+         return command
+     }()
+ 
+-    /// [v1.1.0] Tab takes the words the box offers (ComposerGhost.swift).
+-    var ghostReady: (() -> Bool)?
+-    var onGhostTab: (() -> Void)?
+-    private lazy var ghostKey: UIKeyCommand = {
+-        let command = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(ghostTab))
+-        command.wantsPriorityOverSystemBehavior = true
+-        return command
+-    }()
+-    @objc private func ghostTab() { onGhostTab?() }
+-
+     @objc private func drawerEscape() { onDrawerEscape?() }
+     @objc private func drawerUp() { onDrawerKey?(.up) }
+     @objc private func drawerDown() { onDrawerKey?(.down) }
+@@ -232,7 +222,7 @@ final class ComposerTextView: UITextView {
+     /// Next / Previous Chat win over the caret's ⌘↑ / ⌘↓ only while the field is empty (D11).
+     override var keyCommands: [UIKeyCommand]? {
+         if drawerOpen?() == true { return drawerKeys + (onDrawerEscape == nil ? [] : [drawerEscapeKey]) + macKeys }
+-        let keys = (text.isEmpty ? KeyCommands.walkFromEmptyField : []) + (ghostReady?() == true && markedTextRange == nil ? [ghostKey] : []) + macKeys
++        let keys = (text.isEmpty ? KeyCommands.walkFromEmptyField : []) + macKeys
+         return keys.isEmpty ? nil : keys
+     }
+ 
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index ebfc95f1a..151d446c3 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -1512,14 +1512,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         queueCard.onDelete = { [weak self] id in self?.deleteQueued(id) }
+         queueCard.canEdit = { [weak self] item in (self?.session as? ChatQueueing)?.canEditQueued(item.id) ?? false }
+         queueCard.onEdit = { [weak self] id in self?.beginQueueEdit(id) }
+-        composer.ghost.suggestion = { [weak self] in   // [v1.1.0]
+-            guard let self, self.roomChrome == nil, !self.gatewayLocked else { return nil }
+-            return (self.session as? LiveChatSession)?.suggestedPrompt
+-        }
+-        composer.ghost.completion = { [weak self] typed in
+-            guard let self, self.roomChrome == nil, let live = self.session as? LiveChatSession else { return nil }
+-            return live.pastPromptCompletion(of: typed)
+-        }
+         composer.onHardwareReturnEmpty = { [weak self] in self?.hardwareReturnInEmptyField() }
+         // [m9/composer] Resume on a paused queue (docs/spec/3x-composer.md §16).
+         queueCard.onResume = { [weak self] in (self?.session as? ChatQueueResuming)?.resumeQueue() }
+diff --git a/App/Chat/ComposerGhost.swift b/App/Chat/ComposerGhost.swift
+deleted file mode 100644
+index 9817a0339..000000000
+--- a/App/Chat/ComposerGhost.swift
++++ /dev/null
+@@ -1,106 +0,0 @@
+-// [v1.1.0] Words the message box offers but does not hold: the bot's suggested next message while it is empty, or the
+-// rest of an earlier message while you type. The arrow (or Tab on a keyboard) puts them in the field; nothing is sent.
+-
+-import UIKit
+-
+-final class ComposerGhost {
+-    static let actionName = "Use Suggestion"
+-    static let button: CGFloat = 44
+-
+-    /// The suggested next message, for an empty box.
+-    var suggestion: (() -> String?)?
+-    /// The rest of an earlier message that starts with the draft.
+-    var completion: ((String) -> String?)?
+-    var onTake: ((String) -> Void)?
+-
+-    /// What Tab and the arrow add to the field now.
+-    private(set) var offered: String?
+-    /// The suggestion standing in the placeholder's place.
+-    private(set) var placeholder: String?
+-
+-    private let rest = UILabel()
+-    private let take = UIButton(type: .system).hqPad()
+-
+-    init() {
+-        rest.isUserInteractionEnabled = false
+-        rest.isAccessibilityElement = false
+-        rest.lineBreakMode = .byTruncatingTail
+-        rest.accessibilityIdentifier = "composer.ghost"
+-        take.setImage(UIImage(systemName: "arrow.right.to.line", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .medium)), for: .normal)
+-        take.accessibilityLabel = hqText(Self.actionName)
+-        take.accessibilityIdentifier = "composer.ghost.take"
+-        take.addAction(UIAction { [weak self] _ in self?.accept() }, for: .touchUpInside)
+-    }
+-
+-    @discardableResult func accept() -> Bool {
+-        guard let offered else { return false }
+-        Haptics.play(.selection)
+-        onTake?(offered)
+-        return true
+-    }
+-
+-    /// Whether a change to the draft or the caret has words to place or take away. Most keystrokes have none, and those
+-    /// need no layout.
+-    func moves(with field: UITextView) -> Bool {
+-        if offered != nil { return true }
+-        let draft = field.text ?? ""
+-        if draft.isEmpty { return suggestion?() != nil }
+-        guard field.selectedRange.length == 0, field.selectedRange.location == (draft as NSString).length else { return false }
+-        return completion?(draft) != nil
+-    }
+-
+-    /// Places the words after the caret (or leaves them to the placeholder) and the arrow at the line's end. `line` is
+-    /// the field's first line in `host`. Returns the width the arrow takes from the line.
+-    func place(in host: UIView, field: UITextView, line: CGRect, ink: UIColor, allowed: Bool) -> CGFloat {
+-        offered = nil
+-        placeholder = nil
+-        var words: CGRect?
+-        let draft = field.text ?? ""
+-        if allowed, field.markedTextRange == nil {
+-            if draft.isEmpty {
+-                placeholder = suggestion?().map(Self.firstLine)
+-                offered = placeholder == nil ? nil : suggestion?()
+-            } else if field.selectedRange.length == 0, field.selectedRange.location == (draft as NSString).length,
+-                      let rest = completion?(draft) {
+-                let caret = field.convert(field.caretRect(for: field.endOfDocument), to: host)
+-                let room = line.maxX - Self.button - caret.maxX
+-                // A right-to-left draft ends at its left; no room beside the words means no ghost either.
+-                if room >= 32, field.effectiveUserInterfaceLayoutDirection == .leftToRight, caret.minY < line.maxY {
+-                    offered = rest
+-                    words = CGRect(x: caret.maxX, y: line.minY, width: room, height: line.height)
+-                }
+-            }
+-        }
+-        if rest.superview !== host { host.addSubview(rest) }
+-        if take.superview !== host { host.addSubview(take) }
+-        rest.isHidden = words == nil
+-        if let words, let offered {
+-            rest.font = field.font
+-            rest.textColor = ink
+-            rest.text = Self.firstLine(offered)
+-            rest.frame = words
+-        }
+-        take.isHidden = offered == nil
+-        take.tintColor = ink
+-        take.accessibilityValue = offered
+-        if offered != nil {
+-            take.frame = CGRect(x: line.maxX - Self.button, y: line.midY - Self.button / 2, width: Self.button, height: Self.button)
+-        }
+-        syncAction(field)
+-        return offered == nil ? 0 : Self.button
+-    }
+-
+-    private static func firstLine(_ text: String) -> String {
+-        let lines = text.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+-        return lines.count > 1 ? lines[0] + "…" : text
+-    }
+-
+-    private func syncAction(_ field: UITextView) {
+-        let name = hqText(Self.actionName)
+-        let had = field.accessibilityCustomActions?.contains { $0.name == name } == true
+-        guard had != (offered != nil) else { return }
+-        var actions = (field.accessibilityCustomActions ?? []).filter { $0.name != name }
+-        if offered != nil { actions.insert(UIAccessibilityCustomAction(name: name) { [weak self] _ in self?.accept() ?? false }, at: 0) }
+-        field.accessibilityCustomActions = actions.isEmpty ? nil : actions
+-    }
+-}
+diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
+index d5bf7578c..964b69f06 100644
+--- a/App/Chat/ComposerView.swift
++++ b/App/Chat/ComposerView.swift
+@@ -337,8 +337,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+         return view
+     }()
+     private let placeholderLabel = UILabel()
+-    /// [v1.1.0] The suggested next message, or the rest of an earlier one (ComposerGhost.swift).
+-    let ghost = ComposerGhost()
+     private let primaryButton = PrimaryButton()
+     private var fieldHeight: CGFloat = ChatMetrics.control
+     private(set) var primary: Primary = .disabled
+@@ -924,14 +922,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+             guard let self, !self.dictating, self.primary != .stopDictation, self.memoPrimary == .normal, self.memoChip == nil else { return }
+             self.onHardwareReturnEmpty?()
+         }
+-        ghost.onTake = { [weak self] words in   // [v1.1.0]
+-            guard let self else { return }
+-            text += words
+-            textView.becomeFirstResponder()
+-            textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+-        }
+-        (textView as? ComposerTextView)?.ghostReady = { [weak self] in self?.ghost.offered != nil }
+-        (textView as? ComposerTextView)?.onGhostTab = { [weak self] in _ = self?.ghost.accept() }
+         (textView as? ComposerTextView)?.hasMoreToSend = { [weak self] in (self?.attachmentCount ?? 0) > 0 || self?.memoChip != nil }
+         textView.keyboardDismissMode = .none
+         // [keyboard] Tester 2026-11-09: "dismissing the keyboard is not very responsive. I have to swipe down quickly above
+@@ -1279,11 +1269,7 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+         // [portal] The placeholder stands 4 pt past the caret, as the desktop's (`PortalComposer.placeholderLead`).
+         let hint = card ? ChatMetrics.portalPoints(PortalComposer.placeholderLead) : 0
+         placeholderLabel.frame = CGRect(x: text.lead + hint, y: inlineTop + inset.top, width: max(0, text.width - hint), height: ceil(textView.font?.lineHeight ?? 20))
+-        let ghostAllowed = viewOnlyReason == nil && isEnabled && !dictating && memoChip == nil && editBanner == nil
+-            && attachmentCount == 0 && (replyBanner == nil || !textView.text.isEmpty)
+-        placeholderLabel.frame.size.width -= ghost.place(in: field.contentView, field: textView, line: placeholderLabel.frame,
+-                                                         ink: placeholderInk, allowed: ghostAllowed)
+-        let shown = viewOnlyReason ?? ghost.placeholder ?? Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
++        let shown = viewOnlyReason ?? Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
+         if placeholderLabel.text != shown { placeholderLabel.text = shown }
+         if abs(textView.textContainerInset.top - inset.top) > 0.1 || abs(textView.textContainerInset.bottom - inset.bottom) > 0.1 {
+             textView.textContainerInset = inset
+@@ -2275,7 +2261,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+         if textView.isFirstResponder { ChatTextSelector.putAwayActive() }
+         #endif
+         onDrawerInput?()   // [composer-drawers]
+-        if ghost.moves(with: textView) { setNeedsLayout() }   // [v1.1.0] only at the end of the draft
+     }
+ 
+     /// Whether the chat's latest assistant message is asking for a one-time verification code: while the composer is
+@@ -2306,7 +2291,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+         updatePrimary(animated: true)
+         onTextChange?(textView.text)
+         (editBanner as? ComposerFieldWatching)?.composerTextChanged(textView.text)   // [composer] Save off while blank
+-        if ghost.moves(with: textView) { setNeedsLayout() }   // [v1.1.0] the ghost follows the words
+         onDrawerInput?()
+         updateMic()   // VOICE: the desk keeps its mic beside Send; the phone follows its voice-mode rule
+         refitForRows()   // [composer-expand] a draft set from outside (restored, cleared on send)
+diff --git a/App/Settings/AppModel+Settings.swift b/App/Settings/AppModel+Settings.swift
+index e9329a892..3c62be7d6 100644
+--- a/App/Settings/AppModel+Settings.swift
++++ b/App/Settings/AppModel+Settings.swift
+@@ -291,7 +291,6 @@ import UIKit
+         BrowserLastPages.shared.purge(account: account.id)               // [last-page] the bots' last browser pages
+         QueueStash.shared.purge(accountId: account.id)                    // verify round 3: messages kept queued
+         LostSends.shared.purge(accountId: account.id)                     // [sessions-m9] the rows' "Not Delivered:" words
+-        PastPrompts.shared.purge(accountId: account.id)                   // [v1.1.0] your past messages
+         SideResultStash.shared.purge(accountId: account.id)               // /btw and /bg results kept for the launch
+         LogUploader.shared.forget(account: account.id)                   // [13-9] log lines that waited for it
+         GatewayLaunchPrefs.forget(accountId: account.id)                  // [m7/settings] Reopen Last Chat on Launch
+diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage.swift
+index aa6f8ef03..9980681cb 100644
+--- a/App/Settings/ChatSettingsPage.swift
++++ b/App/Settings/ChatSettingsPage.swift
+@@ -21,7 +21,6 @@ enum ChatSettingsRows {
+     static let attachmentLimit = "row:attachment-limit"
+     static let sendWhileBusy = "row:send-while-busy"
+     static let suggestPreviews = "row:suggest-previews"
+-    static let pastMessages = "row:past-messages"
+     static let openLinksIn = "row:open-links-in"
+     static let newChatMode = "row:new-chat-mode"
+     static let newChatKey = "row:new-chat-key"
+@@ -41,7 +40,7 @@ enum ChatSettingsRows {
+              resumeLastChat, tips, messageReactions, swipeLeft,
+              quickThinkingSwipe:
+             true
+-        case suggestPreviews, pastMessages:
++        case suggestPreviews:
+             true
+         default:
+             false
+@@ -111,8 +110,6 @@ struct ChatSections: View {
+     @AppStorage(CameraPreferences.rememberFlashKey) private var rememberFlash = false
+     @AppStorage(ChatProgressPreference.key) private var showTaskProgress = true
+     @AppStorage(PreviewSuggestionsPreference.key) private var suggestPreviews = true
+-    @AppStorage(PastPromptsPreference.key) private var pastMessages = true
+-    @State private var clearsPastMessages = false
+     @AppStorage(SendWhileBusy.key) private var savedSendMode: SendWhileBusy?
+ 
+     private var notes: Bool { DeviceWord.isMac }
+@@ -125,7 +122,6 @@ struct ChatSections: View {
+             cameraSection
+         }
+         if !model.isOpenClaw { previewSuggestionsSection }
+-        pastMessagesSection
+         sendWhileReplyingSection
+         sendingAndNewChatsSection
+         startupAndModelsSection
+@@ -144,28 +140,6 @@ struct ChatSections: View {
+         .hqFormGroup([("Suggest Previews", nil)])
+     }
+ 
+-    /// [v1.1.0] Completing a draft from your own past messages (HermesKit/Chat/PastPrompts.swift).
+-    private var pastMessagesSection: some View {
+-        Section {
+-            Toggle(isOn: $pastMessages) {
+-                SettingsRowLabel(title: "Suggest from Past Messages", systemImage: "text.append")
+-            }
+-            .accessibilityIdentifier("settings.past-messages")
+-            .revealRow(ChatSettingsRows.pastMessages, revealed)
+-            Button("Clear Past Messages", role: .destructive) { clearsPastMessages = true }
+-                .accessibilityIdentifier("settings.past-messages.clear")
+-                .confirmationDialog("Clear the past messages kept on this device?", isPresented: $clearsPastMessages, titleVisibility: .visible) {
+-                    Button("Clear", role: .destructive) { PastPrompts.shared.clearAll() }
+-                    Button("Cancel", role: .cancel) {}
+-                } message: {
+-                    Text("Your chats stay as they are.")
+-                }
+-        } footer: {
+-            Text("After three letters, the message box can finish a message you sent this bot before. The list stays on this device and leaves out anything that looks like a password or key.")
+-        }
+-        .hqFormGroup([("Suggest from Past Messages", nil), ("Clear Past Messages", nil)])
+-    }
+-
+     // MARK: 1. Conversation Display
+ 
+     private var conversationDisplaySection: some View {
+diff --git a/HermesKit/Chat/LiveChatSession+Events.swift b/HermesKit/Chat/LiveChatSession+Events.swift
+index ad3faac76..f499a4522 100644
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -217,9 +217,6 @@ extension LiveChatSession {
+ 
+     private func fold(_ event: GatewayEvent) {
+         if consumeQueueEvent(event) { return }
+-        let offered = promptSuggestion.text   // [v1.1.0]
+-        promptSuggestion.track(event.type, event.payload)
+-        if promptSuggestion.text != offered { changes.markState(); scheduleFlush() }
+         let p = event.payload
+         let type = event.type
+         if type.hasPrefix("message.") || type.hasPrefix("tool.") || type.hasPrefix("reasoning.") || type == "error" {
+diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
+index 3a4ec332c..4b68a134e 100644
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -45,7 +45,6 @@ extension LiveChatSession {
+         let older = savedOlder ?? (keepCached ? cachedOlderMessages(before: page) : [])
+         heldPaint = nil
+         noteStoredRows(page.rows)
+-        learnPastPrompts(folded.messages)   // [v1.1.0]
+         let ids = page.rows.compactMap(HistoryPage.rowId)
+         AppLog.trace("history", "first page \(logIds): \(page.rows.count) rows (\(ids.first.map(String.init) ?? "-")…\(ids.last.map(String.init) ?? "-")), page id \(AppLog.tag(page.sessionId)), next offset \(page.nextOffset), more=\(page.possiblyTruncated), folded \(folded.messages.count) messages over \(messages.count) shown")
+         if let id = page.sessionId, !id.isEmpty { pageSessionId = id }
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index ce38fc8eb..666aa7d4f 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -1019,7 +1019,6 @@ final class LiveChatSession: ChatSessionModel {
+         "message.start", "message.delta", "reasoning.delta", "thinking.delta", "reasoning.available",
+         "message.interim", "tool.generating", "tool.start", "tool.complete", "tool.output_risk", "plugin.card",
+         "status.update", "message.complete", "session.usage", "session.info", "error", "session.resume_progress", "session.title",
+-        "prompt.suggestion",   // [v1.1.0]
+     ]
+ 
+     func subscribe() {
+@@ -1472,8 +1471,6 @@ final class LiveChatSession: ChatSessionModel {
+     /// [v1.1.0] Queued messages whose steer was in doubt, and what their receipt said (SteerReceipts.swift).
+     var steerNotes: [String: SteerNote] = [:]
+     var steerReceiptWaits = LiveChatSession.steerReceiptWaits
+-    /// [v1.1.0] The gateway's guess at the next message (PromptSuggestion.swift).
+-    var promptSuggestion = PromptSuggestion()
+ 
+     /// [tasks] Set by a task's page: what a typed send carries and shows instead (nil: as typed).
+     var wrapsSend: ((String) -> (text: String, display: String)?)?
+@@ -2203,7 +2200,6 @@ final class LiveChatSession: ChatSessionModel {
+                 if self.liveVoiceHiddenIds.contains(localId) { self.liveVoiceHiddenRowIds.insert(row) }
+             }
+         }
+-        if let idx = indexById[localId], !liveVoiceHiddenIds.contains(localId) { learnPastPrompts([messages[idx]]) }   // [v1.1.0]
+         if let idx = indexById[localId], VoiceChatRecord.isRecord(messages[idx].plainText) {
+             confirmVoiceRecordFold(for: messages[idx].plainText)
+         }
+diff --git a/HermesKit/Chat/PastPrompts.swift b/HermesKit/Chat/PastPrompts.swift
+deleted file mode 100644
+index dbe5d860a..000000000
+--- a/HermesKit/Chat/PastPrompts.swift
++++ /dev/null
+@@ -1,166 +0,0 @@
+-// [v1.1.0] Your own past messages, for completing what you type (Hermes keeps a shared list under `prompt.history.*`;
+-// this one never leaves the device). Kept per gateway and Bot from chats read or written here, newest 1000 of up to
+-// 2000 characters, in a protected file left out of backups. Text the diagnostics redactor would change is never kept.
+-
+-import Foundation
+-
+-enum PastPromptsPreference {
+-    static let key = "hqn.pastPrompts"
+-    static var isEnabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+-}
+-
+-@MainActor final class PastPrompts {
+-    static let shared = PastPrompts()
+-
+-    nonisolated struct Entry: Codable, Hashable, Sendable {
+-        var text: String
+-        var at: Date
+-    }
+-
+-    nonisolated static let maxEntries = 1000
+-    nonisolated static let maxCharacters = 2000
+-    nonisolated static let minTyped = 3
+-
+-    /// By account id, then Bot; newest last.
+-    private var accounts: [String: [String: [Entry]]] = [:]
+-    private var loaded: Set<String> = []
+-    private var pendingSaves: [String: Task<Void, Never>] = [:]
+-    private let base: URL?
+-    private let writer = DispatchQueue(label: "hq.past-prompts.write", qos: .utility)
+-
+-    /// Tests pass their own folder.
+-    init(base: URL? = nil) { self.base = base }
+-
+-    /// Words worth offering again: a plain typed message without anything that looks like a secret.
+-    nonisolated static func keeps(_ text: String) -> Bool {
+-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+-        return text.count > minTyped && text.count <= maxCharacters && !text.hasPrefix("/") && !text.hasPrefix("> ")
+-            && !CardWire.isAnswer(text) && !VoiceChatRecord.isRecord(text) && !DeliveryMessages.mayBeDelivery(text)
+-            && DiagnosticRedactor.redact(text) == text
+-    }
+-
+-    func note(_ entries: [Entry], accountId: String, bot: String) {
+-        guard PastPromptsPreference.isEnabled else { return }
+-        loadIfNeeded(accountId)
+-        var list = accounts[accountId]?[bot] ?? []
+-        var known = Dictionary(list.enumerated().map { ($1.text, $0) }, uniquingKeysWith: { $1 })
+-        var changed = false
+-        for entry in entries {
+-            let text = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+-            if let at = known[text] {
+-                guard entry.at > list[at].at else { continue }
+-                list[at].at = entry.at
+-            } else {
+-                guard Self.keeps(text) else { continue }
+-                known[text] = list.count
+-                list.append(Entry(text: text, at: entry.at))
+-            }
+-            changed = true
+-        }
+-        guard changed else { return }
+-        accounts[accountId, default: [:]][bot] = Array(list.sorted { $0.at < $1.at }.suffix(Self.maxEntries))
+-        save(accountId)
+-    }
+-
+-    /// The rest of the newest message that starts with `typed`.
+-    func completion(of typed: String, accountId: String, bot: String) -> String? {
+-        guard PastPromptsPreference.isEnabled, typed.count >= Self.minTyped, !typed.hasPrefix("/"),
+-              !typed.contains(where: \.isNewline) else { return nil }
+-        loadIfNeeded(accountId)
+-        guard let match = accounts[accountId]?[bot]?.last(where: { $0.text.hasPrefix(typed) && $0.text.count > typed.count }) else { return nil }
+-        return String(match.text.dropFirst(typed.count))
+-    }
+-
+-    // MARK: Clearing
+-
+-    /// Settings › Chat › Clear: every gateway's list.
+-    func clearAll() {
+-        pendingSaves.values.forEach { $0.cancel() }
+-        pendingSaves = [:]
+-        accounts = [:]
+-        loaded = []
+-        let folder = Self.folder(base)
+-        writer.sync { try? FileManager.default.removeItem(at: folder) }
+-    }
+-
+-    /// Sign-out and gateway removal.
+-    func purge(accountId: String) {
+-        pendingSaves.removeValue(forKey: accountId)?.cancel()
+-        accounts[accountId] = nil
+-        loaded.insert(accountId)
+-        let file = Self.file(accountId, base)
+-        writer.async { try? FileManager.default.removeItem(at: file) }
+-    }
+-
+-    // MARK: Disk
+-
+-    nonisolated private struct FileShape: Codable {
+-        var v = 1
+-        var bots: [String: [Entry]]
+-    }
+-
+-    nonisolated private static func folder(_ base: URL?) -> URL {
+-        (base ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory()))
+-            .appending(path: "past-prompts", directoryHint: .isDirectory)
+-    }
+-
+-    nonisolated private static func file(_ accountId: String, _ base: URL?) -> URL {
+-        folder(base).appending(path: AttachmentStaging.accountKey(accountId) + ".json")
+-    }
+-
+-    private func loadIfNeeded(_ accountId: String) {
+-        guard loaded.insert(accountId).inserted, let data = try? Data(contentsOf: Self.file(accountId, base)),
+-              let shape = try? JSONDecoder().decode(FileShape.self, from: data), shape.v == 1 else { return }
+-        accounts[accountId] = shape.bots
+-    }
+-
+-    private func save(_ accountId: String) {
+-        pendingSaves[accountId]?.cancel()
+-        pendingSaves[accountId] = Task { [weak self] in
+-            try? await Task.sleep(for: .milliseconds(500))
+-            guard !Task.isCancelled else { return }
+-            self?.write(accountId)
+-        }
+-    }
+-
+-    /// Tests, and the end of the pause after a change.
+-    func flush() {
+-        for id in pendingSaves.keys { write(id) }
+-        writer.sync {}
+-    }
+-
+-    private func write(_ accountId: String) {
+-        pendingSaves.removeValue(forKey: accountId)?.cancel()
+-        guard let bots = accounts[accountId] else { return }
+-        let file = Self.file(accountId, base)
+-        writer.async {
+-            guard let data = try? JSONEncoder().encode(FileShape(bots: bots)) else { return }
+-            var folder = file.deletingLastPathComponent()
+-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+-                                                     attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+-            var values = URLResourceValues()
+-            values.isExcludedFromBackup = true
+-            try? folder.setResourceValues(values)
+-            do { try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) } catch {
+-                AppLog.swallowed("composer", "past messages file write", error)
+-            }
+-        }
+-    }
+-}
+-
+-extension LiveChatSession {
+-    /// Your own rows of the chat as read; a delivery, a schedule or another app's message is not something you typed here.
+-    func learnPastPrompts(_ messages: [ChatMessage]) {
+-        guard PastPromptsPreference.isEnabled else { return }
+-        let own = messages.filter {
+-            $0.role == .user && $0.sender == nil && $0.source == nil && $0.job == nil && !$0.scheduledWake
+-                && $0.phoneResultText == nil && $0.error == nil && !$0.isPending
+-        }
+-        PastPrompts.shared.note(own.compactMap { m in m.timestamp.map { PastPrompts.Entry(text: m.plainText, at: $0) } },
+-                                accountId: account.id, bot: profile)
+-    }
+-
+-    func pastPromptCompletion(of typed: String) -> String? {
+-        PastPrompts.shared.completion(of: typed, accountId: account.id, bot: profile)
+-    }
+-}
+diff --git a/HermesKit/Chat/PromptSuggestion.swift b/HermesKit/Chat/PromptSuggestion.swift
+deleted file mode 100644
+index da1aeba3d..000000000
+--- a/HermesKit/Chat/PromptSuggestion.swift
++++ /dev/null
+@@ -1,31 +0,0 @@
+-// [v1.1.0] The gateway's guess at the next message (`prompt.suggestion {text, turn_id}`), with upstream's one client
+-// rule (H:apps/shared/src/prompt-suggestion.ts): it belongs to the turn that just finished and ends with the next
+-// `message.start`. It only ever fills the message box.
+-
+-import Foundation
+-
+-nonisolated struct PromptSuggestion: Equatable, Sendable {
+-    private(set) var turnId: String?
+-    private(set) var turnDone = false
+-    private(set) var text: String?
+-
+-    mutating func track(_ type: String, _ payload: JSONValue) {
+-        switch type {
+-        case "message.start": self = PromptSuggestion(turnId: payload["turn_id"]?.nonEmptyString)
+-        case "message.complete": turnDone = true
+-        case "prompt.suggestion":
+-            guard let turnId, turnDone, payload["turn_id"]?.string == turnId,
+-                  let words = payload["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty else { return }
+-            text = words
+-        default: return
+-        }
+-    }
+-}
+-
+-extension LiveChatSession {
+-    /// What the empty message box may offer now; nil while anything runs, waits or asks.
+-    var suggestedPrompt: String? {
+-        guard !turn.busy, queuedMessages.isEmpty, serverQueuedMessages.isEmpty, prompts.isEmpty, !chatGone else { return nil }
+-        return promptSuggestion.text
+-    }
+-}
+diff --git a/HermesKit/Settings/ConfigCopy.swift b/HermesKit/Settings/ConfigCopy.swift
+index 1c3685629..6af42987d 100644
+--- a/HermesKit/Settings/ConfigCopy.swift
++++ b/HermesKit/Settings/ConfigCopy.swift
+@@ -101,7 +101,7 @@ nonisolated enum ConfigCopy {
+         "fallback_providers": "Backup models to try, in order, if the default model fails.",
+         "display.personality": "Default assistant style for new chats.",   // Mac polish #132: chats, not sessions
+         "display.show_reasoning": "Show reasoning sections when the model provides them.",
+-        "display.prompt_suggestions": "After a reply, show what you might say next in the empty message box. Each suggestion is an extra model request.",
++        "display.prompt_suggestions": "Other Hermes apps show this after a reply. HQ does not. Each suggestion uses an extra model request.",
+         "display.resume_last_session": "When on, HQ reopens your most recent chat when it starts. Turn it off to always start on the Bots list.",
+         "desktop.repo_scan_enabled": "Scan folders on \(HostWord.phrase) for Git repositories to show in Projects.",
+         "desktop.repo_scan_roots": "Folders to scan. Leave empty to scan the home folder.",
+diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
+index 4bba371a2..1d2d94647 100644
+--- a/HermesKit/Settings/SettingsSearch.swift
++++ b/HermesKit/Settings/SettingsSearch.swift
+@@ -230,7 +230,6 @@ nonisolated enum SettingsSearch {
+               target: .root("row:page-input")),
+         .init(id: "app:quick-thinking-swipe", label: quickThinkingSwipeLabel, context: "Chat", keywords: ["swipe up", "thinking level", "reasoning", "gesture", "message box"], target: .root("row:quick-thinking-swipe")),
+         .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
+-        .init(id: "app:past-messages", label: "Suggest from Past Messages", context: "Chat", keywords: ["autocomplete", "history", "ghost text", "clear", "composer"], target: .root("row:past-messages")),
+         .init(id: "app:suggest-previews", label: "Suggest Previews", context: "Chat", keywords: ["preview suggestions", "links", "localhost", "composer", "message field", "hide"], target: .root("row:suggest-previews")),
+         .init(id: "app:new-chat-mode", label: "⌘N Opens", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "bot chat", "new session", "persistent", "existing chat", "focus", ChatRowNotes.newChatMode(botChat: true), ChatRowNotes.newChatMode(botChat: false)], target: .root("row:new-chat-mode")),
+         .init(id: "app:new-chat-key", label: "⌘N Bot", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "new chat", "new session", "default bot", "default profile", "new chat here"], target: .root("row:new-chat-key")),
+diff --git a/HermesKit/Store/ForgottenFiles.swift b/HermesKit/Store/ForgottenFiles.swift
+new file mode 100644
+index 000000000..fcbeab305
+--- /dev/null
++++ b/HermesKit/Store/ForgottenFiles.swift
+@@ -0,0 +1,20 @@
++// Files an earlier build wrote and no build reads any more.
++
++import Foundation
++
++nonisolated enum ForgottenFiles {
++    /// Your past messages, kept by builds that suggested text while you typed.
++    static let pastMessages = "past-prompts"
++
++    static func remove(from base: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first) {
++        guard let folder = base?.appending(path: pastMessages, directoryHint: .isDirectory) else { return }
++        DispatchQueue.global(qos: .utility).async { delete(folder) }
++    }
++
++    static func delete(_ folder: URL) {
++        guard FileManager.default.fileExists(atPath: folder.path) else { return }
++        do { try FileManager.default.removeItem(at: folder) } catch {
++            AppLog.swallowed("composer", "past messages removal", error)
++        }
++    }
++}

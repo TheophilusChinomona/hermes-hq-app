@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, BadgeCheck, ClipboardList, Copy, Image, ShoppingBasket } from 'lucide-react'
+import { noPayments, paymentsAvailable } from '../shared/payments'
 import {
   comparisonTerms,
   cardChoices,
@@ -268,7 +269,7 @@ function LinkedChoices({
             : uiText('Expired · Request a new total')}
         </small>
         <div className="result-actions">
-          {!card.totalMismatch && (
+          {!card.totalMismatch && paymentsAvailable() && (
             <button type="button" className="secondary" disabled>
               {pay}
             </button>
@@ -300,7 +301,7 @@ function LinkedChoices({
       <small className="result-receipt" data-keep-history={!!(sending || error || opened) || undefined}>
         <BadgeCheck size={14} />
         {uiText(status)}
-        {card.approval &&
+        {card.approval && paymentsAvailable() &&
           status === 'Sent to ' + card.approval.service + ' for approval' &&
           !expired &&
           !waiting && (
@@ -556,6 +557,7 @@ function LinkedChoices({
           {error && <p role="alert">{errorWords(error)}</p>}
         </div>
       )}
+      {card.kind === 'order' && !paymentsAvailable() && <small>{uiText(noPayments)}</small>}
       {!writable && <small>{uiText('This conversation is read-only.')}</small>}
     </div>
   )

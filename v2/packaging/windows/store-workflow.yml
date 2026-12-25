@@ -1,0 +1,47 @@
+# Copied to .github/workflows as hq2-store.yml in the private Windows test repository. It does nothing from this folder.
+# Tries HQ 2 as a Microsoft Store package. Nothing here is published.
+name: HQ 2 Store package test
+on:
+  push:
+    branches: [hq2/store]
+permissions:
+  contents: read
+jobs:
+  store:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest, options: -RealHermes }
+          # Hermes' own installer never finishes on this machine, so it gets the stand-in.
+          - { arch: arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/package-windows.mjs --arch=${{ matrix.arch }}
+      - name: Install it as a Store package and look
+        timeout-minutes: 25
+        shell: pwsh
+        run: ./packaging/windows/store/check-store.ps1 ${{ matrix.options }} -Arch ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hq2-store-${{ matrix.arch }}
+          path: v2/test-results
+          retention-days: 7

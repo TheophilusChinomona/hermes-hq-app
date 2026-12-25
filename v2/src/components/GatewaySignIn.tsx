@@ -23,7 +23,7 @@ import { errorText } from '../shared/identity'
 import { Button, Dialog, Spinner, Toggle } from './ui'
 import { get, shareText, useHQ } from '../store'
 import { installGuide, setupProblems } from '../shared/connectHelp'
-import { canReadQRCodes, ReadQRCode } from './ReadQRCode'
+import { ReadQRCode } from './ReadQRCode'
 import { SignInUpdate } from './SignInUpdate'
 
 const authGuide = 'https://hermesagent.com/docs/user-guide/features/webapp-auth'
@@ -774,7 +774,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                       >
                         <CircleHelp size={16} /> {uiText("Find your address")}
                       </button>
-                      {canReadQRCodes && !gateway && (
+                      {!gateway && (
                         <button type="button" className="link" onClick={() => { fail(''); scan(true) }}>
                           <ScanQrCode size={16} /> {uiText('Read a QR code')}
                         </button>

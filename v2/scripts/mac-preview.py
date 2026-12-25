@@ -273,7 +273,8 @@ def prepare_desktop(stage, identity):
     for entry in (stage / 'dist/electron').glob('*.cjs'):
         javascript = entry.read_text()
         if BETA and entry.name == 'main.cjs':
-            if 'https://gethqapp.com/beta/mac/arm64/' not in javascript or 'setFeedURL' not in javascript:
+            # The Mac and Windows channels share one feed address and add their own path, which the unit tests check.
+            if any(part not in javascript for part in ('"https://gethqapp.com"', '"mac/arm64"', 'setFeedURL')):
                 raise ValueError('Missing beta update channel')
             continue
         if any(api in javascript for api in ('autoUpdater', 'setFeedURL', 'electron-updater', 'update-electron-app')):

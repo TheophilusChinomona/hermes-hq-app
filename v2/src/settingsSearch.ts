@@ -3,6 +3,7 @@ import { uiText } from './shared/localization'
 import {categories as notificationCategories} from './shared/notifications'
 import { agentResults, categories, knownFields, fieldLabel, matchWords, pages, settingsPageLabels, words } from './shared/agent'
 import { canOpenAgent, canOpenPreference, canUseMicrophone, isOpenClaw, isRemote } from './shared/availability'
+import { paymentsAvailable } from './shared/payments'
 import { clawSearchText, clawSections, type ClawSection } from './shared/clawSections'
 import type { HostInfo } from './shared/types'
 import { destinations } from './workspace'
@@ -210,7 +211,7 @@ function settingsMatches(
       for (const [name, aliases, open] of [
         ['Skills', 'installed skills', 'skills'],
         ['Tools', 'toolsets web search terminal video image generation make a video computer use', undefined],
-        ['Connectors', 'mcp servers shop pay shopify stripe link', 'connectors'],
+        ['Connectors', 'mcp servers shopify' + (paymentsAvailable() ? ' shop pay stripe link' : ''), 'connectors'],
       ] as const)
         if (matchWords([name, uiText(name), aliases, 'capabilities'].join(' '), term))
           matches.push({ tab: 'Tools & permissions', name, bot: true, open, focus: open ? undefined : 'Search tools' })

@@ -1,3 +1,4 @@
+import './storeVersion'
 import { macOrWindows } from './shared/computer'
 import { language, uiText } from './shared/localization'
 import { useWallpapers } from './wallpaper'

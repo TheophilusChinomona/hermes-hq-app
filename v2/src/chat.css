@@ -1085,6 +1085,8 @@ button.working-indicator:hover,
   align-items: center;
   gap: var(--gap-compact);
   flex: 1;
+  /* Long live words shorten instead of pushing the buttons out of the bar. */
+  min-width: 0;
   font-size: var(--type-control);
 }
 .wave {

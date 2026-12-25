@@ -206,7 +206,6 @@ const reads = new Set<keyof Ops>([
   'cardPhoto',
   'placePicture',
   'hermesHelp',
-  'promptHistory',
   'liveAccess',
   'geminiModels',
   'speechToText',

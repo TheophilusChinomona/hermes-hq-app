@@ -147,7 +147,6 @@ const chatEvents = new Set([
   'tool.generating',
   'tool.output_risk',
   'message.complete',
-  'prompt.suggestion',
   'tool.start',
   'tool.progress',
   'tool.complete',

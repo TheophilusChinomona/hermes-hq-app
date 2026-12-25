@@ -1,3 +1,4 @@
+import { paymentsAvailable } from '../shared/payments'
 import { uiText } from '../shared/localization'
 import {useRef,useState} from 'react'
 import {ArrowDown,ArrowUp,Eye,EyeOff,GripVertical,X} from 'lucide-react'
@@ -23,7 +24,7 @@ export function PinEditor(){
  const moving=useRef<string>('')
  const list=useRef<HTMLOListElement>(null)
  usePluginPages(true)
- const choices=[...workPages,...nativeIds,...pluginRows(host?.pluginPages).map(p=>pluginPageId(p.name))].filter(id=>!draft.order.includes(id) && !retiredTools.some(tool=>tool===id) && (host?.engine==='openclaw'||id==='tasks'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
+ const choices=[...workPages,...nativeIds.filter(id=>id!=='shopping'||paymentsAvailable()),...pluginRows(host?.pluginPages).map(p=>pluginPageId(p.name))].filter(id=>!draft.order.includes(id) && !retiredTools.some(tool=>tool===id) && (host?.engine==='openclaw'||id==='tasks'?railAvailable(id,host):!Object.hasOwn(desktopTools,id)))
  const {order,hidden}=draft
  function change(next:RailLayout,focus?:string,restoreDefaults=false){
     remember(history=>[...history.slice(-19),{layout:draft,reset:reset.current}])

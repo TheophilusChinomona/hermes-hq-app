@@ -37,6 +37,13 @@ export function ensureStartShortcut(
   })
 }
 
+// Windows moves new folders a Store package makes in AppData to a place of its own. HQ and the programs it starts see
+// the usual path, but an app that opens one of those files doesn't. This is where they really are.
+export function storeFolder(program: string, local: string | undefined) {
+  const [, name, publisher] = /\\WindowsApps\\([^\\_]+)_[^\\]*__([a-z0-9]{13})\\/i.exec(program) ?? []
+  return name && local ? win32.join(local, 'Packages', name + '_' + publisher, 'LocalCache') : undefined
+}
+
 // Call before the app is ready, so the first window and alert already use this id.
 export function identifyWindowsApp(app: Pick<App, 'setAppUserModelId'>) {
   app.setAppUserModelId(windowsAppId)

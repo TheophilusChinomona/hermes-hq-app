@@ -4,7 +4,7 @@ const manifest = JSON.parse(await readFile('package.json', 'utf8'))
 await build({
   define: { HQ_MAC_BETA: JSON.stringify(manifest.hqMacBeta === true) },
   minifySyntax: !!manifest.previewBundleId,
-  entryPoints: ['electron/main.ts', 'electron/preload.ts', 'electron/tile-tools.ts', 'electron/tile-feed.ts'],
+  entryPoints: ['electron/main.ts', 'electron/preload.ts', 'electron/tile-tools.ts', 'electron/tile-feed.ts', 'electron/listen.ts'],
   outdir: 'dist/electron',
   outExtension: { '.js': '.cjs' },
   format: 'cjs',
@@ -39,6 +39,12 @@ await build({
   outfile: 'dist/electron/dashboard.js',
   bundle: true, minify: true, format: 'iife', platform: 'browser',
   target: 'chrome140', define: { 'process.env.NODE_ENV': '"production"' }, legalComments: 'eof',
+})
+// Lays out a document's first page in a sealed window, on a computer without Quick Look.
+await build({
+  entryPoints: ['src/documentPage.ts'],
+  outfile: 'dist/electron/document-page.js',
+  bundle: true, minify: true, format: 'iife', platform: 'browser', target: 'chrome140', legalComments: 'none',
 })
 await copyFile('assets/desktop-theme/hermes-hq-theme.js', 'dist/electron/hermes-hq-theme.js')
 await copyFile('src/tokens.css', 'dist/electron/dashboard-tokens.css')

@@ -4,6 +4,7 @@ let presented: boolean | undefined
 ipcRenderer.on('hq:viewer-visible', (_event, visible: boolean) => { presented = visible })
 const utility=process.argv.find(arg=>arg.startsWith('--hq-utility='))?.split('=')[1]
 const api: Bridge = {
+  storeApp: process.windowsStore === true || process.env.HQ_STORE_APP === '1',
   utility:utility==='settings'||utility==='tasks'||utility==='file'||utility==='screen'||utility==='watchBrowser'?utility:undefined,
   windowAction:q=>ipcRenderer.invoke('hq:window',q),
   call: (key, payload) => ipcRenderer.invoke('hq:call', key, payload),

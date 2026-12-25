@@ -97,7 +97,6 @@ import { useMentions } from './ComposerReferences'
 import { referenceMime } from '../shared/composerReferences'
 import { useClawCommands } from './ClawCommands'
 import { useHermesCommands } from './HermesCommands'
-import { useComposerGhost } from './ComposerGhost'
 import { commandInput } from '../shared/hermesCommands'
 import { sideCommand } from '../shared/clawSide'
 import { openPhone } from './PhoneControls'
@@ -257,13 +256,6 @@ export function Composer({
     revision,
   )
   const mentions = useMentions(t, bot, key, hermes && !blocked && !slash, input, cursor, move, revision)
-  const ghost = useComposerGhost(
-    t,
-    key,
-    input,
-    cursor,
-    !blocked && !bot.members && !chatKey && !mentions.visible && !(claw ? catalog.list : completions.list),
-  )
   const model = starting && headerModel(bot, t)
   const modelLabel = model
     ? alias(prefs.providerPrefs, t.modelOverride?.provider || t.provider || bot.provider, model.id) ||
@@ -1125,19 +1117,16 @@ export function Composer({
               id={chatKey ? 'reply-composer' : 'composer'}
               aria-label={chatKey ? uiText('Reply in thread') : uiText('Prompt')}
               {...(mentions.visible ? mentions.aria : claw ? catalog.aria : completions.aria)}
-              {...ghost.aria}
               rows={1}
               ref={input}
               placeholder={
                 transcribing
                   ? uiText('Transcribing…')
-                  : ghost.placeholder
-                    ? ghost.placeholder
-                    : chatKey
-                      ? uiText('Reply in thread')
-                      : starting
-                        ? uiText('What would you like to work on?')
-                        : uiText('Message %@').replace('%@', () => bot.name)
+                  : chatKey
+                    ? uiText('Reply in thread')
+                    : starting
+                      ? uiText('What would you like to work on?')
+                      : uiText('Message %@').replace('%@', () => bot.name)
               }
               spellCheck={prefs.spellcheck}
               value={t.draft}
@@ -1178,7 +1167,6 @@ export function Composer({
                 if (e.nativeEvent.isComposing) return
                 if (mentions.keyDown(e)) return
                 if (!mentions.visible && (claw ? catalog.keyDown(e) : completions.keyDown(e))) return
-                if (ghost.keyDown(e)) return
                 if (e.key === 'Escape' && t.quoted && canEditDraft(get().host, get().threads[key])) {
                   update(key, { quoted: undefined })
                   e.stopPropagation()
@@ -1197,7 +1185,6 @@ export function Composer({
               }}
             />
           )}
-          {!listening && ghost.view}
           {starting && !listening && !transcribing && (
             <>
               {privateChat && !prefs.hideSessionProjects && <SessionProject thread={t} />}

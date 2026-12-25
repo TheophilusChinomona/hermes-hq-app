@@ -92,6 +92,7 @@ import {
 } from 'lucide-react'
 import { shareMessage } from '../shared/transcript'
 import { FallbackFix, FallbackNote, fallbackRow } from './ModelFallback'
+import { reportReply } from './ReportReply'
 import { Button, Dialog, Menu, menuGroups, anchor, copy, Spinner, type MenuPoint, type Action } from './ui'
 import {
   canEditDraft,
@@ -1318,6 +1319,7 @@ export const Bubble = memo(function Bubble({
         ],
         reuseActions,
         revisionActions,
+        m.role === 'assistant' && !m.pending ? reportReply(m.text) : [],
         ...(canCancelQueued || cancellingQueue
           ? [
               [

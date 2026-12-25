@@ -5,6 +5,7 @@
 // builds update themselves, because the updater compares the publisher of the running app with the download's.
 import { flipFuses } from '@electron/fuses'
 import { execFileSync, execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -28,10 +29,10 @@ const signing = process.env.HQ_WINDOWS_SIGN
 if (signing && !signing.includes('$f')) throw Error('HQ_WINDOWS_SIGN needs $f where the file goes.')
 
 // These two already carry Microsoft's signature.
-export const signs = (name) => /\.(exe|dll)$/i.test(name) && !/^(d3dcompiler_47|dxil)\.dll$/i.test(name)
+export const signs = (name) => /\.(exe|dll|node)$/i.test(name) && !/^(d3dcompiler_47|dxil)\.dll$/i.test(name)
 
 async function sign(folder) {
-  for (const dir of [folder, join(folder, 'resources')])
+  for (const dir of [folder, join(folder, 'resources'), join(folder, 'resources/speech')])
     for (const name of (await readdir(dir)).filter(signs))
       execSync(signing.replaceAll('$f', '"' + join(dir, name) + '"'), { stdio: 'inherit' })
 }
@@ -49,6 +50,24 @@ function installer(folder, arch, version, icon) {
     join(root, 'packaging/windows/installer.iss'),
   ], { stdio: 'inherit' })
   console.log('Built', join(output, `HQ-2-Preview-${version}-${arch}-setup.exe`))
+}
+
+// The speech engine is built per processor. npm only installs the one for this computer, so take the locked
+// package itself, checked against the lockfile.
+async function speechEngine(arch, folder, temp) {
+  const { packages } = await json('package-lock.json')
+  const { resolved, integrity } = packages['node_modules/sherpa-onnx-win-' + arch]
+  const reply = await fetch(resolved)
+  if (!reply.ok) throw Error('The speech engine could not be downloaded: ' + reply.status)
+  const data = Buffer.from(await reply.arrayBuffer())
+  if ('sha512-' + createHash('sha512').update(data).digest('base64') !== integrity)
+    throw Error('The speech engine is not the one in package-lock.json.')
+  const unpacked = await mkdtemp(join(temp, 'speech-'))
+  await writeFile(join(unpacked, 'engine.tgz'), data)
+  execFileSync('tar', ['-xzf', 'engine.tgz'], { cwd: unpacked })
+  await mkdir(folder, { recursive: true })
+  for (const name of (await readdir(join(unpacked, 'package'))).filter((name) => /\.(node|dll)$/.test(name)))
+    await cp(join(unpacked, 'package', name), join(folder, name))
 }
 
 function dotnet() {
@@ -127,7 +146,8 @@ async function main() {
       asar: { unpack: '**/tile-tools.cjs' },
       prune: false,
       afterCopyExtraResources: [
-        async ({ buildPath }) => {
+        async ({ buildPath, arch }) => {
+          await speechEngine(arch, join(buildPath, 'resources/speech'), temp)
           await flipFuses(join(buildPath, productName + '.exe'), fuseConfig())
         },
       ],

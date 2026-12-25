@@ -1,6 +1,7 @@
 import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Copy } from 'lucide-react'
+import { paymentsAvailable } from '../../shared/payments'
 import { useHQ } from '../../store'
 import { copy, Dialog, Feedback, Row, Section, useResource } from '../ui'
 import { useAction, Refresh } from './Workspace'
@@ -392,7 +393,7 @@ export function ServerAccount({
                 </>
               ) : server ? (
                 <>
-                  {server.enabled && server.oauth && (
+                  {server.enabled && server.oauth && (!server.shop || paymentsAvailable()) && (
                     <button
                       className="secondary"
                       onClick={() =>

@@ -3,7 +3,7 @@ import test from 'node:test'
 // @ts-expect-error Build scripts are plain JavaScript.
 import { encodeIcon, iconSizes, windowsIcon } from '../scripts/windows-icon.mjs'
 // @ts-expect-error Build scripts are plain JavaScript.
-import { windowsArchs } from '../scripts/package-windows.mjs'
+import { signs, windowsArchs } from '../scripts/package-windows.mjs'
 
 test('the Windows icon holds one PNG for each size at its stated position', () => {
   const icon: Buffer = windowsIcon('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8"/></svg>')
@@ -27,4 +27,9 @@ test('the Windows build accepts only the supported processors', () => {
   assert.deepEqual(windowsArchs([]), ['x64'])
   assert.deepEqual(windowsArchs(['--arch=all']), ['x64', 'arm64'])
   assert.throws(() => windowsArchs(['--arch=ia32']), /arm64/)
+})
+
+test('signing covers the speech engine and skips what Microsoft signed', () => {
+  assert.deepEqual(['HQ 2 Preview.exe', 'sherpa-onnx.node', 'onnxruntime.dll', 'dxil.dll', 'app.asar'].filter(signs),
+    ['HQ 2 Preview.exe', 'sherpa-onnx.node', 'onnxruntime.dll'])
 })

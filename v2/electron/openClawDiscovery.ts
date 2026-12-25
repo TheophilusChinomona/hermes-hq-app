@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { isIPv4 } from 'node:net'
 import type { NearbyClaw } from '../src/shared/gateways'
+import { localServices } from './localServices'
 import { openClawAddress } from '../src/shared/openClaw'
 
 const service = '_openclaw-gw._tcp'
@@ -59,7 +60,15 @@ function browse(args: string[], timeout: number, signal: AbortSignal) {
     signal.addEventListener('abort', done, { once: true })
   })
 }
+const once = (entries: (NearbyClaw | undefined)[]) => [
+  ...new Map(entries.flatMap((row) => (row ? [[row.host + ':' + row.port, row] as const] : []))).values(),
+]
 export async function discoverOpenClaw(signal: AbortSignal) {
+  if (process.platform === 'win32') {
+    const found = await localServices(service + '.local', signal)
+    signal.throwIfAborted()
+    return once(found.map(({ name, fields }) => advertisedClaw(name, fields)))
+  }
   if (process.platform !== 'darwin') return []
   const output = await browse(['-B', service, 'local.'], 2600, signal)
   const names = new Set<string>()
@@ -82,7 +91,5 @@ export async function discoverOpenClaw(signal: AbortSignal) {
     }),
   )
   signal.throwIfAborted()
-  return [
-    ...new Map(entries.flatMap((row) => (row ? [[row.host + ':' + row.port, row] as const] : []))).values(),
-  ]
+  return once(entries)
 }

@@ -18,6 +18,7 @@ import { Search } from './Search'
 import { Arrival } from './Arrival'
 import { TalkIntro } from './VoiceHelp'
 import { HQ2Guide } from './HQ2Guide'
+import { ReportReply } from './ReportReply'
 import {ChatChoice,RemoveChat} from './ChatKeys'
 import { PinEditor } from './PinEditor'
 import { RecoveryView, Snippets } from './Writing'
@@ -99,6 +100,8 @@ function ActiveModal({
   switch (view) {
     case 'arrival':
       return <Arrival />
+    case 'reportReply':
+      return <ReportReply />
     case 'hq2Guide':
       return <HQ2Guide />
     case 'composio':case 'plugin-page.hermes-hq-gbrain':case 'marketplace':case 'spawn-tree':case 'star-map':case 'import-sessions':

@@ -1,4 +1,3 @@
-import { trackSuggestion } from './promptSuggestion'
 import type { UserContext } from './userText'
 import { mixedQueue } from './mixedQueue'
 import type {
@@ -744,9 +743,6 @@ export function eventIn(
     epoch: event.epoch ?? chat.epoch,
     generation: event.generation ?? chat.generation,
   }
-  const suggestion = trackSuggestion(chat.suggestion, type, p, chat.rows)
-  if (suggestion !== chat.suggestion) next.suggestion = suggestion
-  if (type === 'prompt.suggestion') return next
   const cancelled = queueCancellation(chat, event)
   if (cancelled) return withoutQueuedMessage(next, cancelled)
   // A previously stored receipt can be delivered again under a fresh sequence.

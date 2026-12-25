@@ -462,12 +462,16 @@ def assemble(src, mobile, *, profile=False):
     # A usage meter without a number says why, in the gateway add-on's words.
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / ('native/usage-reasons-mobile.patch' if mobile else 'native/usage-reasons-mac.patch'), cwd=BASE)
+    # A chat opens from the normal history when Hermes can't run the performance plugin for its bot.
+    run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/history-fallback.patch', cwd=BASE)
     if mobile:
         # OpenClaw's Sessions page: the Main chat's card, sections that say their newest chat, and what's next.
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-openclaw-sessions.patch', cwd=BASE)
         shutil.copy2(BASE / 'native/PhoneClawSessions.swift', src / 'App/Sessions/PhoneClawSessions.swift')
         # Sends matched by the id the server stored, blocked pages kept blocked offline, and the app's own source rules.
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-test-health.patch', cwd=BASE)
+        # The message box never suggests text. An earlier build's saved past messages are deleted at launch.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-no-typing-suggestions.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

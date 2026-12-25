@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, jasper, test, type Fixture } from './support/fixture'
+import { wordFile } from './support/documents'
 
 test.use({ withAgent: true })
 const reply = (server: Fixture, text: string) => {
@@ -85,7 +86,7 @@ test('PDFs, documents and other pictures open in the viewer, and page links open
   )
   await writeFile(at('letter.txt'), 'A fictional letter about walnut boards')
   if (mac) execFileSync('/usr/bin/textutil', ['-convert', 'docx', at('letter.txt'), '-output', at('Letter.docx')])
-  else await writeFile(at('Letter.docx'), 'PK')
+  else await writeFile(at('Letter.docx'), await wordFile('A fictional letter about walnut boards'))
   await writeFile(
     at('Site.html'),
     '<h2>Site</h2><a id="go" href="https://example.com/guide">Guide</a> <a id="jump" href="#end">End</a>' +
@@ -173,10 +174,10 @@ test('PDFs, documents and other pictures open in the viewer, and page links open
   await page.keyboard.press('Escape')
 
   await open('Letter.docx')
-  // The picture of a document's first page and Quick Look belong to the Mac.
-  if (mac) {
-  await expect(dialog.getByRole('img', { name: 'First page' })).toBeVisible({ timeout: 20_000 })
+  await expect(dialog.getByRole('img', { name: 'First page' })).toBeVisible({ timeout: 40_000 })
   await page.screenshot({ path: info.outputPath('document.png') })
+  // Quick Look belongs to the Mac.
+  if (mac) {
   await dialog.locator('button.secondary', { hasText: 'Open in Quick Look' }).click()
   await expect
     .poll(() =>

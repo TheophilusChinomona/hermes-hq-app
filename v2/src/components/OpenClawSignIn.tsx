@@ -4,12 +4,13 @@ import { Copy, Laptop, LockKeyhole, ScanQrCode, ShieldCheck, TriangleAlert } fro
 import { openClawAddress, openClawSetup, unencryptedOpenClaw } from '../shared/openClaw'
 import type { NearbyClaw, OpenClawLogin } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
+import { macOrWindows } from '../shared/computer'
 import { errorText } from '../shared/identity'
 import { useHQ } from '../store'
 import { Button, copy, Dialog, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
 import { codeErrors } from '../shared/gatewayCode'
-import { canReadQRCodes, ReadQRCode } from './ReadQRCode'
+import { ReadQRCode } from './ReadQRCode'
 
 // A quick look right after the request, then a slower one: OpenClaw limits
 // sign-ins from one address.
@@ -48,6 +49,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
   const [clientSecret, setClientSecret] = useState('')
   const [error, fail] = useState(initialError)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const desktop = useHQ((s) => macOrWindows(s.host?.platform))
   const [pending, wait] = useState(false)
   const [approval, request] = useState<{ id?: string; checks: number; after: number }>()
   const [finding, look] = useState<'nearby' | 'certificate'>()
@@ -362,13 +364,11 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
                 ? 'Ask the owner for a setup code, or run /pair qr in your OpenClaw chat. Paste the code here and check the address before connecting.'
                 : 'Use the address and credentials from the computer running OpenClaw. Have a pairing code? Choose Setup code below.'}
             </p>
-            {canReadQRCodes && (
-              <div className="claw-discovery">
-                <button className="link" type="button" disabled={!!finding} onClick={() => { fail(''); scan(true) }}>
-                  <ScanQrCode size={16} /> {uiText('Read a QR code')}
-                </button>
-              </div>
-            )}
+            <div className="claw-discovery">
+              <button className="link" type="button" disabled={!!finding} onClick={() => { fail(''); scan(true) }}>
+                <ScanQrCode size={16} /> {uiText('Read a QR code')}
+              </button>
+            </div>
             {!setup && (
               <div className="openclaw-address">
                 <Field
@@ -399,7 +399,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
             )}
             {!setup && (
               <div className="claw-discovery">
-                {mac && !gateway && (
+                {desktop && !gateway && (
                   <button
                     className="link"
                     type="button"
@@ -431,7 +431,9 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
               <div className="claw-nearby">
                 {!nearby.length && (
                   <p className="hint" role="status">
-                    No nearby gateways found. Check Local Network access or enter an address.
+                    {mac
+                      ? 'No nearby gateways found. Check Local Network access or enter an address.'
+                      : 'No nearby gateways found. Check that both computers are on the same network, or enter an address.'}
                   </p>
                 )}
                 {nearby.map((item) => (

@@ -1,0 +1,28 @@
+{
+  "build": "1760",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-25",
+  "summary": "HQ no longer suggests what to say while you type.",
+  "improved": [
+    {
+      "title": "Message box",
+      "detail": "HQ no longer suggests text as you type or keeps your past messages for it. The saved copy is deleted when you open this version."
+    },
+    {
+      "title": "Hermes 1.1.1",
+      "detail": "Works with the latest Hermes version."
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Opening chats",
+      "detail": "With Hermes 1.1.1, chats of Bots other than your default one open from the normal history when the faster way fails."
+    }
+  ],
+  "test": [
+    "Start typing a message you have sent before. Check that no gray text or list of past messages appears.",
+    "Dictate, attach a file and use a slash command. Check that the message box still works as before.",
+    "On a gateway with Hermes 1.1.1, open chats of several Bots and check that their messages load."
+  ]
+}

@@ -9,6 +9,8 @@ export const onThisComputer = (text: string, platform?: string) =>
     : text
         .replace(/\bthe Mac app\b/g, 'the desktop app')
         .replace(/\b(this|the|your|my) Mac\b/gi, '$1 computer')
+/** The keys that copy a part of the screen. */
+export const copyScreenKeys = (platform?: string) => (platform === 'win32' ? 'Windows+Shift+S' : '⌃⇧⌘4')
 const keyNames: [string, string][] = [['⌘', 'Ctrl'], ['⌃', 'Alt'], ['⌥', 'Alt'], ['⇧', 'Shift']]
 /** Mac shortcuts inside a label, in the keys this computer has. Control with Command is Alt with Ctrl, as in the menus. */
 export const keysHere = (text: string, platform?: string) =>

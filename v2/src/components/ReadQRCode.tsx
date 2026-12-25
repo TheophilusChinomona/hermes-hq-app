@@ -3,13 +3,11 @@ import { ClipboardPaste, ImageUp } from 'lucide-react'
 import { codeErrors, firstGatewayCode, type GatewayCode } from '../shared/gatewayCode'
 import { errorText } from '../shared/identity'
 import { uiText } from '../shared/localization'
+import { copyScreenKeys } from '../shared/computer'
+import { readQRCodes } from '../qrCodes'
+import { useHQ } from '../store'
 import { Dialog, Spinner } from './ui'
 
-type Detector = { detect(image: ImageBitmap): Promise<{ rawValue: string }[]> }
-// macOS reads the code with its own Vision framework. Nothing leaves this Mac.
-const Detect = (globalThis as { BarcodeDetector?: new (options: { formats: string[] }) => Detector })
-  .BarcodeDetector
-export const canReadQRCodes = !!Detect
 const largest = 40 * 1024 * 1024
 
 async function readCodes(image: Blob) {
@@ -21,7 +19,7 @@ async function readCodes(image: Blob) {
     throw Error(codeErrors.image)
   }
   try {
-    return (await new Detect!({ formats: ['qr_code'] }).detect(bitmap)).map((code) => code.rawValue)
+    return await readQRCodes(bitmap)
   } catch {
     throw Error(codeErrors.image)
   } finally {
@@ -68,10 +66,13 @@ export function ReadQRCode({
       if (current()) wait(false)
     }
   }
+  const keys = copyScreenKeys(useHQ((s) => s.host?.platform))
   const paste = async () => {
     const image = await window.hq.call('clipboardImage', undefined)
     if (!image)
-      throw Error('There is no image on the clipboard. Take a screenshot of the QR code with ⌃⇧⌘4 first.')
+      throw Error(
+        uiText('There is no image on the clipboard. Take a screenshot of the QR code with ⌃⇧⌘4 first.').replace('⌃⇧⌘4', keys),
+      )
     return new Blob([image], { type: 'image/png' })
   }
   return (
@@ -121,7 +122,10 @@ export function ReadQRCode({
                 <ClipboardPaste size={16} /> {uiText('Use Copied Image')}
               </button>
               <small>
-                {uiText('Or drop a picture here. To copy a code from the screen, press ⌃⇧⌘4 and select it.')}
+                {uiText('Or drop a picture here. To copy a code from the screen, press ⌃⇧⌘4 and select it.').replace(
+                  '⌃⇧⌘4',
+                  keys,
+                )}
               </small>
             </>
           )}

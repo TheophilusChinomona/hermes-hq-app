@@ -23,7 +23,13 @@ type Remote = {
 type Start = Extract<WordsInput, { action: 'start' }>
 type Reply = WordsOps['liveWords'][1]
 type Report = (line: string) => void
-type Sink = { audio: (data: Buffer) => void; finish: () => void; cancel: () => void }
+type Sink = {
+  audio: (data: Buffer) => void
+  finish: () => void
+  cancel: () => void
+  /** How long the last words may take, in milliseconds. */
+  patience?: number
+}
 export type OpenRecognizer = (q: Start, report: Report, fail: () => void) => Promise<Sink>
 const failed = { text: '', failed: true }
 const limit = 256 * 1024
@@ -123,9 +129,15 @@ export function gatewayRecognizer(socket: WS, report: Report, fail: () => void):
   }
 }
 
-export function openRecognizer(hermes: Hermes, packaged: boolean, remote?: () => Remote): OpenRecognizer {
+export function openRecognizer(
+  hermes: Hermes,
+  packaged: boolean,
+  remote?: () => Remote,
+  /** Recognition on a computer that is not a Mac. */
+  here?: OpenRecognizer,
+): OpenRecognizer {
   return async (q, report, fail) => {
-    if (q.source === 'mac') return localRecognizer(packaged, q, report, fail)
+    if (q.source === 'mac') return here ? here(q, report, fail) : localRecognizer(packaged, q, report, fail)
     const params = new URLSearchParams({
       profile: q.profile,
       purpose: q.conversation ? 'conversation' : 'dictation',
@@ -277,7 +289,7 @@ export class LiveWords {
         if (!ending && !closed) {
           ending = true
           clearTimeout(timer)
-          timer = setTimeout(recover, 4000)
+          timer = setTimeout(recover, sink?.patience ?? 4000)
           if (early) recover()
           else if (!sink) cancel()
           else

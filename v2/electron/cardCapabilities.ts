@@ -1,4 +1,5 @@
 import type { CardKind } from '../src/shared/chatCards'
+import { paymentsAvailable } from '../src/shared/payments'
 import { GatewayHttpError, type GatewayHttp } from './gatewayHttp'
 
 const root = '/api/plugins/hermes-hq-push'
@@ -58,6 +59,8 @@ export class CardCapabilities {
       for (const [flag, path] of families) {
         if (!current()) return
         if (enabled[flag] !== true || check.acknowledged.has(flag)) continue
+        // Without payments, the add-on should not offer this app its checkout tools.
+        if (path.startsWith('shopping') && !paymentsAvailable()) continue
         try {
           const reply = await this.http({
             profile, path: root + '/' + path + '/cards', method: 'PUT', timeout: 8000, current,

@@ -1,3 +1,6 @@
+import { storeVersion } from './storeApp'
+import { storeUpdates } from './storeUpdates'
+import { noPayments, paymentsAvailable } from '../src/shared/payments'
 import { absoluteFolder } from '../src/shared/folderPath'
 import { macOrWindows, thisComputer, onThisComputer } from '../src/shared/computer'
 import { interfaceLanguage, uiText } from '../src/shared/localization'
@@ -86,12 +89,15 @@ import {ArtifactLibrary} from './artifactLibrary'
 import {ArtifactThumbnails} from './artifactThumbnails'
 import {artifactGone} from './artifactGone'
 import {mapPicture,PlacePictures} from './placePictures'
+import {mapTiles} from './mapTiles'
 import {Transfers,transferId} from './transfers'
 import {shrinkPicture} from './shrinkPicture'
 import {VideoPosters} from './videoPosters'
 import {OpenedFiles} from './openedFiles'
 import {DocumentPreviews} from './documentPreview'
 import {documentPage} from './convertPicture'
+import {drawDocument} from './documentDraw'
+import {windowsDocumentPage} from './windowsDocument'
 import {RemoteFiles} from './remoteFiles'
 import {RemoteFolders} from './remoteFolders'
 import { ArtifactGrants } from './artifactGrants'
@@ -103,7 +109,7 @@ import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
 import type { ShareChat } from '../src/shared/macShare'
 import { connectAddress } from './connectLink'
-import { TaskbarBadge, claimConnectLinks, ensureStartShortcut, identifyWindowsApp, linkArgument } from './windowsDesktop'
+import { storeFolder, TaskbarBadge, claimConnectLinks, ensureStartShortcut, identifyWindowsApp, linkArgument } from './windowsDesktop'
 import { NotificationAreaIcon, hidesOnClose } from './windowsTray'
 import { WindowsUpdater, acceptsUpdates } from './windowsUpdates'
 import { appLink, type AppLink } from '../src/shared/appLinks'
@@ -187,6 +193,8 @@ import { geminiModels, liveAccess, saveLiveAccess } from './liveAccess'
 import { shareDebugReport } from './debugShare'
 import { speechToText, saveSpeechToText } from './speechToText'
 import { LiveWords, openRecognizer, languageModel } from './liveWords'
+import { SpeechModels, spokenLanguages } from './speechModels'
+import { modelRecognizer } from './windowsWords'
 import {remoteMessaging} from './remoteMessaging'
 import {channelSetup} from './channelSetup'
 import * as serviceSettings from './serviceSettings'
@@ -304,7 +312,6 @@ import { cloudHost } from '../src/shared/cloud'
 import { CloudDesktop, gatewayDesktops } from './cloudDesktop'
 import { PrivateRecord } from './privateRecord'
 import { CommandHistory } from './commandHistory'
-import { PromptHistory } from './promptHistory'
 import { ComposerReferences } from './composerReferences'
 import { accessMessage, approvalRequest } from '../src/shared/hermesCommands'
 import { billing } from './billing'
@@ -334,11 +341,13 @@ if (!app.isPackaged) {
   app.setPath('userData', process.env.HQ_BOT_TEST_HOME || join(app.getPath('appData'), 'HQ Bot Development'))
 }
 
+const storeFiles = process.windowsStore ? storeFolder(process.execPath, process.env.LOCALAPPDATA) : undefined
+
 // Use a stable desktop data directory independent of the earlier local-only
 // preview. macOS can run the new desktop without taking over a live old process.
 const privatePreview = app.isPackaged && app.name === 'HQ 2 Preview'
 if (privatePreview && !app.commandLine.hasSwitch('user-data-dir')) {
-  const dir = join(app.getPath('appData'), 'HQ 2 Preview Desktop')
+  const dir = join(storeFiles ? join(storeFiles, 'Roaming') : app.getPath('appData'), 'HQ 2 Preview Desktop')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   app.setPath('userData', dir)
   app.setPath('sessionData', dir)
@@ -458,7 +467,13 @@ function gatewayStage(
 const mac = process.platform === 'darwin'
 const desktopApp = macOrWindows(process.platform)
 const windowsApp = process.platform === 'win32'
-if (windowsApp && app.isPackaged) identifyWindowsApp(app)
+// Shared by every gateway window, so two never load or download the same model.
+const speechModels = new SpeechModels(join(root, 'speech'), (url, init) => net.fetch(url, { ...init, credentials: 'omit' }),
+  () => app.getPreferredSystemLanguages()[0] ?? app.getLocale())
+const windowsSpeech = windowsApp ? modelRecognizer(speechModels, app.isPackaged) : undefined
+// The Microsoft Store's package brings its own app id, Start menu entry, hermes:// links and updates.
+const storeApp = windowsApp && storeVersion
+if (windowsApp && app.isPackaged && !storeApp) identifyWindowsApp(app)
 const taskbarBadge = windowsApp ? new TaskbarBadge((pixels, size) => nativeImage.createFromBitmap(pixels, size)) : undefined
 const clockIcon = windowsApp && app.isPackaged ? new NotificationAreaIcon({
   name: app.name,
@@ -506,8 +521,8 @@ void app.whenReady().then(() => {
   powerMonitor.on('lock-screen', () => stayAwake.locked(true))
   powerMonitor.on('unlock-screen', () => stayAwake.locked(false))
 })
-let updates: ReturnType<typeof betaUpdates> | undefined
-const windowsUpdater = windowsApp && app.isPackaged && acceptsUpdates(app.getAppPath())
+let updates: ReturnType<typeof betaUpdates> | ReturnType<typeof storeUpdates> | undefined
+const windowsUpdater = windowsApp && app.isPackaged && !storeApp && acceptsUpdates(app.getAppPath())
   ? new WindowsUpdater({
       folder: join(app.getPath('userData'), 'Updates'),
       exe: process.execPath,
@@ -1349,10 +1364,8 @@ function desktop(id: string) {
     {root:dataRoot,cipher:safeStorage},
     detail => emit({kind:'noticeError',detail}),
   )
-  const promptHistory=new PromptHistory(profile => {
-    const owner = localOwnerRoot(profile)
-    return owner && JSON.stringify([identityFor(id),owner])
-  },dataRoot,safeStorage)
+  // Earlier builds kept past messages here to suggest text while typing.
+  try{rmSync(join(dataRoot,'past-prompts.bin'),{force:true})}catch{/* The next launch tries again. */}
   const requestService=gatewayHttp(hermes,remoteRequest)
   const service:typeof requestService=async q=>{
     const began=performance.now()
@@ -1453,11 +1466,11 @@ function desktop(id: string) {
   const remoteFiles=id?new RemoteFiles(service,(url,init)=>accounts.session(id).authenticatedFetch(url,init),media,ownerRoot):undefined
   const opened=new OpenedFiles(remoteFiles)
   const transfers=new Transfers()
-  const placePictures=new PlacePictures(mapPicture(app.isPackaged))
+  const placePictures=new PlacePictures(mapPicture(app.isPackaged),windowsApp?mapTiles(app.getVersion()):undefined)
   const followed=new Set<keyof Ops>(['remotePreview','artifactPreview','tilePreview','fileExport','linkedChat'])
   files.opened=opened
   const documents=new DocumentPreviews({temp:()=>app.getPath('temp'),opened,
-    firstPage:documentPage,
+    firstPage:windowsApp?path=>windowsDocumentPage(path,drawDocument):documentPage,
     quickLook:(path,name)=>{
       const owner=askingWindow()
       if(!mac||!owner||owner.isDestroyed())throw Error('Reopen the file first.')
@@ -2021,7 +2034,7 @@ function desktop(id: string) {
     return !changingHandle && utilities.canClose(win) && confirmPhoneClose(true) && confirmReleaseTools(true)
   }
   const liveVoice=new LiveVoice(service,localOwnerRoot,emit)
-  const words=new LiveWords(localOwnerRoot,openRecognizer(hermes,app.isPackaged,voiceHost))
+  const words=new LiveWords(localOwnerRoot,openRecognizer(hermes,app.isPackaged,voiceHost,windowsSpeech?.open))
   const groupControls=new RoomControls(hermes)
   const appGroups=new AppGroups(hermes,dataRoot,safeStorage,profile=>{
     const row=hermes.profiles.rows.get(profile)
@@ -2877,7 +2890,7 @@ function desktop(id: string) {
           : 'HQ couldn’t reach that gateway. Check that it’s running, then try again.')
     },
     openClawFind:async()=>{
-      if(!mac)throw Error('Finish the connection in progress first.')
+      if(!desktopApp)throw Error('Finish the connection in progress first.')
       const flight=beginAttempt('probe','Finish the connection in progress first.')
       try{return await discoverOpenClaw(flight.attempt.signal)}
       finally{flight.finish()}
@@ -3255,10 +3268,6 @@ function desktop(id: string) {
       if (claw || !q.sid || !hermes.hasChat(q.profile,q.sid)) throw Error('Open this conversation first.')
       return hermes.commands.run(q)
     },
-    promptHistory: ({profile,add,clear}) => {
-      if (clear) promptHistory.clear()
-      return !profile ? [] : add ? promptHistory.add(profile,add) : promptHistory.list(profile)
-    },
     chatApproval: (q) => {
       if (claw || !q.sid || !hermes.hasChat(q.profile,q.sid)) throw Error('Open this conversation first.')
       return hermes.chatApproval(q)
@@ -3317,7 +3326,10 @@ function desktop(id: string) {
     composio:q=>composio.run(q),
     nous:q=>nous.run(q),
     mcpAccounts:q=>mcpAccounts.run(q),
-    linkWallet:q=>wallet.run(q),
+    linkWallet:q=>{
+      if(!paymentsAvailable())throw Error(noPayments)
+      return wallet.run(q)
+    },
     vault:vaultManager(serviceRpc,localOwnerRoot,vaultChanged),
     onePassword:q=>passwords.run(q),
     providerSignIn: async (q) => {
@@ -3730,7 +3742,6 @@ function desktop(id: string) {
         try{continuity.forget(profile);await offline.forget(profile)}catch{cleanupFailed=true}
         references.forget(profile)
         try{hermes.commandHistory.forget(profile)}catch{cleanupFailed=true}
-        try{promptHistory.forget(profile)}catch{cleanupFailed=true}
         return {bot,cleanupFailed}
       }finally{changingHandle=false}
     },
@@ -3764,7 +3775,7 @@ function desktop(id: string) {
         let cleanupFailed=false
         for(const work of [
           ()=>writeFileSync(marker,fresh,{mode:0o600}),
-          ()=>library.forget(profile),()=>instructions.forget(profile),()=>recovery.forget(profile),()=>outbox.forget(profile),()=>memoTakes.forget(profile),()=>continuity.forget(profile),()=>offline.forget(profile),()=>references.forget(profile),()=>hermes.commandHistory.forget(profile),()=>promptHistory.forget(profile),()=>pages.forget(identity),
+          ()=>library.forget(profile),()=>instructions.forget(profile),()=>recovery.forget(profile),()=>outbox.forget(profile),()=>memoTakes.forget(profile),()=>continuity.forget(profile),()=>offline.forget(profile),()=>references.forget(profile),()=>hermes.commandHistory.forget(profile),()=>pages.forget(identity),
           ()=>browser.forget(profile,dataRoot,identity),
         ])try{await work()}catch{cleanupFailed=true}
         const groupsLeft=!!claw||await appGroups.forgetMember(profile)
@@ -4022,7 +4033,7 @@ function desktop(id: string) {
       return macSpeech(q)
     },
     textLanguage:async q=>mac?textLanguage(q):undefined,
-    speechLanguages:()=>speechLanguages(app.isPackaged),
+    speechLanguages:async()=>windowsApp?spokenLanguages:speechLanguages(app.isPackaged),
     elevenLabsVoices:({profile})=>elevenLabsVoices(service,profile),
     microphoneAccess:q=>microphoneAccess(q?.open),
     macShortcut: q => shortcuts.fromWindow(shortcutWindow, q),
@@ -4068,10 +4079,10 @@ function desktop(id: string) {
     speechToText:q=>speechToText(service,q),
     saveSpeechToText:q=>saveSpeechToText(service,q),
     liveWords:q=>{
-      if(claw&&q.action==='start'&&q.source!=='mac')throw Error('OpenClaw chats recognize speech on this Mac only.')
+      if(claw&&q.action==='start'&&q.source!=='mac')throw Error('OpenClaw chats recognize speech on this computer only.')
       return words.run(q)
     },
-    languageModel:q=>languageModel(app.isPackaged,q),
+    languageModel:q=>windowsApp?speechModels.status(q):languageModel(app.isPackaged,q),
     talkTiming: async ({ profile }) => {
       const config = await service({ profile, path: '/api/config', includeDefaultProfile: true, timeout: 3500 })
       return {...talkTiming(record(config.voice)),barge:bargeSettings(record(config.voice)),
@@ -4585,6 +4596,7 @@ function setup() {
       (url, init) => net.fetch(url as string, init), recordFailure,
       windowsChannel(process.arch, (manifest) => void windowsUpdater.download(manifest)))
   }
+  if (storeVersion) updates = storeUpdates(url => shell.openExternal(url), error => diagnostics.error('store updates', error))
   let priorMenu=''
   updateMenus=()=>{
   const owner=windows.get(last)
@@ -4775,8 +4787,10 @@ else {
     dockIcon?.start()
     if (windowsApp && app.isPackaged) {
       try {
-        ensureStartShortcut(shell, app.getPath('appData'), app.name, process.execPath)
-        claimConnectLinks(app)
+        if (!storeApp) {
+          ensureStartShortcut(shell, app.getPath('appData'), app.name, process.execPath)
+          claimConnectLinks(app)
+        }
       } catch { /* Alerts and links are unavailable. The app still opens. */ }
       try { clockIcon?.start() }
       catch { /* Without the icon, closing the last window quits. */ }

@@ -10,6 +10,7 @@ import {
   productOrder,
   reviewWindow,
 } from '../src/shared/cardActions'
+import { noPayments, paymentsAvailable } from '../src/shared/payments'
 import type { Chat, Message, Ops, Receipt } from '../src/shared/types'
 import type { Hermes } from './gateway'
 import type { Suggestions } from './suggestions'
@@ -65,6 +66,7 @@ export function checkoutURL(
   { card, later, chat }: { chat: Chat } & Pick<Awaited<ReturnType<typeof reviewedCard>>, 'card' | 'later'>,
   token: string,
 ) {
+  if (!paymentsAvailable()) throw Error(noPayments)
   const approval = paymentApproval(card.approval?.url)
   const answers = later.filter(
     (m) => m.role === 'user' && m.decision?.id === token && m.delivery !== 'failed',

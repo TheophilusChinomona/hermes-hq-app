@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { homedir, userInfo } from 'node:os'
 import { accessSync, constants, existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { delimiter, isAbsolute, join, resolve, sep } from 'node:path'
+import { hermesProgram, startOutsideStore, untilAnswered } from './storeStart'
 import { GatewayClient, type GatewayClientOptions, type GatewayConnection } from '../vendor/hermes/node/gateway-client'
 
 const exec = promisify(execFile)
@@ -102,10 +103,13 @@ export function localCommand() {
     '/bin',
     '/usr/sbin',
     '/sbin',
+    // A new install reaches PATH only in programs opened after it.
+    process.platform === 'win32' ? join(hermesHomeDir(), 'bin') : undefined,
   ])
+  const program = process.platform === 'win32' ? 'hermes.exe' : 'hermes'
   const bin =
     process.env.HQ_BOT_HERMES ||
-    pathEntries.map((dir) => resolve(home, dir, 'hermes')).find((candidate) => isExecutableFile(candidate)) ||
+    pathEntries.map((dir) => resolve(home, dir, program)).find((candidate) => isExecutableFile(candidate)) ||
     'hermes'
   const env = {
     ...process.env,
@@ -242,6 +246,8 @@ export function localInstallation() {
     if (isExecutableFile(path)) return 'installed'
   }
   if (process.env.HQ_BOT_HERMES) return 'override'
+  // Hermes from its own Store package has a command that can't be read as a file.
+  if (process.platform === 'win32' && localSource()) return 'installed'
   return bootstrap('default') ? 'installed' : 'missing'
 }
 
@@ -449,8 +455,18 @@ async function grant(profile: string, start: boolean, rooms: boolean, signal?: A
   try {
     signal?.throwIfAborted()
     const { bin, env, cwd } = localCommand()
-    const flags = start ? ['--start'] : []
     const deadline = Date.now() + (start ? 75_000 : 18_000)
+    const outside = start && process.windowsStore ? hermesProgram(bin, env.PATH) : undefined
+    if (outside) {
+      await startOutsideStore(outside, profile, cwd)
+      return await untilAnswered(async () => {
+        const { stdout } = await exec(outside, ['--profile', profile, 'gateway', 'attach', '--json'], {
+          cwd, env, timeout: Math.max(1, Math.min(18_000, deadline - Date.now())), windowsHide: true, signal,
+        })
+        return parseGrantOutput(stdout)
+      }, deadline, signal)
+    }
+    const flags = start ? ['--start'] : []
     const remaining = () => Math.max(1, deadline - Date.now())
     const fast = bootstrap(profile)
     if (fast) {

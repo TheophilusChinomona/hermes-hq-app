@@ -11,6 +11,6 @@ export const isPicture = (file: Pick<Attachment, 'mime' | 'name' | 'path'>) =>
     file.mime !== 'inode/directory' &&
     [file.name, file.path ?? ''].some((name) => convertedPicture(name) || vectorPicture(name)))
 
-// Documents macOS draws itself. Any other file can still open in Quick Look.
+// Documents with a drawn first page. On a Mac, any other file can still open in Quick Look.
 export const drawnDocument = (name: string) =>
   /\.(?:docx?|dotx?|pptx?|potx?|xlsx?|rtf|odt|pages|numbers|key)$/i.test(name)

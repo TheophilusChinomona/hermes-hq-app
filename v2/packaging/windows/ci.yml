@@ -71,6 +71,11 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: node scripts/package-windows.mjs --arch=x64
+      - name: The packaged speech engine loads
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: node -e "process.dlopen({exports:{}},require('path').resolve('release/HQ 2 Preview-win32-x64/resources/speech/sherpa-onnx.node'));console.log('loaded')"
       - name: The packaged app keeps running when its window closes
         if: ${{ !cancelled() }}
         timeout-minutes: 5

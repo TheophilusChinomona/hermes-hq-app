@@ -1,3 +1,4 @@
+import { uiText } from './shared/localization'
 import { computerWords } from './computerText'
 import { talkHold, talkTiming } from './shared/talkEndpoint'
 import { captureFrames } from './pcmCapture'
@@ -345,6 +346,14 @@ export async function record(
       (!relay || !!state.prefs.gatewayTranscription) &&
       (!active || active())
     )
+  }
+  if (host.platform === 'win32' && live?.source === 'mac' && !(relay && prefs.gatewayFallback)) {
+    // HQ downloads the model here, so say it before the person talks, not after.
+    const model = await window.hq.call('languageModel', { language: live.language }).catch(() => undefined)
+    if (model && model.state !== 'installed') {
+      unwatch()
+      throw Error(uiText('Download the speech model in Voice & microphone first.'))
+    }
   }
   stopPlayback()
   const clip = await captureAudio(

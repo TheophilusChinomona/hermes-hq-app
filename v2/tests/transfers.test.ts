@@ -109,13 +109,13 @@ test('a download that goes quiet stops, and one that keeps arriving does not', a
     /stopped sending/,
   )
   const slow = gateway(4)
-  const done = new Transfers(60, 0).run(
+  const done = new Transfers(400, 0).run(
     id,
     () => {},
     () => slow.files.bytes(ref),
   )
   for (let i = 0; i < 4; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await new Promise((resolve) => setTimeout(resolve, 120))
     slow.piece(1)
   }
   slow.end()

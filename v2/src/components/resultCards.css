@@ -471,6 +471,19 @@
   border-radius: var(--radius-field);
   background: var(--pop);
 }
+.place-map-source {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  padding: 2px 6px;
+  border-top-left-radius: var(--radius-small);
+  background: var(--pop);
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+.place-map-source:hover {
+  text-decoration: underline;
+}
 .place-map-tools {
   position: absolute;
   top: 8px;

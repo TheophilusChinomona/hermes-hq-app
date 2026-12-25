@@ -7,7 +7,7 @@ import { drawnDocument } from '../src/shared/pictures'
 type Deps = {
   temp: () => string
   opened: { name(token: string): string; bytes(token: string): Promise<Uint8Array> }
-  /** The first page as macOS draws it, or nothing for a type it does not know. */
+  /** The first page as macOS or, on a PC, HQ draws it, or nothing for a type it does not know. */
   firstPage: (path: string) => Promise<string | undefined>
   quickLook: (path: string, name: string) => void
 }

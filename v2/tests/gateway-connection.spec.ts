@@ -31,7 +31,6 @@ async function choose(page: Page, buffer: Buffer) {
 test('a gateway QR code is read from a picture or the clipboard, and opens the right sign-in', async ({
   hq: { page, app },
 }, info) => {
-  test.skip(process.platform !== 'darwin', 'Only the Mac reads QR codes')
   await jasper(page)
   await page.evaluate(() => window.hq.call('gatewayList', undefined))
   await button(page, 'Search').click()

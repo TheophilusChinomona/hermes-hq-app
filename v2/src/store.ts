@@ -215,6 +215,7 @@ export type Modal =
   | 'edit'
   | 'editFace'
   | 'whatsNew'
+  | 'reportReply'
   | 'buildNotes'
   | 'search'
   | 'apps'

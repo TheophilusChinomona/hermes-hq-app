@@ -1,0 +1,91 @@
+{
+  "build": "2.0.48",
+  "platform": "mac",
+  "version": "2.0.48",
+  "date": "2026-12-25",
+  "summary": "HQ no longer suggests what to say while you type, and sent messages stay in view.",
+  "new": [
+    {
+      "title": "Quote part of a message",
+      "detail": "Select text in a chat and use the bar that appears to quote it in your reply.",
+      "prs": [
+        {
+          "number": 1397,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "improved": [
+    {
+      "title": "Message box",
+      "detail": "HQ no longer suggests text as you type or keeps your past messages for it. The saved copy is deleted when you open this version."
+    },
+    {
+      "title": "Hermes 1.1.1",
+      "detail": "Works with the latest Hermes version."
+    },
+    {
+      "title": "Task cards",
+      "detail": "A card that asks whether a task is done shows where that task stands now.",
+      "prs": [
+        {
+          "number": 1397,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Reading on other gateways",
+      "detail": "Reading a chat of a Bot on another gateway marks it read there, when session sync is on for that gateway.",
+      "prs": [
+        {
+          "number": 1369,
+          "by": "krzysztofwojt"
+        }
+      ]
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Sent messages",
+      "detail": "A message you sent stays in view until the chat history confirms it.",
+      "prs": [
+        {
+          "number": 1397,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Chats between Bots",
+      "detail": "Finished exchanges stay folded, and a reply meant for another Bot is no longer shown as if it were for you.",
+      "prs": [
+        {
+          "number": 1397,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Bot photos",
+      "detail": "Changing a Bot’s color keeps its photo.",
+      "prs": [
+        {
+          "number": 1397,
+          "by": "krzysztofwojt"
+        }
+      ]
+    },
+    {
+      "title": "Chat lists",
+      "detail": "Saved chat lists stay in view while your other Bots connect."
+    }
+  ],
+  "test": [
+    "Start typing a message you have sent before. Check that no gray text or list of past messages appears.",
+    "Select part of a reply, quote it and send your message.",
+    "Send messages while a Bot is working. Check that each one stays in view and shows once.",
+    "Change the color of a Bot that has a photo and check that the photo stays."
+  ]
+}

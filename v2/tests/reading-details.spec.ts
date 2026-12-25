@@ -191,12 +191,13 @@ test('a stay’s page has a map to move and zoom, its address to copy, and its f
   await list.locator('.offer-row').first().click()
   const sheet = page.getByRole('dialog', { name: 'Harbor House' })
   const map = sheet.getByRole('group', { name: 'Map of Harbor House' })
-  // Apple draws the map, so other computers leave it out.
-  if (process.platform !== 'darwin') {
+  // Apple draws the map on a Mac and HQ draws it on Windows. Other computers leave it out.
+  if (!['darwin', 'win32'].includes(process.platform)) {
     await expect(sheet.locator('.offer-part h4')).toHaveText(['Why It Fits', 'Things to Note', 'Details'])
     return expect(map).toHaveCount(0)
   }
   await expect(map.locator('img')).toBeVisible()
+  await expect(map.getByText('© OpenStreetMap contributors')).toHaveCount(process.platform === 'win32' ? 1 : 0)
   await expect(sheet.locator('.offer-part h4')).toHaveText(['Why It Fits', 'Things to Note', 'Details'])
   await page.screenshot({ path: info.outputPath('stay.png') })
   const [start] = await asked()
