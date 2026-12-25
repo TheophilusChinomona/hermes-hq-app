@@ -6,40 +6,27 @@ import {useState} from 'react'
 import {ArrowDown,ArrowUp,X} from 'lucide-react'
 import {Button,Dialog,Feedback,useResource} from '../ui'
 import {get,useHQ} from '../../store'
-import {actionNames,botTargets,createAction,jobKey,liveKinds,presets,quickColors,quickSizes,routineIssue,stepIssue,stepKinds,tag,verifiedLink,
- type QuickAction,type QuickKind,type QuickStep} from '../../shared/quickActions'
-import {destinations,workPages} from '../../workspace'
-import {isOpenClaw} from '../../shared/availability'
+import {botTargets,jobKey,quickColors,quickSizes,routineIssue,stepIssue,stepKinds,tag,verifiedLink,
+ type QuickAction,type QuickStep} from '../../shared/quickActions'
+import {pageChoices,pageName,pagePlace} from './pages'
+import {savedPage} from '../../shared/pageIds'
+import {usePluginPages} from '../../pluginPages'
+import {canShowFace} from '../../shared/favoriteBoard'
 import {tileName} from '../../shared/tiles'
-import {storedId,string} from '../../shared/identity'
+import {isRoomKey,storedId,string} from '../../shared/identity'
 import {folderHint} from '../../shared/folderPreferences'
 import {Choices,FolderChoice,MessageOptions,ProjectChoice,type FormProps} from './FavoriteFields'
 import {copyForGateway,favoriteSize,gatewayIssue,visibleFavoriteTile} from './targets'
 import {TaskOptions} from './TaskOptions'
 import {savedSession,safeSummary} from './savedSession'
 
-export function Gallery({profile,page,edit,add,close}:{profile:string;page:string;edit:(a:QuickAction)=>void;add:(a:QuickAction[])=>void;close:()=>void}){
- const [query,search]=useState('')
- const claw=useHQ(s=>isOpenClaw(s.host))
- const make=(kind:QuickKind)=>({...createAction(kind,page,profile),gatewayId:get().host?.gatewayId})
- return <Dialog label={uiText("Add to Favorites")} className="qa-dialog" onClose={close}>
- <div className="dialog-body qa-form">
- <input type="search" data-focus aria-label={uiText("Find an action")} placeholder={uiText("Find an action")} value={query} onChange={e=>search(e.target.value)}/>
- {!query && <><h3>{uiText("Starter sets")}</h3><div className="qa-options">
- {Object.entries(presets).map(([name,kinds])=><button className="secondary" key={name} title={kinds.map(k=>actionNames[k]).join(', ')}
- onClick={()=>add(kinds.map(make))}>{name}</button>)}</div></>}
- {[false,true].map(live=>{
-  const kinds=(Object.keys(actionNames) as QuickKind[]).filter(k=>liveKinds.has(k)===live && !(claw && k==='limits') && (actionNames[k]+' '+k+(k==='limits'?' allowance quota reset':'')).toLowerCase().includes(query.toLowerCase().trim()))
-  return !!kinds.length && <div key={String(live)}><h3>{live?'Live cards':uiText("Quick Actions")}</h3><div className="qa-options">
-    {kinds.map(k=><button className="secondary" key={k} onClick={()=>edit(make(k))}>{actionNames[k]}</button>)}
-  </div></div>
- })}
- </div></Dialog>
-}
-
 function Target({a,set}:{a:QuickStep;set:(next:Partial<QuickStep>)=>void}){
  const bots=useHQ(s=>s.bots)
  const {kind}=a
+ const opens=kind==='page'||kind==='open-page'
+ usePluginPages(opens)
+ const host=useHQ(s=>s.host)
+ const places=opens?pageChoices(host):[]
  const job=kind==='run-job'||kind==='job-card'
  const profile=a.bot||jobKey(a)?.profile
  return <>
@@ -52,7 +39,7 @@ function Target({a,set}:{a:QuickStep;set:(next:Partial<QuickStep>)=>void}){
  {kind==='slash-command' && <label>{uiText("Command")}<input value={a.command||''} onChange={e=>set({command:e.target.value})} placeholder="/help"/></label>}
  {(kind==='send'||kind==='new-chat'|| kind==='quick-ask'||kind==='inline-ask' ) &&
  <label>{kind==='send'?uiText("Message"):'Starter text'}<textarea rows={3} placeholder={uiText("Write a message")} value={a.message||''} onChange={e=>set({message:e.target.value})}/></label>}
- {(kind==='page'||kind==='open-page')&&<Choices label={uiText("Destination")} items={workPages.map(k=>[k,destinations[k].label])} value={a.page} change={page=>set({page,pageName:workPages.includes(page as typeof workPages[number])?destinations[page as typeof workPages[number]].label:''})}/>}
+ {opens&&<Choices label={uiText("Destination")} items={places} value={a.page&&pagePlace(a.page)} change={page=>set({page:page&&savedPage(page),pageName:page&&pageName(page)})}/>}
  {(kind==='dashboard-tile'||kind==='open-tile')&&<TileChoice a={a} set={set}/>}
  </>
 }
@@ -98,6 +85,7 @@ function MoreTargets({a,set}:FormProps){
    return []
  },[a.kind,a.bot])
  const options:[string,string][]=(value.value||[]).map(item=>[item.id,item.name])
+ const room=bots.find(b=>b.members&&!!a.roomKey&&isRoomKey(b,a.roomKey))
  const title=(v:string)=>options.find(([id])=>id===v)?.[1]
  return <>
  {value.error&&<Feedback loading={false} error={value.error}/>}
@@ -107,8 +95,8 @@ function MoreTargets({a,set}:FormProps){
  {a.kind==='chat-session'&&<Choices label={uiText("Conversation")} items={options} value={a.sessionId} change={id=>set({sessionId:id,sessionTitle:title(id)})}/>}
  {a.kind==='goal'&&<Choices label={uiText("Goal")} items={options} value={a.goalId} change={id=>set({goalId:id,goalName:title(id)})} empty="First active goal"/>}
  {a.kind==='dashboard-page'&&<Choices label={uiText("Tile page")} items={options} value={a.dashboardPageId} change={id=>set({dashboardPageId:id,dashboardPageName:title(id)})}/>}
- {a.kind==='group-chat'&&<Choices label={uiText("Group")} items={bots.filter(b=>b.members).map(b=>[b.id,b.name])} value={a.roomKey}
-  change={roomKey=>set({roomKey,roomName:bots.find(b=>b.id===roomKey)?.name})}/>}
+ {a.kind==='group-chat'&&<Choices label={uiText("Group")} items={bots.filter(b=>b.members).map(b=>[b.roomKey||b.id,b.name])} value={room?.roomKey||room?.id||a.roomKey}
+  change={roomKey=>set({roomKey,roomName:bots.find(b=>b.members&&isRoomKey(b,roomKey))?.name})}/>}
  {a.kind==='kanban'&&<><Choices label={uiText("Board")} items={options} empty="Current board" value={a.boardSlug} change={id=>set({boardSlug:id,boardName:title(id)})}/>
  <label>Column filter<input value={a.columnStatus||''} onChange={e=>set({columnStatus:e.target.value})} placeholder={uiText("All columns")}/></label></>}
  {(a.kind==='prompt'||a.kind==='send')&&<MessageOptions a={a} set={set}/>}
@@ -179,6 +167,8 @@ export function ActionEditor({source,close,save}:{source:QuickAction;close:()=>v
     <Choices label={uiText("Color")} items={quickColors.map(c=>[c,c[0].toUpperCase()+c.slice(1)])} value={a.color} change={color=>set({color:color||'accent'})}/>
     <Choices label={uiText("Icon")} items={workSymbols} value={a.symbol} change={symbol=>set({symbol:symbol||'bolt.fill'})}/>
    </div>
+   {canShowFace(a)&&<label className="qa-toggle"><input type="checkbox" checked={!!a.showAvatar}
+     onChange={e=>set({showAvatar:e.target.checked||undefined})}/>{uiText("Use Bot Face")}</label>}
    {error&&<Feedback loading={false} error={string(error)}/>}
   </div>
  </Dialog>

@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   Check,
@@ -23,6 +24,7 @@ import {
   type TeammateWait,
 } from '../shared/chatActivity'
 import {
+  browserEntry,
   browsing,
   currentActivity,
   goalEntry,
@@ -47,11 +49,15 @@ import type { Helper } from '../shared/helpers'
 import type { Thread } from '../shared/types'
 import { get, loadChat, modal, openAgent, openPhone, pref, selectBot, useHQ } from '../store'
 import { useChatPhone } from './PhoneCall'
-import { Button, Dialog, Row, Section } from './ui'
+import { usePhoneResults } from '../phoneDelivery'
+import { Button, copy, Dialog, Row, Section } from './ui'
+import { usePresence } from '../botPresence'
+import { chatBrowser, chatIds } from '../shared/browserActivity'
 import { StepDisclosure } from './ToolOutput'
 import { Helpers, useHelperList } from './Helpers'
 import { CardList } from './KanbanCards'
 import { activeDelay, idleDelay, unsupported, watchActivity } from './activityReads'
+import { useClawProgress } from './useClawProgress'
 import { useChatVisibility } from './useChatVisibility'
 import './workShelf.css'
 
@@ -86,7 +92,7 @@ function ProgressBody({ t, initial }: { t: Thread; initial: Card }) {
       {!same && (
         <p role="status">{uiText('This update has ended. Reopen progress to see the latest work.')}</p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{errorWords(error)}</p>}
       {p.summary && <p>{p.summary}</p>}
       {!!p.steps.length && (
         <ul className="activity-steps">
@@ -298,7 +304,17 @@ function Teammates({ rows, stale }: { rows: TeammateWait[]; stale: boolean }) {
   )
 }
 
-function GoalBody({ goal, profile, sid, busy }: { goal: GoalSnapshot; profile: string; sid?: string; busy: boolean }) {
+function GoalBody({
+  goal,
+  profile,
+  sid,
+  busy,
+}: {
+  goal: GoalSnapshot
+  profile: string
+  sid?: string
+  busy: boolean
+}) {
   const activity = useHQ((s) => canOpenAgent(s.host, 'activity'))
   const readOnly = useHQ((s) => !!s.host?.readOnly || s.status !== 'online')
   return (
@@ -331,7 +347,7 @@ function GoalBody({ goal, profile, sid, busy }: { goal: GoalSnapshot; profile: s
   )
 }
 
-function Background({
+export function Background({
   jobs,
   stale,
   refresh,
@@ -388,7 +404,7 @@ function Background({
   return (
     <>
       {stale && <p role="status">{uiText('Couldn’t refresh. Showing the last known tasks.')}</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{errorWords(error)}</p>}
       {jobs.map((job) => (
         <article key={job.id} className="job-row">
           <header>
@@ -411,6 +427,13 @@ function Background({
             </pre>
           ) : (
             <p>{uiText('No output yet.')}</p>
+          )}
+          {(!!job.watching.length || !!job.watchHit) && (
+            <p className="job-watching">
+              <small>{uiText('Watching')}</small>
+              {!!job.watching.length && <span>{job.watching.join(' · ')}</span>}
+              {job.watchHit && <span>{uiText('Matched: %@').replace('%@', () => job.watchHit)}</span>}
+            </p>
           )}
           {live?.id === job.id ? (
             <div
@@ -439,6 +462,16 @@ function Background({
             </div>
           ) : (
             <div className="work-buttons">
+              {job.tail && (
+                <button className="activity-quiet" onClick={() => void copy(job.tail)}>
+                  {uiText('Copy output')}
+                </button>
+              )}
+              {job.fullCommand && (
+                <button className="activity-quiet" onClick={() => void copy(job.fullCommand)}>
+                  {uiText('Copy command')}
+                </button>
+              )}
               <button
                 className="activity-quiet danger"
                 disabled={!allowed || busy || stale || !!t.readonly}
@@ -477,6 +510,7 @@ export function WorkShelf({
   const dismissedRows = useHQ((s) => s.prefs.appearance[teammateDismissalsKey])
   const profile = t.profile
   const phone = useChatPhone({ profile, sid }, !claw)
+  usePhoneResults({ profile, sid }, chatKey, readable)
   const [waits, list] = useState<TeammateWait[]>([])
   const [tasks, show] = useState<Job[]>([])
   const [waitStale, waitError] = useState(false)
@@ -603,21 +637,33 @@ export function WorkShelf({
   }, [main, sid, profile, readable, visible, canRead, chatKey])
   const hidden = (key: string) => Array.isArray(dismissed) && dismissed.includes(key)
   const rows = waits.filter((row) => !hidden(row.key) && !teammateDismissed(dismissedRows, row))
-  const progress = claw ? undefined : progressCard(t)
-  const p = progress && !hidden(progress.key) ? progress : undefined
+  const saved = progressCard(t)
+  const planned = useHQ((s) => s.prefs.showTaskProgress !== false)
+  const clawTasks = useClawProgress(claw, planned && saved && !hidden(saved.key) ? saved : undefined)
+  const p = claw ? clawTasks.shown : saved && !hidden(saved.key) ? saved : undefined
+  const working = claw ? !!p : !!t.running
   const helpers = claw ? noHelpers : (t.helpers ?? noHelpers)
   // A list that finishes while it is open keeps its place under its new name.
   const wanted =
-    selected === 'tasks' && !t.running
+    selected === 'tasks' && !working
       ? 'previousTasks'
-      : selected === 'previousTasks' && t.running
+      : selected === 'previousTasks' && working
         ? 'tasks'
         : selected
   const inBrowser = !claw && browsing(t.rows, !!t.running)
+  const browsers = usePresence((s) => s.browsers)
+  const botName = useHQ((s) => s.bots.find((bot) => bot.id === profile)?.name)
+  const shownBrowser = useRef<string>(undefined)
+  const browser = claw
+    ? undefined
+    : chatBrowser(browsers, profile, chatIds(t), shownBrowser.current, !!t.running)
+  useEffect(() => {
+    shownBrowser.current = browser?.id
+  }, [browser?.id])
   const entries = (
     [
       claw ? undefined : goalEntry(goal, !!t.running),
-      taskEntry(p, !!t.running),
+      claw ? clawTasks.entry : taskEntry(p, !!t.running),
       helperEntry(helpers, expanded && selected === 'helpers'),
       cards.length
         ? {
@@ -638,7 +684,7 @@ export function WorkShelf({
           }
         : undefined,
       teammateEntry(rows),
-      inBrowser ? { kind: 'browser', title: 'Browsing', words: 'Browsing', running: true } : undefined,
+      claw ? undefined : browserEntry(browser, botName || uiText('This bot'), inBrowser),
       phoneEntry(phone?.live),
     ] as (ActivityEntry | undefined)[]
   ).filter((entry) => !!entry)
@@ -702,6 +748,7 @@ export function WorkShelf({
   function toggle() {
     const only = soleAttention(entries)
     // Calls and the Bot's browser have their own controls.
+    if (only === 'browser') return choose('browser')
     if (only === 'phone' || (current.length === 1 && current[0].kind === 'phone')) return choose('phone')
     if (current.length === 1 && current[0].kind === 'browser') return choose('browser')
     expand(true)

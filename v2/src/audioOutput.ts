@@ -4,7 +4,7 @@ type Device = Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'groupId'>
 type Devices = Pick<MediaDevices, 'addEventListener' | 'removeEventListener'> & {
   enumerateDevices: () => Promise<Device[]>
 }
-async function route(media: Devices, kind: 'audioinput' | 'audiooutput', device?: string) {
+export async function activeRoute(media: Pick<Devices, 'enumerateDevices'>, kind: 'audioinput' | 'audiooutput', device?: string) {
   try {
     const devices = (await media.enumerateDevices()).filter((d) => d.kind === kind)
     const first = device
@@ -23,7 +23,7 @@ function watchRoute(
   device?: string,
 ) {
   if (!media?.addEventListener || !media.enumerateDevices) return () => {}
-  let before = route(media, kind, device)
+  let before = activeRoute(media, kind, device)
   let active = true
   function dispose() {
     active = false
@@ -31,7 +31,7 @@ function watchRoute(
   }
   const change = async () => {
     if (!media || !active) return
-    const [start, current] = await Promise.all([before, route(media, kind, device)])
+    const [start, current] = await Promise.all([before, activeRoute(media, kind, device)])
     // Live calls can begin observing before permission reveals the devices.
     if (kind === 'audioinput' && !start) {
       if (current) before = Promise.resolve(current)

@@ -1,11 +1,16 @@
 import { uiText } from '../../shared/localization'
-import {useHQ} from '../../store'
+import {fill} from '../../shared/modelFallback'
+import { openOutside, useHQ } from '../../store'
+import {GatewayRestart,useGatewayRestart} from './GatewayRestart'
 import {ChannelSetup} from './ChannelSetup'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
+  ArrowUpRight,
   Check,
   ChevronRight,
+  Copy,
+  ExternalLink,
   KeyRound,
   LockKeyhole,
   Plus,
@@ -16,7 +21,7 @@ import {
 } from 'lucide-react'
 import type { Channel, ChannelCatalog, EnvironmentField, EnvironmentIndex, EnvEdit } from '../../shared/agent'
 import { matchWords, pretty } from '../../shared/agent'
-import { Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
+import { Button, copy, Dialog, Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
 import { AgentSearch } from './Config'
 import type { FeatureProps } from './AgentHub'
 import { Refresh, useAction } from './Workspace'
@@ -30,7 +35,9 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
   },[profile])
   const data = useResource(() => window.hq.call('agentKeys', { profile }), [profile])
   const [latest, receive] = useState<EnvironmentIndex>()
-  const [q, type] = useState(query || '')
+  // Add Provider names one key to open. Any other query is a search.
+  const target = query?.startsWith('add/') ? query.slice(4) : undefined
+  const [q, type] = useState(target ? '' : query || '')
   const [category, filter] = useState('')
   const [configured, only] = useState(false)
   const [limit, more] = useState(45)
@@ -78,6 +85,14 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
     if (f !== 'add') key(f.key)
     document.querySelector('.agent-scroll')?.scrollTo(0, 0)
   }
+  const opened = useRef(false)
+  useEffect(() => {
+    if (!target || opened.current || !snapshot) return
+    opened.current = true
+    const field = snapshot.fields.find((f) => f.key === target)
+    if (field) open(field)
+    else type(target)
+  }, [target, snapshot])
   const apply = () =>
     void action.run(
       async () => {
@@ -222,6 +237,11 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                     />
                   </label>
                 )}
+                {mode === 'save' && selected?.url && (
+                  <button type="button" className="secondary" onClick={() => openOutside(selected.url!)}>
+                    <ExternalLink size={14} />{uiText('Get a Key')}
+                  </button>
+                )}
                 <p>
                   {mode === 'remove'
                     ? 'Hermes also removes matching cached credentials. Services using this variable may stop working.'
@@ -348,8 +368,9 @@ type EditorProps = FeatureProps & {
   channel: Channel
   back: () => void
   save: (data: ChannelCatalog) => void
+  needsRestart: () => void
 }
-function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invalidate, query }: EditorProps) {
+function EditChannel({ bot, catalog, channel: c, back, save, needsRestart, protect, go, invalidate, query }: EditorProps) {
   const [enabled, enable] = useState(c.enabled)
   const [clear, remove] = useState<string[]>([])
   const [keys, mark] = useState<string[]>([])
@@ -399,7 +420,13 @@ function EditChannel({ bot, catalog, channel: c, back, save, protect, go, invali
       </div>
       <h3 className="agent-heading">{c.name}</h3>
       <p className="agent-note">{c.description}</p>
-      {!locked&&<ChannelSetup key={bot.id+':'+c.id} profile={bot.id} platform={c.id} revision={!catalog.remote && c.enabled && c.configured ? catalog.revision : undefined} disabled={action.busy||changed} done={()=>{invalidate();back()}}/>}
+      {c.guide && (
+        <Section>
+          <Row right={<ArrowUpRight size={15} className="muted" />}
+            action={() => openOutside(c.guide!)}>{uiText('Setup Guide')}</Row>
+        </Section>
+      )}
+      {!locked&&<ChannelSetup key={bot.id+':'+c.id} profile={bot.id} platform={c.id} revision={!catalog.remote && c.enabled && c.configured ? catalog.revision : undefined} disabled={action.busy||changed} done={restart=>{invalidate();back();if(restart)needsRestart()}}/>}
       {locked && (
         <p className="agent-banner">{uiText("This channel is managed through a shared gateway or administrator.")}</p>
       )}
@@ -546,6 +573,15 @@ export function PlatformSettings(props: FeatureProps) {
   const install = useAction()
   const reload = list.reload
   const refreshPending = useRef(false)
+  // Saved channels the running gateway doesn't serve yet.
+  const waiting = useRef(new Map<string, string | undefined>())
+  const restart = useGatewayRestart(bot.id, () => { waiting.current.clear(); setData(undefined); reload() })
+  const waits = (id: string, restarts: boolean, detail?: string) => {
+    if (restarts) waiting.current.set(id, detail)
+    else waiting.current.delete(id)
+    restart.need(waiting.current.size ? { detail: [...waiting.current.values()].find(Boolean) } : undefined)
+  }
+  const [blocked, explain] = useState('')
   useEffect(() => {
     function refresh() {
       if (current || review || install.busy || !refreshPending.current) return
@@ -574,7 +610,10 @@ export function PlatformSettings(props: FeatureProps) {
           refreshPending.current = false
           setData(result)
           select('')
+          // Without its keys a restart would not start it either.
+          waits(current.id, !result.needsCredentials && !result.applied, result.restartDetail)
         }}
+        needsRestart={() => waits(current.id, true)}
       />
     )
   return (
@@ -594,13 +633,12 @@ export function PlatformSettings(props: FeatureProps) {
         />
       </div>
       <Feedback {...list} />
-      {updated && (
+      {updated && (updated.needsCredentials || updated.applied) && (
         <p className="agent-banner" role="status">
-          {updated.needsCredentials ? 'Add the required credentials to finish setup.' : updated.applied
-            ? 'Saved and applied by Hermes.'
-            : 'Saved. Restart the messaging gateway if the changes are pending.'}
+          {uiText(updated.needsCredentials ? 'Add the required credentials to finish setup.' : 'Saved and applied by Hermes.')}
         </p>
       )}
+      <GatewayRestart state={restart} />
       {data && (
         <>
           <AgentSearch label={uiText("Search channels and variables")} value={q} change={type} />
@@ -644,7 +682,9 @@ export function PlatformSettings(props: FeatureProps) {
                 <Row
                   icon={Plus}
                   key={p.name}
-                  detail={p.summary}
+                  detail={[p.summary, p.blocked && p.reason].filter(Boolean).join(' · ')}
+                  right={p.blocked ? <button className="secondary" aria-label={fill('Details for %@', p.title || p.name)}
+                    onClick={() => explain(p.name)}>{uiText('Details')}</button> : undefined}
                   action={
                     p.blocked || locked || install.busy
                       ? undefined
@@ -654,11 +694,22 @@ export function PlatformSettings(props: FeatureProps) {
                   }
                 >
                   {p.title || p.name}
-                  {p.blocked && ' · Unavailable'}
                 </Row>
               ))}
             </Section>
           )}
+          {optional.filter((p) => p.blocked && p.name === blocked).map((p) => (
+            <Dialog key={p.name} header label={fill('Can’t Install %@ Here', p.title || p.name)} onClose={() => explain('')}
+              footer={<button className="primary" data-focus onClick={() => explain('')}>{uiText('Done')}</button>}>
+              <div className="dialog-body channel-blocked">
+                <p>{p.reason || uiText('Install is blocked by gateway policy.')}</p>
+                {p.command && <><p>{uiText('Run in a terminal:')}</p>
+                  <Row right={<Button plain icon={Copy} size={15} label={uiText('Copy Command')} onClick={() => void copy(p.command!)} />}>
+                    <code>{p.command}</code>
+                  </Row></>}
+              </div>
+            </Dialog>
+          ))}
           {!matches.length && !optional.length && <p className="agent-empty">{uiText("No matching channels.")}</p>}
         </>
       )}

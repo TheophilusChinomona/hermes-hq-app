@@ -39,6 +39,7 @@ const sections: Record<SettingsTab, Section> = {
       ['Theme', 'dark light mode follow system theme and color'],
       ['Accent color', 'colour'],
       ['App look','paper cool gray skin palette hermes OpenClaw portal nous'],
+      ['Browse themes','theme gallery cards colors preview light dark only'],
       ['Desktop look','hermes OpenClaw palette'],
       ['Desktop radius','desktop look corners'],
       ['Desktop composer','desktop look glass box'],
@@ -52,8 +53,8 @@ const sections: Record<SettingsTab, Section> = {
       ['Voice chat button','composer toolbar'],
       ['Message size','font text scale'],
       ['Message spacing','density compact relaxed'],
-      ['Chat background','wallpaper dots grid accent tint plain none remove clear reset no background dim blur photo use app background'],
-      ['App background','wallpaper dots grid accent tint plain none remove clear dim blur photo'],
+      ['Chat background','wallpapers gallery built-in pictures solids custom color contour lines wallpaper dots grid accent tint plain none remove clear reset no background dim blur photo use app background'],
+      ['App background','wallpapers gallery built-in pictures solids custom color wallpaper dots grid accent tint plain none remove clear dim blur photo'],
       ['Soft Cards','tinted glass solid off'],
       ['Bubble style','corners rounded square outline'],
       ['Bubble finish','glass solid card tinted'],
@@ -66,11 +67,13 @@ const sections: Record<SettingsTab, Section> = {
       ['Usage Bars', 'usage limits allowance quota show used remaining percentage'],
       ['Working Ring', 'outline busy bot activity'],
       ['Thinking Bar', 'reasoning effort motion lightspeed afterburner calm'],
+      ['HQ Themes for Desktop','add to Hermes Desktop app nous high contrast plugin another computer'],
       ['Dock icon', 'app icon macOS artwork'],
       ['Dock icon appearance', 'macOS dark light automatic'],
       ['Reset chat appearance','restore chat style'],
       ['Show Quick Action Field','quick actions by page show bottom text field show input outside chats bottom input nav bar'],
       ['Kanban in sidebar','board pin tab automatic show hide'],
+      ['Jobs Badge','red number count failed late overdue scheduled jobs sidebar when fixed when seen'],
       ['Usage on Bots & Sessions','provider limits rings sidebar rate remaining More'],
       ['Compact sidebar', 'collapse hide Bot list sidebar and tabs'],
       ['New chat introduction','bot description intro splash greeting on empty chats'],
@@ -78,6 +81,7 @@ const sections: Record<SettingsTab, Section> = {
       ['Files in chat','file browser working folder chat header files button in chats'],
       ['Other chats at the top','tabs session strip switch chats'],
       ['Chats under Bots','sidebar placement sessions'],
+      ['Line beside chats','line style connector elbow arrows metro rail dividers chats under bots'],
       ['Pinned Bots','faces rows pinned sidebar'],
       ['Reset interface and chat appearance', 'restore defaults'],
     ],
@@ -88,11 +92,14 @@ const sections: Record<SettingsTab, Section> = {
       ['Message reactions','emoji like reply'],
       ['Show tool steps', 'inline steps'],
       ['Open links in','web URL default browser Safari browser beside chat links and browser'],
+      ['Open pages a Bot shows you','preview browser automatic page suggestion'],
       ['Restore browser tabs','browser history pinned pages'],
       ['Keep website sign-ins','account browser cookies persist logins'],
       ['Show link previews','titles site icons favicon links'],
       ['Show result cards', 'rich cards drafts choices suggestions'],
+      ['Suggest previews', 'web page html links local server above message field'],
       ['File changes', 'patches diffs edits collapsed expanded'],
+      ['Show Task Progress','checklist active tasks steps above message bar'],
       ['Show thinking summaries', 'provider reasoning summaries'],
       ['Live tool calls', 'tool layout placement bubbles rows header bottom'],
       ['Show completed tool summaries', 'keep completed steps finished tool calls'],
@@ -119,13 +126,15 @@ const sections: Record<SettingsTab, Section> = {
     ],
   },
   Notifications: {
-    aliases: 'texting',
+    aliases: 'texting restart hermes myself after add-on update',
     controls: [
       ['Completion sound','reply finished tone bell'],
       ['Completion volume','reply sound loudness quieter louder'],
       ['Desktop notifications', 'alerts banners'],
       ['Reply banners in HQ','peek in app notifications replies'],
       ['Outside Chats','other apps replies alerts'],
+      ['Show Progress in Menu Bar','live activity running replies jobs status item'],
+      ['Group Into One Item','menu bar live activity'],
       ['Show notification previews', 'show message previews notification text'],
       ...Object.values(notificationCategories).map((label):[string,string]=>[label,'alert notifications for '+label]),
     ],
@@ -139,18 +148,20 @@ const sections: Record<SettingsTab, Section> = {
       ['Calendar','Apple Calendar events'],
       ['Photos','library photos videos JPEG favorites'],
       ['Music','now playing play pause skip songs'],
-      ['Email drafts','mail drafts attachments'],
+      ['Alarms & timers','alarm clock timer ring wake reminder sound'],
+      ['Email & text drafts','mail email drafts attachments text message SMS iMessage Messages'],
     ],
   },
   'Voice & microphone': {
     aliases: 'voice chat speaking speed read aloud',
-    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],
+    controls: [['Read replies aloud','automatic speech read aloud'],['Microphone button','voice memo dictate'],['Memo playback speed','voice memo rate'],['Default voice engine','GPT Live Grok Live realtime'],['Live words','preview dictation partial audio transcript recognition'],['Voice chat engine','GPT Live Grok Live realtime'],['Phone calls','samplehost assistant recording number call history'],['Dictation shortcut','record voice keyboard'],['Microphone', 'audio input device'], ['Gateway transcription', 'speech to text dictate'],['Speech to text', 'transcription provider model language recording length'],
       ['Gateway speech','text to speech synthesis'],['Test microphone','check input level'],['Play test sound','speaker diagnostics'], ['Send memo on release','record audio message'],
-      ['Include memo transcript','voice note transcription'], ['Dictation corrections','word fixes heard as replace with'], ['Check live voice','speech diagnostics engines']],
+      ['Include memo transcript','voice note transcription'], ['Dictation corrections','word fixes heard as replace with'], ['Check live voice','speech diagnostics engines'],['Voice Diagnostics','test record play transcribe audio events copy report support'], ['How Voice Works','help talk interrupt pause memo dictation guide']],
   },
   'Backup & recovery': { aliases: 'restore import export reset layout sync gateway devices',controls:[['Sync Hermes Desktop models','model preferences favorites web app'],['Keep recent chats offline','cache encrypted local history'],['Gateway settings backup','Hermes import export reset restore defaults'],['Import from HQ','migrate previous app drafts history parked messages Favorites']] },
   'About HQ Bot': { aliases: 'updates version help', controls:[
     ['What’s new','release notes changelog'],['Support','help website'],['Community on Discord','join chat'],
+    ['Diagnostics','crash reports errors share logs bug report app log connection health detailed logging debug verbose send performance logs timings mark a slow moment lag stutter'],
     ['Privacy policy','privacy policy'],['Open source licenses','legal notices acknowledgements']
   ] },
   'Tools & permissions': { aliases: 'manage access toolsets MCP servers', bot: true },
@@ -174,7 +185,7 @@ const checkIns = [
 
 function settingsMatches(
   query: string,
-  prefs: Pick<Preferences, 'showSteps' | 'notifications'> & Partial<Pick<Preferences, 'appearance' | 'wallpapers'>>,
+  prefs: Pick<Preferences, 'showSteps' | 'notifications'> & Partial<Pick<Preferences, 'appearance' | 'wallpapers' | 'sessionSources'>>,
   remote = false,
   openClaw = false,
 ) {
@@ -210,7 +221,7 @@ function settingsMatches(
     if ((remote || openClaw) && tab === 'Voice & microphone') {
       if (term) {
         for (const [name, aliases] of controls ?? []) {
-          if (openClaw && !['Read replies aloud', 'Memo playback speed'].includes(name)) continue
+          if (openClaw && !clawVoiceControls.has(name)) continue
           if (matchWords(name + ' ' + uiText(name) + ' ' + aliases, term)) matches.push({ tab, name, focus: name })
         }
       }
@@ -218,7 +229,7 @@ function settingsMatches(
         !term ||
         matchWords(
           openClaw
-            ? 'Read aloud speaking voice speed'
+            ? 'Read aloud speaking voice speed voice input memo dictation corrections word fixes'
             : 'Read aloud speaking voice speed gateway transcription gateway speech voice memo dictation corrections word fixes diagnostics',
           term,
         )
@@ -248,11 +259,13 @@ function settingsMatches(
     if (fields?.length) {
       for (const [name] of fields) {
         if (name === 'Follow gateway theme' && !openClaw) continue
+        if (name === 'Show Task Progress' && !openClaw) continue
+        if (name === 'HQ Themes for Desktop' && openClaw) continue
         if (name === 'Import from HQ' && !remote) continue
+        if (name === 'Outside Chats' && prefs.sessionSources?.outside === false) continue
         if (
           openClaw &&
           [
-            'Send while replying',
             'Default project folder',
             'Ask in Sessions',
             'Ask for a project',
@@ -261,10 +274,9 @@ function settingsMatches(
             'Check plugins at launch',
             'Import from HQ',
             'Message reactions',
+            'Suggest previews',
             'Gateway settings backup',
             'Sync Hermes Desktop models',
-            'Dictation button',
-            'Voice chat button',
             'Outside Chats',
             notificationCategories.groups,
             notificationCategories.computer,
@@ -274,7 +286,7 @@ function settingsMatches(
         )
           continue
         let focus = name
-        if (name === 'Soft Cards' && !prefs.wallpapers?.app?.photo && (!prefs.wallpapers?.app?.pattern || prefs.wallpapers.app.pattern === 'plain')) focus = 'App background'
+        if (name === 'Soft Cards' && !prefs.wallpapers?.app?.photo && !prefs.wallpapers?.app?.preset && !prefs.wallpapers?.app?.color && (!prefs.wallpapers?.app?.pattern || prefs.wallpapers.app.pattern === 'plain')) focus = 'App background'
         const desktop = prefs.appearance?.['hqn.theme.desktopLook'] === true
         if (
           (!desktop && ['Desktop radius', 'Desktop composer'].includes(name)) ||
@@ -301,6 +313,12 @@ function settingsMatches(
   return matches
 }
 
+// Everything else on the page depends on a Hermes speech service.
+const clawVoiceControls = new Set([
+  'Read replies aloud', 'Memo playback speed', 'Microphone', 'Microphone button', 'Dictation shortcut',
+  'Send memo on release', 'Include memo transcript', 'Dictation corrections', 'How Voice Works', 'Voice Diagnostics',
+])
+
 // The palette and the Settings sidebar resolve to the same control and prerequisite.
 export function preferenceResults(query: string, prefs: Preferences, host?: HostInfo) {
   const recording = canUseMicrophone(host, prefs)
@@ -312,10 +330,12 @@ export function preferenceResults(query: string, prefs: Preferences, host?: Host
         host?.readOnly &&
         [
           'Gateway transcription',
+          'Speech to text',
           'Gateway speech',
           'Live words',
           'Default voice engine',
           'Voice chat engine',
+          'How Voice Works',
         ].includes(name)
       )
         return false
@@ -412,8 +432,8 @@ type ConfigurationResult = {
   section: 'OpenClaw' | 'Interactive setup' | 'Hermes' | 'Advanced settings' | 'Settings' | 'Chat'
 }
 
-export function fieldRoute(query: string, host?: HostInfo): ConfigurationResult['route'] {
-  return isRemote(host) ? { page: 'system', query: 'schema/' + query } : { page: 'settings', query }
+export function fieldRoute(query: string): ConfigurationResult['route'] {
+  return { page: 'settings', query: query || undefined }
 }
 
 export function configurationResults(query: string, host?: HostInfo, fields?: FieldInfo[]) {
@@ -431,17 +451,15 @@ export function configurationResults(query: string, host?: HostInfo, fields?: Fi
     return matches
   }
   if (words(query).length > 1) {
-    for (const { key } of fieldMatches(fields ?? (remote ? [] : knownFields), query).slice(0, 60))
+    for (const { key } of fieldMatches(fields ?? knownFields, query).slice(0, 60))
       matches.push({
         fieldKey: key,
-        section: remote ? 'Hermes' : 'Advanced settings',
+        section: 'Advanced settings',
         name: fieldLabel(key),
-        detail: remote ? key + ' · Field description' : key,
-        route: fieldRoute(key, host),
+        detail: key,
+        route: fieldRoute(key),
       })
     if (remote) {
-      if (matchWords('Gateway settings field descriptions schema', query))
-        matches.push({section:'Hermes', name:'Gateway settings', detail:'Field descriptions', route:fieldRoute('', host)})
       for (const [key, target] of [
         ['agent.reasoning_effort', 'reasoning'],
         ['model_context_length', 'context'],
@@ -477,7 +495,7 @@ export function configurationResults(query: string, host?: HostInfo, fields?: Fi
     if (matchWords(['Hermes', alias, label, uiText(label), name, uiText(name), detail].join(' '), query))
       matches.push({ section: chat ? 'Chat' : 'Settings', name, detail, route: { page } })
   }
-  for (const [id, label, detail] of remote ? [] : categories) {
+  for (const [id, label, detail] of categories) {
     const name = id === 'models' ? 'Model & reasoning' : id === 'memory' ? 'Memory settings' : label
     if (matchWords([name, uiText(name), label, uiText(label), detail].join(' '), query))
       matches.push({

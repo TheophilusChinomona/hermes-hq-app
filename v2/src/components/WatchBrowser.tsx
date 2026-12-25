@@ -1,12 +1,15 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Check,Copy,Eye,Globe,Hand,Monitor,RefreshCw,RotateCw,Settings2} from 'lucide-react'
 import {BrowserCloud} from './BrowserCloud'
+import {BrowserSetup} from './BrowserSetup'
 import {get,modal,toast,useHQ} from '../store'
 import {BrowserPolicy} from './BrowserPolicy'
 import {useLiveTool} from '../liveTools'
 import {errorText,keyFor} from '../shared/identity'
 import {addressURL} from '../shared/browser'
+import {browserBlocked,chromeProfilesHelp} from '../shared/browserChoice'
 import type {Bot,Thread} from '../shared/types'
 import type {BrowserChange,BrowserConfig,BrowserSession,WatchDialog,WatchFrame,WatchInput,WatchState} from '../shared/watch'
 import {Button,Dialog,Feedback,Row,Section,Spinner,copy,useResource} from './ui'
@@ -16,7 +19,7 @@ import './watch.css'
 const call=(q:import('../shared/watch').WatchRequest)=>window.hq.call('watchBrowser',q)
 type Send=(input:WatchInput)=>void
 
-function ChangeProfile({bot,initial,back}:{bot:Bot;initial:BrowserConfig;back:()=>void}){
+function ChangeProfile({bot,initial,back}:{bot:Bot;initial:BrowserConfig;back?:()=>void}){
  const [data,show]=useState(initial)
  const [confirmation,ask]=useState<{change:BrowserChange;label:string;detail:string}>()
  const [busy,setBusy]=useState(false)
@@ -36,9 +39,9 @@ function ChangeProfile({bot,initial,back}:{bot:Bot;initial:BrowserConfig;back:()
  }
  const mode=choice?.reason==='cloud'?'Browser Use Cloud':choice?.source?.name||'Bot’s own browser'
  return <div className="dialog-body watch-settings">
-   <button className="secondary" disabled={busy} onClick={back}><ArrowLeft size={15}/>{uiText("Back to browser")}</button>
+   {back&&<button className="secondary" disabled={busy} onClick={back}><ArrowLeft size={15}/>{uiText("Back to browser")}</button>}
    <Section title={bot.name+'’s browser'}>
-     {choice?<Row icon={Globe} detail={choice.source?.account||choice.reason||'On the gateway computer'}>{mode}</Row>
+     {choice?<Row icon={Globe} detail={choice.source?.account||browserBlocked(choice,bot.name)||'On the gateway computer'}>{mode}</Row>
        :<p className="settings-note">{uiText("Browser profile settings aren’t available for this Bot on this gateway.")}</p>}
      {readOnly?<p className="settings-note">{uiText("This gateway is read-only.")}</p>:confirmation?
        <div className="watch-confirm">
@@ -63,7 +66,7 @@ function ChangeProfile({bot,initial,back}:{bot:Bot;initial:BrowserConfig;back:()
    {data.cloud&&!confirmation&&<BrowserCloud changed={()=>void window.hq.call('watchConfig',{profile:bot.id}).then(show).catch(toast)}/>}
    {data.sources&&!confirmation&&<Section title={uiText("Chrome profiles")}>
      {data.sources.length?data.sources.map(s=><Row key={s.id} detail={s.account} action={busy?undefined:()=>ask({change:{mode:'copy',source:s.id},label:'Copy '+s.name+' for '+bot.name+'?',detail:'This Bot will be able to use the copied profile’s website sign-ins and access those accounts. The original profile will stay separate.'})}>{s.name}</Row>):
-       <p className="settings-note">{data.reason==='no_access'?'Allow the gateway access to Chrome profiles on its computer first.':'No available Chrome profiles.'}</p>}
+       <p className="settings-note watch-help">{chromeProfilesHelp(data.reason,data.program)}</p>}
    </Section>}
    {busy&&!confirmation&&<Spinner/>}
    {warning&&<p role="alert">{warning}</p>}
@@ -241,7 +244,7 @@ function LiveBrowser({bot,t,settings}:{bot:Bot;t:Thread;settings:()=>void}){
  const send=useCallback((input:WatchInput)=>{
    void call({id,action:'send',input,epoch:state?.epoch,tab:state?.tab}).catch(()=>warn('The browser could not accept that action.'))
  },[id,state?.tab,state?.epoch])
- if(error)return <p className="dialog-body" role="alert">{error}</p>
+ if(error)return <p className="dialog-body" role="alert">{errorWords(error)}</p>
  if(!sessions||waiting&&!state)return <div className="progress"><Spinner/>Connecting to {bot.name}…</div>
  if(state)return <>
    {warning&&<p role="alert" className="browser-warning">{warning}</p>}
@@ -259,6 +262,16 @@ function LiveBrowser({bot,t,settings}:{bot:Bot;t:Thread;settings:()=>void}){
  </div>
 }
 
+/** The same settings from Bot info, with no browser open. */
+export function BrowserProfile({bot}:{bot:Bot}){
+ const resource=useResource(()=>window.hq.call('watchConfig',{profile:bot.id}),[bot.id])
+ const data=resource.value
+ return <Dialog header label={uiText("Profile and Window")} className="watch-dialog browser-profile">
+   <Feedback {...resource}/>
+   {data&&(data.setup!=='ready'?<BrowserSetup data={data}/>:<ChangeProfile bot={bot} initial={data}/>)}
+ </Dialog>
+}
+
 export function WatchBrowser({bot,t}:{bot:Bot;t:Thread}){
  const [attempt,retry]=useState(0)
  const [editing,configure]=useState(false)
@@ -268,9 +281,6 @@ export function WatchBrowser({bot,t}:{bot:Bot;t:Thread}){
  return <Dialog header label={'Watch '+bot.name+'’s browser'} className="screen-dialog watch-dialog"
    footer={editing?undefined:<button className="secondary" onClick={reload}><RefreshCw size={15}/>{uiText("Reconnect")}</button>}>
    <Feedback {...resource}/>
-   {data&&data.setup!=='ready'?<div className="dialog-body">
-     <h3>{data.setup==='missing'?'Browser plugin unavailable':'Browser plugin update needed'}</h3>
-     <p className="settings-note">{data.setup==='missing'?'Install Hermes HQ Browser on this gateway to watch a Bot browse.':'Update Hermes HQ Browser on the gateway to watch and take control.'}</p>
-   </div>:data&& (editing?<ChangeProfile bot={bot} initial={data} back={reload}/>:<LiveBrowser bot={bot} t={t} key={attempt} settings={()=>configure(true)}/>)}
+   {data&&data.setup!=='ready'?<BrowserSetup data={data}/>:data&& (editing?<ChangeProfile bot={bot} initial={data} back={reload}/>:<LiveBrowser bot={bot} t={t} key={attempt} settings={()=>configure(true)}/>)}
  </Dialog>
 }

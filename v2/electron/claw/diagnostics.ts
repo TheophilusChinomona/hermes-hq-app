@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { record } from '../../src/shared/identity'
-import { pick, toggle, textField, date, label, parts, pretty, rows, safe, scrub, strings, text } from './fields'
-import { body, row, screen, type Page } from './page'
+import { size, ours, pick, toggle, textField, date, label, parts, pretty, rows, safe, scrub } from './fields'
+import { body, folded, row, screen, type Page } from './page'
+import { eventLog, gatewayLog } from './logs'
+import { manualCall } from './manualCall'
+import { captured } from './profileCapture'
 
 export function formatLog(line: string) {
   try {
@@ -23,57 +26,15 @@ export function formatLog(line: string) {
     return safe(line, 4096)
   }
 }
-function feed() {
-  let file = '',
-    epoch = '',
-    cursor: number | undefined,
-    lines: string[] = []
-  return async (p: Page) => {
-    if (p.wire.epoch !== epoch) {
-      epoch = p.wire.epoch
-      file = ''
-      cursor = undefined
-      lines = []
-    }
-    const result = await p.call('logs.tail', {
-      limit: 500,
-      maxBytes: 250000,
-      ...(cursor !== undefined ? { cursor } : {}),
-    })
-    const name = text(result.file)
-    if (result.reset === true || file !== name || cursor === undefined) lines = []
-    file = name
-    cursor = typeof result.cursor === 'number' ? result.cursor : undefined
-    const added = strings(result.lines).map(formatLog)
-    lines = lines.concat(added).slice(-500)
-    p.refreshAfter = 5000
-    p.group('Live logs', [
-      row(
-        file || 'Gateway log',
-        parts(
-          'Latest ' + lines.length + ' lines · refreshes every 5 seconds',
-          result.truncated ? 'Older entries truncated' : '',
-        ),
-      ),
-    ])
-    p.group(
-      'Newest first',
-      lines
-        .slice()
-        .reverse()
-        .map((line) => row(line.slice(0, 160), line.slice(160))),
-    )
-  }
-}
 export async function diagnostics(p: Page) {
   advanced(p)
   if (p.can('logs.tail'))
     p.group('Logs', [
-      row(
+      ours(row(
         'Follow gateway logs',
-        'Read up to 500 lines with automatic refresh.',
-        p.link('Follow logs', () => screen('Live logs', feed())),
-      ),
+        'Read the newest lines, filter them by level and save them to a file.',
+        p.link('Follow logs', () => screen('Live logs', gatewayLog())),
+      )),
     ])
   if (p.can('status'))
     await p.part('Status', async () => {
@@ -88,15 +49,15 @@ export async function diagnostics(p: Page) {
             date(status.startedAtMs),
           ),
         ),
-        !!status.channelSummary && body('Channels', pretty(status.channelSummary)),
-        body('Gateway details', pretty(status)),
+        !!status.channelSummary && folded('Channels', pretty(status.channelSummary)),
+        folded('Gateway details', pretty(status)),
       ])
     })
   if (p.can('health'))
     await p.part('Health', async () => {
       const health = await p.call('health', { probe: false })
       p.group('Health', [
-        body(
+        folded(
           'Last health check',
           pretty(health),
           p.operation(
@@ -121,7 +82,7 @@ export async function diagnostics(p: Page) {
     })
   await p.part('System information', async () => {
     const system = await p.optional('system.info')
-    if (system) p.group('System information', [body('Gateway host', pretty(system))])
+    if (system) p.group('System information', [folded('Gateway host', pretty(system))])
   })
   await p.part('Presence', async () => {
     const current = await p.optional('system-presence')
@@ -137,8 +98,14 @@ export async function diagnostics(p: Page) {
   })
 }
 
-// Keep the manual console on named diagnostic reads. The renderer cannot
-// request methods, inject parameters or bypass a mutation's review flow.
+const about: Record<string, string> = {
+  'diagnostics.lanes': 'What is running now and what waits its turn.',
+  'diagnostics.stability': 'Recent restarts, slow moments and errors.',
+  'last-heartbeat': 'When agents last checked in by themselves.',
+  'commands.list': 'Every slash command this gateway offers.',
+}
+// The named checks need no parameters and change nothing. Any other goes through
+// review, management access and approval on this Mac, and HQ's own refusals still apply.
 function advanced(p: Page) {
   const reads = [
     ['diagnostics.lanes','Lanes'], ['diagnostics.stability','Stability'],
@@ -153,18 +120,10 @@ function advanced(p: Page) {
     page.group('Response',[body(title,pretty(data))])
   })
   p.group('Diagnostics',[
-    ...reads.filter(([method])=>!['health','status','system.info'].includes(method)).map(([method,title])=>row(title,method,p.link('View ' + title.toLowerCase(),inspect(method,title)))),
-    !!reads.length && row('Manual RPC','Read-only diagnostic methods',p.link('Run diagnostic',v=>{
-      const match = reads[Number(v.index)]
-      if (!match) throw Error('Choose an available diagnostic.')
-      return inspect(match[0],match[1])
-    },[pick('index','Method',reads.map(([name],i)=>[String(i),name]))])),
-    !!p.wire.recentEvents && row('Connection events','Most recent 100 events, without payloads.',
-      p.link('Event log',screen('Event log',page=>{
-        page.refreshAfter = 5000
-        const entries = page.wire.recentEvents?.() ?? []
-        page.group('Newest first', entries.length ? entries.map(e=>row(e.name,date(e.at))) : [row('No events on this connection.')])
-      }))),
+    ...reads.filter(([method])=>!['health','status','system.info'].includes(method)).map(([method,title])=>row(title,about[method],p.link('View ' + title.toLowerCase(),inspect(method,title)))),
+    manualCall(p,reads,inspect),
+    !!p.wire.recentEvents && ours(row('Connection events','Latest gateway events.',
+      p.link('Event log',screen('Event log',eventLog)))),
   ])
   p.group('Profiling', ([
     ['CPU profile','diagnostics.cpuProfile',{}],
@@ -176,11 +135,11 @@ function advanced(p: Page) {
       'Write a memory snapshot on the gateway. It may contain private data and temporarily pause the gateway.' :
       'Profile the gateway for five seconds. This can slow active sessions.',params,{
         danger:snapshot, sensitive:true, timeout:45000,
-        done:result=>({notice:'Capture complete.', next:screen(name,page=>page.group('Result',[
-          body(name,snapshot ? parts(result.path,result.bytes) || 'Saved on gateway' : pretty(result)),
-        ]))}),
+        done:result=>snapshot ? {notice:'Capture complete.', next:screen(name,page=>page.group('Result',[
+          body(name,parts(result.path,size(result.bytes)) || 'Saved on gateway'),
+        ]))} : captured(name,method,result),
       })
-    return !!action && row(name,'',action)
+    return !!action && row(name,snapshot ? 'What is in the gateway’s memory now.' : 'Five seconds of what the gateway spends its time on.',action)
   }))
   const actions = [
     p.operation('Set heartbeats','set-heartbeats',[toggle('enabled','Enable heartbeats')],
@@ -190,5 +149,5 @@ function advanced(p: Page) {
     p.operation('Wake gateway','wake',[textField('text','Wake message'),pick('mode','When',['now','next-heartbeat'])],
       'Trigger a gateway wake with this message.',v=>({text:v.text,mode:v.mode})),
   ]
-  if (actions.some(Boolean)) p.group('Gateway actions',[row('Scheduling and events','',...actions)])
+  if (actions.some(Boolean)) p.group('Gateway actions',[row('Scheduling and events','For testing how agents wake up and react.',...actions)])
 }

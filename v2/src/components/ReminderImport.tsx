@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import type { ReminderInput, ReminderPreview } from '../shared/macTasks'
 import { errorText } from '../shared/identity'
@@ -51,7 +52,8 @@ export function ReminderImport({
         setPreview(undefined)
         const n = result.added
         report(
-          n === 0 ? 'Already imported.' : n === 1 ? 'Imported 1 reminder.' : 'Imported ' + n + ' reminders.',
+          n === 0 ? uiText("Already imported.") : n === 1 ? uiText("Imported 1 reminder.")
+            : uiText("Imported %@ reminders.").replace('%@', String(n)),
         )
         reload()
       }
@@ -59,6 +61,8 @@ export function ReminderImport({
       if (alive.current) {
         fail(errorText(e))
         setPreview(undefined)
+        // A lost connection can leave some of them imported.
+        if (q.action === 'import') reload()
       }
     } finally {
       wait(false)
@@ -71,14 +75,11 @@ export function ReminderImport({
         {uiText("Import from Apple Reminders")}
       </h3>
       {!preview && (
-        <p>
-          Copy open reminders into Tasks on this gateway, assigned to you. Your Apple lists stay unchanged.
-          Bots get no additional access to Reminders.
-        </p>
+        <p>{uiText("Copy open reminders into Tasks on this gateway, assigned to you. Your Apple lists stay unchanged. Bots get no additional access to Reminders.")}</p>
       )}
       {error && (
         <p role="alert" className="danger">
-          {error}
+          {errorWords(error)}
         </p>
       )}
       {notice && <p role="status">{notice}</p>}
@@ -87,10 +88,11 @@ export function ReminderImport({
         <>
           <p role="status">
             {preview.total === 0
-              ? 'No open reminders.'
+              ? uiText("No open reminders.")
               : preview.items.length === 0
-                ? 'Already imported.'
-                : keys.length + ' selected · ' + preview.duplicates + ' already imported'}
+                ? uiText("Already imported.")
+                : uiText("%@ selected").replace('%@', String(keys.length)) + ' · ' +
+                  uiText("%@ already imported").replace('%@', String(preview.duplicates))}
             {preview.total > 50 &&
               ' · ' +
                 (preview.offset + 1) +
@@ -139,8 +141,8 @@ export function ReminderImport({
                 ))}
               </fieldset>
               <p>
-                Tasks will copy the details shown for each selected reminder.
-                {preview.total > 50 && ' Import one page at a time.'}
+                {uiText("Tasks will copy the details shown for each selected reminder.")}
+                {preview.total > 50 && ' ' + uiText("Import one page at a time.")}
               </p>
             </>
           )}

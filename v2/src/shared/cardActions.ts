@@ -224,6 +224,17 @@ function destination(a: Record<string, unknown>, fallback: string) {
     headers.lines.map(line => '\n' + line).join('')
   )
 }
+/** A late answer to a question, as the same message on every device. Only answered questions are listed. */
+export function clarifyMessage(id: string, answers: { question: string; answer: string }[]) {
+  const header = '[Hermes HQ question ' + id + ': answer]\n'
+  if (!decisionMark(header)) throw Error('This action is unavailable.')
+  if (!answers.length || answers.some(({ answer }) => !answer.trim() || answer.includes('\n\nQ: ')))
+    throw Error('Enter a separate answer for each question.')
+  const lead = answers.length === 1 ? 'My answer to the question you asked earlier, which went unanswered:'
+    : 'My answers to the questions you asked earlier, which went unanswered:'
+  return header + lead + '\n\n' + answers.map(({ question, answer }) =>
+    'Q: ' + question.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join(' ') + '\nA: ' + answer.trim()).join('\n\n')
+}
 export function cardMessage(card: Card, id: string, choice: CardChoice, entry: string, previous?: Card) {
   const travel = card.kind === 'flight' || card.kind === 'hotel'
   const { action } = choice
@@ -237,9 +248,8 @@ export function cardMessage(card: Card, id: string, choice: CardChoice, entry: s
     case 'clarify':{
       const questions=words(data.questions)
       const answers=questions.length===1 ? [value] : words(JSON.parse(value))
-      if(!answers.length || answers.length!==questions.length || answers.some(s=>s.includes('\n\nQ: ')))throw Error('Enter a separate answer for each question.')
-      const lead=questions.length===1?'My answer to the question you asked earlier, which went unanswered:':'My answers to the questions you asked earlier, which went unanswered:'
-      return header+lead+'\n\n'+questions.map((q,i)=>'Q: '+q.split(/\r?\n/).map(s=>s.trim()).filter(Boolean).join(' ')+'\nA: '+answers[i]).join('\n\n')
+      if(!answers.length || answers.length!==questions.length)throw Error('Enter a separate answer for each question.')
+      return clarifyMessage(id, questions.map((question, i) => ({ question, answer: answers[i] })))
     }
     case 'draft':
       return (

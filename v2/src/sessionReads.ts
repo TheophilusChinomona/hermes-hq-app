@@ -291,9 +291,9 @@ export function fetchShared<T>(
 }
 
 // Order-independent shallow comparison for large flat maps (e.g. projectMembership).
-export function shallowEqualRecords(
-  a: Record<string, string> | undefined,
-  b: Record<string, string> | undefined,
+export function shallowEqualRecords<T extends string | number | boolean>(
+  a: Record<string, T> | undefined,
+  b: Record<string, T> | undefined,
 ): boolean {
   if (a === b) return true
   const left = a ?? {}

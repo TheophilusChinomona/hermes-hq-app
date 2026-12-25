@@ -63,6 +63,9 @@ export function learningGraph(raw: Record<string, unknown>) {
         pinned: typeof node.pinned === 'number' ? node.pinned !== 0 :
           node.pinned === true || /^(true|1|yes)$/i.test(string(node.pinned)),
         uses: Math.max(0, Number(node.useCount) || 0),
+        state: string(node.state) || 'active',
+        createdBy: string(node.createdBy),
+        profile: node.kind === 'memory' && node.memorySource === 'profile',
       },
     ]
   })
@@ -85,6 +88,28 @@ export function learningGraph(raw: Record<string, unknown>) {
   return { nodes, edges, memory }
 }
 
+/** Used ran at least once. Learned is a skill Hermes wrote itself or was taught with /learn. Memories are neither. */
+export type StarFilter = '' | 'used' | 'learned'
+export const starShown = (node: { kind: string; uses: number; createdBy: string }, filter: StarFilter) => filter === 'used' ? node.uses > 0
+  : filter !== 'learned' || (node.kind === 'Skill' && (node.createdBy === 'agent' || node.createdBy === 'learn'))
+export const starTitle = (raw: string) => raw.split(/[-_ /]+/).filter(Boolean)
+  .map((word) => /\p{Lu}/u.test(word) ? word : word[0].toUpperCase() + word.slice(1)).join(' ') || 'General'
+/** Who made it, as the app says it. Empty when the gateway doesn't say. */
+export function createdByWord(by: string) {
+  switch (by) {
+    case '': return ''
+    case 'agent': return 'Hermes'
+    case 'learn': return 'Taught by You'
+    case 'user': return 'You'
+    case 'memory': return 'Memory'
+    default: return starTitle(by)
+  }
+}
+export const usedLine = (count: number) => count <= 0 ? 'Not used yet' : count === 1 ? 'Used 1 time' : 'Used %@ times'
+
+// Toolsets that belong to an app or an experiment. The iPhone app leaves them out of All Tools too.
+const ownSwitch=new Set(['discord','discord_admin','yuanbao','context_engine','moa'])
+export const bulkToolsets=<T extends {name:string}>(list:T[])=>list.filter(t=>!ownSwitch.has(t.name))
 export const toolSortKey='capabilities.tools.sort'
 export type ToolStats={name:string;tools:{tool:string;calls:number}[]}
 export function sortedToolsets<T extends {name:string;label?:string;description?:string}>(list:T[],stats:ToolStats[],choice:unknown,query:string){

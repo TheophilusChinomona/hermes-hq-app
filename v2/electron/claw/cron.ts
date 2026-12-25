@@ -1,7 +1,9 @@
 import { validDay } from '../../src/shared/clawAnalytics'
 import { record } from '../../src/shared/identity'
 import { cronWords, everyWords } from '../../src/shared/schedule'
+import { cleanCustom, customPlaceholder, customRecurrence } from '../../src/shared/clawSchedule'
 import {
+  ours,
   at,
   date,
   integer,
@@ -13,11 +15,14 @@ import {
   rows,
   text,
   textField,
+  safe,
   toggle,
   validKey,
   type Values,
   type Data,
 } from './fields'
+import type { ClawField } from '../../src/shared/clawTools'
+import { modelPair } from './models'
 
 export const jobID = (j: Data) => label(j, 'id', 'jobId')
 export const jobTitle = (j: Data) => label(j, 'name', 'displayName', 'id', 'jobId')
@@ -95,18 +100,18 @@ export function scheduleWords(source: unknown) {
 }
 export function schedule(v: Values, previous?: unknown): Data {
   // Match the examples in the phone editor. These use the gateway's clock.
-  let raw = v.schedule.trim()
-  if (/^every\s+hour$/i.test(raw)) raw = '0 * * * *'
-  const weekday = /^weekdays\s+at\s+(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)$/i.exec(raw)
-  if (weekday) {
-    const hour = Number(weekday[1]) % 12 + (weekday[3].toLowerCase() === 'pm' ? 12 : 0)
-    raw = [Number(weekday[2] ?? 0), hour, '*', '*', '1-5'].join(' ')
-  }
-  const repeat = /^every\s+(\d+(?:\.\d+)?)\s*(w(?:eeks?|ks?)?|d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)$/i.exec(raw)
+  let raw = cleanCustom(v.schedule)
+  raw = customRecurrence(raw) ?? raw
+  const repeat =
+    /^every\s+(\d+(?:\.\d+)?)\s*(w(?:eeks?|ks?)?|d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)$/i.exec(
+      raw,
+    )
   if (repeat) {
     if (v.tz || v.stagger) throw Error('Time zone and stagger apply only to cron expressions.')
     const unit = repeat[2][0].toLowerCase()
-    const ms = Math.round(Number(repeat[1]) * ({ w: 604800000, d: 86400000, h: 3600000, m: 60000, s: 1000 }[unit] ?? 0))
+    const ms = Math.round(
+      Number(repeat[1]) * ({ w: 604800000, d: 86400000, h: 3600000, m: 60000, s: 1000 }[unit] ?? 0),
+    )
     if (!Number.isSafeInteger(ms) || ms < 1000) throw Error('Choose an interval of at least one second.')
     return {
       kind: 'every',
@@ -142,60 +147,138 @@ export function schedule(v: Values, previous?: unknown): Data {
         : {}),
   }
 }
-export function scheduleFields(job: Data = {}) {
+export function scheduleFields(job: Data = {}, create = false): ClawField[] {
   const rule = record(job.schedule)
   return [
-    textField('name', 'Job name', job.name),
+    textField(
+      'name',
+      'Job name',
+      job.name,
+      create,
+      create ? 'Leave the name blank and it’s named after the prompt.' : undefined,
+    ),
     longField('description', 'Description', job.description, true),
-    textField(
-      'schedule',
-      'Schedule',
-      scheduleText(rule) || '0 9 * * *',
-      false,
-      'Use a cron expression, every 2h, or a date with a zone such as 2028-06-04T09:00:00Z.',
+    {
+      ...textField(
+        'schedule',
+        'Schedule',
+        scheduleText(rule) || '0 9 * * *',
+        false,
+        'Use a cron expression, every 2h, or a date with a zone such as 2028-06-04T09:00:00Z.',
+      ),
+      kind: 'schedule',
+      saved: !create,
+      placeholder: customPlaceholder,
+    },
+    {
+      ...textField(
+        'tz',
+        'Cron time zone',
+        rule.tz,
+        true,
+        'For example, America/Chicago. Leave empty to use the gateway time zone.',
+      ),
+      when: { key: 'schedule', schedule: 'cron' },
+    },
+    {
+      ...numberField('stagger', 'Cron stagger in milliseconds', rule.staggerMs, true),
+      when: { key: 'schedule', schedule: 'cron' },
+    },
+    {
+      ...numberField('anchor', 'Interval anchor in Unix milliseconds', rule.anchorMs, true),
+      when: { key: 'schedule', schedule: 'every' },
+    },
+    ours(
+      pick(
+        'wake',
+        'Wakes the Bot',
+        [
+          ['now', 'Now'],
+          ['next-heartbeat', 'Next heartbeat'],
+        ],
+        text(job.wakeMode),
+      ),
     ),
-    textField(
-      'tz',
-      'Cron time zone',
-      rule.tz,
-      true,
-      'For example, America/Chicago. Leave empty to use the gateway time zone.',
-    ),
-    numberField('stagger', 'Cron stagger in milliseconds', rule.staggerMs, true),
-    numberField('anchor', 'Interval anchor in Unix milliseconds', rule.anchorMs, true),
-    pick(
-      'wake',
-      'Wake mode',
-      [
-        ['now', 'Right away'],
-        ['next-heartbeat', 'Next heartbeat'],
-      ],
-      text(job.wakeMode),
-    ),
-    toggle('remove', 'Delete after a successful run', job.deleteAfterRun === true),
+    toggle('remove', 'Delete job after run', job.deleteAfterRun === true),
   ]
 }
-export function taskFields(job: Data = {}) {
+// Where a job runs. The gateway saves the current chat as its own session name.
+export const targetWords = (target: unknown) => {
+  const id = text(target)
+  return (
+    { isolated: 'Isolated', main: 'Main session', current: 'Current' }[id] ??
+    (id.startsWith('session:') ? 'Saved conversation' : id)
+  )
+}
+export const editableTarget = (target: unknown) =>
+  ['main', 'isolated', 'current'].includes(text(target)) || text(target).startsWith('session:')
+export type Models = [string, string][]
+export function modelChoices(data: Data): Models {
+  const found = new Map<string, string>()
+  for (const item of rows(data.models)) {
+    const { model, provider } = modelPair(item.id, item.provider)
+    if (!model || item.available === false || item.manualSelectionAllowed === false) continue
+    const id = !provider || provider === 'openclaw' ? model : provider + '/' + model
+    if (safe(id) === id) found.set(id, parts(label(item, 'name') || model, provider))
+  }
+  return [...found]
+}
+// Keep a saved value that is no longer offered, so a save never changes it.
+const kept = (value: string, options: [string, string][]): [string, string][] =>
+  !value || options.some(([id]) => id === value) ? options : [...options, [value, value]]
+export function taskFields(job: Data = {}, models: Models = []): ClawField[] {
   const payload = record(job.payload)
+  const target = text(job.sessionTarget)
+  const model = text(payload.model)
+  const when = { key: 'target', not: ['main'] }
   return [
-    pick(
-      'target',
-      'Session',
-      [
-        ['isolated', 'Isolated conversation'],
-        ['main', 'Main conversation event'],
-      ],
-      text(job.sessionTarget),
+    ours(
+      pick(
+        'target',
+        'Runs in',
+        [
+          ['isolated', 'Isolated'],
+          ['main', 'Main session'],
+          ['current', 'Current'],
+          ...(target.startsWith('session:') ? [[target, targetWords(target)] as [string, string]] : []),
+        ],
+        target,
+      ),
     ),
     longField('prompt', 'Instructions', label(payload, 'message', 'text')),
-    textField('model', 'Model override', payload.model, true, 'For isolated jobs only. Use provider/model.'),
-    textField('thinking', 'Thinking level', payload.thinking, true),
-    numberField('timeout', 'Timeout in seconds', payload.timeoutSeconds, true),
+    models.length
+      ? {
+          ...pick('model', 'Model', kept(model, [['', 'Default (global model)'], ...models]), model),
+          when,
+          optional: true,
+        }
+      : { ...textField('model', 'Model', model, true, 'Use provider/model.'), when },
+    {
+      ours: true,
+      ...pick(
+        'thinking',
+        'Thinking level',
+        kept(text(payload.thinking), [
+          ['', 'Default'],
+          ['off', 'Off'],
+          ['low', 'Low'],
+          ['medium', 'Medium'],
+          ['high', 'High'],
+        ]),
+        text(payload.thinking),
+      ),
+      when,
+      optional: true,
+    },
+    { ...numberField('timeout', 'Timeout in seconds', payload.timeoutSeconds, true), when },
   ]
 }
 export function instructions(v: Values, previous?: Data) {
   const main = v.target === 'main'
-  const patch = !!previous && previous.sessionTarget === v.target
+  // cron.update merges a payload of the same kind, so a cleared choice has to be sent as null.
+  const saved = record(previous?.payload)
+  const patch =
+    !!previous && (saved.kind === 'agentTurn' || (!saved.kind && previous.sessionTarget === v.target))
   if (main && (v.model || v.thinking || v.timeout))
     throw Error('Remove model, thinking and timeout overrides for a main conversation event.')
   const payload: Data = main
@@ -204,13 +287,20 @@ export function instructions(v: Values, previous?: Data) {
   if (!main) {
     if (v.model || patch) payload.model = v.model || null
     if (v.thinking || patch) payload.thinking = v.thinking || null
-    if (v.timeout || patch) payload.timeoutSeconds = v.timeout ? integer(v.timeout, 1, 2147483647) : null
+    // Zero means no limit. A saved one stays as it is, and a new job leaves it out.
+    if (v.timeout && Number(v.timeout) === 0) {
+      if (patch && saved.timeoutSeconds !== 0) payload.timeoutSeconds = null
+    } else if (v.timeout || patch)
+      payload.timeoutSeconds = v.timeout ? integer(v.timeout, 1, 2147483647) : null
   }
   return { sessionTarget: v.target, payload }
 }
+// The gateway needs a name. Match the one the iPhone makes from the prompt.
+export const jobName = (prompt = '') =>
+  prompt.trim().replace(/\s+/g, ' ').slice(0, 48).trim() || 'Scheduled Job'
 export function timing(v: Values, previous?: Data) {
   return {
-    name: v.name,
+    name: v.name || jobName(v.prompt),
     // cron.update accepts a string, including an empty one to clear a prior description.
     ...(v.description || previous ? { description: v.description || '' } : {}),
     schedule: schedule(v, previous?.schedule),
@@ -218,43 +308,80 @@ export function timing(v: Values, previous?: Data) {
     deleteAfterRun: v.remove === 'true',
   }
 }
-export function deliveryFields(job: Data = {}, channels: string[] = []) {
+export function deliveryFields(
+  job: Data = {},
+  channels: [string, string][] = [],
+  create = false,
+): ClawField[] {
   const d = record(job.delivery)
-  const names = [...new Set([text(d.channel), ...channels].filter(Boolean))]
+  const channel = text(d.channel)
+  const announce = { key: 'mode', is: ['announce'] }
   return [
-    pick(
-      'mode',
-      'Delivery',
-      [
-        ['none', 'Keep on gateway'],
-        ['announce', 'Send to a channel'],
-        ['webhook', 'Send to a webhook'],
-      ],
-      text(d.mode),
-    ),
-    textField(
-      'channel',
-      'Channel',
-      d.channel,
-      true,
-      names.length
-        ? 'Available channels include ' + names.join(', ') + '.'
-        : 'For channel delivery, enter the channel and recipient.',
-    ),
-    textField(
-      'to',
-      'Recipient or HTTPS webhook',
-      d.mode === 'webhook' ? '' : d.to,
-      true,
-      d.mode === 'webhook' ? 'Enter the webhook again to replace the existing destination.' : '',
-    ),
-    textField('account', 'Channel account', d.accountId, true),
-    textField('thread', 'Thread', d.threadId, true),
-    toggle('best', 'Continue on delivery failure', d.bestEffort === true),
+    {
+      ours: true,
+      ...pick(
+        'mode',
+        'Delivery',
+        [
+          ['none', 'Keep on gateway'],
+          ['announce', 'Send to a channel'],
+          ['webhook', 'Send to a webhook'],
+        ],
+        text(d.mode),
+      ),
+      when: { key: 'target', not: ['main'] },
+      clears: ['to', 'account', 'thread'],
+    },
+    channels.length
+      ? {
+          ...pick(
+            'channel',
+            'Channel',
+            kept(channel, [['last', 'Last active channel'], ...channels.filter(([id]) => id !== 'last')]),
+            channel,
+            'Choose one destination. Changing it clears the previous recipient and thread.',
+          ),
+          ours: ['last'],
+          when: announce,
+          clears: ['to', 'account', 'thread'],
+        }
+      : {
+          ...textField(
+            'channel',
+            'Channel',
+            channel,
+            true,
+            'For channel delivery, enter the channel and recipient.',
+          ),
+          when: announce,
+        },
+    {
+      ...textField(
+        'to',
+        'Recipient or HTTPS webhook',
+        d.mode === 'webhook' ? '' : d.to,
+        true,
+        d.mode === 'webhook'
+          ? create
+            ? 'Leave this empty to use the saved webhook.'
+            : 'Enter the webhook again to replace the existing destination.'
+          : '',
+      ),
+      when: { key: 'mode', not: ['none'] },
+      clears: ['thread'],
+    },
+    { ...textField('account', 'Channel account', d.accountId, true), when: announce },
+    { ...textField('thread', 'Thread', d.threadId, true), when: announce },
+    {
+      ...toggle('best', 'Continue on delivery failure', d.bestEffort === true),
+      when: { key: 'mode', not: ['none'] },
+    },
   ]
 }
-export function delivery(v: Values, previous?: unknown) {
-  const mode = v.mode
+// `from` is the saved delivery this form started with. A job made on another device may
+// have no recipient. It keeps that, but a new channel here needs an exact one.
+export function delivery(v: Values, previous?: unknown, from = previous) {
+  const mode = v.mode || 'none'
   // cron.update keeps whatever is left out, so a cleared value is sent as null. cron.add refuses null.
   const saved = record(previous)
   const cleared = (...keys: string[]) =>
@@ -264,8 +391,18 @@ export function delivery(v: Values, previous?: unknown) {
       throw Error('Clear the recipient, channel, account and thread to disable delivery.')
     return { mode, ...cleared('channel', 'to', 'accountId', 'threadId') }
   }
-  if (!v.to) throw Error('Choose the exact recipient or webhook.')
-  const result: Data = { mode, to: v.to, bestEffort: v.best === 'true' }
+  // The last active channel already names its recipient.
+  const start = record(from)
+  const last =
+    mode === 'announce' &&
+    (v.channel === 'last' ||
+      (start.mode === mode && !text(start.to) && !!v.channel && start.channel === v.channel))
+  if (!v.to && !last) throw Error('Choose the exact recipient or webhook.')
+  const result: Data = {
+    mode,
+    ...(v.to ? { to: v.to } : cleared('to')),
+    bestEffort: v.best === 'true',
+  }
   if (mode === 'webhook') {
     if (v.channel || v.thread || v.account)
       throw Error('Remove the channel, account and thread for webhook delivery.')

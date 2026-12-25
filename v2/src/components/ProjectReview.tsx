@@ -1,8 +1,13 @@
 import { uiText } from '../shared/localization'
-import { useId, useState } from 'react'
-import { GitPullRequest } from 'lucide-react'
-import { projectRequest, diffLines } from '../shared/projectRequests'
-import { get, selectBot, setDraft, toast, useHQ } from '../store'
+import { errorWords } from '../shared/errorWords'
+import { useId, useState, type ReactNode } from 'react'
+import type { PullStatus } from '../shared/pullStatus'
+import { PullMark, pullSummary } from './PullMark'
+import { recheckPulls } from '../pullRequests'
+import { GitPullRequest, RefreshCw } from 'lucide-react'
+import { commentWords, diffLines, mergeTitle, projectRequest } from '../shared/projectRequests'
+import { set, useHQ, openOutside } from '../store'
+import { confirmRequest, sendRequest } from '../chatRequest'
 import { errorText } from '../shared/identity'
 import type { Ops } from '../shared/types'
 import { Button, Dialog, Feedback, Row, Section, copy, useResource } from './ui'
@@ -12,17 +17,34 @@ export function ProjectReview({
   project,
   chat,
   folders = [],
+  pull,
+  failing = false,
+  ready = false,
+  working = false,
+  close,
+  trigger,
 }: {
+  /** Another control that opens this review. */
+  trigger?: (open: () => void) => ReactNode
   folders?: string[]
+  // The chat's Bot is in the middle of a reply.
+  working?: boolean
+  // The row's own mark opens this review. Without one, a plain branch button does.
+  pull?: PullStatus
+  failing?: boolean
+  ready?: boolean
+  // Opened from a menu: there is no row to click, and closing it ends the review.
+  close?: () => void
   profile: string
   project: string
   chat?: { id: string; title?: string | null; git_branch?: string | null }
 }) {
   const ids = useId()
   const [folder, choose] = useState<string>()
-  const [request, review] = useState('')
   const bot = useHQ((s) => s.bots.find((b) => b.id === profile))
-  const [open, show] = useState(false)
+  const [open, setOpen] = useState(!!close)
+  const [linking, link] = useState(false)
+  const show = (on: boolean) => { setOpen(on); if (!on) close?.() }
   const [name, edit] = useState<string>()
   const [busy, save] = useState(false)
   const [failure, fail] = useState('')
@@ -36,42 +58,26 @@ export function ProjectReview({
           )
         : undefined,
     [open, profile, project, chat?.id],
+    !!chat,
   )
+  // An older answer stays on screen while a new one is read, or when it could not be.
+  const stale = !!chat && !!data.value && !!data.error
+  const lead = data.value?.items?.[data.value.leadIndex ?? 0]
+  const unknown = !!chat && !!data.value && !data.value.manual && (!lead || lead.state === 'unknown')
   const current = data.value?.repository
   const target = folder ?? current?.path ?? project
   const mirror = name ?? (current?.mirror ? current.publicRepo : '') ?? ''
-  async function stage() {
-    if (!chat || !request || !bot || busy || readonly) return
-    save(true)
-    try {
-      await selectBot(profile, chat.id)
-      const { key, threads, recording, host } = get()
-      const t = threads[key]
-      if (
-        !t ||
-        t.profile !== profile ||
-        t.sid !== chat.id ||
-        t.readonly ||
-        t.archived ||
-        t.error ||
-        t.loading ||
-        recording ||
-        host?.readOnly ||
-        t.submitting
-      ) {
-        toast('Reopen the project chat to check its status before adding a request.')
-        return
-      }
-      if (t.draft || t.files.length || t.links?.length || t.quoted) {
-        toast('Your draft is unchanged. Finish it before adding a review request.')
-        return
-      }
-      setDraft(request, key)
-      show(false)
-      review('')
-    } finally {
-      save(false)
-    }
+  // Chat info covers the chat these words go to.
+  function sending() {
+    show(false)
+    if (trigger) set({ modal: undefined })
+  }
+  function ask(words: string, title: string) {
+    if (!chat || busy || readonly) return
+    confirmRequest({ profile, id: chat.id, title, words, sending })
+  }
+  function comment(words: string) {
+    if (chat && !busy && !readonly) void sendRequest({ profile, id: chat.id, title: '', words, sending })
   }
   async function change(input: Ops['projectReviewChange'][0]) {
     if (busy || readonly) return
@@ -82,6 +88,8 @@ export function ProjectReview({
       edit(undefined)
       choose(undefined)
       data.reload()
+      // The marks and the repository on the project page follow this change.
+      recheckPulls(input.kind === 'mark' ? { profile, id: input.id } : undefined)
     } catch (e) {
       fail(errorText(e))
     } finally {
@@ -91,7 +99,12 @@ export function ProjectReview({
   const label = chat?.title || 'Untitled chat'
   return (
     <>
-      {chat ? (
+      {trigger ? (
+        trigger(() => show(true))
+      ) : close ? null : chat && pull ? (
+        <PullMark pull={pull} ready={ready} failing={failing} title={pullSummary(pull)}
+          label={'Branch and pull requests: ' + label + ', ' + pullSummary(pull)} open={() => show(true)} />
+      ) : chat ? (
         <Button
           plain
           size={15}
@@ -110,10 +123,6 @@ export function ProjectReview({
           label={chat ? 'Branch and pull requests' : 'Linked repository'}
           onClose={() => {
             if (!busy) {
-              if (request) {
-                review('')
-                return
-              }
               show(false)
               choose(undefined)
               edit(undefined)
@@ -122,31 +131,22 @@ export function ProjectReview({
           }}
         >
           <div className="dialog-body project-review">
-            {request ? (
-              <Section title={'Review request for ' + (bot?.name || profile)}>
-                <p>{request}</p>
-                <p>
-                  {uiText("Open")} {label} and place this request in the empty composer. Review it there before sending.
-                </p>
-                <div className="agent-actions">
-                  <button className="secondary" disabled={busy} onClick={() => review('')}>
-                    {uiText("Cancel")}
-                  </button>
-                  <button className="primary" disabled={busy || readonly} onClick={() => void stage()}>
-                    Add to chat draft
-                  </button>
-                </div>
-              </Section>
-            ) : (
-              <>
-                <Section title={chat ? label : project}>
+                <Section title={chat ? label : project} action={chat && (
+                  <Button plain icon={RefreshCw} size={15} data-page-refresh label={uiText('Refresh pull request')}
+                    busy={data.loading && !!data.value} disabled={data.loading || busy} onClick={data.reload} />
+                )}>
                   {chat?.git_branch && (
                     <Row action={() => void copy(chat.git_branch!)} detail={chat.git_branch}>
                       {uiText("Copy branch name")}
                     </Row>
                   )}
-                  <Feedback {...data} />
-                  {failure && <p role="alert">{failure}</p>}
+                  {stale ? <Feedback loading={false} error={uiText('Couldn’t load latest checks and changes.')} reload={data.reload} />
+                    : !(chat && data.value) && <Feedback {...data} />}
+                  {unknown && <Row>{uiText('No linked repository matched this chat’s branch.')}</Row>}
+                  {unknown && !readonly && project.startsWith('/') && project !== '/' && (
+                    <Row action={() => link(true)}>{uiText('Link repository…')}</Row>
+                  )}
+                  {failure && <p role="alert">{errorWords(failure)}</p>}
                   {data.value && !chat && (
                     <>
                       <Row
@@ -268,7 +268,8 @@ export function ProjectReview({
                         item={item}
                         bot={bot.name}
                         manual={!!data.value?.manual}
-                        request={review}
+                        working={working}
+                        request={ask}
                       />
                     )}
                     {item.summary && <Row>{item.summary}</Row>}
@@ -281,8 +282,13 @@ export function ProjectReview({
                       <Row key={index}>{comment}</Row>
                     ))}
                     {item.url && (
-                      <Row action={() => void window.hq.call('external', { url: item.url! }).catch(toast)}>
+                      <Row action={() => openOutside(item.url!)}>
                         Review comments on GitHub
+                      </Row>
+                    )}
+                    {item.url && (
+                      <Row action={() => openOutside(item.url + '/commits')}>
+                        {uiText('View commits')}
                       </Row>
                     )}
                     {!!item.checks.length && (
@@ -304,7 +310,8 @@ export function ProjectReview({
                               <ReviewPatch
                                 key={j}
                                 change={change}
-                                request={!readonly && chat ? review : undefined}
+                                bot={bot?.name || profile}
+                                request={!readonly && chat ? comment : undefined}
                               />
                             ) : (
                               <Row key={j}>{file}</Row>
@@ -315,11 +322,10 @@ export function ProjectReview({
                     )}
                   </Section>
                 ))}
-              </>
-            )}
           </div>
         </Dialog>
       )}
+      {linking && <ProjectReview profile={profile} project={project} close={() => { link(false); data.reload() }} />}
     </>
   )
 }
@@ -329,17 +335,19 @@ function ReviewRequests({
   item,
   bot,
   manual,
+  working,
   request,
 }: {
   item: Item
   bot: string
   manual: boolean
-  request: (text: string) => void
+  working: boolean
+  request: (words: string, title: string) => void
 }) {
   const { merge, fix } = projectRequest(item, manual)
   return (
     <>
-      {fix && <Row action={() => request(fix)}>{uiText("Ask")} {bot} to fix checks…</Row>}
+      {fix && <Row action={() => request(fix, uiText('Ask %@ to fix checks').replace('%@', () => bot))}>{uiText('Ask %@ to fix checks…').replace('%@', () => bot)}</Row>}
       {merge && (
         <Row
           detail={
@@ -349,9 +357,9 @@ function ReviewRequests({
                 ? 'This is still a draft.'
                 : undefined
           }
-          action={() => request(merge)}
+          action={() => request(merge, mergeTitle(item, bot, working, uiText))}
         >
-          {uiText("Ask")} {bot} to merge…
+          {uiText('Ask %@ to merge…').replace('%@', () => bot)}
         </Row>
       )}
     </>
@@ -359,9 +367,11 @@ function ReviewRequests({
 }
 function ReviewPatch({
   change,
+  bot,
   request,
 }: {
   change: Item['patches'][number]
+  bot: string
   request?: (text: string) => void
 }) {
   const [line, pick] = useState<number>()
@@ -390,13 +400,13 @@ function ReviewPatch({
       {selected && request && (
         <label>
           Comment on {where}
-          <textarea className="field" value={note} onChange={(e) => write(e.target.value)} />
+          <textarea className="field" value={note} placeholder={uiText('Ask %@ about this line…').replace('%@', () => bot)} onChange={(e) => write(e.target.value)} />
           <button
             className="secondary"
             disabled={!note.trim()}
-            onClick={() => request('Review ' + where + '\n' + note.trim())}
+            onClick={() => request(commentWords(change.path, selected.line!, selected.text, note))}
           >
-            Review comment
+            {uiText('Send to %@').replace('%@', () => bot)}
           </button>
         </label>
       )}

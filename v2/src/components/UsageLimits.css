@@ -77,6 +77,10 @@
   font-weight: 600;
   color: var(--muted);
 }
+/* A stand-in for a missing logo, so it is drawn and never read as the button’s text. */
+.limit-initials::before {
+  content: attr(data-initials);
+}
 .limit-initials {
   font-size: var(--type-badge);
   font-weight: 600;
@@ -193,6 +197,12 @@
 }
 .limit-refreshing svg {
   animation: spin 0.9s linear infinite;
+}
+.account-offer {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 13px 12px;
 }
 .limit-providers {
   min-height: 0;
@@ -471,6 +481,23 @@ button.limit-summary:hover {
     opacity: 0;
     transform: translateY(-4px);
   }
+}
+.limit-row {
+  position: relative;
+}
+/* The bell keeps its own column, so a reading never runs under it. */
+.limit-row > .limit-allowance {
+  padding-right: 34px;
+}
+.limit-row > .limit-remind {
+  position: absolute;
+  top: 5px;
+  right: 2px;
+  opacity: 0;
+}
+.limit-row:is(:hover, :focus-within) > .limit-remind,
+.limit-remind[data-shown] {
+  opacity: 1;
 }
 button.limit-allowance:is(:hover, [aria-pressed='true']) {
   background: color-mix(in srgb, var(--meter-color) 8%, transparent);

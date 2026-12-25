@@ -3,6 +3,7 @@ import type {CanonicalProfileRow as Profile,CanonicalProfilesResult,ProfilesConf
 import type {Hermes} from './gateway'
 import {SealedFile,type VaultCipher} from './continuity'
 import {record} from '../src/shared/identity'
+import {sharedGroupPhoto} from '../src/shared/appGroups'
 import {appRoom,canDrive,combineLog,digest,entryId,envelopeFor,groupMeta,identity,memberGroups,parseMirror,retainLog,roomChanged,roomRevision,rosterMeta,seatId,type AppRoom,type Entry,type Mirror,type Seat} from './groupMirror'
 
 export type RoomTurn={id:string;signature:string;author:string;owner:string;session:string;before:number;thread:string;last:string;start:number;generation?:number;admission?:string;members:string;stopped?:boolean}
@@ -12,6 +13,8 @@ export type SavedGroup={
  dismissals?:import('../src/shared/appGroups').AppStatus['dismissals']
  log:Entry[]
  holds:string[]
+ /** A photo the shared copy had no space for, shown here until that room changes elsewhere. */
+ photo?:{image:string;revision:number}
  activity:Activity[]
  sessions:Record<string,{sid:string;owner:string;anchor?:string}>
  waiting?:RoomTurn
@@ -98,6 +101,7 @@ export class GroupRepository {
      // Only extend a room present on this account. A tombstone always wins.
      const local=this.saved(id)
      room.log=retainLog(combineLog(local.log,room.log))
+     if(!room.image&&local.photo?.revision===room.revision&&sharedGroupPhoto(local.photo.image))room.image=local.photo.image
      const seats=new Set(room.members.map(seatId))
      const holds=local.holds.filter(name=>seats.has(name))
      if(holds.length!==local.holds.length||!isDeepStrictEqual(room.log,local.log)){
@@ -168,7 +172,7 @@ export class GroupRepository {
  }
  // A name or membership change is a small transaction across the member
  // profiles and the mirror. Undo only our own membership changes on failure.
- async change(input:{id:string;expected?:number;create?:{name:string;members:Seat[];roomId:string};modify?:(room:AppRoom)=>AppRoom|undefined}){
+ async change(input:{id:string;expected?:number;create?:{name:string;members:Seat[];roomId:string;image?:string};modify?:(room:AppRoom)=>AppRoom|undefined}){
    return this.lock(async()=>{
      this.checkOwner();this.guard()
      const {rows,profile,mirror}=await this.read()
@@ -181,7 +185,7 @@ export class GroupRepository {
      }
      if(!create&&(!before||roomRevision(before)!==input.expected))throw Error(roomChanged)
      if(before&&(this.saved(before.id).pending.length||this.saved(before.id).waiting))throw Error('Finish the group discussion first.')
-     const next=create?appRoom(create.name,create.members,create.roomId):input.modify?.(before!)
+     const next=create?{...appRoom(create.name,create.members,create.roomId),image:create.image}:input.modify?.(before!)
      if(next&&!isDeepStrictEqual(next.members,before?.members)&&next.members.some(m=>canDrive(m)&&!this.paths.has(m.name)))
        throw Error('A member is no longer available. Refresh the Bot list and review the group.')
      if(next&&[...this.rooms.values()].some(r=>r.id!==input.id&&r.name.toLowerCase()===next.name.toLowerCase()))throw Error('This group name is already in use.')
@@ -226,6 +230,7 @@ export class GroupRepository {
      }
      const check=await this.read()
      if(!published||next&&!check.mirror.rooms.has(next.id)||!next&&check.mirror.rooms.has(input.id))throw Error(unsupported)
+     if(next)this.keepPhotos(next,data)
      this.absorb(check.mirror)
      if(!next){
        this.files.get(input.id)?.clear()
@@ -233,6 +238,42 @@ export class GroupRepository {
        return
      }
      return this.room(next.id)
+   })
+ }
+ // A photo the shared copy had to give up stays visible here, in this group and in any other that made room for it.
+ private keepPhotos(next:AppRoom,written:ReturnType<typeof envelopeFor>){
+   for(const room of this.rooms.values())if(room.id!==next.id)this.keepPhoto(room,written)
+   this.keepPhoto(next,written)
+ }
+ private keepPhoto(room:AppRoom,written:ReturnType<typeof envelopeFor>){
+   const stored=record(record(written.rooms)[room.key])
+   const local=this.saved(room.id)
+   const photo=room.image&&!stored.image?{image:room.image,revision:Number(stored.revision)}:undefined
+   if(isDeepStrictEqual(photo,local.photo))return
+   local.photo=photo
+   this.save(room.id)
+ }
+ // The photo is independent of a discussion, so it never waits for one. Only the newest shared copy is changed.
+ async photo(id:string,image:string|null){
+   return this.lock(async()=>{
+     for(let attempt=0;attempt<4;attempt++){
+       this.checkOwner();this.guard()
+       const {profile,mirror}=await this.read()
+       this.absorb(mirror)
+       const room=this.room(id)
+       const {image:_photo,...raw}=room.raw
+       const next={...room,raw,image:image??undefined}
+       const data=envelopeFor(mirror,room,next,(profile.ui_meta_revisions?.[groupMeta]??0)+1)
+       if(!await this.write(profile,groupMeta,data))continue
+       const check=await this.read()
+       const stored=check.mirror.rooms.get(id)
+       const written=record(record(data.rooms)[next.key]).image
+       if(!stored||stored.image!==written)throw Error(unsupported)
+       this.keepPhotos(next,data)
+       this.absorb(check.mirror)
+       return {room:this.room(id),shared:written===next.image}
+     }
+     throw Error(conflict)
    })
  }
  // Retry a log append on a newer revision only when the identity is intact.
@@ -257,6 +298,7 @@ export class GroupRepository {
        const stored=check.mirror.rooms.get(id)
        if(!stored||!stored.log.some(e=>entryId(e)===entryId(entry)))throw Error(unsupported)
        this.saved(id).log=log
+       this.keepPhotos(next,data)
        this.save(id)
        this.absorb(check.mirror)
        return this.room(id)

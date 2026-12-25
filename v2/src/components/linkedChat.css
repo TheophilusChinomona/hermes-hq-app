@@ -17,7 +17,7 @@
   grid-template-columns:
     minmax(calc(var(--control-size) + 20px), 1fr)
     minmax(0, max-content)
-    minmax(calc(3 * var(--control-size) + 20px), 1fr);
+    minmax(calc(4 * var(--control-size) + 20px), 1fr);
 }
 .linked-chat .head-right {
   right: calc(12px + var(--control-size));
@@ -82,6 +82,9 @@ body:has(.mac-shell) .linked-chat.session-drawer header {
   color: var(--muted);
   font-size: var(--type-control);
 }
+.linked-chat .linked-status .link {
+  min-height: 24px;
+}
 .linked-chat .linked-approval {
   background: var(--soft);
   border-radius: var(--radius-group);
@@ -110,4 +113,24 @@ body:has(.mac-shell) .linked-chat.session-drawer header {
 }
 .linked-chat .linked-approval .field {
   max-width: 100%;
+}
+.linked-chat .file-chip > button:first-child {
+  min-width: 0;
+}
+.linked-model .model-query {
+  padding-top: var(--gap-standard);
+}
+.linked-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.linked-media {
+  display: block;
+  width: 100%;
+  max-height: 62dvh;
+}
+.linked-review {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

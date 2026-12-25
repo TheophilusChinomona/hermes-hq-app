@@ -4,6 +4,7 @@ import { processNotice } from './backgroundText'
 import { chunks } from './chat-steps'
 import type { Message } from './types'
 import { memoAsText } from './voiceMemo'
+import { displayMetadata } from './reactions'
 
 // Use the same settled bubbles as the chat. A delivery, a folded exchange or
 // an action's boilerplate can be newer than the last reply meant for the person.
@@ -44,12 +45,29 @@ export function alertMessages(rows: Message[]) {
   return messages
 }
 
+// A turn another Bot started streams its answer before the gateway stores that
+// it went to that Bot alone. Stored rows carry the decision; words never do.
+export function withheldTurn(rows: Record<string, unknown>[], run?: string, row?: number) {
+  return rows.some(stored => {
+    const meta = displayMetadata(stored.display_metadata)
+    return meta.bot_reply_withheld === true && stored.role === 'assistant' &&
+      (row !== undefined && stored.row_id === row || !!run && meta.silence_admission_id === run)
+  })
+}
+
 // An incomplete local transcript can start with the answer to a Bot DM.
 // Only an exact match can veto an alert. Older history may lag the socket.
 export function replyForPerson(rows: Message[], id:string, text:string) {
   const last=rows.findLast(m=>m.role==='assistant' && !m.pending && !m.commentary)
   if(!last || (id.startsWith('row:') ? id!==last.id : !text || last.text!==text))return true
   return alertMessages(rows).some(m=>m.id===last.id)
+}
+
+/** What the latest finished turn left for the person, or `none` when it left nothing. */
+export function finishedReply(rows: Message[]): { kind: 'reply' | 'failed' | 'none'; text: string } {
+  const last = rows.findLast(m => (m.role === 'assistant' || m.role === 'error' || m.update?.kind === 'job') && !m.pending && !m.commentary)
+  if (!last || unreadMessages(rows).at(-1)?.id !== last.id) return { kind: 'none', text: '' }
+  return { kind: last.role === 'error' ? 'failed' : 'reply', text: last.text }
 }
 
 export function unreadTime(rows: Message[], more: boolean) {

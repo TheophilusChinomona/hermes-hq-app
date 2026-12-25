@@ -7,6 +7,7 @@ import {
   lines,
   longField,
   numberField,
+  ours,
   parts,
   pathPatch,
   pick,
@@ -19,6 +20,9 @@ import {
   validKey,
   type Data,
   type Values,
+  chip,
+  sentence,
+  setupChip,
 } from './fields'
 import { row, screen, type Page } from './page'
 import { optionalConfig, patch } from './config'
@@ -56,6 +60,13 @@ function probe(p: Page, provider: string, profileId?: string) {
     },
   )
 }
+const signIn: Record<string, string> = {
+  oauth: 'Signed in',
+  api_key: 'API key',
+  apikey: 'API key',
+  'api-key': 'API key',
+  token: 'Token',
+}
 function account(p: Page, r: Data, caps: Data) {
   const provider = text(r.provider),
     name = text(r.displayName) || provider,
@@ -72,9 +83,9 @@ function account(p: Page, r: Data, caps: Data) {
     return { agentId, provider, ...(selected.length ? { profileIds: selected } : {}) }
   }
   p.group(name, [
-    row(
+    { ...row(
       name,
-      parts(r.status, at(r, 'expiry', 'label'), usage.plan, usage.summary, at(r, 'apiKey', 'source')),
+      parts(at(r, 'expiry', 'label'), usage.plan, usage.summary, sentence(at(r, 'apiKey', 'source'))),
       probe(p, provider),
       caps.apiKeySupported !== false &&
         p.operation(
@@ -113,16 +124,21 @@ function account(p: Page, r: Data, caps: Data) {
             'Start a ' + name + ' sign-in on this gateway.',
           ),
         ),
-    ),
+    ), status: chip(r.status) },
     ...rows(usage.windows).map((w) =>
       typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent)
         ? { ...row(text(w.label) || 'Usage'), allowanceLeft: 100 - w.usedPercent }
         : row(text(w.label) || 'Usage', 'Unavailable'),
     ),
     ...profiles.map((a) =>
-      row(
+      ({ ...row(
         label(a, 'displayName', 'email', 'profileId'),
-        parts(a.profileId, a.type, a.source, a.status, at(a, 'expiry', 'label')),
+        parts(
+          a.displayName || a.email ? a.profileId : '',
+          signIn[text(a.type).toLowerCase()] ?? sentence(a.type),
+          sentence(a.source),
+          at(a, 'expiry', 'label'),
+        ),
         probe(p, provider, text(a.profileId)),
         a.logoutSupported === true &&
           p.operation(
@@ -133,7 +149,7 @@ function account(p: Page, r: Data, caps: Data) {
             { agentId, provider, profileIds: [a.profileId] },
             { danger: true },
           ),
-      ),
+      ), status: chip(a.status) }),
     ),
     !profiles.length &&
       !!r.apiKey &&
@@ -245,6 +261,11 @@ export function searchCredentialPath(raw: unknown): string[] | undefined {
     (path[0] === 'plugins' && path[1] === 'entries')
   return allowed ? path : undefined
 }
+const routes: Record<string, string> = {
+  managed: 'Search provider',
+  native: 'The model searches by itself',
+  none: 'No search',
+}
 function searchRoute(model: Data = {}) {
   return screen('Search route', (page) => search(page, model))
 }
@@ -263,13 +284,12 @@ export async function search(p: Page, model: Data = {}) {
   const selected = text(settings.provider)
   if (selected && !options.some(([id]) => id === selected)) options.push([selected, selected])
   p.group('Search route', [
-    row(
-      label(route, 'label', 'kind') || 'Search provider',
+    { ...row(
+      text(route.label) || routes[text(route.kind)] || sentence(route.kind) || 'Search provider',
       parts(
-        configured,
+        installed.length ? options.find(([id]) => id === configured)?.[1] ?? configured : configured,
         route.reason,
         at(result, 'model', 'runtimeLabel'),
-        result.enabled === false ? 'Off' : 'On',
       ),
       p.link('Preview another model', (v) => searchRoute(modelPair(v)), [
         textField('model', 'Model', '', true, 'Enter provider/model or leave empty for the current model.'),
@@ -304,13 +324,33 @@ export async function search(p: Page, model: Data = {}) {
             }),
           },
         ),
-    ),
+    ), status: chip(result.enabled === false ? 'off' : 'on') },
+    !!p.host.newChat &&
+      ours(
+        row(
+          'Test in chat',
+          'Open a new chat with this agent and model selected. Nothing is sent automatically.',
+          p.edit(
+            'Test in chat',
+            'webSearch.status',
+            [],
+            'Open a new chat with this agent and model selected. Nothing is sent automatically.',
+            async () => {
+              const provider = text(model.modelProvider),
+                id = text(model.modelId)
+              p.host.newChat!(p.profile, provider && id ? { provider, id } : undefined)
+              return ''
+            },
+            { grant: 'write' },
+          ),
+        ),
+      ),
     row(
       'Web search defaults',
       parts(
         settings.maxResults ? text(settings.maxResults) + ' results' : '',
         settings.timeoutSeconds ? text(settings.timeoutSeconds) + ' seconds' : '',
-      ),
+      ) || 'Which service searches, how many results and how long to wait.',
       patch(
         p,
         base,
@@ -344,19 +384,9 @@ export async function search(p: Page, model: Data = {}) {
     providers.map((r) => {
       const path = searchCredentialPath(r.credentialPath)
       const name = label(r, 'label', 'id')
-      return row(
+      return { ...row(
         name,
-        parts(
-          r.available
-            ? 'Ready'
-            : r.installed === false
-              ? 'Not installed'
-              : r.configured
-                ? 'Configured'
-                : 'Needs setup',
-          r.credentialSource,
-          r.hint,
-        ),
+        parts(sentence(r.credentialSource), r.hint),
         !!path &&
           patch(
             p,
@@ -366,7 +396,7 @@ export async function search(p: Page, model: Data = {}) {
             [secretField('key', 'Search API key')],
             (v) => pathPatch(path, v.key),
           ),
-      )
+      ), status: setupChip(r) }
     }),
   )
 }

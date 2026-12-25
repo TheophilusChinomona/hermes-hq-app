@@ -236,6 +236,54 @@ test('unavailable owners keep their pins, without offering previews or running s
   expect(server.calls.filter((c) => c.method === 'cron.manage' && c.profile === 'tulip')).toEqual([])
 })
 
+test('a change asked in Tiles keeps the design before it and the new one with what was asked', async ({
+  hq: { page, app, server, dir },
+}) => {
+  const report = pin(dir, 'Workshop')
+  await writeFile(report.value, '<h1>Early plan</h1>')
+  const board = dashboard(server, [report])
+  await app.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async (...args: unknown[]) => {
+      const options = args.at(-1) as Electron.MessageBoxOptions
+      process.env.QA19_ASKED = (process.env.QA19_ASKED ?? '') + options.buttons![1] + ';'
+      return { response: 1, checkboxChecked: false }
+    }
+  })
+  await jasper(page)
+  const tiles = await open(page)
+  await button(tiles, 'Show preview for Workshop').click()
+  await expect(tiles.frameLocator('iframe').locator('h1')).toHaveText('Early plan')
+  await button(tiles, 'Options for Workshop').click()
+  await menu(page, 'Change with Bot').click()
+  await expect(page.getByRole('dialog', { name: 'Change with Bot' })).toContainText(
+    'HQ keeps the current design in Versions.',
+  )
+  await page.getByLabel('What should change?').fill('hold for totals')
+  // The Bot is asked in a chat of its own, without a draft to review.
+  await button(page.getByRole('dialog', { name: 'Change with Bot' }), 'Change').click()
+  const history = () =>
+    readFile(join(dir, 'Workshop.versions', 'versions.json'), 'utf8')
+      .then(JSON.parse)
+      .catch(() => undefined)
+  await expect.poll(async () => (await history())?.versions).toMatchObject([{ number: 1, kind: 'first' }])
+  const sid = () => server.profiles[0].ui_meta[tileWorkKey]?.data.open[0]?.sid
+  await expect.poll(sid, { timeout: 25_000 }).toBeTruthy()
+  await writeFile(report.value, '<h1>Plan with totals</h1>')
+  server.complete('jasper', 'Totals are in. MEDIA: ' + report.value, sid())
+  await expect
+    .poll(async () => (await history())?.versions)
+    .toMatchObject([{ number: 1 }, { number: 2, kind: 'changed', what: 'hold for totals' }])
+  expect(await readFile(join(dir, 'Workshop.versions', 'v1.html'), 'utf8')).toBe('<h1>Early plan</h1>')
+  await expect.poll(() => board().pins[0].version).toBe(2)
+  await open(page)
+  await button(tiles, 'Options for Workshop').click()
+  await menu(page, 'Versions').click()
+  const versions = page.getByRole('dialog', { name: 'Versions of Workshop' })
+  await expect(versions).toContainText('Version 2 · Current')
+  await expect(versions).toContainText('hold for totals')
+  expect(await app.evaluate(() => process.env.QA19_ASKED ?? '')).not.toContain('Save version')
+})
+
 test('version review rejects a concurrent change, confirms rollback and refreshes the board and share preview', async ({
   hq: { page, app, server, dir, resize },
 }, testInfo) => {
@@ -264,12 +312,14 @@ test('version review rejects a concurrent change, confirms rollback and refreshe
   await button(tiles, 'Options for Workshop').click()
   await menu(page, 'Versions').click()
   const versions = page.getByRole('dialog', { name: 'Versions of Workshop' })
-  await button(versions, 'Save version').click()
+  // Opening Versions keeps the design as it was found, without asking.
   await expect(versions).toContainText('Version 1 · Current')
+  await expect(versions).toContainText('The tile when versions began')
   await writeFile(report.value, html('Second plan'))
   await button(versions, 'Refresh versions').click()
-  await button(versions, 'Save version').click()
   await expect(versions).toContainText('Version 2 · Current')
+  await expect(versions).toContainText('Changed in a chat')
+  await expect(button(versions, 'Save version')).toHaveCount(0)
   await expect.poll(() => board().pins[0].version).toBe(2)
   await page.keyboard.press('Escape')
   await expect(gridTitle).toHaveText('Second plan')
@@ -360,21 +410,19 @@ test('duplicate review preserves local drafts, and only the requested copy is pi
   await jasper(page)
   const one = await open(page)
   await button(one, 'Show preview for Workshop').click()
-  await button(one, 'Options for Workshop').click()
-  await menu(page, 'Duplicate with Bot').click()
-  await page.getByLabel('What should change?').fill('Use a monthly view')
+  await button(one, 'Add Tile').click()
+  await page.getByLabel('What should this tile show?').fill('Use a monthly view')
   await button(page, 'Review in chat').click()
   const draft = page.locator('#composer')
-  await expect(draft).toHaveValue(/Keep the original untouched.*Use a monthly view/)
+  await expect(draft).toHaveValue(/Use a monthly view/)
   const text = await draft.inputValue()
   expect(server.profiles[0].ui_meta[tileWorkKey]).toBeUndefined()
   await open(page)
   await expect(one.locator('.tile-request')).toContainText('Draft')
-  await button(one, 'Options for Workshop').click()
-  await menu(page, 'Change with Bot').click()
-  await page.getByLabel('What should change?').fill('Show totals')
+  await button(one, 'Add Tile').click()
+  await page.getByLabel('What should this tile show?').fill('Show totals')
   await button(page, 'Review in chat').click()
-  await expect(page.getByRole('dialog', { name: 'Change with Bot' })).toContainText('unsent new chat')
+  await expect(page.getByRole('dialog', { name: 'Add Tile' })).toContainText('unsent new chat')
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: /Discard/ }).click()
   const keys = await page.evaluate(
@@ -637,7 +685,11 @@ test.describe('Tiles with the disposable local scheduler', () => {
     const editor = updates.locator('.job-editor')
     const time = editor.getByLabel('Time', { exact: true })
     await expect(editor.getByLabel('Instructions for Atlas')).toHaveValue(/Exhibition\.html/)
-    await expect(editor.getByLabel('Deliver results to')).toHaveValue('local')
+    await expect(
+      editor
+        .getByRole('group', { name: 'Send Results To' })
+        .getByRole('checkbox', { name: 'Run History Only' }),
+    ).toBeChecked()
     await expect(time).toHaveValue('08:00')
     await time.fill('09:45')
     await button(editor, 'Create job').click()
@@ -725,8 +777,11 @@ test('reviewed in-place changes follow the matching Bot chat and retain the orig
   await expect(tiles.frameLocator('iframe').locator('p')).toHaveText('Revised draft')
   await expect.poll(() => work().open).toEqual([])
   expect(board().pins).toHaveLength(1)
+  // The changed design is kept beside the move, and this tile had no history yet.
+  await expect.poll(() => board().pins[0].version).toBe(1)
   expect(board().pins[0]).toMatchObject({
     ...source,
+    version: 1,
     sessionId: request.sid,
     sessionTitle: expect.any(String),
     chatAt: expect.any(Number),

@@ -1,8 +1,12 @@
+import { say } from '../dialogText'
+import { accessHeaders } from '../remoteAuth'
+import type { AccessToken } from '../../src/shared/gateways'
 import { clipboard, dialog, nativeImage, shell, type BrowserWindow } from 'electron'
 import { basename } from 'node:path'
 import { open, stat, readFile, writeFile } from 'node:fs/promises'
 import { ClawWindows } from './windows'
 import { validExternalUrl } from './isolation'
+import { browserLink } from './browserImages'
 import { openClawDeviceId, type OpenClawCredentials } from '../openClawTransport'
 import { approveDevice } from '../deviceApproval'
 import type { HostOps } from './page'
@@ -11,8 +15,8 @@ import type { HostOps } from './page'
 // Only an explicit Copy in this sheet puts a short-lived setup value on the clipboard.
 export function clawHost(
   owner: () => BrowserWindow | null,
-  account: () => { base: string; device: OpenClawCredentials },
-): HostOps {
+  account: () => { base: string; device: OpenClawCredentials; access?: AccessToken },
+): HostOps & { serve: (url: string) => Response | undefined } {
   const windows = new ClawWindows(account)
   const current = () => {
     const win = owner()
@@ -24,12 +28,13 @@ export function clawHost(
     deviceId: () => openClawDeviceId(account().device),
     gateway: () => account().base,
     fingerprint: () => account().device.tlsFingerprint,
+    headers: () => accessHeaders(account().access),
     async terminalFiles() {
       const win = current()
       const result = await dialog.showOpenDialog(win, {
-        title: 'Upload to the OpenClaw terminal',
-        buttonLabel: 'Upload',
-        message: 'Choose files to send to this gateway. Up to 16 MB per file.',
+        title: say('Upload to the OpenClaw terminal'),
+        buttonLabel: say('Upload'),
+        message: say('Choose files to send to this gateway. Up to 16 MB per file.'),
         properties: ['openFile', 'multiSelections'],
       })
       if (result.canceled) return []
@@ -63,6 +68,22 @@ export function clawHost(
       await windows.open('', title, source)
     },
     widget: (view) => windows.widget(view),
+    frame: (view, id) => windows.frame(view, id),
+    unframe: (id) => windows.unframe(id),
+    serve: (url) => windows.serve(url),
+    async confirmWidget(widget, title, detail) {
+      const win = current()
+      const result = await dialog.showMessageBox(win, {
+        type: 'question',
+        message: title,
+        detail: widget + '\n\n' + detail,
+        buttons: [say('Cancel'), say('Continue')],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      })
+      if (result.response !== 1 || current() !== win) throw Error('Declined.')
+    },
     download: (url, signal) => windows.download(url, signal),
     media: (path, signal) => windows.media(path, signal),
     async save(filename, data, valid) {
@@ -102,17 +123,24 @@ export function clawHost(
       await clipboard.writeText(value)
     },
     open: (url) => shell.openExternal(validExternalUrl(url)),
+    browse: async (url) => {
+      current()
+      const link = browserLink(url)
+      if (!link) throw Error('This address cannot be opened.')
+      await shell.openExternal(link)
+    },
     async confirmExternal(url, host) {
       const win = current()
       const checked = new URL(validExternalUrl(url))
       const result = await dialog.showMessageBox(win, {
         type: 'question',
-        message: 'Open ' + (host || checked.host) + ' in your browser?',
+        message: say('Open %@ in your browser?', host || checked.host),
         detail:
-          'This OpenClaw gateway advertised a Control UI on a different address:\n\n' +
+          say('This OpenClaw gateway advertised a Control UI on a different address:') +
+          '\n\n' +
           checked.origin +
           checked.pathname,
-        buttons: ['Cancel', 'Open'],
+        buttons: [say('Cancel'), say('Open')],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
@@ -120,7 +148,7 @@ export function clawHost(
       return result.response === 1 && current() === win
     },
     approve: () => approveDevice('gatewayEdit'),
-    async reveal(title, detail, qr) {
+    async reveal(title, detail, qr, command) {
       const win = current()
       const controller = new AbortController()
       const hide = () => controller.abort()
@@ -137,18 +165,23 @@ export function clawHost(
           message: title,
           detail,
           icon,
-          buttons: ['Hide', 'Copy for one minute'],
+          buttons: [
+            say('Hide'),
+            say('Copy for one minute'),
+            ...(command ? [say('Copy node CLI command')] : []),
+          ],
           cancelId: 0,
           defaultId: 0,
           noLink: true,
           signal: controller.signal,
         })
-        if (choice.response === 1 && !controller.signal.aborted && current() === win) {
-          await clipboard.writeText(detail)
+        const chosen = choice.response === 1 ? detail : choice.response === 2 ? command : undefined
+        if (chosen && !controller.signal.aborted && current() === win) {
+          await clipboard.writeText(chosen)
           setTimeout(() => {
             void clipboard
               .readText()
-              .then((text) => (text === detail ? clipboard.clear() : undefined))
+              .then((text) => (text === chosen ? clipboard.clear() : undefined))
               .catch(() => {})
           }, 60000).unref()
         }
@@ -161,8 +194,8 @@ export function clawHost(
     async avatar() {
       const win = current()
       const choice = await dialog.showOpenDialog(win, {
-        title: 'Choose an OpenClaw profile photo',
-        buttonLabel: 'Use photo',
+        title: say('Choose an OpenClaw profile photo'),
+        buttonLabel: say('Use photo'),
         properties: ['openFile'],
         filters: [{ name: 'Image', extensions: ['jpg', 'jpeg', 'png'] }],
       })
@@ -182,9 +215,9 @@ export function clawHost(
       const confirm = await dialog.showMessageBox(win, {
         type: 'question',
         icon: resized,
-        message: 'Use this photo on OpenClaw?',
-        detail: 'This photo will be visible to people on this gateway.',
-        buttons: ['Cancel', 'Upload photo'],
+        message: say('Use this photo on OpenClaw?'),
+        detail: say('This photo will be visible to people on this gateway.'),
+        buttons: [say('Cancel'), say('Upload photo')],
         defaultId: 0,
         cancelId: 0,
       })

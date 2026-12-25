@@ -248,3 +248,219 @@ test('clearing a saved stagger runs the job exactly on schedule', async () => {
   assert.deepEqual((sent() as { schedule: unknown }).schedule, { kind: 'cron', expr: '0 9 * * *' })
   a.service.clear()
 })
+test('every Bot’s jobs share one list, and a new job there can choose its Bot', async () => {
+  const { a } = fixture()
+  Object.assign(a.methods, {
+    'cron.status': () => ({ enabled: true, jobs: 2, nextWakeAtMs: Date.now() + 3600000 }),
+    'channels.status': () => ({ channelOrder: ['sample'], channelLabels: { sample: 'Sample chat' } }),
+    'models.list': () => ({
+      models: [
+        { id: 'writer', provider: 'sample', name: 'Writer' },
+        { id: 'retired', provider: 'sample', available: false },
+      ],
+    }),
+  })
+  const list = await a.open('schedules')
+  assert.match(JSON.stringify(list), /Enabled · 2 jobs · Next wake/)
+  const every = await a.visit(list, 'All jobs')
+  assert.ok(JSON.stringify(every).includes('Daily proof') && JSON.stringify(every).includes('@maple'))
+  const form = a.actions(every).find((c) => c.label === 'New job')!.fields
+  const options = (key: string) => form.find((f) => f.key === key)?.options?.map(([id]) => id)
+  assert.deepEqual(options('model'), ['', 'sample/writer'])
+  assert.deepEqual(options('channel'), ['last', 'sample'])
+  assert.deepEqual(options('target'), ['isolated', 'main', 'current'])
+  await a.apply(every, 'New job', {
+    agent: 'maple',
+    prompt: 'Sort the\nproofs',
+    schedule: 'every monday at 8:30',
+    target: 'current',
+    model: 'sample/writer',
+    thinking: 'high',
+    mode: 'announce',
+    channel: 'last',
+    now: 'true',
+  })
+  assert.deepEqual(a.sent('cron.add'), [
+    {
+      agentId: 'maple',
+      name: 'Sort the proofs',
+      schedule: { kind: 'cron', expr: '30 8 * * 1' },
+      wakeMode: 'now',
+      deleteAfterRun: false,
+      sessionTarget: 'current',
+      payload: { kind: 'agentTurn', message: 'Sort the\nproofs', model: 'sample/writer', thinking: 'high' },
+      delivery: { mode: 'announce', channel: 'last', bestEffort: false },
+      enabled: true,
+    },
+  ])
+  assert.deepEqual(a.sent('cron.run'), [{ id: 'new', mode: 'force' }])
+  a.service.clear()
+})
+test('answers hidden by another choice are never sent', async () => {
+  const { a } = fixture()
+  const review = await a.review(await a.open('schedules'), 'New job', {
+    prompt: 'Check ink',
+    target: 'main',
+    model: 'sample/writer',
+    timeout: '90',
+    mode: 'announce',
+    channel: 'sample',
+    to: 'studio',
+    schedule: 'every 2h',
+    tz: 'America/Chicago',
+  })
+  assert.ok(!review.items.some(([name]) => ['Model', 'Delivery', 'Cron time zone'].includes(name)))
+  const list = await a.open('schedules')
+  await a.apply(list, 'New job', {
+    prompt: 'Check ink',
+    target: 'main',
+    model: 'sample/writer',
+    mode: 'announce',
+    schedule: 'every 2h',
+    tz: 'America/Chicago',
+  })
+  const [sent] = a.sent('cron.add')
+  assert.deepEqual(sent.payload, { kind: 'systemEvent', text: 'Check ink' })
+  assert.deepEqual(sent.delivery, { mode: 'none' })
+  assert.deepEqual(sent.schedule, { kind: 'every', everyMs: 7200000 })
+  a.service.clear()
+})
+test('Clone job starts from the saved job and keeps its model, session and destination', async () => {
+  const { a, job, detail } = fixture()
+  Object.assign(job, {
+    sessionTarget: 'session:agent:main:orders',
+    payload: { kind: 'agentTurn', message: 'Prepare notes', model: 'retired/one', thinking: 'xhigh' },
+    schedule: { kind: 'cron', expr: '0 9 * * *', tz: 'America/Chicago', staggerMs: 500 },
+    delivery: { mode: 'announce', channel: 'sample', to: 'studio', threadId: 'proof', bestEffort: true },
+  })
+  Object.assign(a.methods, { 'models.list': () => ({ models: [{ id: 'writer', provider: 'sample' }] }) })
+  await a.apply(await detail(), 'Clone job')
+  assert.deepEqual(a.sent('cron.add'), [
+    {
+      agentId: 'main',
+      name: 'Daily proof (Copy)',
+      description: 'Former schedule',
+      schedule: job.schedule,
+      wakeMode: 'now',
+      deleteAfterRun: false,
+      sessionTarget: 'session:agent:main:orders',
+      payload: job.payload,
+      delivery: { mode: 'announce', channel: 'sample', to: 'studio', threadId: 'proof', bestEffort: true },
+      enabled: true,
+    },
+  ])
+  a.service.clear()
+})
+test('run history filters by result, delivery, text and order', async () => {
+  const { a, detail } = fixture()
+  a.methods['cron.runs'] = () => ({
+    entries: [
+      { runId: 'c', status: 'timeout', error: 'No paper', deliveryStatus: 'failed', runAtMs: 3e12 },
+      { runId: 'b', status: 'ok', summary: 'Ink ready', deliveryStatus: 'delivered', runAtMs: 2e12, durationMs: 1500, usage: { total_tokens: 1200 } },
+      { runId: 'a', status: 'skipped', runAtMs: 1.9e12 },
+    ],
+  })
+  const all = await a.visit(await detail(), 'Run history')
+  const runs = (panel: typeof all) => panel.groups.find((g) => g.title === 'Runs')!.rows
+  assert.deepEqual(runs(all).map((r) => r.title.split(' · ')[0]), ['Timeout', 'OK', 'Skipped'])
+  assert.equal(runs(all)[0].tone, 'bad')
+  assert.equal(runs(all)[1].detail, 'Ink ready · 1.5s · 1.2K tokens · Delivered')
+  const failed = await a.visit(all, 'Filter runs', { status: 'error' })
+  assert.match(runs(failed)[0].detail!, /^No paper/)
+  assert.equal(runs(failed).length, 1)
+  const again = await a.visit(await detail(), 'Run history')
+  const oldest = await a.visit(again, 'Filter runs', { delivery: 'not', sort: 'oldest' })
+  assert.deepEqual(runs(oldest).map((r) => r.title.split(' · ')[0]), ['Skipped', 'Timeout'])
+  a.service.clear()
+})
+test('all runs list every job, and a run opens its own conversation', async () => {
+  const { a } = fixture()
+  const runs = (q: Record<string, unknown>) => ({
+    entries: q.scope === 'all' ? [{ jobId: 'other', jobName: 'Other job', runId: 'r1', agentId: 'maple', status: 'ok', sessionKey: 'agent:maple:cron:other' }] : [],
+  })
+  a.methods['cron.runs'] = runs
+  a.methods['cron.history'] = ({ cursor }) =>
+    cursor
+      ? { messages: [{ role: 'assistant', content: 'Second page' }] }
+      : {
+          messages: [
+            { role: 'user', content: 'Count the paper' },
+            { role: 'assistant', content: [{ type: 'thinking', thinking: 'Hidden plan' }, { type: 'text', text: 'Forty sheets' }] },
+          ],
+          activity: ['Read stock', { kind: 'delivery' }],
+          nextCursor: 'two',
+        }
+  const all = await a.visit(await a.open('schedules'), 'All runs')
+  const filtered = await a.visit(all, 'Filter runs', { status: 'ok' })
+  assert.deepEqual(a.sent('cron.runs').at(-1), { scope: 'all', limit: 100, status: 'ok' })
+  const run = await a.visit(filtered, 'Open run')
+  assert.deepEqual(a.sent('cron.history'), [{ id: 'other', limit: 100, runId: 'r1' }])
+  assert.match(JSON.stringify(run), /Count the paper.*Forty sheets/)
+  assert.doesNotMatch(JSON.stringify(run), /Hidden plan/)
+  const more = await a.visit(run, 'Load more messages')
+  assert.match(JSON.stringify(more), /Forty sheets.*Second page/)
+  assert.equal(a.sent('cron.history')[1].cursor, 'two')
+  a.service.clear()
+})
+test('a scratchpad keeps the draft when another run wrote it first', async () => {
+  const { a, detail } = fixture()
+  let content = 'Old notes',
+    revision = 4
+  Object.assign(a.methods, {
+    'cron.scratch.get': () => ({ scratch: { content }, currentRevision: revision, maxBytes: 20 }),
+    'cron.scratch.set': (q: Record<string, unknown>) => {
+      if (q.expectedRevision !== revision) return { ok: false, reason: 'revision-conflict' }
+      content = String(q.content ?? '')
+      revision++
+      return { ok: true, currentRevision: revision }
+    },
+  })
+  const pad = await a.visit(await detail(), 'Job scratchpad')
+  await assert.rejects(a.review(pad, 'Edit scratchpad', { content: 'x'.repeat(21) }), /Check Scratchpad|1 bytes/)
+  await assert.rejects(a.review(pad, 'Edit scratchpad', { content: 'é'.repeat(15) }), /Remove 10 bytes/)
+  revision = 9
+  content = 'Newer notes'
+  const kept = await a.apply(pad, 'Edit scratchpad', { content: 'My draft' })
+  assert.match(kept.notice!, /changed elsewhere \(revision-conflict\)/)
+  assert.ok(JSON.stringify(kept).includes('Newer notes') && JSON.stringify(kept).includes('My draft'))
+  const saved = await a.apply(kept, 'Restore draft')
+  assert.equal(content, 'My draft')
+  assert.equal(saved.notice, 'Scratchpad saved.')
+  await a.apply(saved, 'Clear scratchpad')
+  assert.equal(a.sent('cron.scratch.set').at(-1)?.content, null)
+  a.service.clear()
+})
+test('a job another device saved without a recipient or time limit can still be edited and copied', async () => {
+  const { a, job, detail } = fixture()
+  const patch = () => a.sent('cron.update').at(-1)?.patch as Record<string, Record<string, unknown>>
+  Object.assign(job, {
+    payload: { kind: 'agentTurn', message: 'Prepare notes', timeoutSeconds: 0 },
+    delivery: { mode: 'announce', channel: 'sample' },
+  })
+  await a.apply(await detail(), 'Edit delivery', { best: 'true' })
+  assert.deepEqual(patch().delivery, { mode: 'announce', channel: 'sample', bestEffort: true })
+  await assert.rejects(a.review(await detail(), 'Edit delivery', { channel: 'other' }), /exact recipient/)
+  await a.apply(await detail(), 'Edit instructions', { prompt: 'New notes' })
+  assert.deepEqual(patch().payload, { kind: 'agentTurn', message: 'New notes', model: null, thinking: null })
+  Object.assign(job, {
+    payload: { kind: 'agentTurn', message: 'Prepare notes', timeoutSeconds: 0 },
+    delivery: { mode: 'webhook', to: 'https://hooks.example.com/ink' },
+  })
+  const page = await detail()
+  assert.doesNotMatch(JSON.stringify(a.actions(page).find((c) => c.label === 'Clone job')), /hooks\.example/)
+  await a.apply(page, 'Clone job')
+  const copy = a.sent('cron.add')[0]
+  assert.deepEqual(copy.payload, { kind: 'agentTurn', message: 'Prepare notes' })
+  assert.deepEqual(copy.delivery, { mode: 'webhook', to: 'https://hooks.example.com/ink', bestEffort: false })
+  a.service.clear()
+})
+test('clearing the model while moving a job to another session really clears it', async () => {
+  const { a, job, detail } = fixture()
+  Object.assign(job, { payload: { kind: 'agentTurn', message: 'Prepare notes', model: 'sample/writer' } })
+  await a.apply(await detail(), 'Edit instructions', { target: 'current', model: '' })
+  assert.deepEqual(a.sent('cron.update')[0].patch, {
+    sessionTarget: 'current',
+    payload: { kind: 'agentTurn', message: 'Prepare notes', model: null, thinking: null, timeoutSeconds: null },
+  })
+  a.service.clear()
+})

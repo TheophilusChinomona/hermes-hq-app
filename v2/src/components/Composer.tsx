@@ -1,14 +1,33 @@
+import { ArchivedChat } from './ArchivedChat'
 import { uiText } from '../shared/localization'
 import { memoRecovery, memoScope } from '../memoRecovery'
-import { canSendMemo } from '../shared/voiceMemo'
+import { mustQueue, useOutbox } from '../outbox'
+import { Outbox } from './Outbox'
+import { canSendMemo, memoDuration, memoRelease } from '../shared/voiceMemo'
+import { pictureOfText } from '../pictureOfText'
+import { DiscardDictation } from './DiscardDictation'
 import { threadMeta } from '../threadViews'
 import { useShallow } from 'zustand/react/shallow'
-import { useSyncExternalStore, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type Ref } from 'react'
+import {
+  useSyncExternalStore,
+  useEffect,
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type Ref,
+} from 'react'
 import {
   ArrowUp,
   AudioLines,
   BookOpen,
   Brain,
+  Camera,
   Check,
   ChevronDown,
   Cpu,
@@ -43,33 +62,48 @@ import {
   send,
   sendTyped,
   sendMode,
-  setDraft,openSide,
+  setDraft,
+  openSide,
   toast,
   update,
   useHQ,
 } from '../store'
-import { Button, Menu, menuGroups, Spinner, anchor, type MenuPoint, type Action } from './ui'
-import {AddLink, DraftLink, useDraftSize} from './DraftTools'
+import { Button, keyboardContext, Menu, menuGroups, Spinner, anchor, type MenuPoint, type Action } from './ui'
+import { AddLink, DraftLink, useDraftSize } from './DraftTools'
 import { FileChip } from './Message'
+import { CameraSheet, useCamera } from './CameraSheet'
 import { attachmentLimitError, chatFileLimitMessage, maxChatFiles } from '../shared/attachmentLimit'
-import {typedSend,oppositeMode,type BusyMode} from '../shared/busyMode'
-import {ThreadRoute} from './Threads'
-import {busyDestination,moveToThread} from '../sideThreads'
+import { availableMode, typedSend, oppositeMode, type BusyMode } from '../shared/busyMode'
+import { ThreadRoute } from './Threads'
+import { busyDestination, moveToThread } from '../sideThreads'
 import { Prompt, Queue } from './Prompts'
+import { LateAnswer } from './LateAnswer'
+import { VerificationCode } from './VerificationCode'
+import { TalkMenu } from './LiveVoicePicker'
+import { typedStop } from '../typedStop'
+import { VoiceHelp } from './VoiceHelp'
+import { clearVoiceEnded, TalkDock, VoiceEnded } from './TalkDock'
+import { startTalk } from '../startTalk'
+import { VoiceTip } from './VoiceTip'
+import { DictationTime } from './DictationTime'
+import { defaultDictationSeconds } from '../shared/dictationLimit'
+import { noteVoice } from '../voiceEvents'
 import { record, type Recording } from '../voice'
 import { dictationShortcut, matchesDictationKey } from '../shared/dictationShortcut'
-import {GroupDecisions} from './RoomInfo'
-import {saveCommand} from '../shared/transcript'
+import { GroupDecisions } from './RoomInfo'
+import { saveCommand } from '../shared/transcript'
 import { canUseMicrophone, isRemote } from '../shared/availability'
 import { useMentions } from './ComposerReferences'
 import { referenceMime } from '../shared/composerReferences'
-import {useClawCommands} from './ClawCommands'
-import {useHermesCommands} from './HermesCommands'
+import { useClawCommands } from './ClawCommands'
+import { useHermesCommands } from './HermesCommands'
 import { useComposerGhost } from './ComposerGhost'
-import {commandInput} from '../shared/hermesCommands'
-import {sideCommand} from '../shared/clawSide'
-import {openPhone} from './PhoneControls'
-import {useLiveTool} from '../liveTools'
+import { commandInput } from '../shared/hermesCommands'
+import { sideCommand } from '../shared/clawSide'
+import { openPhone } from './PhoneControls'
+import { useLiveTool } from '../liveTools'
+import { useKeepAwake } from '../keepAwake'
+import { MicHold, offerHold, startsHold, type HoldIntent } from '../shared/micHold'
 import { GBrainAsk, privateBrainChat } from './GBrainChat'
 import { SessionProject } from './SessionStart'
 import { headerModel } from '../shared/header-model'
@@ -77,31 +111,39 @@ import { alias } from '../shared/providerMenus'
 import { draftRevision, suggestionScope } from '../composerSuggestions'
 import { useGatewayScope } from './sessionDirectory'
 import { gatewayScope } from '../sessionReads'
+import { errorText } from '../shared/identity'
+import { SelectionQuoteBar, type SelectedQuote } from './SelectionQuoteBar'
+import { appendSelectionQuote } from '../shared/selectionQuotes'
 
 function Waveform({ ref }: { ref: Ref<(value: number) => void> }) {
   const [volume, level] = useState(0)
   useImperativeHandle(ref, () => level, [])
-  return <span className="wave">
-    {Array.from({ length: 17 }, (_, i) => (
-      <i key={i} style={{ transform: `scaleY(${(3 + Math.abs(Math.cos(i * 1.4) * volume * 24)) / 26})` }} />
-    ))}
-  </span>
+  return (
+    <span className="wave">
+      {Array.from({ length: 17 }, (_, i) => (
+        <i key={i} style={{ transform: `scaleY(${(3 + Math.abs(Math.cos(i * 1.4) * volume * 24)) / 26})` }} />
+      ))}
+    </span>
+  )
 }
 
-// Office apps copy a picture of the selection beside its text. Chromium names a copied picture
-// image.png. A file copied in Finder keeps its own name, which is also the clipboard's text.
-function pictureOfText(data: DataTransfer, files: File[]) {
-  const text = data.getData('text/plain').trim()
-  return files.length === 1 && files[0].type === 'image/png' && files[0].name === 'image.png'
-    && !!text && text !== 'image.png' && !/^[a-z][a-z\d+.-]*:\/\/\S+$/i.test(text)
-}
-
-export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thread; bot: Bot; chatKey?: string; starting?: boolean }) {
+export function Composer({
+  t: frame,
+  bot,
+  chatKey,
+  starting = false,
+}: {
+  t: Thread
+  bot: Bot
+  chatKey?: string
+  starting?: boolean
+}) {
   const prefs = useHQ(
     useShallow((s) => ({
       spellcheck: s.prefs.spellcheck,
       commandSend: s.prefs.commandSend,
       dictationKey: s.prefs.dictationKey,
+      sendOnRelease: s.prefs.memoOnRelease !== false,
       hideSessionProjects: s.prefs.hideSessionProjects,
       providerPrefs: s.prefs.providerPrefs,
       toolbarDictate: s.prefs.toolbar?.dictate,
@@ -116,15 +158,24 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   const input = useRef<HTMLTextAreaElement>(null)
   const pull = useRef({ at: 0, distance: 0 })
   const [menu, openMenu] = useState<MenuPoint>()
+  const [talkMenu, showTalk] = useState<MenuPoint>()
+  const [voiceHelp, showVoiceHelp] = useState(false)
   const [asking, ask] = useState<string>()
   const direct = useRef(false)
-  const [warning, warn] = useState(false)
-  const [partial,preview]=useState('')
+  const pressed = useRef(false)
+  const started = useRef(0)
+  const [clock, run] = useState<{ since: number; limit: number }>()
+  const [partial, preview] = useState('')
   const [listening, listen] = useState(false)
   const [transcribing, busy] = useState(false)
   const meter = useRef<((value: number) => void) | null>(null)
   const capture = useRef<Recording | null>(null)
   const attempt = useRef(0)
+  // Hold the mic and let go to send, slide left to cancel or up to go on hands-free, as in the memo recorder.
+  const press = useRef<MicHold>(undefined)
+  const [held, showHold] = useState<'hold' | 'cancel'>()
+  const sendHeld = useRef(false)
+  const [discarding, askDiscard] = useState('')
   const key = chatKey ?? get().key
   const meta = useHQ((s) => threadMeta(s)[key])
   const draft = useHQ((s) => s.threads[key]?.draft)
@@ -139,9 +190,15 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     return { ...base, draft: nextDraft, ...(liveRows ? { rows: liveRows } : {}) }
   }, [meta, draft, liveRows, frame])
   const owner = useGatewayScope()
+  const selectionOwner = useHQ((s) =>
+    gatewayScope(s.host && { ...s.host, readOnly: false }, s.gatewayTabs?.id),
+  )
   const takeKey = memoScope(owner, key, t.profile, t.sid)
-  const savedMemo = useSyncExternalStore(memoRecovery.subscribe, () => !!memoRecovery.get(takeKey))
-  const scope = useMemo(() => suggestionScope(get(), key, t), [owner, key, t.profile, t.sid, t.cwd, t.draftProject?.id])
+  const savedMemo = useSyncExternalStore(memoRecovery.subscribe, () => memoRecovery.has(takeKey))
+  const scope = useMemo(
+    () => suggestionScope(get(), key, t),
+    [owner, key, t.profile, t.sid, t.cwd, t.draftProject?.id],
+  )
   const revision = useMemo(() => draftRevision(scope, t.draft), [scope, t.draft])
   const [cursor, move] = useState(0)
   useLayoutEffect(() => {
@@ -152,32 +209,74 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     moved()
     return () => field.removeEventListener('selectionchange', moved)
   }, [key, listening, transcribing])
-  const [linkFor,showLink]=useState<string>()
-  const size=useDraftSize(input,key,t.draft,listening)
+  const [linkFor, showLink] = useState<string>()
+  const size = useDraftSize(input, key, t.draft, listening)
   const hasText = useMemo(() => !!t.draft.trim(), [t.draft])
   const canSend = !!(hasText || t.files.length || t.links?.length)
-  const online=useHQ(s=>s.status==='online')
-  const readOnly=useHQ(s=>s.host?.readOnly)
-  const claw=useHQ(s=>s.host?.engine==='openclaw')
-  const brainInstalled=useHQ(s=>s.status==='online'&&s.host?.gbrainInstalled?.[t.profile]===true)
-  const catalog=useClawCommands(t,key,claw&&!chatKey&&!bot.members,input,online)
-  const restoring = useHQ(s => waitingForFiles(s, key))
-  const blocked = readOnly || restoring || (!!t.requested && !t.sid) || (claw && t.running && !catalog.stop && !sideCommand(t.draft) && !typedSend(t,prefs.mode)) || !online || !!t.cachedAt || t.files.some(f=>f.missing) || t.loading || !!t.error || !!t.readonly || t.submitting || transcribing || listening
+  const online = useHQ((s) => s.status === 'online')
+  const readOnly = useHQ((s) => s.host?.readOnly)
+  const claw = useHQ((s) => s.host?.engine === 'openclaw')
+  const brainInstalled = useHQ((s) => s.status === 'online' && s.host?.gbrainInstalled?.[t.profile] === true)
+  const catalog = useClawCommands(t, key, claw && !chatKey && !bot.members, input, online)
+  const waiting = useOutbox((s) => s.items)
+  const restoring = useHQ((s) => waitingForFiles(s, key))
+  // A memo or dictated words wait behind an OpenClaw reply, so recording stays open during one.
+  const unready =
+    readOnly ||
+    restoring ||
+    (!!t.requested && !t.sid) ||
+    !online ||
+    !!t.cachedAt ||
+    t.files.some((f) => f.missing) ||
+    t.loading ||
+    !!t.error ||
+    !!t.readonly ||
+    !!t.archived ||
+    t.submitting ||
+    transcribing ||
+    listening
+  const blocked =
+    unready || (claw && t.running && !catalog.stop && !sideCommand(t.draft) && !typedSend(t, prefs.mode))
+  const queueing =
+    canSend &&
+    !restoring &&
+    !transcribing &&
+    !listening &&
+    !t.files.some((f) => f.missing) &&
+    mustQueue(t, key, waiting)
   const hermes = !claw
   const privateChat = hermes && !bot.members && !chatKey
   const slash = useMemo(() => hermes && !!commandInput(t.draft), [hermes, t.draft])
-  const completions = useHermesCommands(t, key, hermes && !t.branch && !blocked && !(bot.members && t.files.length) &&
-    !t.links?.length && !t.quoted, input, cursor, move, revision)
+  const completions = useHermesCommands(
+    t,
+    key,
+    hermes && !t.branch && !blocked && !(bot.members && t.files.length) && !t.links?.length && !t.quoted,
+    input,
+    cursor,
+    move,
+    revision,
+  )
   const mentions = useMentions(t, bot, key, hermes && !blocked && !slash, input, cursor, move, revision)
-  const ghost = useComposerGhost(t, key, input, cursor, !blocked && !bot.members && !chatKey &&
-    !mentions.visible && !(claw ? catalog.list : completions.list))
+  const ghost = useComposerGhost(
+    t,
+    key,
+    input,
+    cursor,
+    !blocked && !bot.members && !chatKey && !mentions.visible && !(claw ? catalog.list : completions.list),
+  )
   const model = starting && headerModel(bot, t)
-  const modelLabel = model ? alias(prefs.providerPrefs, t.modelOverride?.provider || t.provider || bot.provider, model.id) || model.name : 'Model'
-  const commands = () => claw ? catalog.show() : openAgent('slash', slash ? t.draft.trim() : undefined, bot.id, slash ? t.draft : undefined)
+  const modelLabel = model
+    ? alias(prefs.providerPrefs, t.modelOverride?.provider || t.provider || bot.provider, model.id) ||
+      model.name
+    : 'Model'
+  const commands = () =>
+    claw
+      ? catalog.show()
+      : openAgent('slash', slash ? t.draft.trim() : undefined, bot.id, slash ? t.draft : undefined)
   const draftReadOnly = !!(readOnly || t.readonly)
   const files: Action = {
     icon: Paperclip,
-    label: uiText("Add files"),
+    label: uiText('Add files'),
     hint: '⌘ O',
     disabled: draftReadOnly,
     action: () => {
@@ -186,7 +285,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   }
   const link: Action = {
     icon: Link2,
-    label: uiText("Add link…"),
+    label: uiText('Add link…'),
     disabled: draftReadOnly,
     action: () => {
       if (!get().host?.readOnly && !get().threads[key]?.readonly) showLink(key)
@@ -194,71 +293,121 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   }
   const prompts: Action = {
     icon: MessageSquareText,
-    label: uiText("Prompt library"),
+    label: uiText('Prompt library'),
     action: () => modal('snippets'),
   }
+  const hasCamera = useCamera(!!menu)
+  const [shooting, shoot] = useState<string>()
   const attachments: Action[] = [files]
+  if (hasCamera && (!bot.members || t.roomFiles))
+    attachments.unshift({
+      icon: Camera,
+      label: uiText('Camera'),
+      disabled: draftReadOnly,
+      action: () => shoot(key),
+    })
   if (local)
     attachments.push({
       icon: FolderOpen,
-      label: uiText("Add folder"),
+      label: uiText('Add folder'),
       disabled: draftReadOnly,
       action: () => {
         if (!get().host?.readOnly && !get().threads[key]?.readonly) void chooseFiles(true, key)
       },
     })
   attachments.push(link)
-  const speech = useHQ((s) => canUseMicrophone(s.host,s.prefs))
-  const memoMic=!chatKey&&!bot.members&&prefs.micButtonMode==='memo'
+  const speech = useHQ((s) => canUseMicrophone(s.host, s.prefs))
+  const memoMic = !chatKey && prefs.micButtonMode === 'memo'
+  const talkShown =
+    speech &&
+    !starting &&
+    !canSend &&
+    !t.submitting &&
+    prefs.toolbarVoice !== false &&
+    !chatKey &&
+    !t.running &&
+    !bot.members &&
+    !listening &&
+    !blocked
+  const micShown =
+    speech && prefs.toolbarDictate !== false && !bot.members && !listening && !transcribing && !blocked
   const memoAction: Action = {
     icon: Mic,
-    label: uiText("Voice memo"),
-    disabled: blocked || t.files.some((f) => !!f.memo),
+    label: uiText('Voice memo'),
+    disabled: unready || t.files.some((f) => !!f.memo),
     action: () => modal('voiceMemo'),
   }
   const voice: Action[] = []
   if (speech) {
     if (prefs.toolbarDictate === false || memoMic)
-      voice.push({ icon: Mic, label: uiText("Start voice input"), disabled: blocked, action: () => void mic() })
-    if (canSend || prefs.toolbarVoice === false)
+      voice.push({
+        icon: Mic,
+        label: uiText('Start voice input'),
+        disabled: unready,
+        action: () => void mic(),
+      })
+    if (!bot.members && (canSend || prefs.toolbarVoice === false))
       voice.push({
         icon: AudioLines,
-        label: uiText("Start voice chat"),
+        label: uiText('Start voice chat'),
         disabled: blocked || t.running,
-        action: () => modal('voice'),
+        action: () => startTalk(),
       })
     voice.push(memoAction)
   }
-  if (!claw && t.sid) voice.push({ icon: Phone, label: uiText("Phone call"), action: () => openPhone(key) })
-  const plus = menu ? (chatKey
-    ? attachments
-    : bot.members
-      ? menuGroups(t.roomFiles ? [files, link] : [link],
-          speech && t.appGroup ? [memoAction] : [], [prompts])
-      : menuGroups(attachments, voice, [
-          ...(claw && t.sid
-            ? [{ icon: MessageSquareText, label: uiText("Side Chat"), hint: '/btw', disabled: !online, action: () => openSide(key) }]
-            : []),
-          { icon: Cpu, label: uiText("Model"), action: () => modal('model') },
-          { icon: Brain, label: uiText("Quick thinking"), action: () => modal('quickThinking') },
-          { icon: Terminal, label: uiText("Chat commands"), hint: '/', action: commands },
-          ...(!claw && brainInstalled && privateBrainChat(t)
-            ? [{
-                icon: BookOpen, label: uiText("Ask GBrain"), disabled: !online || listening || transcribing,
-                action: () => { input.current?.focus(); ask(key) },
-              }]
-            : []),
-          prompts,
-          ...(!claw
-            ? [
-                {
-                  icon: MessageSquareText,
-                  label: uiText("Context & tokens"),
-                  action: () => openAgent('session', undefined, bot.id),
-                },
-              ]
-            : []),
-        ])) : []
+  if (!claw && t.sid && !bot.members)
+    voice.push({ icon: Phone, label: uiText('Phone call'), action: () => openPhone(key) })
+  const plus = menu
+    ? chatKey
+      ? attachments
+      : bot.members
+        ? menuGroups(
+            t.roomFiles
+              ? [...attachments.filter((item) => item !== link && item.icon !== FolderOpen), link]
+              : [link],
+            voice,
+            [prompts],
+          )
+        : menuGroups(attachments, voice, [
+            ...(claw && t.sid
+              ? [
+                  {
+                    icon: MessageSquareText,
+                    label: uiText('Side Chat'),
+                    hint: '/btw',
+                    disabled: !online,
+                    action: () => openSide(key),
+                  },
+                ]
+              : []),
+            { icon: Cpu, label: uiText('Model'), action: () => modal('model') },
+            { icon: Brain, label: uiText('Quick thinking'), action: () => modal('quickThinking') },
+            { icon: Terminal, label: uiText('Chat commands'), hint: '/', action: commands },
+            ...(!claw && brainInstalled && privateBrainChat(t)
+              ? [
+                  {
+                    icon: BookOpen,
+                    label: uiText('Ask GBrain'),
+                    disabled: !online || listening || transcribing,
+                    action: () => {
+                      input.current?.focus()
+                      ask(key)
+                    },
+                  },
+                ]
+              : []),
+            prompts,
+            ...(!claw
+              ? [
+                  {
+                    icon: MessageSquareText,
+                    label: uiText('Context & tokens'),
+                    action: () => openAgent('session', undefined, bot.id),
+                  },
+                ]
+              : []),
+          ])
+    : []
   useEffect(() => {
     if (!get().modal && !get().find) input.current?.focus({ preventScroll: true })
   }, [])
@@ -281,12 +430,21 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
   }, [listening, transcribing, key])
   function discard() {
     attempt.current++
+    showHold(undefined)
+    askDiscard('')
     capture.current?.stop(true)
     capture.current = null
     listen(false)
     busy(false)
   }
-  useLiveTool('microphone',listening||transcribing,discard)
+  function requestDiscard() {
+    const seconds = started.current ? (performance.now() - started.current) / 1000 : 0
+    if (seconds >= 10) askDiscard(memoDuration(seconds))
+    else discard()
+  }
+  useLiveTool('microphone', listening || transcribing, discard)
+  // Waiting for a reply keeps the display on while this chat is in view.
+  useKeepAwake('reply', t.running)
   async function mic() {
     if (capture.current) {
       busy(true)
@@ -303,59 +461,204 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
     const current = () => {
       const state = get()
       const thread = state.threads[key]
-      return id === attempt.current && thread?.profile === t.profile && thread.sid === t.sid &&
+      return (
+        id === attempt.current &&
+        thread?.profile === t.profile &&
+        thread.sid === t.sid &&
         gatewayScope(state.host, state.gatewayTabs?.id) === owner
+      )
     }
     direct.current = false
-    warn(false)
+    sendHeld.current = false
+    const before = get().threads[key]
+    run(undefined)
+    let limit = defaultDictationSeconds
     preview('')
+    started.current = 0
     listen(true)
     try {
-      const rec = await record(bot.id, false, (n) => {
-        if (id !== attempt.current) return
-        meter.current?.(n)
-        warn((capture.current?.left() ?? 60) < 10)
-      },text=>{if(id===attempt.current)preview(text)},current, chatKey ? undefined : take => {
-        if (!memoRecovery.get(takeKey)) memoRecovery.remember(takeKey, {clip: take})
-      })
+      // A group has no speech service of its own. The gateway's main profile hears it, as for its voice memos.
+      const rec = await record(
+        bot.members ? 'default' : bot.id,
+        false,
+        (n) => {
+          if (id === attempt.current) meter.current?.(n)
+        },
+        (text) => {
+          if (id === attempt.current) preview(text)
+        },
+        current,
+        chatKey
+          ? undefined
+          : (take) => {
+              if (!memoRecovery.has(takeKey)) memoRecovery.remember(takeKey, { clip: take })
+            },
+        undefined,
+        {
+          length: (seconds) => {
+            limit = seconds
+            if (id === attempt.current) run((now) => now && { ...now, limit })
+          },
+          reached: () => {
+            if (id !== attempt.current) return
+            noteVoice('dictation: reached the ' + limit + ' s limit')
+            // Still held down: the same as letting go here.
+            if (press.current?.down && press.current.intent !== 'lock') {
+              if (press.current.intent === 'cancel') return discard()
+              showHold(undefined)
+              sendHeld.current = get().prefs.memoOnRelease !== false
+            }
+            busy(true)
+            listen(false)
+          },
+        },
+      )
       if (!current()) {
         rec.stop(true)
         await rec.done
         return
       }
       capture.current = rec
+      started.current = performance.now()
+      run({ since: started.current, limit })
+      noteVoice('dictation: recording')
       const text = await rec.done
       if (text && current()) {
         const state = get()
-        const submitNow = direct.current && !rec.review() && !document.hidden && document.hasFocus() &&
-          !state.modal && !state.workspace && !state.host?.readOnly && state.key === key &&
-          !text.trimStart().startsWith('/') && canSendMemo(state.threads[key], state.status === 'online')
+        const now = state.threads[key]
+        const sendAll =
+          sendHeld.current &&
+          !rec.review() &&
+          !document.hidden &&
+          document.hasFocus() &&
+          !state.modal &&
+          !state.workspace &&
+          !state.host?.readOnly &&
+          (state.key === key || state.reply?.key === key) &&
+          now.draft === before.draft &&
+          now.files === before.files &&
+          now.links === before.links &&
+          now.quoted === before.quoted &&
+          !(now.draft || text).trimStart().startsWith('/') &&
+          !now.files.some((f) => f.missing) &&
+          canSendMemo(
+            { ...now, draft: '', files: [], links: undefined, quoted: undefined },
+            state.status === 'online',
+            true,
+          )
+        const submitNow =
+          direct.current &&
+          !rec.review() &&
+          !document.hidden &&
+          document.hasFocus() &&
+          !state.modal &&
+          !state.workspace &&
+          !state.host?.readOnly &&
+          state.key === key &&
+          !text.trimStart().startsWith('/') &&
+          canSendMemo(state.threads[key], state.status === 'online')
         setDraft([state.threads[key].draft, text].filter(Boolean).join(' '), key)
-        if (submitNow) void send(undefined, false, undefined, key)
+        if (sendAll || submitNow) clearVoiceEnded(key)
+        if (sendAll) void sendTyped(key)
+        else if (submitNow) void send(undefined, false, undefined, key)
         else if (rec.review()) toast('Dictation may be incomplete. Review the draft.')
         input.current?.focus()
       }
     } catch (e) {
-      if (id === attempt.current) toast(e)
+      if (id === attempt.current) {
+        noteVoice('dictation stopped: ' + errorText(e))
+        toast(e)
+      }
     } finally {
       if (id === attempt.current) {
         capture.current = null
         busy(false)
         listen(false)
+        showHold(undefined)
+        askDiscard('')
       }
     }
   }
-  const macKeys=useHQ(s=>s.host?.platform==='darwin')
-  const dictation = useMemo(() => dictationShortcut(prefs.dictationKey, macKeys), [prefs.dictationKey, macKeys])
-  const shortcutEnabled = !!speech && !chatKey && !bot.members
+  /** Hold and talk, let go to finish. A quick press, or a slide up, goes on hands-free. */
+  function released(intent: HoldIntent) {
+    showHold(undefined)
+    if (!listening) return
+    const outcome = memoRelease(
+      intent,
+      started.current ? performance.now() - started.current : 0,
+      get().prefs.memoOnRelease !== false,
+    )
+    if (outcome === 'locked') return
+    if (outcome === 'discard') return discard()
+    if (!capture.current) return
+    sendHeld.current = outcome === 'send'
+    void mic()
+  }
+  const holding = useRef({ released })
+  holding.current = { released }
+  function pressMic(event: ReactPointerEvent<HTMLButtonElement>) {
+    pressed.current = startsHold(event) && !listening && !event.currentTarget.disabled
+    if (!pressed.current) return
+    const hold = (press.current = new MicHold(
+      event,
+      window,
+      event.currentTarget.closest('.composer')?.clientWidth,
+    ))
+    if (memoMic) {
+      offerHold(hold, key)
+      return modal('voiceMemo')
+    }
+    hold.follow({
+      move: (intent) => showHold(intent === 'lock' ? undefined : intent),
+      up: (intent) => holding.current.released(intent),
+      // The system took the pointer. The words so far stay for review, never sent. Before that, nothing is kept.
+      lost: () => {
+        showHold(undefined)
+        if (capture.current) void mic()
+        else discard()
+      },
+    })
+    showHold('hold')
+    void mic()
+  }
+  // The press already did it. The keyboard has no press before its click.
+  const fromPress = (event: ReactMouseEvent) => event.detail > 0 && pressed.current
+  const macKeys = useHQ((s) => s.host?.platform === 'darwin')
+  const dictation = useMemo(
+    () => dictationShortcut(prefs.dictationKey, macKeys),
+    [prefs.dictationKey, macKeys],
+  )
+  const shortcutEnabled = !!speech && !chatKey
   const trigger = useEffectEvent((e?: KeyboardEvent) => {
     if (!shortcutEnabled) return
-    if (e && (!dictation || e.repeat || e.isComposing || e.defaultPrevented || !matchesDictationKey(e, dictation))) return
+    if (
+      e &&
+      (!dictation || e.repeat || e.isComposing || e.defaultPrevented || !matchesDictationKey(e, dictation))
+    )
+      return
     const s = get()
-    if (s.key !== key || s.noChat || s.modal || s.gatewayOpen || s.workspace || s.manage ||
-        s.browserOpen || s.reply || s.find || s.floatInfo || s.sidebarOpen || s.recordingShortcut ||
-        (s.recording && s.recording !== key) || document.querySelector('dialog[open],:popover-open,[role=menu]')) return
-    if (!listening && (blocked || (e && document.activeElement !== input.current && document.activeElement !== document.body))) return
+    if (
+      s.key !== key ||
+      s.noChat ||
+      s.modal ||
+      s.gatewayOpen ||
+      s.workspace ||
+      s.manage ||
+      s.browserOpen ||
+      s.reply ||
+      s.find ||
+      s.floatInfo ||
+      s.sidebarOpen ||
+      s.recordingShortcut ||
+      (s.recording && s.recording !== key) ||
+      document.querySelector('dialog[open],:popover-open,[role=menu]')
+    )
+      return
+    if (
+      !listening &&
+      (blocked || (e && document.activeElement !== input.current && document.activeElement !== document.body))
+    )
+      return
     e?.preventDefault()
     void mic()
   })
@@ -370,25 +673,27 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       window.removeEventListener('hq-dictate', fromMenu)
     }
   }, [shortcutEnabled])
-  const captureFor=useHQ(s=>s.captureFor)
-  useEffect(()=>{
-    if(captureFor===key && !chatKey && get().captureFor===key){
-      set({captureFor:undefined})
-      if(get().key===key && !get().recording && !get().workspace && !get().modal && !readOnly)void mic()
+  const captureFor = useHQ((s) => s.captureFor)
+  useEffect(() => {
+    if (captureFor === key && !chatKey && get().captureFor === key) {
+      set({ captureFor: undefined })
+      if (get().key === key && !get().recording && !get().workspace && !get().modal && !readOnly) void mic()
     }
-  },[captureFor,key,chatKey,readOnly])
+  }, [captureFor, key, chatKey, readOnly])
   async function paste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const origin = get().threads[key]
+    const scope = gatewayScope(get().host, get().gatewayTabs?.id)
     const files = Array.from(e.clipboardData.files)
     if (!files.length || pictureOfText(e.clipboardData, files)) return
     e.preventDefault()
     if (get().host?.readOnly || get().threads[key]?.readonly) return
-    if (bot.members && !t.roomFiles) return toast(uiText("This group does not support attachments."))
+    if (bot.members && !t.roomFiles) return toast(uiText('This group does not support attachments.'))
     if (t.files.length + files.length > maxChatFiles) return toast(chatFileLimitMessage)
     for (const file of files) {
       const limit = attachmentLimitError(file.size, get().host?.attachmentLimitMB)
       if (limit) return toast(limit)
     }
-    if (files.some((file) => file.size > 25 * 1024 * 1024)) return toast(uiText("Paste a file up to 25 MB."))
+    if (files.some((file) => file.size > 25 * 1024 * 1024)) return toast(uiText('Paste a file up to 25 MB.'))
     try {
       const staged = await Promise.all(
         files.map(async (file) =>
@@ -399,29 +704,41 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           }),
         ),
       )
+      const now = get(),
+        target = now.threads[key]
+      if (
+        !target ||
+        target.profile !== origin?.profile ||
+        target.sid !== origin?.sid ||
+        gatewayScope(now.host, now.gatewayTabs?.id) !== scope
+      )
+        return toast(uiText('The chat changed. Attach the file again.'))
       await addFiles(staged, key)
     } catch (err) {
       toast(err)
     }
   }
-  const inThread=!claw&&!chatKey&&!slash&&!!busyDestination(t)
-  const mode=prefs.mode
-  const plain=!blocked&&canSend&&!inThread&&!bot.members&&!chatKey&&!slash&&typedSend(t,mode)
-  const steer=plain&&plain.steerGeneration!==undefined
-  const alternate=oppositeMode(mode)
-  const submit = (picked?:BusyMode) => {
-    const side=claw&&sideCommand(t.draft)
-    if(side){
-      if(!t.sid||chatKey)return toast(uiText("Start this OpenClaw chat before asking a side question."))
-      if(t.files.length||t.links?.length)return toast(uiText("Side Chat accepts text only. Keep the attachments for the main chat."))
-      if(blocked)return
-      openSide(key,t.quoted?.text,side[1])
-      setDraft('',key)
-      if(t.quoted)update(key,{quoted:undefined})
+  const inThread = !claw && !chatKey && !slash && !!busyDestination(t)
+  const mode = availableMode(prefs.mode, claw)
+  const plain = !blocked && canSend && !inThread && !bot.members && !chatKey && !slash && typedSend(t, mode)
+  const steer = plain && plain.steerGeneration !== undefined
+  const alternate = oppositeMode(mode)
+  const submit = (picked?: BusyMode) => {
+    if (!t.branch && typedStop(t.draft, t.files.length + (t.links?.length ?? 0))) return setDraft('', key)
+    clearVoiceEnded(key)
+    const side = claw && sideCommand(t.draft)
+    if (side) {
+      if (!t.sid || chatKey) return toast(uiText('Start this OpenClaw chat before asking a side question.'))
+      if (t.files.length || t.links?.length)
+        return toast(uiText('Side Chat accepts text only. Keep the attachments for the main chat.'))
+      if (blocked) return
+      openSide(key, t.quoted?.text, side[1])
+      setDraft('', key)
+      if (t.quoted) update(key, { quoted: undefined })
       return
     }
-    if(claw&&catalog.rejectAttached())return
-    if(!blocked&&claw&&catalog.execute())return
+    if (claw && catalog.rejectAttached()) return
+    if (!blocked && claw && catalog.execute()) return
     if (slash && (t.links?.length || t.quoted || (t.files.length && (bot.members || chatKey))))
       return toast('Send links and quoted replies separately from chat commands.')
     if (slash && blocked) return
@@ -434,15 +751,28 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       // A command must never fall through to the parent chat's dispatcher.
       if (!t.sid || t.branch) return toast('Send the first reply before using thread commands.')
       if (get().reply?.key !== key || get().recording) return
-      void selectBot(bot.id, t.sid).then(() => {
-        const s = get(), thread = s.threads[key]
-        if (s.key !== key || thread?.sid !== t.sid || thread.draft !== t.draft || s.modal ||
-            s.workspace || s.recording || s.gatewayOpen || thread.error || thread.readonly) return
-        if (/^\/save(?:\s|$)/i.test(t.draft.trim())) {
-          const options = saveCommand(t.draft.trim().slice(5))
-          set({modal:'share',target:bot.id,shareRequest:{key,command:t.draft,options}})
-        } else commands()
-      }).catch(toast)
+      void selectBot(bot.id, t.sid)
+        .then(() => {
+          const s = get(),
+            thread = s.threads[key]
+          if (
+            s.key !== key ||
+            thread?.sid !== t.sid ||
+            thread.draft !== t.draft ||
+            s.modal ||
+            s.workspace ||
+            s.recording ||
+            s.gatewayOpen ||
+            thread.error ||
+            thread.readonly
+          )
+            return
+          if (/^\/save(?:\s|$)/i.test(t.draft.trim())) {
+            const options = saveCommand(t.draft.trim().slice(5))
+            set({ modal: 'share', target: bot.id, shareRequest: { key, command: t.draft, options } })
+          } else commands()
+        })
+        .catch(toast)
       return
     }
     if (slash && bot.members) {
@@ -457,31 +787,158 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
       }
       if (word !== '/save') return toast('Group commands include /find, /save and /stop during a discussion.')
     }
-    if(slash && /^\/save(?:\s|$)/i.test(t.draft.trim())){
-      try{
-        const options=saveCommand(t.draft.trim().slice(5))
-        set({modal:'share',target:bot.id,shareRequest:{key,command:t.draft,options}})
-      } catch(e){toast(e)}
+    if (slash && /^\/save(?:\s|$)/i.test(t.draft.trim())) {
+      try {
+        const options = saveCommand(t.draft.trim().slice(5))
+        set({ modal: 'share', target: bot.id, shareRequest: { key, command: t.draft, options } })
+      } catch (e) {
+        toast(e)
+      }
       return
     }
     if (!blocked && slash) return commands()
     if (!blocked && hermes && mentions.reviewPending()) return
-    if(!blocked&&inThread)void moveToThread(key).catch(toast)
-    else if (!blocked) void sendTyped(key,plain?picked??mode:'queue')
+    if (!blocked && inThread) void moveToThread(key).catch(toast)
+    else if (!blocked || queueing) void sendTyped(key, plain ? picked : 'queue')
     input.current?.focus()
   }
   if (menu && plain && t.sid && t.modelSession) {
-    const modes:BusyMode[]=t.autoGuidance?['auto','steer']:['steer']
-    if(t.running)modes.push('queue')
-    if(modes.length>1)plus.push({label:uiText("Send this message"),icon:ArrowUp,divider:true,
-      sub:modes.map(m=>({label:m==='auto'?uiText("Auto"):m==='steer'?uiText("Steer"):uiText("Queue"),checked:m===mode,
-        hint:t.running&&m===alternate?(prefs.commandSend?'⌥ ⌘ Return':'⌘ Return'):undefined,action:()=>submit(m)}))})
+    const modes: BusyMode[] = t.autoGuidance ? ['auto', 'steer'] : ['steer']
+    if (t.running) modes.push('queue')
+    if (modes.length > 1)
+      plus.push({
+        label: uiText('Send this message'),
+        icon: ArrowUp,
+        divider: true,
+        sub: modes.map((m) => ({
+          label: m === 'auto' ? uiText('Auto') : m === 'steer' ? uiText('Steer') : uiText('Queue'),
+          checked: m === mode,
+          hint: t.running && m === alternate ? (prefs.commandSend ? '⌥ ⌘ Return' : '⌘ Return') : undefined,
+          action: () => submit(m),
+        })),
+      })
+  }
+  const inlineOptions =
+    !bot.members &&
+    !chatKey &&
+    typedSend({ ...t, draft: 'selected reply', files: [], links: undefined, quoted: undefined }, prefs.mode)
+  const inlineBlocked =
+    readOnly ||
+    !online ||
+    !!t.archived ||
+    !!t.cachedAt ||
+    t.loading ||
+    !!t.error ||
+    !!t.readonly ||
+    t.submitting ||
+    transcribing ||
+    listening ||
+    !!(t.requested && !t.sid) ||
+    (claw && t.running && !inlineOptions)
+  function stageQuote(selection: SelectedQuote, reply: string) {
+    const state = get(),
+      thread = state.threads[key],
+      target = input.current
+    if (
+      !target ||
+      !thread ||
+      !canEditDraft(state.host, thread) ||
+      thread.archived ||
+      gatewayScope(state.host, state.gatewayTabs?.id) !== owner ||
+      (state.key !== key && state.reply?.key !== key)
+    )
+      return false
+    const value = appendSelectionQuote(thread.draft, selection.text, reply)
+    target.focus({ preventScroll: true })
+    target.setSelectionRange(target.value.length, target.value.length)
+    // Chromium's editing command keeps the textarea's native undo stack (setDraft alone does not).
+    const suffix = value.slice(thread.draft.length)
+    if (!document.execCommand('insertText', false, suffix)) setDraft(value, key)
+    else if (get().threads[key]?.draft !== value) setDraft(value, key)
+    target.setSelectionRange(value.length, value.length)
+    target.scrollTop = target.scrollHeight
+    return true
+  }
+  function handoffQuote(
+    selection: SelectedQuote,
+    reply: string,
+    event: ClipboardEvent<HTMLTextAreaElement> | import('react').DragEvent<HTMLDivElement>,
+  ) {
+    const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer
+    const files = Array.from(data.files)
+    if (!files.length || ('clipboardData' in event && pictureOfText(data, files))) return false
+    event.preventDefault()
+    event.stopPropagation()
+    if (draftReadOnly || t.archived) return false
+    if (!stageQuote(selection, reply)) return false
+    if ('clipboardData' in event) void paste(event)
+    else {
+      const origin = get().threads[key],
+        scope = gatewayScope(get().host, get().gatewayTabs?.id)
+      void Promise.all(files.map((file) => window.hq.dropped(file)))
+        .then((files) => {
+          const now = get(),
+            target = now.threads[key]
+          if (
+            !target ||
+            target.profile !== origin?.profile ||
+            target.sid !== origin?.sid ||
+            gatewayScope(now.host, now.gatewayTabs?.id) !== scope
+          )
+            return toast(uiText('The chat changed. Attach the file again.'))
+          return addFiles(files, key)
+        })
+        .catch(toast)
+    }
+    return true
   }
   return (
     <div className="composer-container">
-      {savedMemo && !chatKey && !readOnly && !t.readonly &&
-        <button className="phone-chip" disabled={listening || transcribing}
-          onClick={()=>modal('voiceMemo')}><Mic size={14}/>{uiText("Review unsent recording")}</button>}
+      <SelectionQuoteBar
+        scope={JSON.stringify([selectionOwner, key, t.profile, t.sid])}
+        surface={() => input.current?.closest<HTMLElement>('.reply-pane,.chat') ?? null}
+        commandSend={prefs.commandSend}
+        blocked={!!inlineBlocked}
+        readOnly={draftReadOnly || !!t.archived}
+        sendLabel={
+          inlineOptions && inlineOptions.steerGeneration !== undefined
+            ? uiText('Steer reply')
+            : t.running
+              ? uiText('Queue message')
+              : uiText('Send reply')
+        }
+        quote={stageQuote}
+        handoff={handoffQuote}
+        send={async (selection, reply, alternate) => {
+          const state = get(),
+            thread = state.threads[key]
+          if (
+            !thread ||
+            inlineBlocked ||
+            thread.archived ||
+            !canEditDraft(state.host, thread) ||
+            gatewayScope(state.host, state.gatewayTabs?.id) !== owner
+          )
+            return false
+          const text = appendSelectionQuote('', selection.text, reply)
+          const choice =
+            !bot.members && !chatKey ? (alternate ? oppositeMode(prefs.mode) : prefs.mode) : 'queue'
+          return !!(await sendTyped(key, choice, {
+            text,
+            roomThread: thread.rows.find((row) => row.id === selection.message)?.roomThread,
+          }))
+        }}
+      />
+      {savedMemo && !chatKey && !readOnly && !t.readonly && (
+        <button
+          className="phone-chip"
+          disabled={listening || transcribing}
+          onClick={() => modal('voiceMemo')}
+        >
+          <Mic size={14} />
+          {uiText('Review unsent recording')}
+        </button>
+      )}
       {t.prompts.length > 0 && (
         <Prompt
           key={JSON.stringify([
@@ -497,18 +954,41 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           q={t.prompts[0]}
         />
       )}
-      {bot.members&&<GroupDecisions t={t} bot={bot} chatKey={key}/>}
-      <Queue t={t} chatKey={key} />
-      {!claw&&!chatKey&&!bot.members&&!slash&&!readOnly&&<ThreadRoute chatKey={key} t={t} canSend={canSend&&!blocked}/>}
-      {readOnly && <div className="feedback">{uiText("Read-only gateway")}
-        <button onClick={()=>set({gatewayOpen:true})}>{uiText("Gateways")}</button></div>}
-      {t.readonly && !readOnly && (
+      {bot.members && <GroupDecisions t={t} bot={bot} chatKey={key} />}
+      <LateAnswer chatKey={key} />
+      <VerificationCode chatKey={key} />
+      <Outbox chatKey={key} />
+      <Queue key={key} t={t} chatKey={key} />
+      {!claw && !chatKey && !bot.members && !slash && !readOnly && (
+        <ThreadRoute chatKey={key} t={t} canSend={canSend && !blocked} />
+      )}
+      {readOnly && (
         <div className="feedback">
-          {t.readonly}
-          <button onClick={() => void loadChat(key)}>{uiText("Retry")}</button>
+          {uiText('Read-only gateway')}
+          <button onClick={() => set({ gatewayOpen: true })}>{uiText('Gateways')}</button>
         </div>
       )}
-      <div className={'composer'+(size.expanded?' expanded':'')}>
+      {t.archived && !readOnly && !t.loading && <ArchivedChat t={t} />}
+      {t.readonly && !t.archived && !readOnly && (
+        <div className="feedback">
+          {t.readonly}
+          <button onClick={() => void loadChat(key)}>{uiText('Retry')}</button>
+        </div>
+      )}
+      {!chatKey && (
+        <>
+          <VoiceEnded chatKey={key} />
+          <TalkDock chatKey={key} />
+          <VoiceTip
+            key={key}
+            chatKey={key}
+            name={bot.name}
+            talk={talkShown && !t.prompts.length}
+            mic={micShown && !t.prompts.length ? (memoMic ? 'memo' : 'dictate') : undefined}
+          />
+        </>
+      )}
+      <div className={'composer' + (size.expanded ? ' expanded' : '')}>
         {size.expanded && size.grip}
         {t.quoted && (
           <div className="quote-preview">
@@ -516,7 +996,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
             <Button
               plain
               icon={X}
-              label={uiText("Cancel reply")}
+              label={uiText('Cancel reply')}
               disabled={draftReadOnly}
               onClick={() => {
                 if (canEditDraft(get().host, get().threads[key])) update(key, { quoted: undefined })
@@ -526,42 +1006,64 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
         )}
         {(t.files.length > 0 || !!t.links?.length) && (
           <div className="attachment-tray">
-            {t.links?.map(url=><DraftLink key={url} url={url} remove={()=>{
-              if (canEditDraft(get().host, get().threads[key]))
-                update(key,old=>({...old,links:old.links?.filter(value=>value!==url)}))
-            }}/>)}
+            {t.links?.map((url) => (
+              <DraftLink
+                key={url}
+                url={url}
+                remove={() => {
+                  if (canEditDraft(get().host, get().threads[key]))
+                    update(key, (old) => ({ ...old, links: old.links?.filter((value) => value !== url) }))
+                }}
+              />
+            ))}
             {t.files.map((f) => (
               <FileChip
                 file={f}
                 chatKey={key}
                 key={f.id}
                 preview={mentions.preview(f)}
-                repair={f.missing&&f.mime!==referenceMime&&!draftReadOnly?async()=>{
-                  const originScope = gatewayScope(get().host, get().gatewayTabs?.id)
-                  const originThread = get().threads[key]
-                  const originProfile = originThread?.profile
-                  const originSid = originThread?.sid
-                  try {
-                    const chosen=await window.hq.call('pick',{folder:f.mime==='inode/directory'})
-                    if (!chosen.length) return
-                    if (chosen.length!==1) return toast(uiText("Choose one replacement file."))
-                    const now = get(), thread = now.threads[key]
-                    if (
-                      !thread ||
-                      !canEditDraft(now.host, thread) ||
-                      thread.profile !== originProfile ||
-                      thread.sid !== originSid ||
-                      gatewayScope(now.host, now.gatewayTabs?.id) !== originScope ||
-                      !thread.files.some(file=>file.id===f.id)
-                    )
-                      return
-                    update(key, old=>({...old,files:old.files.map(file=>file.id===f.id ? chosen[0] : file)}))
-                  } catch(e){toast(e)}
-                }:undefined}
-                remove={draftReadOnly ? undefined : () => {
-                  if (canEditDraft(get().host, get().threads[key]))
-                    update(key, { files: t.files.filter((q) => q.id !== f.id) })
-                }}
+                repair={
+                  f.missing && f.mime !== referenceMime && !draftReadOnly
+                    ? async () => {
+                        const originScope = gatewayScope(get().host, get().gatewayTabs?.id)
+                        const originThread = get().threads[key]
+                        const originProfile = originThread?.profile
+                        const originSid = originThread?.sid
+                        try {
+                          const chosen = await window.hq.call('pick', {
+                            folder: f.mime === 'inode/directory',
+                          })
+                          if (!chosen.length) return
+                          if (chosen.length !== 1) return toast(uiText('Choose one replacement file.'))
+                          const now = get(),
+                            thread = now.threads[key]
+                          if (
+                            !thread ||
+                            !canEditDraft(now.host, thread) ||
+                            thread.profile !== originProfile ||
+                            thread.sid !== originSid ||
+                            gatewayScope(now.host, now.gatewayTabs?.id) !== originScope ||
+                            !thread.files.some((file) => file.id === f.id)
+                          )
+                            return
+                          update(key, (old) => ({
+                            ...old,
+                            files: old.files.map((file) => (file.id === f.id ? chosen[0] : file)),
+                          }))
+                        } catch (e) {
+                          toast(e)
+                        }
+                      }
+                    : undefined
+                }
+                remove={
+                  draftReadOnly
+                    ? undefined
+                    : () => {
+                        if (canEditDraft(get().host, get().threads[key]))
+                          update(key, { files: t.files.filter((q) => q.id !== f.id) })
+                      }
+                }
               />
             ))}
           </div>
@@ -574,7 +1076,7 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               plain
               icon={X}
               size={13}
-              label={uiText("Use profile model")}
+              label={uiText('Use profile model')}
               disabled={draftReadOnly}
               onClick={() => {
                 if (canEditDraft(get().host, get().threads[key])) update(key, { modelOverride: undefined })
@@ -586,7 +1088,8 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
         <div className="compose-bar">
           <Button
             icon={Plus}
-            label={uiText("Composer actions")} aria-haspopup="menu"
+            label={uiText('Composer actions')}
+            aria-haspopup="menu"
             size={20}
             onClick={(e) => openMenu(menu ? undefined : anchor(e, true))}
             aria-expanded={!!menu}
@@ -594,24 +1097,47 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
           {listening ? (
             <div className="listening" role="status">
               <span className="record-dot" />
-              <span className="ellipsis">{warning ? 'Under 10 seconds left' : partial||uiText("Listening")}</span>
+              <span className="ellipsis">
+                {held === 'cancel'
+                  ? uiText('Release to cancel')
+                  : partial ||
+                    (held && prefs.sendOnRelease ? uiText('Release to send') : uiText('Listening'))}
+              </span>
+              {clock && <DictationTime {...clock} />}
               <Waveform ref={meter} />
-              {!chatKey && !claw && canSendMemo(t, online) && <Button plain icon={ArrowUp}
-                label={uiText("Finish and send dictation")} onClick={() => {
-                  if (capture.current) { direct.current = true; void mic() }
-                }} />}
-              <Button plain icon={X} label={uiText("Discard recording")} onClick={discard} />
+              {!chatKey && !claw && canSendMemo(t, online) && (
+                <Button
+                  plain
+                  icon={ArrowUp}
+                  label={uiText('Finish and send dictation')}
+                  onClick={() => {
+                    if (capture.current) {
+                      direct.current = true
+                      void mic()
+                    }
+                  }}
+                />
+              )}
+              <Button plain icon={X} label={uiText('Discard recording')} onClick={requestDiscard} />
             </div>
           ) : (
             <textarea
               id={chatKey ? 'reply-composer' : 'composer'}
-              aria-label={chatKey ? uiText("Reply in thread") : uiText("Prompt")}
+              aria-label={chatKey ? uiText('Reply in thread') : uiText('Prompt')}
               {...(mentions.visible ? mentions.aria : claw ? catalog.aria : completions.aria)}
               {...ghost.aria}
               rows={1}
               ref={input}
               placeholder={
-                transcribing ? uiText("Transcribing…") : ghost.placeholder ? ghost.placeholder : chatKey ? uiText("Reply in thread") : starting ? uiText("What would you like to work on?") : uiText('Message %@').replace('%@', () => bot.name)
+                transcribing
+                  ? uiText('Transcribing…')
+                  : ghost.placeholder
+                    ? ghost.placeholder
+                    : chatKey
+                      ? uiText('Reply in thread')
+                      : starting
+                        ? uiText('What would you like to work on?')
+                        : uiText('Message %@').replace('%@', () => bot.name)
               }
               spellCheck={prefs.spellcheck}
               value={t.draft}
@@ -619,8 +1145,15 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               onWheel={(e) => {
                 // A two-finger upward swipe in a focused field. Leave scrollable drafts alone.
                 const field = e.currentTarget
-                if (chatKey || bot.members || field !== document.activeElement || field.scrollHeight > field.clientHeight + 1 ||
-                    e.ctrlKey || e.deltaMode !== 0 || e.deltaY <= Math.abs(e.deltaX)) {
+                if (
+                  chatKey ||
+                  bot.members ||
+                  field !== document.activeElement ||
+                  field.scrollHeight > field.clientHeight + 1 ||
+                  e.ctrlKey ||
+                  e.deltaMode !== 0 ||
+                  e.deltaY <= Math.abs(e.deltaX)
+                ) {
                   pull.current.distance = 0
                   return
                 }
@@ -633,7 +1166,9 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                 }
               }}
               readOnly={draftReadOnly || !!(chatKey && (t.loading || (t.branch && t.submitting)))}
-              onSelect={({currentTarget: field}) => move(field.selectionStart === field.selectionEnd ? field.selectionStart : -1)}
+              onSelect={({ currentTarget: field }) =>
+                move(field.selectionStart === field.selectionEnd ? field.selectionStart : -1)
+              }
               onChange={(e) => {
                 if (!canEditDraft(get().host, get().threads[key])) return
                 setDraft(e.target.value, key)
@@ -651,53 +1186,99 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
                 if (
                   e.key === 'Enter' &&
                   !e.shiftKey &&
-                  (!e.altKey || (prefs.commandSend&&plain&&t.running)) &&
+                  (!e.altKey || (prefs.commandSend && plain && t.running)) &&
                   (!prefs.commandSend || e.metaKey || e.ctrlKey)
                 ) {
                   e.preventDefault()
-                  const once=t.running&&plain&&(e.metaKey||e.ctrlKey)&&(!prefs.commandSend||e.altKey)
-                  if (canSend) submit(once?alternate:undefined)
+                  const once =
+                    t.running && plain && (e.metaKey || e.ctrlKey) && (!prefs.commandSend || e.altKey)
+                  if (canSend) submit(once ? alternate : undefined)
                 }
               }}
             />
           )}
           {!listening && ghost.view}
-          {starting && !listening && !transcribing && <>
-            {privateChat && !prefs.hideSessionProjects && <SessionProject thread={t} />}
-            <span className="session-spacer" />
-            <button className="session-option session-model" aria-label={uiText('Model selector') + ' · ' + modelLabel}
-              aria-haspopup="dialog" title={model ? model.id : uiText("Choose model")} onClick={() => modal('model')}>
-              <span className="ellipsis">{modelLabel}</span>
-              <ChevronDown size={14}/>
-            </button>
-          </>}
-          {size.offer && !listening && <Button plain label={size.expanded?uiText("Collapse draft"):uiText("Expand draft")}
-            icon={size.expanded?Minimize2:Maximize2} size={15} onMouseDown={e=>e.preventDefault()}
-            aria-expanded={size.expanded} aria-controls={chatKey?'reply-composer':'composer'} onClick={size.toggle}/>}
-          {!listening&&!transcribing&&prefs.toolbarFiles&&<Button plain icon={Paperclip} label={uiText("Attach files")} disabled={!!t.readonly||readOnly} onClick={()=>void chooseFiles(false,key)}/>}
-          {!starting&&!listening&&!transcribing&&prefs.toolbarModel&&!bot.members&&!chatKey&&<Button plain icon={Cpu} label={uiText("Model selector")} onClick={()=>modal('model')}/>}
-          {speech && (prefs.toolbarDictate!==false||listening||transcribing) &&
-            !bot.members &&
-            (memoMic&&!listening&&!transcribing ? (
-              <Button icon={Mic} label={uiText("Record voice memo")} className="mic" size={16}
-                disabled={blocked||t.files.some(f=>!!f.memo)} onClick={()=>modal('voiceMemo')} />
+          {starting && !listening && !transcribing && (
+            <>
+              {privateChat && !prefs.hideSessionProjects && <SessionProject thread={t} />}
+              <span className="session-spacer" />
+              <button
+                className="session-option session-model"
+                aria-label={uiText('Model selector') + ' · ' + modelLabel}
+                aria-haspopup="dialog"
+                title={model ? model.id : uiText('Choose model')}
+                onClick={() => modal('model')}
+              >
+                <span className="ellipsis">{modelLabel}</span>
+                <ChevronDown size={14} />
+              </button>
+            </>
+          )}
+          {size.offer && !listening && (
+            <Button
+              plain
+              label={size.expanded ? uiText('Collapse draft') : uiText('Expand draft')}
+              icon={size.expanded ? Minimize2 : Maximize2}
+              size={15}
+              onMouseDown={(e) => e.preventDefault()}
+              aria-expanded={size.expanded}
+              aria-controls={chatKey ? 'reply-composer' : 'composer'}
+              onClick={size.toggle}
+            />
+          )}
+          {!listening && !transcribing && prefs.toolbarFiles && (
+            <Button
+              plain
+              icon={Paperclip}
+              label={uiText('Attach files')}
+              disabled={!!t.readonly || readOnly}
+              onClick={() => void chooseFiles(false, key)}
+            />
+          )}
+          {!starting && !listening && !transcribing && prefs.toolbarModel && !bot.members && !chatKey && (
+            <Button plain icon={Cpu} label={uiText('Model selector')} onClick={() => modal('model')} />
+          )}
+          {speech &&
+            (prefs.toolbarDictate !== false || listening || transcribing) &&
+            (memoMic && !listening && !transcribing ? (
+              <Button
+                icon={Mic}
+                label={uiText('Record voice memo')}
+                className="mic"
+                size={16}
+                disabled={unready || t.files.some((f) => !!f.memo)}
+                title={uiText('Click and hold to record, release to send. Or click to record hands-free.')}
+                onPointerDown={pressMic}
+                onClick={(e) => {
+                  if (!fromPress(e)) modal('voiceMemo')
+                }}
+              />
             ) : transcribing ? (
               <Spinner />
             ) : (
               <Button
                 icon={listening ? Check : Mic}
                 aria-keyshortcuts={dictation?.aria}
-                label={listening ? uiText("Finish recording") : uiText("Start voice input")}
+                label={listening ? uiText('Finish recording') : uiText('Start voice input')}
                 className={listening ? 'primary-mic' : 'mic'}
                 disabled={!!t.readonly || readOnly}
                 size={16}
-                onClick={() => void mic()}
+                title={
+                  listening
+                    ? undefined
+                    : uiText('Click and hold to dictate, release to send. Or click to dictate hands-free.')
+                }
+                onPointerDown={pressMic}
+                onClick={(e) => {
+                  if (!fromPress(e)) void mic()
+                }}
               />
             ))}
           {t.running && (
             <Button
               icon={Square}
-              label={uiText("Stop reply")} disabled={readOnly || !online || !!t.readonly}
+              label={uiText('Stop reply')}
+              disabled={readOnly || !online || !!t.readonly}
               className="stop"
               size={13}
               onClick={() => void interrupt(key)}
@@ -709,55 +1290,87 @@ export function Composer({ t: frame, bot, chatKey, starting = false }: { t: Thre
               className="send"
               label={
                 claw && sideCommand(t.draft) && !t.files.length && !t.links?.length
-                  ? uiText("Ask in Side Chat")
+                  ? uiText('Ask in Side Chat')
                   : catalog.stop
-                    ? uiText("Stop reply (/stop)")
+                    ? uiText('Stop reply (/stop)')
                     : catalog.actionLabel
                       ? catalog.actionLabel
                       : slash
-                        ? uiText("Review chat command")
+                        ? uiText('Review chat command')
                         : inThread
-                          ? uiText("Send in thread")
+                          ? uiText('Send in thread')
                           : steer
-                            ? uiText("Steer reply")
+                            ? uiText('Steer reply')
                             : t.running
-                              ? uiText("Queue message")
-                              : uiText("Send message")
+                              ? uiText('Queue message')
+                              : uiText('Send message')
               }
-              disabled={blocked || !canSend}
-              onClick={()=>submit()}
+              disabled={(blocked && !queueing) || !canSend}
+              onClick={() => submit()}
               size={20}
             />
           ) : (
-            speech && prefs.toolbarVoice!==false &&
+            speech &&
+            prefs.toolbarVoice !== false &&
             !chatKey &&
             !t.running &&
             !bot.members && (
               <Button
                 icon={AudioLines}
-                label={uiText("Start voice chat")}
+                label={uiText('Start voice chat')}
                 className="send"
                 disabled={listening || blocked}
                 size={19}
-                onClick={() => modal('voice')}
+                onClick={() => startTalk()}
+                onKeyDown={keyboardContext}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  showTalk(anchor(e, true, true))
+                }}
               />
             )
           )}
         </div>
       </div>
+      {discarding && listening && (
+        <DiscardDictation length={discarding} keep={() => askDiscard('')} discard={discard} />
+      )}
       {mentions.dialog}
       {catalog.dialog}
       {asking === key && privateChat && (
         <GBrainAsk profile={t.profile} chatKey={key} onClose={() => ask(undefined)} />
       )}
-      {linkFor===key && !draftReadOnly && <AddLink chatKey={key} close={()=>{showLink(undefined);input.current?.focus()}}/>}
-      {menu && (
-        <Menu
-          at={menu}
-          items={plus}
-          close={() => openMenu(undefined)}
+      {shooting === key && !draftReadOnly && (
+        <CameraSheet
+          close={() => {
+            shoot(undefined)
+            input.current?.focus()
+          }}
+          add={(photo) => addFiles([photo], key)}
         />
       )}
+      {linkFor === key && !draftReadOnly && (
+        <AddLink
+          chatKey={key}
+          close={() => {
+            showLink(undefined)
+            input.current?.focus()
+          }}
+        />
+      )}
+      {talkMenu && (
+        <TalkMenu
+          bot={bot}
+          at={talkMenu}
+          close={() => showTalk(undefined)}
+          start={() => startTalk()}
+          dictate={() => void mic()}
+          help={() => showVoiceHelp(true)}
+          disabled={listening || blocked || t.running}
+        />
+      )}
+      {voiceHelp && <VoiceHelp name={bot.name} close={() => showVoiceHelp(false)} />}
+      {menu && <Menu at={menu} items={plus} close={() => openMenu(undefined)} />}
     </div>
   )
 }

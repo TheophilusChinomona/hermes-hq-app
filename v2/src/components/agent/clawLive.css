@@ -76,3 +76,30 @@
 .claw-desktop .display-keyboard {
   padding-inline: 0;
 }
+.claw-shell-tab {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: var(--radius-small);
+  background: var(--soft);
+}
+.claw-shell-tab:has([aria-pressed='true']) {
+  background: var(--active);
+}
+.claw-live-terminal .claw-shell-tab button {
+  background: none;
+  box-shadow: none;
+}
+.claw-live-terminal .claw-shell-tab button.icon-button {
+  width: 24px;
+  height: 24px;
+  margin-right: 3px;
+  padding: 0;
+}
+.claw-shell-tab small {
+  margin-left: 6px;
+  color: var(--muted);
+}
+.claw-shell-tab[data-ended] button {
+  color: var(--muted);
+}

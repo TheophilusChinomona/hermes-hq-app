@@ -85,6 +85,17 @@
   margin-top: 10px;
   color: var(--muted);
 }
+.connect-for {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+  font-size: var(--type-control);
+  color: var(--muted);
+}
+.connect-for .select {
+  max-width: 160px;
+}
 
 .connect-apps-dialog .provider-heading,
 .connect-apps-dialog .provider-heading h3,

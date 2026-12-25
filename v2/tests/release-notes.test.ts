@@ -9,7 +9,7 @@ const run = (...args: string[]) => {
   const { status, stdout, stderr } = spawnSync('python3', ['-B', 'scripts/release-notes.py', ...args], { encoding: 'utf8' })
   return { status, out: stdout.trim(), error: stderr.trim() }
 }
-const builds = readdirSync('release-notes').map((file) => file.match(/^(ios|mac|windows)-(\d+)\.json$/)!)
+const builds = readdirSync('release-notes').map((file) => file.match(/^(ios|mac|windows)-(\d+(?:\.\d+)*)\.json$/)!)
 const python = (code: string) => {
   const setup = "import importlib.util,json,sys\nfrom pathlib import Path\ns=importlib.util.spec_from_file_location('n','scripts/release-notes.py');n=importlib.util.module_from_spec(s);s.loader.exec_module(n)\n"
   return spawnSync('python3', ['-B', '-c', setup + code], { encoding: 'utf8' })

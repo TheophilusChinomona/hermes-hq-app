@@ -13,6 +13,8 @@ import {keyFor} from '../shared/identity'
 import {cleanPreviewText} from '../hq/bot-preview'
 import type {Action} from './ui'
 import {noMarkers,type Placement} from './historyData'
+import {threadPreview} from '../shared/threadPreview'
+import {ThreadPreview} from './ThreadPreview'
 import './Threads.css'
 import {threadActivity,threadStaleAfter} from '../shared/threadActivity'
 
@@ -45,6 +47,7 @@ function Marker({item}:{item:Placement}){
  const rows=threadBody(thread?.rows??[],link.cut)
  const turn=rows.slice(Math.max(0,rows.findLastIndex(r=>r.role==='user')))
  const latest=rows.at(-1)
+ const media=threadPreview(rows.find(m=>['user','assistant'].includes(m.role)&&!m.commentary))
  const fresh=link.unread||thread?.unread||(!pane&&!visible&&latest?.role==='assistant'&&!!latest.time&&latest.time>(link.seen??link.created??Infinity))
  const profile=useHQ(s=>s.active)
  const parent=useHQ(s=>s.key)
@@ -73,12 +76,13 @@ function Marker({item}:{item:Placement}){
  },[open,visible,latest,active,key])
  const status=problem?'Check reply':thread?.prompts.length?'Needs you':activity.stale?'Activity out of date':activity.working?'Working…':fresh?'Unread':undefined
  const name=thread?.title&&!/^Other chat$|^Thread ·|^Bot Chat(?: #\d+)?$/.test(thread.title)?thread.title:'Thread'
- return <button ref={marker} aria-label={uiText("Open reply thread")} aria-description={status}
+ return <button ref={marker} aria-label={uiText("Open reply thread")} aria-description={[status,media?.words].filter(Boolean).join(', ')||undefined}
    aria-expanded={pane} className={'thread-marker'+(open?' expanded':'')} onClick={()=>viewThread(item.info)}>
    <span><MessageSquareReply size={13}/><strong className="ellipsis">{name}</strong>
      {status&&<small className={problem?'error':'attention'}>{status}</small>}
      {!!rows.length&&<small>{rows.length} {rows.length===1?'message':'messages'}</small>}
    </span>
+   {media&&<ThreadPreview preview={media}/>}
    {open&&turn.filter(m=>['user','assistant'].includes(m.role)&&!m.commentary&&!m.protectedTurn&&preview(m)).slice(-2).map(m=>
      <span key={m.id} className="thread-summary"><span className="ellipsis">{m.role==='user'?uiText("You ·") + " ":''}{preview(m)}</span></span>)}
  </button>

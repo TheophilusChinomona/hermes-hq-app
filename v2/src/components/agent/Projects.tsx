@@ -1,3 +1,4 @@
+import { useSessionChanges } from '../../sessionChanges'
 import { uiText } from '../../shared/localization'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
 import { inboxPage } from '../../shared/inbox'
@@ -9,6 +10,7 @@ import {
   ArrowLeft,
   Check,
   Folder,
+  FolderMinus,
   FolderPlus,
   Inbox as Tray,
   MessageSquare,
@@ -18,15 +20,21 @@ import {
   X,
 } from 'lucide-react'
 import {markDelivery} from '../../deliveries'
-import { get, navigate, pref, selectBot, useHQ,openDelivery } from '../../store'
+import { get, navigate, pref, selectBot, toast, useHQ,openDelivery } from '../../store'
 import { matchWords } from '../../shared/agent'
 import {alertsOn} from '../../shared/notifications'
 import { isRemote } from '../../shared/availability'
 import { millis } from '../../shared/identity'
 import { projectKey, treeChats } from '../../shared/projectChats'
+import { automaticFolder } from '../../shared/projectFolder'
+import { projectHolders, type SavedProject } from '../../shared/sessionProjects'
+import { stringList } from '../../shared/sync'
 import { ProjectOptions } from '../ProjectOptions'
-import { fetchProjectsList, invalidateSessionCache, useGatewayScope } from '../sessionDirectory'
+import { GatewayFolderPicker } from '../GatewayFolderPicker'
+import { DIRECTORY_CONCURRENCY, collect, fetchProjectsList, invalidateSessionCache, useDirectory, useGatewayScope } from '../sessionDirectory'
+import { archiveProject, EditProject } from '../SavedProjects'
 import { ProjectLook } from '../SessionMarks'
+import { NewProjectLook, saveNewLook } from '../ProjectIconPicker'
 import { Face, faceSize } from '../Face'
 import { navigationIcons } from '../NavigationIcon'
 import type { ProjectInfo } from '../../../vendor/hermes/gateway-contract.generated'
@@ -182,11 +190,13 @@ function ProjectDetails({ bot, item, open }: { bot: FeatureProps['bot']; item: P
     </>
   )
 }
-type Edit = { name: string; description: string; paths: string[]; id?: string }
+type Edit = { name: string; description: string; paths: string[]; look?: Record<string, unknown>; id?: string }
 export function Projects({ bot, leave, go, protect,query:initialProject }: FeatureProps) {
   const profile = bot.id
   const owner = useGatewayScope()
   const remote = useHQ((s) => isRemote(s.host))
+  const readOnly = useHQ((s) => !!s.host?.readOnly)
+  const [picking, pick] = useState(false)
   const forceList = useRef(false)
   const list = useResource(() => {
     const force = forceList.current
@@ -196,16 +206,26 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
   const reloadProjects = () => {
     forceList.current = true
     invalidateSessionCache({ scope: owner, profile, domain: 'projects' })
+    useSessionChanges.setState(s => ({ projects: (s.projects ?? 0) + 1 }))
     list.reload()
   }
   const [selected, show] = useState(initialProject?.startsWith('view:')?initialProject.slice(5):'')
   const [draft, edit] = useState<Edit|undefined>(initialProject==='new'?{name:'',description:'',paths:[]}:undefined)
   useEffect(() => {
-    if (draft && (draft.name || draft.description || draft.paths.length)) protect('project')
+    if (draft && (draft.name || draft.description || draft.paths.length || Object.values(draft.look ?? {}).some(value => value !== undefined))) protect('project')
     return () => protect()
   }, [draft, protect])
   const [query, type] = useState('')
   const [archived, archive] = useState(false)
+  const { profiles } = useDirectory()
+  const [removing, removeProject] = useState<{ project: SavedProject; missed: string[] }>()
+  // The iPhone keeps archived projects in the synced list. Hermes’ own switch
+  // still counts here for a project archived by an earlier version.
+  const archivedKeys = useHQ((s) => s.prefs.sessionPrefs.archivedProjects)
+  const isArchived = useMemo(() => {
+    const keys = new Set(stringList(archivedKeys))
+    return (p: ProjectInfo) => !!p.archived || keys.has(projectKey(p, profile))
+  }, [archivedKeys, profile])
   const [remove, confirm] = useState('')
   const action = useAction()
   const current = list.value?.projects.find((p) => p.id === selected)
@@ -213,28 +233,35 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
     () =>
       list.value?.projects.filter(
         (p) =>
-          Boolean(p.archived) === archived &&
+          isArchived(p) === archived &&
           matchWords([p.name, p.slug, p.description, p.primary_path].join(' '), query),
       ),
-    [list.value, archived, query],
+    [list.value, archived, query, isArchived],
   )
   function save() {
     if (!draft || !draft.name.trim()) return
-    const { name, description, id, paths } = draft
+    const { name, description, id, paths, look } = draft
     void action.run(async () => {
+      const before = id ? list.value?.projects.find((p) => p.id === id) : undefined
+      // The new name goes to every Bot that has this project, as on iPhone. This Bot's own copy comes last, so a
+      // refusal elsewhere leaves the old name here to try again from.
+      if (before && before.name !== name.trim()) await renameCopies(projectKey(before, profile), name.trim())
       const response = id
         ? await window.hq.rpc(profile, 'projects.update', {
             id,
             name: name.trim(),
             description: description.trim(),
           })
-        : await window.hq.rpc(profile, 'projects.create', {
+        : paths.length ? await window.hq.rpc(profile, 'projects.create', {
             name: name.trim(),
             description: description.trim(),
             folders: paths,
             use: false,
           })
+          // A project holds chats by folder, so without one HQ makes it, as the iPhone does.
+          : { project: await window.hq.call('createProject', { profile, name: name.trim(), description: description.trim() }) }
       if (!response.project) throw new Error('Hermes could not verify this project.')
+      if (!id && look) saveNewLook(projectKey(response.project, profile), look)
       edit(undefined)
       show(response.project.id)
       type('')
@@ -242,11 +269,27 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
       reloadProjects()
     })
   }
+  async function renameCopies(key: string, name: string) {
+    const { lists, missed } = await copies(key)
+    for (const { profile: other, item } of lists)
+      if (other !== profile) await window.hq.rpc(other, 'projects.update', { id: item.id, name })
+    if (missed.length) toast(uiText('Some Bots couldn’t load projects.') + ' ' + missed.map((other) => '@' + other).join(', '))
+  }
+  // Every Bot's own copy of a project, and the Bots that did not answer.
+  async function copies(key: string) {
+    const found = await collect(profiles, (other) => fetchProjectsList(owner, other, true), undefined, undefined, { concurrency: DIRECTORY_CONCURRENCY })
+    return { lists: projectHolders(key, new Map([...found.results].map(([other, value]) => [other, value.projects]))),
+      missed: found.failures.filter((other) => other !== profile) }
+  }
   function folders() {
+    if (remote) return pick(true)
     void action.run(async () => {
       const picked = await window.hq.call('pick', { folder: true, showHidden: true })
-      const paths = picked.flatMap((f) => (f.path ? [f.path] : []))
-      if (draft) edit({ ...draft, paths: [...new Set([...draft.paths, ...paths])] })
+      await add(picked.flatMap((f) => (f.path ? [f.path] : [])))
+    })
+  }
+  async function add(paths: string[], name = '') {
+      if (draft) edit({ ...draft, name: draft.name.trim() ? draft.name : name, paths: [...new Set([...draft.paths, ...paths])] })
       else if (selected && paths.length) {
         try {
           for (const path of paths)
@@ -255,7 +298,6 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
           reloadProjects()
         }
       }
-    })
   }
   function view(p?: ProjectInfo) {
     show(p?.id || '')
@@ -264,11 +306,26 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
     edit(undefined)
   }
   const active = current?.id === list.value?.active_id
+  const hidden = !!current && isArchived(current)
+  function setArchived(item: ProjectInfo, on: boolean) {
+    archiveProject(projectKey(item, profile), item.name, on)
+    archive(on)
+    view()
+  }
+  // The project leaves every Bot that has it, so find them all before asking.
+  function askRemove(item: ProjectInfo) {
+    void action.run(async () => {
+      const key = projectKey(item, profile)
+      const { lists: others, missed } = await copies(key)
+      const holders = others.some((holder) => holder.profile === profile && holder.item.id === item.id) ? others : [{ profile, item }, ...others]
+      removeProject({ project: { key, name: item.name, holders }, missed })
+    })
+  }
   return (
     <>
       <div className="agent-actions">
         {selected || draft ? (
-          <button className="secondary" onClick={() => (draft ? edit(undefined) : view())}>
+          <button className="secondary" data-page-back onClick={() => (draft ? edit(undefined) : view())}>
             <ArrowLeft size={14} />
             {uiText("Back")}
           </button>
@@ -286,6 +343,14 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
       </div>
       <Feedback {...list} />
       {action.feedback}
+      {removing && (
+        <EditProject edit={{ kind: 'remove', ...removing }} close={() => removeProject(undefined)}
+          removed={() => { view(); reloadProjects() }} />
+      )}
+      {picking && (
+        <GatewayFolderPicker profile={profile} from={draft?.paths.at(-1)} close={() => pick(false)}
+          choose={(page) => void action.run(() => add([page.path], page.path === '/' ? '' : page.name.slice(0, 96)))} />
+      )}
       {draft ? (
         <div className="agent-form">
           <h3>{draft.id ? uiText("Edit project") : uiText("New project")}</h3>
@@ -322,8 +387,14 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                 {path}
               </Row>
             ))}
+          {!draft.id && !draft.paths.length && (
+            <Row icon={Folder} detail={uiText("A project holds the chats in its folder on the gateway computer. Choose none to make a new one.")}>
+              {draft.name.trim() ? automaticFolder(draft.name.trim()) : uiText("Folder (optional)")}
+            </Row>
+          )}
+          {!draft.id && <NewProjectLook name={draft.name} draft={{ look: draft.look ?? {}, change: (look) => edit({ ...draft, look }) }} />}
           <div className="agent-actions">
-            {!remote && !draft.id && (
+            {!draft.id && (
               <button className="secondary" onClick={folders} disabled={action.busy}>
                 <FolderPlus size={14} />
                 {uiText("Choose folders")}
@@ -358,7 +429,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
             >
               {current.name}
             </Row>
-            {!current.archived && (
+            {!hidden && (
               <Row
                 action={() =>
                   void action.run(async () => {
@@ -372,31 +443,31 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
               </Row>
             )}
             <Row
-              icon={current.archived ? ArchiveRestore : Archive}
-              action={() =>
+              icon={hidden ? ArchiveRestore : Archive}
+              action={() => {
+                if (!current.archived) return setArchived(current, !hidden)
                 void action.run(async () => {
-                  await window.hq.rpc(profile, 'projects.archive', {
-                    id: current.id,
-                    restore: !!current.archived,
-                  })
-                  archive(!current.archived)
-                  view()
+                  await window.hq.rpc(profile, 'projects.archive', { id: current.id, restore: true })
+                  setArchived(current, false)
                   reloadProjects()
                 })
-              }
+              }}
             >
-              {current.archived ? uiText("Restore project") : uiText("Archive project")}
+              {hidden ? uiText("Restore project") : uiText("Archive project")}
             </Row>
+            {!readOnly && (
+              <Row icon={FolderMinus} action={() => askRemove(current)}>
+                {uiText("Remove saved project…")}
+              </Row>
+            )}
           </Section>
           <Section
             title={uiText("Folders")}
             action={
-              !remote && (
-                <button onClick={folders} disabled={action.busy}>
-                  <Plus size={14} />
-                  {uiText("Add folder")}
-                </button>
-              )
+              <button onClick={folders} disabled={action.busy || (remote && readOnly)}>
+                <Plus size={14} />
+                {uiText("Add folder")}
+              </button>
             }
           >
             {current.folders?.map((f) => (

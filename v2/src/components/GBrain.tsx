@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { lazy, Suspense, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -132,7 +133,7 @@ function Knowledge({ profile, picker }: { profile: string; picker: React.ReactNo
       <Feedback {...status} />
       {data?.error && (
         <div className="gb-warning">
-          <p role="status">{data.error}</p>
+          <p role="status">{errorWords(data.error)}</p>
           <button className="secondary" onClick={status.reload}>
             {uiText("Check again")}
           </button>

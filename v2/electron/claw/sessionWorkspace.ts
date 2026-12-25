@@ -1,11 +1,13 @@
 import {
   at,
+  count,
   date,
   label,
   parts,
   pick,
   rows,
   safe,
+  sentence,
   text,
   textField,
   toggle,
@@ -60,12 +62,12 @@ const tokens = (d: Data) =>
           ' tokens',
       )
     : ''
-const status = (p: Page, d: Data) =>
+const status = (p: Page, d: Data, underPinned = false) =>
   parts(
     archived(d) ? 'Archived' : '',
     wake(d) > Date.now() ? 'Snoozed until ' + date(wake(d)) : '',
     busy(p, d) ? 'Working' : d.status !== 'archived' ? d.status : '',
-    pinned(d) ? 'Pinned' : '',
+    pinned(d) && !underPinned ? 'Pinned' : '',
     unread(d) ? 'Unread' : '',
   )
 async function groups(p: Page) {
@@ -182,13 +184,12 @@ function sorted(v: Values, all: Data[]) {
   })
 }
 function displayName(d: Data) {
-  const name = sessionTitle(d)
-  return parts(d.icon, name === keyOf(d) && name === 'agent:' + agentOf(d) + ':main' ? 'Bot Chat' : name)
+  return parts(d.icon, sessionTitle(d))
 }
-function describe(p: Page, d: Data, v: Values) {
+function describe(p: Page, d: Data, v: Values, underPinned = false) {
   return parts(
     '@' + agentOf(d),
-    status(p, d),
+    status(p, d, underPinned),
     background(d) !== 'OpenClaw' ? background(d) : '',
     sessionProject(d),
     d.branch,
@@ -315,10 +316,10 @@ async function directory(p: Page, v: Values, offset = 0) {
   const opt = local ? fields : fields.filter((f) => f.key !== 'remember')
   p.group('Sessions', [
     row(
-      list.length + ' shown',
+      count(list.length, 'session'),
       parts(
         agent ? '@' + agent : 'All agents',
-        v.status,
+        sentence(v.status),
         v.runs === 'true' ? 'Includes background runs' : 'Conversations only',
         v.query ? 'Search “' + v.query + '”' : '',
       ),
@@ -384,20 +385,20 @@ async function directory(p: Page, v: Values, offset = 0) {
     group.push(d)
     sections.set(name, group)
   }
-  function add(d: Data, depth = 0): ReturnType<typeof row>[] {
+  function add(d: Data, name: string, depth = 0): ReturnType<typeof row>[] {
     return [
       row(
         (depth ? '↳ '.repeat(Math.min(depth, 3)) : '') + displayName(d),
-        describe(p, d, v),
+        describe(p, d, v, name === 'Pinned'),
         p.link('Session details', sessionScreen(keyOf(d))),
       ),
-      ...(children.get(keyOf(d)) || []).flatMap((c) => add(c, depth + 1)),
+      ...(children.get(keyOf(d)) || []).flatMap((c) => add(c, name, depth + 1)),
     ]
   }
   for (const [name, items] of [...sections].sort(
     ([a], [b]) => Number(b === 'Pinned') - Number(a === 'Pinned'),
   ))
-    p.group(name, items.length ? items.flatMap((d) => add(d)) : [row('No sessions')])
+    p.group(name, items.length ? items.flatMap((d) => add(d, name)) : [row('No sessions')])
   if (!list.length)
     p.group('Results', [row('No matching sessions', 'Change the display filters or try the next page.')])
   if (next)

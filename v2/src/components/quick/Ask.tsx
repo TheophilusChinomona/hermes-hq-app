@@ -1,4 +1,5 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowUp,Mic,Square} from 'lucide-react'
 import {get,quickSend,selectBot,set,showInlineAsk,useHQ} from '../../store'
@@ -100,7 +101,7 @@ export function Ask({a,close}:{a:QuickAction;close?:()=>void}){
    </div>
    {close&&<label className="qa-toggle"><input type="checkbox" disabled={busy} checked={openChat}
      onChange={e=>open(e.target.checked)}/>{uiText("Open chat after sending")}</label>}
-   {error&&<p role="alert" className="error">{error}</p>}
+   {error&&<p role="alert" className="error">{errorWords(error)}</p>}
  </div>
  return close?<Dialog label={uiText("Quick Ask")} className="qa-dialog" onClose={close} header>
    <div className="dialog-body">{content}</div>

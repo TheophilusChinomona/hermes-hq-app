@@ -1,5 +1,4 @@
 import { uiText } from '../../shared/localization'
-import { cardMove } from '../../shared/workCapture'
 import { FieldDictation } from '../FieldDictation'
 import { useEffect, useState, useRef } from 'react'
 import {
@@ -13,15 +12,19 @@ import {
   PenLine,
   Play,
   Square,
+  Trash2,
   UserPlus,
 } from 'lucide-react'
 import { pretty, type TaskChange, type TaskDetail } from '../../shared/agent'
 import { useHQ, toast } from '../../store'
+import { modelBadgeName } from '../../shared/header-model'
 import { Button, Feedback, Row, Section, Select, Spinner, copy, useResource } from '../ui'
 import type { FeatureProps } from './AgentHub'
+import { CardCare } from './KanbanCare'
 import { CardEvidence, Effort, evidenceData, type Estimates } from './KanbanEvidence'
 import { useBoardUpdates } from './KanbanTools'
 import { Refresh, useAction } from './Workspace'
+import { menuLanes, requestedChange, type CardRequest } from '../../shared/workCapture'
 
 type Props = Pick<FeatureProps, 'protect'> & {
   board: string
@@ -30,7 +33,7 @@ type Props = Pick<FeatureProps, 'protect'> & {
   back: () => void
   onArchive: (task: TaskDetail) => void
   follow: (id: string) => void
-  drop?: { status: string; lane: string }
+  drop?: CardRequest
   estimates: Estimates
 }
 const labels: Record<TaskChange['action'], string> = {
@@ -49,6 +52,28 @@ const labels: Record<TaskChange['action'], string> = {
   assign: 'Assign task',
 }
 const date = (n: number) => (n ? new Date(n * 1000).toLocaleString() : undefined)
+
+/** When, who, how it went, which model and where it works. */
+function CardFacts({ task, name }: { task: TaskDetail; name: (id: string) => string }) {
+  const { createdAt, createdBy, completedAt, failures, model, effort, workspace } = task
+  const facts: [string, string | undefined][] = [
+    [uiText("Created"), createdAt && date(createdAt)],
+    [uiText("Created By"), createdBy && (['user', 'desktop', 'you'].includes(createdBy) ? uiText("You") : name(createdBy))],
+    [uiText("Finished"), task.status === 'done' && completedAt ? date(completedAt) : undefined],
+    [uiText("Failed Runs in a Row"), failures ? String(failures) : undefined],
+    [uiText("Model"), model ? [modelBadgeName(model), effort].filter(Boolean).join(' · ') : uiText("The bot’s own")],
+  ].map(([label, value]) => [label as string, value || undefined])
+  return (
+    <Section title={uiText("Details")}>
+      {facts.map(([label, value]) => value && <Row key={label} right={<span className="kanban-fact">{value}</span>}>{label}</Row>)}
+      {workspace && (
+        <Row detail={<code>{workspace}</code>} right={<Button plain icon={Copy} size={15} label={uiText("Copy Workspace Path")} onClick={() => void copy(workspace)} />}>
+          {uiText("Workspace")}
+        </Row>
+      )}
+    </Section>
+  )
+}
 
 export function RestoreDetails({ lane }: { lane: string }) {
   return (
@@ -76,16 +101,15 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
   const pendingDrop = useRef(drop)
   useEffect(() => {
     if (!task || !pendingDrop.current) return
-    const { status, lane } = pendingDrop.current
+    const draft = requestedChange(task, pendingDrop.current)
     pendingDrop.current = undefined
-    const draft = status === task.status && cardMove(task, lane)
     if (draft) edit(draft)
     else toast('This move is unavailable. Check the current stage and dependencies.')
   }, [task])
   if (!task)
     return (
       <>
-        <button className="secondary" onClick={back}>
+        <button className="secondary" data-page-back onClick={back}>
           <ArrowLeft size={14} />
           {uiText("Board")}
         </button>
@@ -105,13 +129,15 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
   const lanes = (['ready', 'triage', 'todo', 'review'] as const).filter(
     (s) =>
       s !== status &&
-      (status !== 'review' || s === 'ready') &&
+      (status !== 'review' || s !== 'todo') &&
+      (!active || s !== 'review') &&
       (s !== 'ready' || !task.parents.some((p) => !['done', 'archived'].includes(p.status))),
   )
   function open(draft?: TaskChange) {
     action.reset()
     edit(draft)
   }
+  const targets = menuLanes(status)
   const disabled =
     !task.writable ||
     !change ||
@@ -138,7 +164,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
   return (
     <>
       <div className="agent-actions">
-        <button className="secondary" disabled={action.busy} onClick={() => (change ? open() : back())}>
+        <button className="secondary" data-page-back disabled={action.busy} onClick={() => (change ? open() : back())}>
           <ArrowLeft size={14} />
           {change ? uiText("Cancel edit") : uiText("Board")}
         </button>
@@ -193,7 +219,10 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
           ) : change.action === 'restore' ? (
             <RestoreDetails lane={change.lane} />
           ) : change.action === 'delete' ? (
-            <p>{uiText("This permanently removes the archived card, its evidence, comments, links and run history.")}</p>
+            <p>{archived ? uiText("This permanently removes the archived card, its evidence, comments, links and run history.") : <>
+              {uiText("“%@” is deleted for every bot and device. This can’t be undone.").replace('%@', () => task.title)}
+              {!done && ' ' + uiText("Tasks that wait for it may start. Model and tool charges may apply.")}
+            </>}</p>
           ) : change.action === 'move' ? (
             <>
               <Select
@@ -202,6 +231,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                 change={(v) => edit({ ...change, lane: v as typeof change.lane })}
                 options={lanes.map((l) => [l, pretty(l)])}
               />
+              {active && <p>{uiText("This stops the running worker.")}</p>}
               {['ready', 'review'].includes(change.lane) && (
                 <p>{uiText("Hermes can dispatch this card immediately. Model and tool charges may apply.")}</p>
               )}
@@ -248,7 +278,9 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                 change={(assignee) => edit({ ...change, assignee })}
               />
               <p>
-                {ready
+                {active
+                  ? uiText("This stops the running worker. The Bot you choose starts the task again. Model and tool charges may apply.")
+                  : ready
                   ? 'A ready task can be picked up as soon as you assign it.'
                   : 'Changing the assignee keeps the task’s current status.'}
               </p>
@@ -288,6 +320,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
               apply.
             </p>
           )}
+          {active && ['block', 'complete', 'delete'].includes(change.action) && <p>{uiText("A Bot is working on this now. Hermes takes the task away from it.")}</p>}
           {change.action === 'complete' && <p>{uiText("Completing this task can make dependent work ready to run.")}</p>}
           <div className="agent-actions">
             <button className="secondary" disabled={action.busy} onClick={() => open()}>
@@ -300,6 +333,10 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
         </div>
       ) : (
         <>
+          <CardCare task={task} bot={bots.find((b) => b.id === assignee)}
+            unblock={task.writable ? () => open({ action: 'unblock', revision }) : undefined}
+            reclaim={task.writable && active ? () => open({ action: 'reclaim', revision, text: '' }) : undefined}
+            assign={task.writable ? () => open({ action: 'assign', revision, assignee: '' }) : undefined} />
           {task.body && <p className="task-text">{task.body}</p>}
           {task.result && (
             <div className="agent-form">
@@ -347,7 +384,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                   {uiText("Edit task")}
                 </button>
               )}
-              {!active && !done && (
+              {!done && (
                 <button
                   className="secondary"
                   onClick={() => open({ action: 'assign', revision, assignee: assignee || '' })}
@@ -356,19 +393,19 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
                   {uiText("Assign")}
                 </button>
               )}
-              {['blocked', 'scheduled'].includes(status) && (
+              {status === 'scheduled' && (
                 <button className="secondary" onClick={() => open({ action: 'unblock', revision })}>
                   <Play size={14} />
                   {uiText("Unblock")}
                 </button>
               )}
-              {ready && (
+              {targets.includes('blocked') && (
                 <button className="secondary" onClick={() => open({ action: 'block', revision, text: '' })}>
                   <Square size={14} />
                   {uiText("Block")}
                 </button>
               )}
-              {['blocked', 'ready', 'review'].includes(status) && (
+              {targets.includes('done') && (
                 <button
                   className="secondary"
                   onClick={() => open({ action: 'complete', revision, text: '' })}
@@ -389,30 +426,31 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
               >
                 {uiText("Attach evidence")}
               </button>
-              {active ? (
+              {active && (
                 <button className="secondary" onClick={() => open({ action: 'reclaim', revision, text: '' })}>
                   {uiText("Reclaim")}
                 </button>
-              ) : (
-                <>
-                  {lanes.length > 0 && (
-                    <button
-                      className="secondary"
-                      onClick={() => open({ action: 'move', revision, lane: lanes[0] })}
-                    >
-                      {uiText("Move")}
-                    </button>
-                  )}
-                  {!ready && lanes.includes('ready') && (
-                    <button
-                      className="secondary"
-                      onClick={() => open({ action: 'requeue', revision, text: '' })}
-                    >
-                      {uiText("Requeue with comment")}
-                    </button>
-                  )}
-                </>
               )}
+              {lanes.length > 0 && (
+                <button
+                  className="secondary"
+                  onClick={() => open({ action: 'move', revision, lane: lanes[0] })}
+                >
+                  {uiText("Move")}
+                </button>
+              )}
+              {!active && !ready && lanes.includes('ready') && (
+                <button
+                  className="secondary"
+                  onClick={() => open({ action: 'requeue', revision, text: '' })}
+                >
+                  {uiText("Requeue with comment")}
+                </button>
+              )}
+              <button className="secondary danger" onClick={() => open({ action: 'delete', revision, from: status })}>
+                <Trash2 size={14} />
+                {uiText("Delete task")}
+              </button>
             </div>
           )}
           {!archived && (
@@ -424,6 +462,7 @@ export function Task({ profile, board, id, back, onArchive, protect, follow, est
             />
           )}
           <CardEvidence scope={scope} task={task} follow={follow} />
+          <CardFacts task={task} name={(id) => bots.find((b) => b.id === id)?.name || id} />
           <Section title={uiText("Comments")}>
             {!task.comments.length && <Row>{uiText("No comments yet.")}</Row>}
             {task.comments

@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { MacBridge } from '../../electron/macAccess'
 import type { PushNative } from '../../electron/macPush'
 import { accessKinds } from '../../src/shared/macAccess'
 export async function macPrivacy() {}
+/** The fixture's microphone is always allowed. Nothing opens System Settings. */
+export const microphoneAccess = async (_open?: boolean) => ({ status: 'granted' as const })
 export function nativeMacPush():PushNative {
   const service={
     permission:'allowed' as 'denied'|'allowed',requests:0,registered:0,unregistered:0,
@@ -17,6 +20,13 @@ export function nativeMacPush():PushNative {
     register:async()=>{service.registered++;return 'b'.repeat(64)},
     unregister:()=>{service.unregistered++},
   }
+}
+export function nativeAlerts() {
+  const state = globalThis as typeof globalThis & { pushFixture?: { permission: 'denied' | 'allowed' } }
+  return { app: 'com.hqbot.preview2.mac', permission: async () => state.pushFixture?.permission ?? 'allowed' }
+}
+export function nativeWidgets() {
+  return { folder: join(process.env.HQ_BOT_TEST_HOME!, 'widgets') }
 }
 type Packet = Record<string, unknown>
 let fixture: MacBridge | undefined
@@ -34,6 +44,7 @@ export function nativeMacAccess(): MacBridge {
     }
   }
   Object.assign(globalThis, {
+    chooseSuggestion: (conversation: string) => push({ conversation }),
     testShortcut: (command: string, args: Packet) =>
       new Promise((resolve) => {
         const ticket = randomUUID()
@@ -76,6 +87,12 @@ export function nativeMacAccess(): MacBridge {
         return input.field === 'save'
           ? { status: 'done', identifier: 'fictional-login', value: 'fictional-response' }
           : { status: 'done', value: ' 165489 ' }
+      case 'reloadWidgets':
+      case 'placedWidgets':
+      case 'observeChats':
+      case 'donate':
+      case 'forgetChats':
+      case 'sharePicker':
       case 'shareReceipt':
         return { status: 'done' }
       case 'status':

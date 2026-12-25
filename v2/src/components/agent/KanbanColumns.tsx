@@ -16,8 +16,12 @@ import {
 import { pretty, type TaskInfo } from '../../shared/agent'
 import { useHQ } from '../../store'
 import { Face } from '../Face'
-import { Select } from '../ui'
+import { keyboardContext, Select } from '../ui'
+import type { CardRequest } from '../../shared/workCapture'
+import { useCardMenu } from './KanbanMenu'
+import { cardLine } from '../../shared/kanbanCare'
 import { AgentSearch } from './Config'
+import { useMinute } from './KanbanCare'
 import './kanban.css'
 
 // Keep the four normal stages in view. Hermes can also return workflow-specific stages.
@@ -42,7 +46,10 @@ type Props = {
   list: boolean
   toggle: () => void
   drop?: (task: TaskInfo, status: string) => void
+  /** Opens a card on the review of a change. Missing on a read-only board. */
+  ask?: (task: TaskInfo, request: CardRequest) => void
   archived?: boolean
+  fallback?: string
   tasks: TaskInfo[]
   filtered: TaskInfo[]
   query: string
@@ -54,7 +61,8 @@ type Props = {
 }
 
 export function KanbanColumns({
-  archived, list, toggle, drop,
+  archived, list, toggle, drop, ask,
+  fallback,
   tasks,
   filtered,
   query,
@@ -64,7 +72,9 @@ export function KanbanColumns({
   reset,
   open,
 }: Props) {
+  const now = useMinute(tasks.some((row) => row.status === 'running'))
   const [dragged, drag] = useState<TaskInfo>()
+  const menu = useCardMenu({ open, ask, fallback })
   const bots = useHQ((s) => s.bots)
   const byID = useMemo(() => new Map(bots.filter((b) => !b.members).map((b) => [b.id, b])), [bots])
   const options: [string, string][] = useMemo(() => {
@@ -95,6 +105,7 @@ export function KanbanColumns({
   const searching = !!(query || assignee)
   return (
     <>
+      {menu.view}
       <div className="agent-filters kanban-filters">
         <AgentSearch label={uiText("Search this board")} value={query} change={search} />
         <Select label={uiText("Filter by assignee")} value={assignee} change={filter} options={options} />
@@ -144,19 +155,22 @@ export function KanbanColumns({
                 {!rows.length && <p>{dragged ? 'Drop to review' : searching ? uiText("No matches") : empty.get(status)}</p>}
                 {rows.map((row) => {
                   const bot = row.assignee && byID.get(row.assignee)
+                  const line = cardLine({ ...row, fallback }, now)
                   const name = bot ? bot.name : row.assignee ? '@' + row.assignee : 'Unassigned'
                   return (
                     <button
                       key={row.id}
                       id={'kanban-task-' + row.id}
                       className="kanban-card"
-                      draggable={!!drop && !list && row.status !== 'running'}
+                      draggable={!!drop && !list}
                       onDragStart={e => {
                         drag(row)
                         e.dataTransfer.effectAllowed = 'move'
                         e.dataTransfer.setData('application/x-hq-card', row.id)
                       }}
                       onDragEnd={() => drag(undefined)}
+                      onContextMenu={menu.context(row)}
+                      onKeyDown={keyboardContext}
                       onClick={(event) => {
                         event.currentTarget.closest('.agent-scroll')?.scrollTo(0, 0)
                         open(row.id)
@@ -164,6 +178,7 @@ export function KanbanColumns({
                     >
                       <span className="kanban-title">{row.title}</span>
                       {row.body && <span className="kanban-body">{row.body}</span>}
+                      {line && <span className={'kanban-line' + (line.alert ? ' danger' : '')}>{line.text}</span>}
                       <span className="kanban-meta">
                         {bot ? <Face bot={bot} size={20} still /> : <UserRound size={16} />}
                         <span title={row.assignee ? '@' + row.assignee : undefined}>{name}</span>

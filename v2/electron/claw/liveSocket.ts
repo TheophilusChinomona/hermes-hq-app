@@ -42,6 +42,8 @@ export function socket(p: Page, url: URL, maxPayload: number) {
   const createConnection = pin ? pinnedConnection(base, pin, p.signal) : proxiedTlsConnection(url.href, p.signal)
   const ws = new WebSocket(url, {
     ...(createConnection ? { createConnection } : {}),
+    // streamUrl already holds the address to this gateway.
+    headers: p.host.headers?.() ?? {},
     maxPayload,
     perMessageDeflate: false,
     followRedirects: false,

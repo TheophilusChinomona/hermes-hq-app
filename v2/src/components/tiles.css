@@ -167,7 +167,25 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
-.tile-document > .inline-page-slot { width: 100%; height: 100%; min-height: 0; }
+.tile-runner { width: 100%; height: 100%; }
+.tile-picture { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.tile-document pre.tile-source { user-select: text; }
+.tile-source::highlight(hq-source) { background-color: var(--primary); color: var(--inverse); }
+.tile-changing { display: flex; align-items: center; gap: 12px; }
+.tile-changing > .tile-face {
+  flex: none;
+  position: relative;
+  width: 96px;
+  height: 72px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-field);
+}
+.tile-changing > div:last-child { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tile-changing :is(span, small) { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.shared-files { display: flex; flex-direction: column; gap: 6px; }
+.shared-file-list { max-height: 220px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-field); }
+.tile-document .inline-page-slot { width: 100%; height: 100%; min-height: 0; }
 .tile-document :is(img, video),
 .tile-face img,
 .tile-document iframe,
@@ -268,6 +286,24 @@
 }
 .tile-actions {
   margin-block: var(--gap-standard);
+}
+.tile-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-compact);
+}
+.tile-making-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dashboard-tile[data-working] > :first-child:not(.tile-open) {
+  opacity: 0.5;
+}
+.dashboard-tile[data-changed] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 .tile-confirm {padding:12px;min-width:0;border:1px solid var(--line);border-radius:var(--radius-field)}
 .tile-confirm p {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;margin-block-start:var(--gap-compact)}
@@ -487,3 +523,6 @@
 }
 .tiles-grid[data-view='list'] .tile-open:after { display:none; }
 .tiles-grid[data-view='list'] .tile-open:hover { background:var(--soft); }
+.add-to-desktop strong.muted {
+  font-variant-numeric: tabular-nums;
+}

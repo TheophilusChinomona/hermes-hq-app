@@ -64,6 +64,7 @@ export function makeVoiceRecord(
   elapsed: number,
   truncated = false,
   delegated: VoiceTurn[] = [],
+  stopPhrases?: string[],
 ) {
   const settled: Spoken[] = []
   for (const { role, text } of turns) {
@@ -73,7 +74,7 @@ export function makeVoiceRecord(
     if (previous?.role === role) previous.text += ' ' + words
     else settled.push({ role, text: words })
   }
-  if (!settled.some((line) => line.role === 'user' && !stopTalk(line.text))) return
+  if (!settled.some((line) => line.role === 'user' && !stopTalk(line.text, stopPhrases))) return
   const body: string[] = []
   let space = limit
   for (const { role, text } of settled.reverse()) {

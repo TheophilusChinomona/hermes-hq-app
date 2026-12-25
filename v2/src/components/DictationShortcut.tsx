@@ -35,11 +35,11 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
     ['', 'Off'],
     ...(mac ? [[defaultDictationKey, '⇧ ⌘ D (Default)'] as [string, string]] : []),
     ['KeyD', mac ? '⌃ ⌘ D' : 'Ctrl Alt D'],
-    ['KeyM', mac ? '⌃ ⌘ M' : 'Ctrl Alt M'],
   ]
   if (shortcut && !options.some(([id]) => id === shortcut.value))
     options.push([shortcut.value, shortcut.display])
   if (mac) options.push(['record', 'Record shortcut…'])
+  const conflict = shortcut && shortcutConflict(shortcut)
   function finish(value?: string) {
     if (value !== undefined) pref({ dictationKey: value })
     focus.current = true
@@ -52,6 +52,8 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
           <span role="status">
             {warning || 'Press a shortcut with Command, Control or Option. Escape cancels.'}
           </span>
+        ) : conflict ? (
+          uiText('Already used for %@. Choose another shortcut.').replace('%@', () => uiText(conflict))
         ) : (
           uiText("Press once to dictate and again to finish. The text stays in your draft.")
         )
@@ -79,7 +81,7 @@ export function DictationShortcut({ mac }: { mac: boolean }) {
               if (!candidate)
                 return warn('Include Command, Control or Option with a letter, number or symbol.')
               const conflict = shortcutConflict(candidate)
-              if (conflict) return warn('Already used for ' + conflict + '. Choose another shortcut.')
+              if (conflict) return warn(uiText('Already used for %@. Choose another shortcut.').replace('%@', () => uiText(conflict)))
               finish(candidate.value)
             }}
           >

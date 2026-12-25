@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { millis, record, string } from '../src/shared/identity'
+import { maskSecrets } from '../src/shared/maskSecrets'
 import type { GatewayHttp } from './gatewayHttp'
 import type { GatewayAccounts } from './accounts'
 import { accountDigest } from './hqReader'
@@ -121,4 +122,22 @@ export async function favoriteStatus(profile: string, home?: string, http?: Gate
   const file = join(home, 'gateway_state.json')
   const [contents, info] = await Promise.all([readFile(file, 'utf8'), stat(file)])
   return statusReport(JSON.parse(contents), info.mtimeMs)
+}
+
+/** The Status section of Gateway maintenance: Hermes's own words, with anything secret masked. */
+export function gatewayStatus(raw: unknown) {
+  const data = record(raw)
+  const report = statusReport(raw)
+  const channels = record(data.gateway_platforms ?? data.platforms)
+  const text = (value: unknown, limit: number) => maskSecrets(string(value).trim().slice(0, limit))
+  return {
+    version: text(data.version, 80),
+    running: typeof data.gateway_running === 'boolean' ? data.gateway_running : undefined,
+    active: report.active,
+    platforms: report.platforms.map(({ label, state }) => ({
+      id: label,
+      state,
+      error: text(record(channels[label]).error_message, 400),
+    })),
+  }
 }

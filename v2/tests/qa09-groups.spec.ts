@@ -237,6 +237,25 @@ test('a roster refresh or pending approval cannot silently change the reviewed m
   expect(room.members.map((m) => m.profile)).toEqual(['jasper', 'atlas', 'scout'])
 })
 
+test('scheduled jobs on the group row can only be denied here and leave the draft intact', async ({
+  hq: { page, server, resize },
+}) => {
+  await jasper(page)
+  const { driver, refresh } = seed(server)
+  driver.pending_actions = [{ ...request, jobs: [{ index: 1, name: 'Weekly brief', summary: 'Monday' }] }]
+  refresh()
+  await group(page).click()
+  const prompt = page.getByRole('group', { name: 'Group requests' })
+  await expect(prompt).toContainText('Choose which jobs to allow')
+  await page.locator('#composer').fill('Keep this draft')
+  await resize(520, 500)
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
+  await expect(prompt.getByRole('button', { name: 'Allow once' })).toHaveCount(0)
+  await prompt.getByRole('button', { name: 'Deny', exact: true }).press('Enter')
+  await expect.poll(() => server.calls.filter(c => c.method === 'groups.approve').map(c => c.params.choice)).toEqual(['deny'])
+  await expect(page.locator('#composer')).toHaveValue('Keep this draft')
+})
+
 test('a changed roster invalidates a hosted approval even if its task and preview are reused', async ({
   hq: { page, server },
 }) => {

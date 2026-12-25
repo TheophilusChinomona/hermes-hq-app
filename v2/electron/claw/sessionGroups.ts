@@ -36,14 +36,14 @@ export function categoryPicker(groups: Data[], selected = '') {
   let empty = '__none__'
   while (keys.has(empty)) empty += '_'
   const active = groups.find((g) => groupId(g) === selected || groupName(g) === selected)
-  if (!active && selected)
-    throw Error('This session belongs to an unavailable group. Refresh the group list.')
+  // A chat can outlast its group. It keeps the old name until it is moved.
+  const lost = !active && selected ? selected : undefined
   return {
     field: pick(
       'category',
       'Group',
-      [[empty, 'No group'], ...groups.map((d): [string, string] => [groupId(d), groupName(d)])],
-      active ? groupId(active) : empty,
+      [[empty, 'No group'], ...(lost ? [[lost, lost] as [string, string]] : []), ...groups.map((d): [string, string] => [groupId(d), groupName(d)])],
+      active ? groupId(active) : (lost ?? empty),
     ),
     value: (v: Values) => (v.category === empty ? null : v.category),
   }
@@ -52,6 +52,11 @@ export async function groupManager(p: Page) {
   const groups = await sessionGroups(p)
   if (!groups) throw Error('Session groups are unavailable.')
   const names = groups.map(groupName)
+  // Open Sessions lists read the groups again.
+  const changed = (notice: string) => {
+    p.wire.changedGroups?.()
+    return notice
+  }
   const create = p.edit(
     'New group',
     'sessions.groups.put',
@@ -60,7 +65,7 @@ export async function groupManager(p: Page) {
     async (v) => {
       await freshGroups(p, groups)
       await p.call('sessions.groups.put', { names: [...names, v.name] }, 'write')
-      return 'Group added.'
+      return changed('Group added.')
     },
     { grant: 'write', validate: (v) => groupNameCheck(v.name, groups) },
   )
@@ -71,8 +76,25 @@ export async function groupManager(p: Page) {
   p.group(
     'Shared groups',
     groups.length
-      ? groups.map((group) => {
+      ? groups.map((group, index) => {
           const name = groupName(group)
+          const move = (title: string, to: number) =>
+            to >= 0 &&
+            to < groups.length &&
+            p.edit(
+              title,
+              'sessions.groups.put',
+              [],
+              title + ' · ' + name + '. The order is shared with everyone on the gateway.',
+              async () => {
+                await freshGroups(p, groups)
+                const order = names.filter((_, i) => i !== index)
+                order.splice(to, 0, name)
+                await p.call('sessions.groups.put', { names: order }, 'write')
+                return changed('Groups reordered.')
+              },
+              { grant: 'write', tucked: true },
+            )
           const cwd = label(group, 'defaultDirectory', 'cwd')
           const tree =
             group.worktree === true || label(group, 'defaultCheckoutMode', 'checkoutMode') === 'worktree'
@@ -87,7 +109,7 @@ export async function groupManager(p: Page) {
               async (v) => {
                 await freshGroups(p, groups)
                 await p.call('sessions.groups.rename', { name, to: v.to }, 'write')
-                return 'Group renamed.'
+                return changed('Group renamed.')
               },
               {
                 grant: 'write',
@@ -113,10 +135,12 @@ export async function groupManager(p: Page) {
                   { name, cwd: v.cwd || null, worktree: v.tree === 'true' },
                   'write',
                 )
-                return 'Group defaults updated.'
+                return changed('Group defaults updated.')
               },
               { grant: 'write' },
             ),
+            move('Move up', index - 1),
+            move('Move down', index + 1),
             p.edit(
               'Delete group',
               'sessions.groups.delete',
@@ -125,7 +149,7 @@ export async function groupManager(p: Page) {
               async () => {
                 await freshGroups(p, groups)
                 await p.call('sessions.groups.delete', { name }, 'write')
-                return 'Group removed.'
+                return changed('Group removed.')
               },
               { grant: 'write', danger: true },
             ),

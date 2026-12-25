@@ -3,6 +3,7 @@ import type { Preferences } from '../store'
 import { keyFor, record } from './identity'
 import { sessionOrderKey } from './sessionVisibility'
 import type { QuickStep } from './quickActions'
+import { renameLiveChoices } from './liveChoices'
 
 // Only structured identity fields move. Never rewrite the content of a
 // message, a path, an external URL or a user-authored command.
@@ -102,6 +103,7 @@ export function renamePreferences(p: Preferences, before: string, after: string,
     inboxAlerts: rename(p.inboxAlerts),
     botChats: rename(p.botChats),
     voices: rename(p.voices),
+    ...(p.liveTalk ? { liveTalk: renameLiveChoices(p.liveTalk, before, after) } : {}),
     ...(p.talkEngine ? { talkEngine: projects(p.talkEngine, key) } : {}),
     favorites: rename(p.favorites),
     replyLinks: rename(p.replyLinks, identity),

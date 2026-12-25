@@ -17,3 +17,5 @@ Treat every user-facing feature or behavior change as a desktop, iPhone and iPad
 ## Release notes
 
 Before building an iPhone and iPad release, write `release-notes/ios-BUILD.json`: a one-line summary, short New, Improved and Fixed items, and what to test, in plain English. Copy the shape of an existing note and cover everything since the last public build. A numbered build does not assemble without it. `python3 scripts/release-notes.py testflight ios BUILD` prints the What to Test text, and the same note feeds What Changed in the app, the website and Discord. Never put tester names in it, because this folder is published; pull request authors go in `prs`.
+
+For a Mac release write `release-notes/mac-VERSION.json` in the same shape, with the app’s version as `build`. The build bundles it, and What Changed appears in More and About once the first one exists.

@@ -115,3 +115,90 @@ test('only eligible review facts produce drafts and patch comments keep original
     [undefined, 7, 8, 9],
   )
 })
+test('a review names each file’s counts and which item the chat’s mark stands for', async () => {
+  const { reviewProject } = await import('../electron/projectReview')
+  const { items, leadIndex } = await reviewProject(
+    async () => ({
+      sessions: [
+        {
+          profile: 'otto',
+          id: 'one',
+          state: 'open',
+          number: 14,
+          items: [
+            { state: 'merged', number: 9 },
+            {
+              state: 'open',
+              number: 14,
+              size: { files: 5, additions: 9, deletions: 1 },
+              checks: { state: 'failed', passed: 1, failed: 2, running: 0 },
+              files: [
+                { path: 'a.css', additions: 9, deletions: 1, patch: '@@ -1 +1 @@' },
+                { path: 'b.png', binary: true },
+                { path: 'c.sql', additions: 900, deletions: 0, patch_cut: true },
+              ],
+            },
+          ],
+        },
+      ],
+    }),
+    { kind: 'status', profile: 'otto', id: 'one' },
+  )
+  assert.equal(leadIndex, 1)
+  assert.deepEqual(items![1].tally, { state: 'failed', passed: 1, failed: 2, running: 0 })
+  assert.deepEqual(items![1].changes, [
+    { path: 'a.css', counts: '+9 −1' },
+    { path: 'b.png', note: 'binary' },
+    { path: 'c.sql', counts: '+900 −0', note: 'large' },
+  ])
+  assert.equal(items![1].more, 2)
+})
+test('a row asks for the same words as the review, and the title names the risk', async () => {
+  const { pullRequestWords, mergeTitle, commentWords } = await import('../src/shared/projectRequests')
+  const { readPullStatus } = await import('../src/shared/pullStatus')
+  const words = (value: object) => pullRequestWords(readPullStatus(value))
+  const failed = { state: 'failed', passed: 0, failed: 1, running: 0 }
+  assert.deepEqual(words({ state: 'open', number: 14, checks: failed }), {
+    merge: 'Merge pull request #14.',
+    fix: 'The checks on pull request #14 are failing. Fix them.',
+  })
+  assert.equal(
+    words({ state: 'open', branch: 'layout/header', base: 'main' }).merge,
+    'Merge the branch layout/header into main.',
+  )
+  assert.equal(
+    words({
+      state: 'open',
+      branch: 'fix',
+      items: [
+        { state: 'merged', number: 3 },
+        { state: 'open', branch: 'fix', base: 'trunk' },
+      ],
+    }).merge,
+    'Merge the branch fix into trunk.',
+  )
+  assert.equal(words({ state: 'open', branch: 'fix; rm x' }).merge, undefined)
+  assert.deepEqual(words({ state: 'closed', manual: true, number: 14 }), {})
+  assert.equal(
+    mergeTitle({ state: 'open', number: 1, failed: true }, 'Otto', true),
+    'Checks are failing. Merge anyway?',
+  )
+  assert.equal(mergeTitle({ state: 'draft', failed: false }, 'Otto', false), 'Merge unopened branch?')
+  assert.equal(
+    mergeTitle({ state: 'draft', number: 1, failed: false }, 'Otto', false),
+    'Merge draft pull request?',
+  )
+  assert.equal(
+    mergeTitle({ state: 'open', number: 1, failed: false }, 'Otto', true),
+    'Otto is still working. Merge?',
+  )
+  assert.equal(
+    mergeTitle({ state: 'open', number: 1, failed: false }, 'Otto $&', false),
+    'Ask Otto $& to merge',
+  )
+  assert.equal(
+    commentWords('a/b.css', 7, '+ color: red ', ' Why red? '),
+    'In `a/b.css` line 7 (`+ color: red`):\n\nWhy red?',
+  )
+  assert.equal(commentWords('a/b.css', 7, ' ', 'Why?'), 'In `a/b.css` line 7:\n\nWhy?')
+})

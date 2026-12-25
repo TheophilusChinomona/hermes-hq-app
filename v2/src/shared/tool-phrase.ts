@@ -37,6 +37,42 @@ const phrases: Record<string, string> = {
   tool_describe: 'checking tool instructions',
   hermes_tool_search: 'finding the right tool',
   clarify: 'asking you something',
+  // OpenClaw's own tools.
+  exec: 'running a command',
+  process: 'checking a background task',
+  apply_patch: 'editing files',
+  web_fetch: 'reading a page',
+  browser: 'using the browser',
+  canvas: 'updating the canvas',
+  nodes: 'using a connected device',
+  message: 'sending a message',
+  cron: 'updating scheduled jobs',
+  gateway: 'checking the gateway',
+  image: 'looking at an image',
+  pdf: 'reading a PDF',
+  tts: 'recording audio',
+  music_generate: 'making music',
+  memory_search: 'searching memory',
+  memory_get: 'reading memory',
+  agents_list: 'looking through agents',
+  sessions_list: 'looking through chats',
+  sessions_history: 'reading a past chat',
+  sessions_send: 'messaging another chat',
+  sessions_spawn: 'starting a helper',
+  sessions_yield: 'waiting for a helper',
+  session_status: 'checking this chat',
+  subagents: 'checking on helpers',
+  update_plan: 'updating the plan',
+}
+
+// Hermes names first, then OpenClaw's.
+const fileVerbs: Record<string, string> = {
+  read_file: 'reading',
+  write_file: 'writing',
+  patch: 'editing',
+  read: 'reading',
+  write: 'writing',
+  edit: 'editing',
 }
 
 function argumentsOf(raw: unknown): Record<string, unknown> {
@@ -80,8 +116,8 @@ export function toolPhrase(call: Pick<Message, 'name' | 'args'>): string {
     args = inner.arguments
   }
   if (Object.hasOwn(phrases, tool)) return phrases[tool]
-  if (tool === 'read_file' || tool === 'write_file' || tool === 'patch') {
-    const verb = tool === 'read_file' ? 'reading' : tool === 'write_file' ? 'writing' : 'editing'
+  const verb = Object.hasOwn(fileVerbs, tool) ? fileVerbs[tool] : undefined
+  if (verb) {
     return verb + ' ' + fileSubject(argumentsOf(args))
   }
   if (/^mcp_[a-z0-9_-]+$/.test(tool) && !sensitive.test(tool)) {

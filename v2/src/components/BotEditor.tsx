@@ -1,16 +1,18 @@
+import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
-import type { Room } from '../../vendor/hermes/gateway-contract.generated'
-import type { GroupCapabilities } from '../shared/appGroups'
+import { groupPhotoLimit, type GroupCapabilities } from '../shared/appGroups'
 import { handleIssue, suggestHandle } from '../shared/botHandle'
-import { roomHandles, roomMemberIds } from '../shared/rooms'
-import { centeredPortrait, squareAvatar, type PortraitFrame } from '../avatar'
-import { Camera, Check, Plus, Search, Shuffle, Undo2, Play, Pause } from 'lucide-react'
+import { groupRoster, saveGroupMembers } from '../groupMembers'
+import { centeredPortrait, groupPhoto, squareAvatar, type PortraitFrame } from '../avatar'
+import { Camera, Check, Plus, Search, Shuffle, Undo2, Users, Play, Pause } from 'lucide-react'
 import { errorText, localMemberProfile } from '../shared/identity'
 import { localMainBot } from '../shared/mainBot'
 import { shapes, swatches, type Bot } from '../shared/types'
 import {
   placedRoom,
+  setGroupPhoto,
   editBot,
   patchBot,
   savedPortrait,
@@ -23,11 +25,13 @@ import {
   selectBot,
   set,
   syncGroups,
+  toast,
   toggle,
   useHQ,
 } from '../store'
 import { Face } from './Face'
-import { FaceParts, FaceThemes } from './FaceChoices'
+import { GroupFace } from './Sidebar'
+import { FaceParts, FaceThemes, PhotoColorNote } from './FaceChoices'
 import { defaultHead, rollHead, type Head } from '../hq/heads/head'
 import { headInk } from '../hq/heads/render'
 import { Button, Dialog, Feedback, Spinner, useResource } from './ui'
@@ -123,6 +127,12 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
     framePhoto(undefined)
     choosePhoto(null)
   }
+  function selectColor(next: Head) {
+    snapshot()
+    setDraft(next)
+    customize(true)
+    // Color is also the chat accent; the existing picture stays above the face.
+  }
   function shuffle() {
     if (head) {
       selectFace(rollHead(Math.random, head.theme))
@@ -188,8 +198,8 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
         ...(!faceOnly && (!bot || name.trim() !== seed?.name) ? { name: name.trim() } : {}),
         ...(!faceOnly && (!bot || description.trim() !== (seed?.description ?? '')) ? { description: description.trim() } : {}),
         ...(staged !== undefined ? { photoData: staged } : {}),
-        ...(!bot || (custom && !image)
-          ? { ...appearance, headRevision: revision }
+        ...(!bot || custom
+          ? { ...appearance, headRevision: revision, ...(photo === undefined ? { preservePhoto: true } : {}) }
           : !head && color !== seed?.color
             ? { color }
             : {}),
@@ -262,7 +272,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
             <p className="bot-handle">{uiText("This gateway is read-only.")}</p>
           ) : error ? (
             <p className="error" role="alert">
-              {error}
+              {errorWords(error)}
             </p>
           ) : (
             photoData === null && (
@@ -436,11 +446,12 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
               onChange={(e) => describe(e.currentTarget.value)}
             />
           </>}
-          <fieldset className="face-options" disabled={reading || (lockedIdentity && !!bot?.photo)}>
+          <fieldset className="face-options" disabled={reading}>
             <FaceThemes
               head={head ?? initial}
               basic={{ shape, color, selected: !head }}
               photo={!!image}
+              disabled={lockedIdentity && !!image}
               choose={selectFace}
               useBasic={() => {
                 if (head || image) selectFace('basic')
@@ -450,6 +461,9 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
               <FaceParts
                 head={head}
                 choose={selectFace}
+                changeColor={selectColor}
+                photo={!!image}
+                colorOnly={lockedIdentity && !!image}
                 profile={id}
                 about={name + ' ' + description}
                 round={round}
@@ -464,7 +478,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
                       aria-label={s + ' shape'}
                       title={s}
                       aria-pressed={s === shape && !image}
-                      disabled={busy || reading}
+                      disabled={busy || reading || (lockedIdentity && !!image)}
                       onClick={() => {
                         selectFace('basic')
                         chooseShape(s)
@@ -492,6 +506,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
                     />
                   ))}
                 </div>
+                {image && <PhotoColorNote />}
               </>
             )}
           </fieldset>
@@ -610,11 +625,17 @@ export function ChangeBotHandle({bot}:{bot:Bot}) {
       <label className="field-label" htmlFor="old-handle">{uiText("Type")} {bot.id} to confirm</label>
       <input className="field" id="old-handle" value={confirmation} autoComplete="off" spellCheck={false} disabled={busy}
         onChange={e=>confirm(e.currentTarget.value)}/>
-      {error && <p className="error" role="alert">{error}</p>}
+      {error && <p className="error" role="alert">{errorWords(error)}</p>}
     </div>
   </Dialog>
 }
 
+/** The groups a Bot leaves when it is deleted, for the question. */
+export function groupsLeftText(groups:string[]){
+ return !groups.length?''
+  :groups.length===1?uiText('It leaves the group chat “%@”.').replace('%@',()=>groups[0])
+  :uiText('It leaves its %@ group chats.').replace('%@',String(groups.length))
+}
 export function DeleteBot({bot}:{bot:Bot}){
  const [confirmation,type]=useState('')
  const [busy,wait]=useState(false)
@@ -622,6 +643,8 @@ export function DeleteBot({bot}:{bot:Bot}){
  const [opened]=useState(bot)
  const target=useHQ(s=>s.target)
  const readOnly=useHQ(s=>s.host?.readOnly)
+ const host=useHQ(s=>s.host?.gatewayName||uiText(thisComputer(s.host?.platform)))
+ const leaves=useHQ(s=>groupsLeftText(s.bots.filter(b=>b.members?.includes(bot.id)).map(b=>b.name)))
  if((target&&target!==bot.id)||bot.name!==opened.name||bot.primary||bot.id==='default')
    return <UnavailableBot title={uiText("Delete Bot")}/>
  const disabled=busy||!!readOnly||confirmation!==bot.id
@@ -637,10 +660,11 @@ export function DeleteBot({bot}:{bot:Bot}){
    <button className="primary" disabled={disabled} onClick={()=>void submit()}>{busy?<Spinner/>:uiText("Delete Bot")}</button>
  </>}>
    <div className="dialog-body">
-     <p>This deletes the Bot’s chats, memory, skills and settings on the gateway. This device will also lose its drafts and website data for this Bot. You can’t undo this.</p>
+     <p>{uiText('%@’s memory, skills, settings and chats are deleted from %h.').replace('%h',()=>host).replace('%@',()=>bot.name)}{leaves&&' '+leaves} {uiText('This can’t be undone.')}</p>
+     <p className="hint">{uiText('This device also loses its drafts and website data for this Bot.')}</p>
      <label htmlFor="delete-confirm" className="field-label">{uiText("Type")} {bot.id} to confirm</label>
      <input className="field" id="delete-confirm" data-focus value={confirmation} autoComplete="off" spellCheck={false} disabled={busy} onChange={e=>type(e.currentTarget.value)}/>
-     {error&&<p role="alert" className="error">{error}</p>}
+     {error&&<p role="alert" className="error">{errorWords(error)}</p>}
    </div>
  </Dialog>
 }
@@ -649,6 +673,8 @@ export function SectionEditor() {
   const [name, type] = useState(old || '')
   const [error, fail] = useState(''),
     [busy, saving] = useState(false)
+  // A rename that stopped halfway has already given some Bots the new name.
+  const started = useRef('')
   const valid = name.trim() && name.trim() !== old
   const change = async () => {
     if (!valid || busy) return
@@ -656,20 +682,35 @@ export function SectionEditor() {
     const groups = [
       ...new Set([...prefs.sections, ...bots.map((b) => b.section), 'Hidden Bots', 'Group chats']),
     ]
-    if (groups.some((x) => x.toLocaleLowerCase() === title.toLocaleLowerCase() && x !== old))
+    if (groups.some((x) => x.toLocaleLowerCase() === title.toLocaleLowerCase() && x !== old && x !== started.current))
       return fail('This section already exists.')
+    const reserved = old?.toLocaleLowerCase() === title.toLocaleLowerCase() ? undefined
+      : ['Unassigned', 'Hidden', 'Pinned'].find((x) => x.toLocaleLowerCase() === title.toLocaleLowerCase())
+    if (reserved)
+      return fail(uiText('“%@” is already a heading in the Bots list. Choose another name.').replace('%@', () => reserved))
     saving(true)
-    try {
-      if (target) await editBot(target, { section: title, pinned: false, hidden: false })
-      if (old) {
-        for (const b of bots.filter((b) => b.section === old))
-          await editBot(b.id, { section: title })
-      }
+    const named = () => {
+      const now = get().prefs
       const sections = groups.filter((g) => !['Hidden Bots', 'Group chats'].includes(g))
       pref({
-        sections: old ? sections.map((s) => (s === old ? title : s)) : [...sections, title],
-        collapsed: prefs.collapsed.map((v) => (v === old ? title : v)),
+        sections: [...new Set(old ? sections.map((s) => (s === old ? title : s)) : [...sections, title])],
+        collapsed: [...new Set(now.collapsed.map((v) => (v === old ? title : v)))],
       })
+    }
+    try {
+      if (target) await editBot(target, { section: title, hidden: false })
+      if (old) {
+        for (const b of bots.filter((b) => b.section === old)) {
+          await editBot(b.id, { section: title, sectionFrom: old })
+          if (!started.current) named()
+          started.current = title
+        }
+        if (get().linkedBots?.some((source) => source.bots.some((b) => b.section === old))) {
+          const { sources } = await window.hq.call('linkedBots', { section: { from: old, to: title } })
+          set({ linkedBots: sources })
+        }
+      }
+      named()
       modal()
     } catch (e) {
       fail(errorText(e))
@@ -707,25 +748,13 @@ export function SectionEditor() {
         />
         {error && (
           <p className="error" role="alert">
-            {error}
+            {errorWords(error)}
           </p>
         )}
       </div>
     </Dialog>
   )
 }
-function sameRoster(opened: Bot, room: Room) {
-  if (room.disbanded_at || room.room_id !== opened.id.slice(5) || room.revision !== opened.roomRevision ||
-      room.members.length !== opened.members?.length) return false
-  const remaining = new Set(opened.members)
-  return room.members.every(({ profile, member_id, handle, target }) =>
-    !!profile && remaining.delete(profile) &&
-    (member_id || profile) === (opened.memberIds?.[profile] || profile) &&
-    (handle || profile) === opened.handles?.[profile] &&
-    (!target || target.kind === 'local' && (target.profile == null || target.profile === profile)),
-  )
-}
-
 export function GroupEditor({ existing }: { existing?: Bot }) {
   // Hold the roster the user saw. A poll must never advance the revision
   // underneath their selection or substitute the current conversation.
@@ -738,10 +767,22 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
   const [name, type] = useState(existing?.name ?? ''),
     [query, search] = useState('')
   const [picked, choose] = useState<string[]>(
-    () => existing?.members ?? profiles.filter((b) => b.id === get().active).map((b) => b.id),
+    () => existing?.members ?? profiles.filter((b) => b.id === (get().target ?? get().active)).map((b) => b.id),
   )
   const [error, fail] = useState(''),
     [busy, saving] = useState(false)
+  const [photo, setPhoto] = useState<string>()
+  const [reading, read] = useState(false)
+  const chosen = profiles.filter((b) => picked.includes(b.id))
+  const photoInput = useRef<HTMLInputElement>(null)
+  const pickPhoto = async (file?: File) => {
+    if (!file) return
+    read(true)
+    fail('')
+    try { setPhoto(await groupPhoto(file, groupPhotoLimit)) }
+    catch (e) { fail(uiText(errorText(e))) }
+    finally { read(false); if (photoInput.current) photoInput.current.value = '' }
+  }
   const [room_id] = useState(() => existing?.id.slice(5) ?? crypto.randomUUID())
   const [eventId] = useState(() => crypto.randomUUID())
   const capabilities = useResource(() => window.hq.rpc('default', 'groups.capabilities', {}), [])
@@ -756,47 +797,28 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
   const unsupported=opened&&!appRun&&data&&!data.methods?.includes('groups.members.update')
   const term=query.trim().replace(/^@/,'').toLowerCase()
   const blocked=readOnly||!!stale||!!unsupported||!data||(!appRun&&!data.driver)||!!missing.length||
-    picked.some(p=>!available(p))||!name.trim()||appRun&&Array.from(name.trim()).length>64||picked.length<2||picked.length>6||busy
+    picked.some(p=>!available(p))||!name.trim()||appRun&&Array.from(name.trim()).length>64||picked.length<2||picked.length>6||busy||reading
   const submit = async () => {
     if (blocked) return
     saving(true)
     fail('')
     try {
-      const handles = roomHandles(picked, opened?.handles)
-      const ids = roomMemberIds(picked, Object.fromEntries(
-        (opened?.members ?? []).map(profile => [profile, opened?.memberIds?.[profile] || profile]),
-      ))
-      const members = picked.map((profile) => ({
-        member_id: ids[profile],
-        profile,
-        handle: handles[profile],
-        display_name: profiles.find(b => b.id === profile)!.name,
-        target: { kind: 'local', profile },
-      }))
-      let result
       if (opened) {
-        const {room,driver_status:driver} = await window.hq.rpc('default', 'groups.state', {room_id})
-        if (!room || opened.roomRevision == null || get().target !== opened.id || !sameRoster(opened, room))
-          throw new Error('This group changed. Reopen Edit group members.')
-        if (driver?.working || driver?.blocked || driver?.pending_actions?.length)
-          throw new Error('Finish pending replies and requests before changing members.')
-        result = await window.hq.rpc('default', 'groups.members.update', {
-          room_id,
-          event_id: eventId,
-          expected_revision: opened.roomRevision,
-          members,
-        })
-      } else if(appRun) result=await window.hq.call('appGroup',{action:'create',id:room_id,name:name.trim(),members:members.map(m=>m.profile)})
-      else result = await window.hq.rpc('default', 'groups.create', { room_id, name: name.trim(), members })
-      if (!result.room || result.room.disbanded_at || (opened || !appRun) && result.room.room_id !== room_id)
-        throw new Error('Refresh the group to check its members.')
-      if (opened) {
+        await saveGroupMembers(opened, picked, eventId, () => get().target === opened.id)
         if (get().target === opened.id && get().modal === 'members') modal()
         await syncGroups()
         return
       }
+      const members = groupRoster(picked, profiles)
+      let result
+      if(appRun) result=await window.hq.call('appGroup',{action:'create',id:room_id,name:name.trim(),members:members.map(m=>m.profile),...(photo?{image:photo}:{})})
+      else result = await window.hq.rpc('default', 'groups.create', { room_id, name: name.trim(), members })
+      if (!result.room || result.room.disbanded_at || !appRun && result.room.room_id !== room_id)
+        throw new Error('Refresh the group to check its members.')
       const bot = placedRoom(result.room)
       set((s) => ({ bots: [...s.bots.filter((b) => b.id !== bot.id), bot] }))
+      // A gateway-hosted group has no shared photo. It stays on this Mac, as one set in Group info does.
+      if (photo && !bot.appRoom) await setGroupPhoto(bot.id, photo).catch(toast)
       await selectBot(bot.id, undefined, true)
     } catch (e) {
       fail(errorText(e))
@@ -824,7 +846,18 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
       <div className="dialog-body">
         {existing ? (
           <h3>{name}</h3>
-        ) : (
+        ) : (<>
+          <div className="group-photo">
+            {photo ? <img className="face photo" src={photo} alt={uiText("Group photo")} width={48} height={48} />
+              : chosen.length > 1 ? <GroupFace bot={{ ...chosen[0], members: picked, image: undefined }} size={48} />
+              : chosen.length ? <Face bot={chosen[0]} size={48} /> : <Users size={28} className="muted" />}
+            <input hidden type="file" ref={photoInput} accept="image/png,image/jpeg,image/webp" aria-label={uiText("Group photo")}
+              onChange={(e) => void pickPhoto(e.target.files?.[0])} />
+            <button type="button" className="secondary" disabled={busy || reading} onClick={() => photoInput.current?.click()}>
+              {photo ? uiText("Change Photo") : uiText("Add Group Photo")}
+            </button>
+            {photo && <button type="button" className="link" disabled={busy || reading} onClick={() => setPhoto(undefined)}>{uiText("Remove photo")}</button>}
+          </div>
           <input
             data-focus
             className="field"
@@ -834,7 +867,7 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
             value={name}
             onChange={(e) => type(e.target.value)}
           />
-        )}
+        </>)}
         <div className="field-label">Choose 2 to 6 Hermes Bots · {picked.length} {uiText("selected")}</div>
         <label className="search-field">
           <Search size={15} />
@@ -898,7 +931,7 @@ export function GroupEditor({ existing }: { existing?: Bot }) {
         )}
         {error && !stale && (
           <p className="error" role="alert">
-            {error}
+            {errorWords(error)}
           </p>
         )}
       </div>

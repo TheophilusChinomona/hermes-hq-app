@@ -1,8 +1,10 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { PageActionField } from '../PageActionField'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
+  CircleHelp,
   Brain,
   Check,
   Clock3,
@@ -36,10 +38,12 @@ import { isRemote } from '../../shared/availability'
 import { errorText } from '../../shared/identity'
 import { get,set,useHQ } from '../../store'
 import { Button, Feedback, Row, Section, Select, Spinner, copy, useResource } from '../ui'
+import { SavedCopy } from '../SavedCopy'
 import { RestoreDetails, Task } from './Task'
+import { KanbanHelp } from './KanbanMenu'
 import { AgentSearch } from './Config'
 import { BoardManager, KanbanRouting, useBoardUpdates } from './KanbanTools'
-import { cardDraft } from '../../shared/workCapture'
+import { cardDraft, type CardRequest } from '../../shared/workCapture'
 import { KanbanColumns } from './KanbanColumns'
 
 export function useAction() {
@@ -73,12 +77,12 @@ export function useAction() {
     },
     feedback: error ? (
       <p role="alert" className="danger agent-banner">
-        {error}
+        {errorWords(error)}
       </p>
     ) : notice ? (
       <p className="agent-banner" role="status">
         <Check size={15} />
-        {notice}
+        {errorWords(notice)}
       </p>
     ) : null,
   }
@@ -324,6 +328,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
     lane: string
     review?: boolean
   }>()
+  const [added, offerUndo] = useState<{ board: string; instance: string; id: string; revision: string; lane: string; title: string }>()
   const [offset, page] = useState(0)
   const [managing, manage] = useState(false)
   const estimates = useRef(new Map<string, Promise<CardEstimate>>())
@@ -335,7 +340,8 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   const detail = useRef<HTMLDivElement>(null)
   const [task, edit] = useState<BoardCreate>()
   const [list, showList] = useState(false)
-  const [drop, reviewDrop] = useState<{ status: string; lane: string }>()
+  const [drop, reviewDrop] = useState<CardRequest>()
+  const [help, showHelp] = useState(false)
   const bots = useHQ(s => s.bots.length ? s.bots : s.localBots)
   const [quick, capture] = useState('')
   const [fromQuick, setQuick] = useState(false)
@@ -387,11 +393,45 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
     }
   }, [current, board, task, selected, managing])
 
+  const starting = useHQ((s) => s.startForm === 'card')
+  useEffect(() => () => { if (get().startForm === 'card') set({ startForm: undefined }) }, [])
+  useEffect(() => {
+    if (!starting || !current || data.loading) return
+    set({ startForm: undefined })
+    // Unsaved work keeps its place. Otherwise the form opens over whatever part of the board was showing.
+    if (task || newBoard || managing || !current.writable || readOnly) return
+    if (archived) resetFilters()
+    view('')
+    setQuick(false)
+    edit({ title: '', body: '', id: crypto.randomUUID(), instance: current.instance })
+  }, [starting, current, data.loading])
   useEffect(() => {
     if (selected && current) detail.current?.focus()
-    if (selected || managing || newBoard || task || archived) remember(undefined)
+    if (selected || managing || newBoard || task || archived) {
+      remember(undefined)
+      offerUndo(undefined)
+    }
   }, [selected, !!current, managing, newBoard, task, archived])
-  useEffect(() => remember(undefined), [board, profile])
+  useEffect(() => {
+    remember(undefined)
+    offerUndo(undefined)
+  }, [board, profile])
+  // Takes back a card nothing has touched since it was added. Any later change keeps it on the board.
+  function undoAdd() {
+    if (!added || !current?.writable || readOnly || current.instance !== added.instance) return
+    void action.run(async () => {
+      const { board, id, revision, lane } = added
+      const now = await window.hq.call('agentTask', { profile, board, id })
+      offerUndo(undefined)
+      if (now.revision !== revision || now.status !== lane) {
+        data.reload()
+        return uiText('The card changed. It’s still on the board.')
+      }
+      const result = await window.hq.call('agentTask', { profile, board, id, change: { action: 'archive', revision, from: lane } })
+      data.reload()
+      return result.status === 'archived' ? uiText('Card removed') : uiText('Check the board. Undo couldn’t be confirmed.')
+    })
+  }
   function undoArchive() {
     if (!undo || !current?.writable || current.instance !== undo.instance || profile !== undo.profile) return
     if (undo.lane !== 'done' && !undo.review) return remember({ ...undo, review: true })
@@ -550,12 +590,18 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
       edit(undefined)
       resetFilters()
       data.reload()
+      if (!saved.replayed && ['blocked', 'triage'].includes(saved.status)) {
+        // The card as it was added. Undo compares against this and nothing older.
+        const made = await window.hq.call('agentTask', { profile, board: current.board, id: saved.id }).catch(() => undefined)
+        if (made?.status === saved.status && !made.runs.length && !made.comments.length)
+          offerUndo({ board: current.board, instance: current.instance, id: saved.id, revision: made.revision, lane: saved.status, title: made.title })
+      }
       if (saved.replayed) return 'Task already saved in ' + pretty(saved.status) + '.'
       if ((task.lane ?? 'blocked') === 'blocked' && saved.status !== 'blocked')
         return 'Card saved. Hermes did not confirm Blocked. Check the board before continuing.'
       switch (saved.status) {
         case 'ready': return 'Task queued for dispatch.'
-        case 'todo': return 'Task queued behind its dependency.'
+        case 'todo': return (task.parents?.length ?? 0) > 1 ? uiText("Task queued behind its dependencies.") : 'Task queued behind its dependency.'
         case 'triage': return 'Task saved in Triage.'
         case 'blocked': return 'Task saved as blocked. It will wait for you to unblock it.'
         default: return 'Task saved in ' + pretty(saved.status) + '.'
@@ -573,6 +619,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
       <Feedback {...data} />
       {current && (
         <>
+          <SavedCopy at={current.savedAt} reload={data.reload} />
           {undo && current.writable && current.board === undo.board && current.instance === undo.instance &&
             profile === undo.profile && !task && (
               <div className="agent-banner" role="status">
@@ -584,6 +631,13 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 <Button plain icon={X} label={uiText("Dismiss archive notice")} disabled={action.busy} onClick={() => remember(undefined)} />
               </div>
             )}
+          {added && current.writable && !readOnly && current.board === added.board && current.instance === added.instance && !task && (
+            <div className="agent-banner" role="status">
+              <span>{uiText('Added “%@”').replace('%@', () => added.title)}</span>
+              <button className="secondary" disabled={action.busy} onClick={undoAdd}>{uiText('Undo')}</button>
+              <Button plain icon={X} label={uiText('Dismiss')} disabled={action.busy} onClick={() => offerUndo(undefined)} />
+            </div>
+          )}
           <div className={'agent-actions left' + (workspace ? ' kanban-actions' : '')}>
             {!task ? (
               <Select
@@ -603,7 +657,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             {!task && (
               <>
                 <Refresh label={uiText("Kanban")} refresh={data.reload} />
-                <Button plain icon={Settings2} label={uiText("Manage boards")} onClick={() => manage(true)} />
+                <Button plain icon={Settings2} label={uiText("Manage boards")} disabled={!!current.savedAt} onClick={() => manage(true)} />
                 <Button
                   plain
                   icon={Archive}
@@ -619,6 +673,8 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 {!current.writable && <span>{uiText("Read only")}</span>}
               </>
             )}
+            {!task && <Button plain icon={CircleHelp} label={uiText("How Kanban Works")} onClick={() => showHelp(true)} />}
+            {help && <KanbanHelp close={() => showHelp(false)} />}
             {workspace ? (
               <Button
                 plain
@@ -710,7 +766,12 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
                 reviewDrop({ status: card.status, lane })
                 view(card.id)
               }}
+              ask={!current.writable || readOnly ? undefined : (card, request) => {
+                reviewDrop(request)
+                view(card.id)
+              }}
               archived={archived}
+              fallback={current.fallback}
               tasks={current.tasks}
               filtered={filtered}
               query={query}

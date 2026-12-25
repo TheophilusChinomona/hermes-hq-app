@@ -1,9 +1,29 @@
+import { onReturn } from '../useFirstMatch'
 import { uiText } from '../../shared/localization'
-import {BrowserWarnings} from '../BrowserPolicy'
-import {browserAccess,browserFixes} from '../../shared/browserPolicy'
+import { CloudBrowserSettings } from '../BrowserCloud'
+import { BrowserWarnings } from '../BrowserPolicy'
+import { browserAccess, browserFixes } from '../../shared/browserPolicy'
+import { handBackBrowser } from '../../browserHandback'
+import { canOpenAgent, isRemote } from '../../shared/availability'
+import {
+  activeSpeechSetting,
+  elevenLabsVoiceKey,
+  emptySpeech,
+  speechChooser,
+  speechDescriptions,
+  speechKeys,
+  speechProviderField,
+  speechSuggestions,
+  ttsKeys,
+} from '../../shared/speechSettings'
+import { ElevenLabsVoice } from './ElevenLabsVoice'
+import { choiceValue, heldBy, linkedDraft, optionLabel, releasedAddress } from '../../shared/settingChoices'
+import { useHQ } from '../../store'
 import { EffortControl } from '../ModelControls'
-import {ContextWindow} from './ContextWindow'
-import { useEffect, useRef, useState } from 'react'
+import { ContextWindow } from './ContextWindow'
+import { retryGatewayVoice } from '../../voiceFallback'
+import { rereadGatewayVoice } from '../../gatewayVoiceSettings'
+import { useEffect, useId, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import {
   ArrowLeft,
@@ -55,6 +75,7 @@ import {
   type AgentConfig,
   type AgentField,
   type AgentNavigate,
+  type AgentPage,
   type Category,
   type SettingDraft,
   type SettingValue,
@@ -95,10 +116,18 @@ const explanations: Record<string, string> = {
   'voice.output_device': 'Output device name or index. Leave blank for the system default.',
   'wake_word.input_device': 'Microphone for wake words. Leave blank for the system default.',
   'agent.disabled_toolsets': 'Toolsets this profile excludes from normal availability.',
-  'browser.use_real_profile':'Use a snapshot of the host’s default Chromium profile, including existing sign-ins.',
-  'browser.auto_local_for_private_urls':'Open private and local addresses on the gateway computer when using a cloud browser.',
-  'browser.allow_private_urls':'Allow private destinations in supported remote browsers.',
+  'browser.use_real_profile':
+    'Use a snapshot of the host’s default Chromium profile, including existing sign-ins.',
+  'browser.auto_local_for_private_urls':
+    'Open private and local addresses on the gateway computer when using a cloud browser.',
+  'browser.allow_private_urls': 'Allow private destinations in supported remote browsers.',
   'terminal.backend': 'Where the Bot runs tools. Changing this can affect file and network access.',
+  'terminal.timeout': 'How long a command can run before it is stopped.',
+  'terminal.docker_image': 'Container image used when the terminal backend is Docker.',
+  'terminal.singularity_image': 'Image used when the terminal backend is Singularity.',
+  'terminal.modal_image': 'Image used when the terminal backend is Modal.',
+  'terminal.daytona_image': 'Image used when the terminal backend is Daytona.',
+  'agent.tool_use_enforcement': 'Push models to call tools instead of describing what they would do.',
   'terminal.docker_volumes':
     'Folders mounted into the container. Check sharing and write permissions before saving.',
   'terminal.docker_forward_env': 'Environment variable names to make available in the container.',
@@ -117,10 +146,12 @@ const explanations: Record<string, string> = {
   'memory.user_char_limit': 'Total space available for your profile, in characters.',
   'compression.threshold': 'Start compressing when this fraction of the context is used.',
   'compression.target_ratio': 'Fraction of the context to keep after compression.',
-  'sessions.auto_archive': 'Archive inactive chats automatically. Pinned chats stay available. Nothing is deleted.',
+  'sessions.auto_archive':
+    'Archive inactive chats automatically. Pinned chats stay available. Nothing is deleted.',
   'sessions.auto_archive_days': 'Days without activity before Hermes archives a chat. Use at least one day.',
   'terminal.cwd': 'Default working directory for tools and new sessions.',
-  'agent.image_input_mode': 'Automatic follows model support. Native sends images directly to the model. Text uses a description.',
+  'agent.image_input_mode':
+    'Automatic follows model support. Native sends images directly to the model. Text uses a description.',
   'desktop.repo_scan_enabled': 'Let Hermes discover projects in the folders you choose.',
   'desktop.repo_scan_roots': 'Search these folders on the gateway computer for projects.',
   'desktop.repo_scan_exclude_paths': 'Skip these folders during project discovery.',
@@ -131,17 +162,34 @@ const explanations: Record<string, string> = {
   'security.allow_private_urls': 'Allow supported tools to reach private addresses on the gateway’s network.',
   'security.redact_secrets': 'Hide recognized secrets in supported output.',
   'approvals.mcp_reload_confirm': 'Ask before reloading MCP tools.',
-  'agent.clarify_timeout': 'Seconds Hermes waits for a response to a clarification.',
+  'agent.clarify_timeout':
+    'Seconds the Bot waits for your answers to its questions before it moves on. 0 waits until you answer.',
+  'display.personality': 'Default assistant style for new chats.',
+  timezone: 'The time zone Hermes works in. System default uses the time zone of the gateway computer.',
+  file_read_max_chars: 'The most characters Hermes reads from a file in one request.',
+  'context.engine': 'How Hermes manages long conversations near the context limit.',
+  'memory.provider': 'Where Hermes keeps lasting memories.',
+  'compression.enabled': 'Summarize older context when conversations get large.',
+  'compression.protect_last_n': 'Recent messages that stay as they are when older ones are summarized.',
+  'compression.codex_gpt55_autoraise':
+    'For models you use through a ChatGPT sign-in that allow it, wait until a chat is 85% full before summarizing it.',
+  'auxiliary.compression.timeout':
+    'Seconds to wait for the compression model on each call. Raise it for slow local models.',
+  toolsets: 'Groups of tools, like web search, files and the terminal, that this Bot can use.',
   'display.show_reasoning': 'Show reasoning where the selected model and client support it.',
-  'display.prompt_suggestions': 'Show a likely next message in an empty draft. Each suggestion uses one extra model request.',
+  'display.prompt_suggestions':
+    'Show a likely next message in an empty draft. Each suggestion uses one extra model request.',
   'approvals.mode': 'Manual asks for approval. Smart uses the configured reviewer. Off skips prompts.',
   'approvals.timeout': 'Seconds to wait for approval.',
-  'approvals.shared_chat_always': 'Let approvers in a group save an approval for later. Off keeps it to the chat.',
-  'cron.proactive': 'Bots may offer to schedule something they notice would help. You still approve each job.',
+  'approvals.shared_chat_always':
+    'Let approvers in a group save an approval for later. Off keeps it to the chat.',
+  'cron.proactive':
+    'Bots may offer to schedule something they notice would help. You still approve each job.',
   'privacy.private_account_usage': 'Hide plan, spend and reset times when someone asks for them in a group.',
   model_context_length: 'Enter a token limit, or 0 to let Hermes detect the model’s context window.',
-  'agent.service_tier': 'Preferred service tier. Some providers charge more for faster responses.',
+  'agent.service_tier': 'Answers sooner on providers that offer it, and may cost more.',
   'agent.reasoning_effort': 'Choose how much effort supported models spend on a request.',
+  ...speechDescriptions,
   ...settingHelp,
 }
 const blocked = {
@@ -165,6 +213,8 @@ export function useConfig(profile: string, active: boolean) {
   const [saving, busy] = useState(false)
   const [notice, inform] = useState('')
   const [conflicts, warn] = useState<string[]>([])
+  const readOnly = useHQ((s) => !!s.host?.readOnly)
+  const released = useRef<string>(undefined)
   useEffect(() => {
     if (!active || data || error) return
     let live = true
@@ -190,8 +240,15 @@ export function useConfig(profile: string, active: boolean) {
     warn((old) => old.filter((k) => k !== f.key))
     setDrafts((old) => {
       const next = { ...old }
-      if (!draft || (!draft.error && equalValues(f.value, draft.value))) delete next[f.key]
-      else next[f.key] = draft
+      const put = (field: AgentField, edit?: SettingDraft) => {
+        if (!edit || (!edit.error && equalValues(field.value, edit.value))) delete next[field.key]
+        else next[field.key] = edit
+      }
+      put(f, draft)
+      const value = (key: string) =>
+        has(next, key) ? next[key].value : data?.fields.find((row) => row.key === key)?.value
+      const linked = data && linkedDraft(f, draft, data, value, released.current)
+      if (linked) put(linked.field, linked.draft)
       return next
     })
   }
@@ -248,8 +305,11 @@ export function useConfig(profile: string, active: boolean) {
         revision: data.revision,
         changes: Object.fromEntries(changed.map((f) => [f.key, drafts[f.key].value])),
       })
-      success(response)
+      released.current = releasedAddress(data, response, released.current)
+      success(await handBackBrowser(profile, data, response))
       discard()
+      retryGatewayVoice()
+      rereadGatewayVoice()
       inform('Saved in Hermes. Some changes take effect in a new session or after a gateway restart.')
       return true
     } catch (e) {
@@ -261,6 +321,7 @@ export function useConfig(profile: string, active: boolean) {
   }
   return {
     profile,
+    readOnly,
     data,
     loading,
     saving,
@@ -282,11 +343,13 @@ export function AgentSearch({
   change,
   label,
   focus = false,
+  submit,
 }: {
   value: string
   change: (s: string) => void
   label: string
   focus?: boolean
+  submit?: () => void
 }) {
   return (
     <label className="search-field">
@@ -303,10 +366,10 @@ export function AgentSearch({
           if (e.key === 'Escape' && value) {
             e.preventDefault()
             change('')
-          }
+          } else if (submit) onReturn(submit)(e)
         }}
       />
-      {value && <Button plain label={uiText("Clear search")} size={14} icon={X} onClick={() => change('')} />}
+      {value && <Button plain label={uiText('Clear search')} size={14} icon={X} onClick={() => change('')} />}
     </label>
   )
 }
@@ -328,7 +391,7 @@ function ListItems({
     original.some((v) => (ports ? typeof v !== 'number' : typeof v !== 'string' || v.includes('\n')))
   const [mode, choose] = useState<'items' | 'json'>(bulkOnly || draft?.raw !== undefined ? 'json' : 'items')
   const list = useRef<HTMLDivElement>(null)
-  const label = fieldLabel(field.key)
+  const label = uiText(fieldLabel(field.key))
   const items = Array.isArray(value) ? value : []
   const type = (rows: (string | number | boolean)[]) => {
     let error: string | undefined
@@ -352,7 +415,7 @@ function ListItems({
           spellCheck={false}
           value={raw}
           rows={4}
-          placeholder={field.original === null ? uiText("Automatic") : '[]'}
+          placeholder={field.original === null ? uiText('Automatic') : '[]'}
           onChange={(e) => {
             const text = e.target.value
             update(
@@ -373,7 +436,7 @@ function ListItems({
                 inputMode={ports ? 'numeric' : 'text'}
                 value={String(item)}
                 spellCheck={false}
-                placeholder={ports ? 'Port number' : uiText("Enter a value")}
+                placeholder={ports ? 'Port number' : uiText('Enter a value')}
                 onChange={(e) => {
                   const rows = [...items]
                   rows[i] = e.currentTarget.value
@@ -389,14 +452,14 @@ function ListItems({
               />
             </div>
           ))}
-          {!items.length && <small>{value === null ? uiText("Automatic") : 'Empty list'}</small>}
+          {!items.length && <small>{value === null ? uiText('Automatic') : uiText('Empty list')}</small>}
         </>
       )}
       <div className="agent-actions left">
         {!json && (
           <button className="secondary" aria-label={'Add item to ' + label} onClick={add}>
             <Plus size={14} />
-            Add item
+            {uiText('Add item')}
           </button>
         )}
         {!bulkOnly && (
@@ -405,12 +468,12 @@ function ListItems({
             disabled={!!draft?.error}
             onClick={() => choose(json ? 'items' : 'json')}
           >
-            {json ? 'Edit items' : 'Edit JSON'}
+            {uiText(json ? 'Edit items' : 'Edit JSON')}
           </button>
         )}
         {value === null && (
           <button className="secondary" onClick={() => type([])}>
-            Use empty list
+            {uiText('Use empty list')}
           </button>
         )}
       </div>
@@ -424,6 +487,11 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
   const draft = config.drafts[key]
   const value = draft ? draft.value : f.value
   const update = (v: SettingDraft) => config.stage(f, v)
+  const host = useHQ((s) => s.host)
+  const parent = heldBy(
+    key,
+    (id) => config.drafts[id]?.value ?? config.data?.fields.find((row) => row.key === id)?.value,
+  )
   const reset = f.original !== undefined && !equalValues(f.original, value)
   const detail =
     uiText(explanations[key] ?? '') ||
@@ -431,7 +499,9 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
   const text = draft?.raw ?? (Array.isArray(value) ? JSON.stringify(value, null, 2) : String(value ?? ''))
   const scale = key === 'agent.reasoning_effort' && f.kind === 'select' && !f.disabled && !!f.options?.length
   const multiline =
-    key==='model_context_length'||scale ||
+    key === 'model_context_length' ||
+    key === elevenLabsVoiceKey ||
+    scale ||
     f.kind === 'list' ||
     (f.kind === 'string' &&
       (String(f.value ?? '').length > 62 ||
@@ -441,28 +511,40 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
     'aria-label': label,
     className: 'field',
     value: text,
-    placeholder: f.original === null ? 'Automatic' : 'Default',
+    placeholder: uiText(emptySpeech.has(key) || f.original === null ? 'Automatic' : 'Default'),
     spellCheck: false,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       update(parseSetting(f, e.target.value)),
   }
+  const suggestions =
+    f.kind === 'string' && Object.hasOwn(speechSuggestions, key) ? speechSuggestions[key] : undefined
+  const names = useId()
   const options = f.options || []
   const choice = String(value ?? '')
-  function manage() {
-    if (key === 'toolsets') return go('setup', 'tools')
-    if (key.startsWith('dashboard.basic_auth.')) return go('setup', 'dashboard')
-    if (key === 'plugins.host.launcher') return go('extensions', 'field/' + key)
-    if (key === 'gateway.profile_routes') return go('channels', 'field/' + key)
+  function editor(): [AgentPage, string?] {
+    if (isRemote(host)) {
+      if (key === 'fallback_providers') return ['model', 'fallbacks']
+      if (key === 'delegation.fallback_providers') return ['model', 'delegation']
+      if (key.startsWith('moa.')) return ['model', 'mixture']
+      return f.disabled === 'protected' ? ['keys'] : ['setup']
+    }
+    if (key === 'toolsets') return ['setup', 'tools']
+    if (key.startsWith('dashboard.basic_auth.')) return ['setup', 'dashboard']
+    if (key === 'plugins.host.launcher') return ['extensions', 'field/' + key]
+    if (key === 'gateway.profile_routes') return ['channels', 'field/' + key]
     if (key.includes('fallback_providers') || key === 'moa.presets.default.reference_models')
-      return go('model', 'field/' + key)
+      return ['model', 'field/' + key]
     if (
       f.disabled === 'protected' &&
       (key.endsWith('.api_key') || key === 'terminal.docker_shared_container_key')
     )
-      return go('keys', 'field/' + key)
-    if (f.disabled === 'protected' || f.disabled === 'reference') return go('keys')
-    go('setup', 'help/config')
+      return ['keys', 'field/' + key]
+    if (f.disabled === 'protected' || f.disabled === 'reference') return ['keys']
+    return ['setup', 'help/config']
   }
+  const target = editor()
+  // A linked gateway has no editor on this Mac for every record. The row still says why it is locked.
+  const canManage = canOpenAgent(host, ...target)
   return (
     <div
       className={'config-item' + (draft ? ' edited' : '') + (multiline && !f.disabled ? ' long' : '')}
@@ -472,40 +554,57 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
       <div className="config-copy">
         <span>
           {!scale && label}
-          {draft && <span className="edit-mark" aria-label={uiText("Modified")} />}
+          {draft && <span className="edit-mark" aria-label={uiText('Modified')} />}
         </span>
-        {detail && <small>{detail}</small>}
-        {f.disabled && <small>{blocked[f.disabled]}</small>}
+        {detail && <small>{uiText(detail)}</small>}
+        {f.disabled && <small>{uiText(blocked[f.disabled])}</small>}
+        {parent && <small>{uiText('Turn on “%@” to change this.').replace('%@', uiText(parent))}</small>}
         <code title={key}>{key}</code>
         {draft?.error && (
           <small className="danger" role="alert">
-            {draft.error}
+            {uiText(draft.error)}
           </small>
         )}
       </div>
-      <div className="config-edit">
+      <div className="config-edit" inert={!!parent || (config.readOnly && !f.disabled)}>
         {f.disabled ? (
           f.disabled === 'managed' ? (
-            <LockKeyhole size={15} aria-label={uiText("Managed")} />
+            <LockKeyhole size={15} aria-label={uiText('Managed')} />
           ) : key === 'model' ? (
             <button className="secondary" onClick={() => go('model')}>
-              {value || uiText("Choose model")} <ArrowUpRight size={14} />
+              {value || uiText('Choose model')} <ArrowUpRight size={14} />
+            </button>
+          ) : canManage ? (
+            <button className="secondary" onClick={() => go(...target)}>
+              <LockKeyhole size={13} />
+              {f.disabled === 'protected' ? uiText('Setup') : uiText('Manage')}
             </button>
           ) : (
-            <button className="secondary" onClick={manage}>
-              <LockKeyhole size={13} />
-              {f.disabled === 'protected' ? 'Setup' : uiText("Manage")}
-            </button>
+            <LockKeyhole size={15} aria-label={uiText('Locked')} />
           )
         ) : (
           <>
-            {key==='model_context_length'?<ContextWindow profile={config.profile} text={draft?text:text||'0'} label={label} update={update}
-              compression={()=>go('settings','compression')}/>:scale ? (
+            {key === 'model_context_length' ? (
+              <ContextWindow
+                profile={config.profile}
+                text={draft ? text : text || '0'}
+                label={label}
+                update={update}
+                compression={() => go('settings', 'compression')}
+              />
+            ) : scale ? (
               <EffortControl
                 value={choice}
                 profileOptions={options.includes(choice) ? options : [choice, ...options]}
                 disabled=""
                 change={(v) => update({ value: !v && f.original === null ? null : v })}
+              />
+            ) : key === elevenLabsVoiceKey && f.kind === 'string' ? (
+              <ElevenLabsVoice
+                profile={config.profile}
+                value={choice}
+                label={label}
+                change={(v) => update({ value: v })}
               />
             ) : f.kind === 'boolean' && value != null ? (
               <Toggle label={label} on={value === true} change={(v) => update({ value: v })} />
@@ -514,9 +613,9 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
                 label={label}
                 value=""
                 options={[
-                  ['', uiText("Automatic")],
-                  ['on', uiText("On")],
-                  ['off', uiText("Off")],
+                  ['', uiText('Automatic')],
+                  ['on', uiText('On')],
+                  ['off', uiText('Off')],
                 ]}
                 change={(v) => update({ value: v === 'on' })}
               />
@@ -524,11 +623,9 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
               <Select
                 label={label}
                 value={choice}
-                change={(v) => update({ value: !v && f.original === null ? null : v })}
+                change={(v) => update({ value: !v && f.original === null ? null : choiceValue(key, v) })}
                 options={[...new Set([...(options.includes(choice) ? [] : [choice]), ...options])].map(
-                  (v) => [v, uiText(settingChoice(f, v) ?? '') || (key === 'agent.image_input_mode'
-                    ? ({ auto: 'Automatic', native: 'Native images', text: 'Text descriptions' } as Record<string, string>)[v] || v
-                    : key === 'code_execution.mode' && (v === 'project' || v === 'strict') ? pretty(v) : v || 'Default')],
+                  (v) => [v, uiText(settingChoice(f, v) ?? optionLabel(key, v))],
                 )}
               />
             ) : f.kind === 'list' ? (
@@ -536,11 +633,22 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
             ) : multiline ? (
               <textarea {...props} rows={3} />
             ) : (
-              <input
-                {...props}
-                inputMode={f.kind === 'number' ? 'decimal' : 'text'}
-                className={'field ' + f.kind}
-              />
+              <>
+                <input
+                  {...props}
+                  inputMode={f.kind === 'number' ? 'decimal' : 'text'}
+                  className={'field ' + f.kind}
+                  list={suggestions && names}
+                />
+                {suggestions && (
+                  <datalist id={names}>
+                    {suggestions.map((name) => {
+                      const title = uiText(optionLabel(key, name))
+                      return <option key={name} value={name} label={title === name ? undefined : title} />
+                    })}
+                  </datalist>
+                )}
+              </>
             )}
             {draft ? (
               <Button plain icon={Undo2} size={15} label={'Undo ' + label} onClick={() => config.stage(f)} />
@@ -561,18 +669,38 @@ function Entry({ f, config, go }: { f: AgentField; config: ConfigState; go: Agen
   )
 }
 
-function BrowserReview({config}:{config:ConfigState}){
-  const fields=new Map(config.data?.fields.map(field=>[field.key,field]))
-  const meta=config.data?.browser
-  const policy=browserAccess(key=>config.drafts[key]?.value??fields.get(key)?.value??
-    (key==='browser.cdp_url'&&meta?.address?'custom':key==='browser.cloud_provider'&&meta?.provider?'custom':undefined),meta?.blocker)
-  if(meta?.environment)policy.address='environment'
-  return <BrowserWarnings policy={policy} apply={fix=>{
-    const {key,value}=browserFixes[fix]
-    const field=fields.get(key)
-    if(!field||field.disabled||config.saving||field.options&&typeof value==='string'&&!field.options.includes(value))return
-    return ()=>config.stage(field,{value})
-  }}/>
+function BrowserReview({ config }: { config: ConfigState }) {
+  const fields = new Map(config.data?.fields.map((field) => [field.key, field]))
+  const meta = config.data?.browser
+  const policy = browserAccess(
+    (key) =>
+      config.drafts[key]?.value ??
+      fields.get(key)?.value ??
+      (key === 'browser.cdp_url' && meta?.address
+        ? 'custom'
+        : key === 'browser.cloud_provider' && meta?.provider
+          ? 'custom'
+          : undefined),
+    meta?.blocker,
+  )
+  if (meta?.environment) policy.address = 'environment'
+  return (
+    <BrowserWarnings
+      policy={policy}
+      apply={(fix) => {
+        const { key, value } = browserFixes[fix]
+        const field = fields.get(key)
+        if (
+          !field ||
+          field.disabled ||
+          config.saving ||
+          (field.options && typeof value === 'string' && !field.options.includes(value))
+        )
+          return
+        return () => config.stage(field, { value })
+      }}
+    />
+  )
 }
 
 export function ConfigView({
@@ -586,6 +714,7 @@ export function ConfigView({
   initial?: string
   local?: boolean
 }) {
+  const host = useHQ((s) => s.host)
   const [q, type] = useState(initial && !initial.startsWith('#') ? initial : '')
   const group = initial?.startsWith('#') ? (initial.slice(1) as Category) : undefined
   const [custom, filter] = useState(false)
@@ -593,17 +722,32 @@ export function ConfigView({
   const { data, error, loading } = config
   const groupName = categories.find(([id]) => id === group)?.[1]
   const available = data?.fields || []
-  const backend = config.drafts['terminal.backend']?.value ?? available.find(f => f.key === 'terminal.backend')?.value
+  const backend =
+    config.drafts['terminal.backend']?.value ?? available.find((f) => f.key === 'terminal.backend')?.value
   // Staged changes stay reachable even if the backend changes before review.
-  const fields = available.filter(f => has(config.drafts, f.key) || activeTerminalSetting(f.key, backend))
+  const chosen = (key: string) => config.drafts[key]?.value ?? available.find((f) => f.key === key)?.value
+  const fields = available.filter(
+    (f) =>
+      has(config.drafts, f.key) ||
+      (activeTerminalSetting(f.key, backend) && activeSpeechSetting(f.key, chosen(speechChooser(f.key)))),
+  )
   const total = fields.filter((f) => f.custom).length
   const query = q.trim()
-  const prerequisite = available.some(f => f.key === query && !fields.includes(f)) ? 'terminal.backend' : ''
+  const prerequisite = available.some((f) => f.key === query && !fields.includes(f))
+    ? speechProviderField(query)
+      ? speechChooser(query)
+      : 'terminal.backend'
+    : ''
   const shown = fields.filter(
     (f) =>
-      (!group || categoryOf(f.key) === group) && (!custom || f.custom) && (!query || f.key === prerequisite || matchField(f, query)),
+      (!group || categoryOf(f.key) === group) &&
+      (!custom || f.custom) &&
+      (!query || f.key === prerequisite || matchField(f, query)),
   )
-  if (query) shown.sort((a, b) => Number(b.key === (prerequisite || query)) - Number(a.key === (prerequisite || query)))
+  if (query)
+    shown.sort(
+      (a, b) => Number(b.key === (prerequisite || query)) - Number(a.key === (prerequisite || query)),
+    )
   // Keep the everyday defaults together, ahead of provider-specific fields.
   const defaults = [
     'agent.reasoning_effort',
@@ -613,12 +757,20 @@ export function ConfigView({
   ]
   const rank = (key: string) => (defaults.includes(key) ? defaults.indexOf(key) : defaults.length)
   if (group === 'models') shown.sort((a, b) => rank(a.key) - rank(b.key))
+  // Speech to text, then text to speech, lead their page in the order of HQ for iPhone.
+  const speech = [...speechKeys, ...ttsKeys]
+  const speechRank = (key: string) => (speech.includes(key) ? speech.indexOf(key) : speech.length)
+  if (group === 'voice') shown.sort((a, b) => speechRank(a.key) - speechRank(b.key))
   const indexed = new Map<string, AgentField[]>()
   for (const f of shown.slice(0, limit)) {
     const name =
       group === 'models' && defaults.includes(f.key)
-        ? 'Profile defaults'
-        : f.key.split('.').slice(0, -1).map(pretty).join(' › ') || 'General'
+        ? uiText('Profile defaults')
+        : speechKeys.includes(f.key)
+          ? uiText('Speech to text')
+          : ttsKeys.includes(f.key)
+            ? uiText('Text to speech')
+            : f.key.split('.').slice(0, -1).map(pretty).join(' › ') || uiText('General')
     if (!indexed.has(name)) indexed.set(name, [])
     indexed.get(name)!.push(f)
   }
@@ -628,10 +780,13 @@ export function ConfigView({
           ([id, label, detail]) =>
             id !== 'settings' &&
             (!local || offlinePages.has(id)) &&
+            (local || canOpenAgent(host, id)) &&
             matchWords([label, local ? '' : settingsPageLabels[id], detail].join(' '), query),
         )
       : []
-  const destinations = !group ? agentResults(query, local) : []
+  const destinations = !group
+    ? agentResults(query, local).filter(([page, id]) => local || canOpenAgent(host, page, id))
+    : []
   const groups = !query && !group && !custom
   function show(id?: Category) {
     if (id || initial) go('settings', id ? '#' + id : undefined)
@@ -647,11 +802,15 @@ export function ConfigView({
         {group && (
           <button className="secondary" onClick={() => show()}>
             <ArrowLeft size={14} />
-            All settings
+            {uiText('All settings')}
           </button>
         )}
         <AgentSearch
-          label={group ? 'Search ' + groupName : 'Search all Hermes settings'}
+          label={
+            group
+              ? uiText('Search %@').replace('%@', () => uiText(groupName ?? ''))
+              : uiText('Search all Hermes settings')
+          }
           value={q}
           change={(v) => {
             type(v)
@@ -663,7 +822,7 @@ export function ConfigView({
           icon={RefreshCw}
           size={16}
           disabled={loading || config.saving}
-          label={uiText("Reload settings")}
+          label={uiText('Reload settings')}
           onClick={config.refresh}
         />
       </div>
@@ -672,8 +831,16 @@ export function ConfigView({
         <>
           <div className="scope-summary">
             <small>
-              {groups ? fields.length + (fields.length===1?' setting':' settings') : shown.length + (shown.length===1?' match':' matches')}
-              {group ? ' · ' + groupName : ''}
+              {uiText(
+                groups
+                  ? fields.length === 1
+                    ? '1 setting'
+                    : '%@ settings'
+                  : shown.length === 1
+                    ? '1 match'
+                    : '%@ matches',
+              ).replace('%@', String(groups ? fields.length : shown.length))}
+              {group ? ' · ' + uiText(groupName ?? '') : ''}
             </small>
             <button
               aria-pressed={custom}
@@ -682,12 +849,22 @@ export function ConfigView({
                 more(45)
               }}
             >
-              {custom && <Check size={13} />}Customized ({total})
+              {custom && <Check size={13} />}
+              {uiText('Customized')} ({total})
             </button>
           </div>
-          {prerequisite && <p className="agent-copy" data-prerequisite={query}>
-            This image depends on the selected terminal backend.
-          </p>}
+          {config.readOnly && (
+            <p className="agent-note" role="note">
+              {uiText('Read-only gateway. Open Gateways to allow changes.')}
+            </p>
+          )}
+          {prerequisite && (
+            <p className="agent-copy" data-prerequisite={query} data-owner={prerequisite}>
+              {prerequisite !== 'terminal.backend'
+                ? uiText('These fields appear while their provider is selected.')
+                : uiText('This image depends on the selected terminal backend.')}
+            </p>
+          )}
           {groups && data.issues.length > 0 && (
             <details className="config-issues">
               <summary>
@@ -702,7 +879,7 @@ export function ConfigView({
             </details>
           )}
           {(features.length > 0 || destinations.length > 0) && (
-            <Section title={uiText("Features")}>
+            <Section title={uiText('Features')}>
               {destinations.map(([id, route, name, detail]) => (
                 <Row key={id + '/' + route} detail={detail} action={() => go(id, route)}>
                   {name}
@@ -715,7 +892,11 @@ export function ConfigView({
               ))}
             </Section>
           )}
-          {(group==='browser'||!!query&&shown.some(f=>f.key.startsWith('browser.')||f.key==='security.allow_private_urls'))&&<BrowserReview config={config}/>}
+          {(group === 'browser' ||
+            (!!query &&
+              shown.some(
+                (f) => f.key.startsWith('browser.') || f.key === 'security.allow_private_urls',
+              ))) && <BrowserReview config={config} />}
           {groups ? (
             <div className="config-directory">
               {categories.map(([id, title, description]) => {
@@ -726,8 +907,8 @@ export function ConfigView({
                     <button key={id} onClick={() => show(id)}>
                       <Icon size={18} />
                       <span>
-                        {title}
-                        <small>{description}</small>
+                        {uiText(title)}
+                        <small>{uiText(description)}</small>
                       </span>
                       <ChevronRight size={15} />
                     </button>
@@ -746,64 +927,88 @@ export function ConfigView({
               ))}
               {group === 'safety' && !query && !custom && !local && (
                 <Section title={uiText('Tool rules')}>
-                  <Row icon={ShieldCheck} detail={uiText('Allow, ask or deny tools, and choose what group chats can search')}
-                    action={() => go('system', 'safety')}>{uiText('Tool rules')}</Row>
+                  <Row
+                    icon={ShieldCheck}
+                    detail={uiText('Allow, ask or deny tools, and choose what group chats can search')}
+                    action={() => go('system', 'safety')}
+                  >
+                    {uiText('Tool rules')}
+                  </Row>
                 </Section>
               )}
               {shown.length > limit && (
                 <button className="secondary agent-load" onClick={() => more(limit + 60)}>
-                  Show more settings
+                  {uiText('Show more settings')}
                 </button>
               )}
               {!shown.length && !features.length && !destinations.length && (
                 <div className="agent-empty">
                   <Columns3 size={22} />
-                  No matching settings.<button onClick={() => show()}>{uiText("Show all settings")}</button>
+                  {uiText('No matching settings.')}
+                  <button onClick={() => show()}>{uiText('Show all settings')}</button>
                 </div>
               )}
+              {group === 'browser' && !local && <CloudBrowserSettings profile={config.profile} />}
             </>
           )}
         </>
       )}
       <p className="agent-copy">
-        <BookOpen size={14} /> Changes to this profile apply across Hermes clients. Review them before saving.
+        <BookOpen size={14} />{' '}
+        {uiText('Changes to this profile apply across Hermes clients. Review them before saving.')}
       </p>
     </>
   )
 }
 
+const shownValue = (f: AgentField, value?: SettingDraft['value']) =>
+  f.options && (typeof value === 'string' || typeof value === 'boolean')
+    ? uiText(optionLabel(f.key, String(value)))
+    : displayValue(value)
+
 export function Review({ config }: { config: ConfigState }) {
   return (
     <>
-    {config.changed.some(f=>f.key.startsWith('browser.')||f.key==='security.allow_private_urls')&&<BrowserReview config={config}/>}
-    <Section title={uiText("Changes to this Hermes profile")}>
-      {config.changed.map((f) => {
-        const item = config.drafts[f.key]
-        return (
-          <div className="review-line" key={f.key}>
-            <div>
-              <span>{fieldLabel(f.key)}</span>
-              <code>{f.key}</code>
+      {config.changed.some(
+        (f) => f.key.startsWith('browser.') || f.key === 'security.allow_private_urls',
+      ) && <BrowserReview config={config} />}
+      <Section title={uiText('Changes to this Hermes profile')}>
+        {config.changed.map((f) => {
+          const item = config.drafts[f.key]
+          return (
+            <div className="review-line" key={f.key}>
+              <div>
+                <span>{uiText(fieldLabel(f.key))}</span>
+                <code>{f.key}</code>
+              </div>
+              <span>
+                <s>{shownValue(f, f.value)}</s> →{' '}
+                {item.error ? uiText(item.error) : shownValue(f, item.value)}
+              </span>
+              {f.key === 'toolsets' &&
+                Array.isArray(item.value) &&
+                !item.value.length &&
+                !!(f.value as unknown[])?.length && (
+                  <small className="danger" role="alert">
+                    {uiText('An empty list turns off most tools for this Bot.')}
+                  </small>
+                )}
+              {config.conflicts.includes(f.key) && (
+                <button className="secondary" onClick={() => config.stage(f, item)}>
+                  {uiText('Keep my edit')}
+                </button>
+              )}
+              <Button
+                icon={Undo2}
+                plain
+                size={16}
+                label={'Undo ' + fieldLabel(f.key)}
+                onClick={() => config.stage(f)}
+              />
             </div>
-            <span>
-              <s>{displayValue(f.value)}</s> → {item.error || displayValue(item.value)}
-            </span>
-            {config.conflicts.includes(f.key) && (
-              <button className="secondary" onClick={() => config.stage(f, item)}>
-                Keep my edit
-              </button>
-            )}
-            <Button
-              icon={Undo2}
-              plain
-              size={16}
-              label={'Undo ' + fieldLabel(f.key)}
-              onClick={() => config.stage(f)}
-            />
-          </div>
-        )
-      })}
-    </Section>
+          )
+        })}
+      </Section>
     </>
   )
 }
@@ -822,10 +1027,10 @@ export function SaveBar({
     <div className="agent-save">
       <small>
         {invalid
-          ? 'Check the highlighted values.'
+          ? uiText('Check the highlighted values.')
           : config.conflicts.length
-            ? 'Resolve conflicting values.'
-            : count + ' unsaved ' + (count === 1 ? 'change' : 'changes')}
+            ? uiText('Resolve conflicting values.')
+            : uiText(count === 1 ? '1 unsaved change' : '%@ unsaved changes').replace('%@', String(count))}
       </small>
       <button
         className="secondary"
@@ -835,7 +1040,7 @@ export function SaveBar({
           else config.discard()
         }}
       >
-        {review ? uiText("Back") : uiText("Discard")}
+        {review ? uiText('Back') : uiText('Discard')}
       </button>
       <button
         className="primary"
@@ -848,7 +1053,7 @@ export function SaveBar({
           else show(true)
         }}
       >
-        {config.saving ? <Spinner /> : review ? 'Save to Hermes' : uiText("Review changes")}
+        {config.saving ? <Spinner /> : review ? uiText('Save to Hermes') : uiText('Review changes')}
       </button>
     </div>
   )

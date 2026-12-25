@@ -30,6 +30,10 @@ export function projectConversations(
   listed: CanonicalSessionListRow[],
   tree: ProjectTreeSession[],
   marks: Record<string, { archived?: boolean; source?: string | null }>,
+  // Every folder of this project, including its other checkouts.
+  own: ReadonlySet<string> = new Set([key]),
+  /** Archived chats of this Bot. A project lists its own as Done, like the iPhone. */
+  archive: { rows: CanonicalSessionListRow[]; member(id: string): boolean } = { rows: [], member: () => false },
 ) {
   const rows = new Map<string, ProjectTreeSession>()
   const excluded = new Set<string>()
@@ -47,9 +51,41 @@ export function projectConversations(
     const id = storedId(row)
     if (!id) continue
     const folder = owningFolder(row.cwd || row.workspace || undefined, roots)
-    add({ ...row, id, is_active: row.running, last_active: row.last_active_at ?? row.started_at }, folder === key)
+    add({ ...row, id, is_active: row.running, last_active: row.last_active_at ?? row.started_at }, !!folder && own.has(folder))
   }
-  return [...rows.values()].filter((row) => !excluded.has(row.id))
+  const live = [...rows.values()].filter((row) => !excluded.has(row.id))
+  const listedIds = new Set(live.map((row) => row.id))
+  const done: ProjectTreeSession[] = []
+  for (const row of archive.rows) {
+    const id = storedId(row)
+    // An index read just before a chat was restored still lists it. The live row wins.
+    if (!id || listedIds.has(id) || !ordinaryChat(row)) continue
+    const folder = owningFolder(row.cwd || row.workspace || undefined, roots)
+    if (!(folder && own.has(folder)) && !tree.some((r) => r.id === id) &&
+        !archive.member(id)) continue
+    listedIds.add(id)
+    done.push({ ...row, id, archived: true, is_active: row.running, last_active: row.last_active_at ?? row.started_at })
+  }
+  return [...live, ...done]
+}
+
+/** A project's row as the session list has it, for the actions that review a chat before changing it. */
+export function projectListRow(row: ProjectTreeSession): CanonicalSessionListRow {
+  return {
+    ...row, session_id: row.id, title: row.title ?? '', source: row.source ?? null, started_at: row.started_at ?? null,
+    // A project's list can leave the count out. The action then relies on the gateway's own revision check.
+    message_count: row.message_count as number, running: !!row.is_active, last_active_at: row.last_active,
+  }
+}
+
+/** True for a chat this Mac once marked Done on its own, before Done meant archived on every device. */
+export function savedDone(saved: Record<string, boolean> | undefined, key: string, profile: string, id: string) {
+  return saved?.[JSON.stringify([key, profile, id])] === true
+}
+/** Forget the old notes of these chats. Their archive state now says the same thing on every device. */
+export function withoutSavedDone(saved: Record<string, boolean> | undefined, ids: string[]) {
+  const next = Object.fromEntries(Object.entries(saved ?? {}).filter(([id]) => !ids.includes(id)))
+  return Object.keys(next).length ? next : undefined
 }
 
 // Done is a project view. Neither a quiet-day rule nor a merged PR may

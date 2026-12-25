@@ -43,6 +43,10 @@ export const list = (v: unknown) => (Array.isArray(v) ? v.map(record) : [])
 export const strings = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
 export const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
+/** samplehost did not answer in a way that says anything about the resource. */
+export class PhoneUnread extends Error {}
+export const phoneUnread = (error: unknown) =>
+  error instanceof PhoneUnread || (error instanceof PhoneDenied && error.status !== 404)
 export class PhoneDenied extends Error {
   constructor(
     readonly status: number,
@@ -211,7 +215,7 @@ export class samplehost {
         signal: AbortSignal.timeout(method === 'GET' ? 12500 : 25000),
       })
     } catch {
-      throw Error('Could not confirm the request with samplehost. Check the provider before retrying.')
+      throw new PhoneUnread('Could not confirm the request with samplehost. Check the provider before retrying.')
     }
     if (!result.ok || result.redirected) {
       let ended = false
@@ -223,7 +227,7 @@ export class samplehost {
       } else await result.body?.cancel().catch(() => {})
       if (result.status >= 400 && result.status < 500 && ![408, 409].includes(result.status))
         throw new PhoneDenied(result.status, ended)
-      throw Error('The phone service did not confirm the request. Refresh before trying again.')
+      throw new PhoneUnread('The phone service did not confirm the request. Refresh before trying again.')
     }
     try {
       const value = await responseJSON(result, 4 * 1024 * 1024)
@@ -233,7 +237,7 @@ export class samplehost {
         typeof field === 'string' ? field.replaceAll(this.key, '[redacted]') : field,
       )
     } catch {
-      throw Error('Could not verify the phone service response. Refresh before trying again.')
+      throw new PhoneUnread('Could not verify the phone service response. Refresh before trying again.')
     }
   }
   private async get(parts: string[], params?: Record<string, string>) {

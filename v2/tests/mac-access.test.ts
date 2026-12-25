@@ -343,7 +343,7 @@ test('Email requests remain reviewable drafts and reject header injection, stale
   for (const patch of [
     { subject: 'title\r\nbcc:private' },
     { to: ['a@example.org?bcc=x'] },
-    { kind: 'text' },
+    { kind: 'fax' },
     { cc: [''] },
   ])
     assert.throws(() => mailDraft(requestOf({ ...first, args: { ...args, ...patch } })!))

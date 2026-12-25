@@ -5,9 +5,13 @@ import {projectKey} from '../shared/projectChats'
 import {useState} from 'react'
 import {Dialog,Feedback,Row,Section,Select,Toggle,useResource} from './ui'
 import {current,get,guardWorkspace,modal,pref,selectBot,startDraft,toast,useHQ,workProfile,type Preferences} from '../store'
-import {errorText,keyFor,storedId,sessionCount,mainBotProfile} from '../shared/identity'
+import {errorText,storedId,sessionCount,mainBotProfile} from '../shared/identity'
 import {readOnlyMessage} from '../shared/readOnly'
-import {changeSession,hasSessionDraft} from '../sessionActions'
+import {changeClawSession,changeSession,hasSessionDraft} from '../sessionActions'
+import {useClawSessionInfo} from './ClawSessionMenu'
+import {hasQueued} from '../outbox'
+import {startFiltered} from '../filteredStart'
+import {foundFolder} from '../newChatProjects'
 import type {Bot,Thread} from '../shared/types'
 
 type Choice=NonNullable<Preferences['newChatKey']>
@@ -203,25 +207,34 @@ export function NewChatKeys({ bot, showShortcuts }: { bot: Bot; showShortcuts: (
 let request=0
 export function openNewChat(here=false){
  const t=current()
- const choice=here&&t?{profile:t.profile,mode:'session' as const,project:t.draftProject?.id||t.projectId}:newChatChoice(get().bots,get().prefs.newChatKey)
- void begin(choice,!here&&!!get().prefs.askProjectOnShortcut).catch(toast)
+ // A folder nobody saved is not a project of the Bot, but the chat there starts another one in it.
+ const folder=here&&t&&!t.projectId?t.draftProject?.folder?t.draftProject.key:t.draftProject?undefined:t.cwd:undefined
+ const choice=here&&t?{profile:t.profile,mode:'session' as const,project:t.draftProject?.folder?undefined:t.draftProject?.id||t.projectId}:newChatChoice(get().bots,get().prefs.newChatKey)
+ void begin(choice,!here&&!!get().prefs.askProjectOnShortcut,!here,folder).catch(toast)
 }
 
-async function begin(choice:Choice,ask=false){
+async function begin(choice:Choice,ask=false,filtered=false,folder?:string){
  const token=++request
  const state=get()
  const {profile,project,mode}=choice
  if(state.recording)return toast(uiText("Finish recording before switching chats."))
  if(mode==='session'&&state.host?.readOnly)return toast(readOnlyMessage)
- if(!state.bots.some(b=>b.id===profile&&!b.members))return modal(mode==='session'?'newChatWith':'newBotChatWith')
- if(state.workEdit)return guardWorkspace(()=>void begin(choice,ask).catch(toast))
+ const known=state.bots.some(b=>b.id===profile&&!b.members)
+ // A list narrowed to one project answers first, as on iPhone.
+ if(mode==='session'&&filtered&&!project&&!choice.projectKey&&startFiltered(known?profile:undefined))return
+ if(!known)return modal(mode==='session'?'newChatWith':'newBotChatWith')
+ if(state.workEdit)return guardWorkspace(()=>void begin(choice,ask,filtered,folder).catch(toast))
  if(mode==='botChat')return selectBot(profile)
  if(ask&&state.host?.engine!=='openclaw')return modal('newChatWith',profile)
  const sessions=state.workspace?.page==='sessions'
- if(!project&&!choice.projectKey)return startDraft(profile,'',undefined,sessions)
  const stillHere=()=>token===request&&get().key===state.key&&get().workspace===state.workspace&&
     get().prefs.newChatKey===state.prefs.newChatKey&&get().sidebarOpen===state.sidebarOpen&&
     get().modal===state.modal&&!get().recording&&!get().gatewayOpen&&!get().host?.readOnly&&get().manage===state.manage
+ if(!project&&!choice.projectKey){
+   const found=folder&&state.host?.engine!=='openclaw'?await foundFolder(profile,folder):undefined
+   if(found&&!stillHere())return
+   return startDraft(profile,'',found,sessions)
+ }
  try{
    const result=await window.hq.rpc(profile,'projects.list',{})
    if(!stillHere())return
@@ -257,6 +270,10 @@ export function RemoveChat({t,deleting}:{t:Thread;deleting:boolean}){
  const profile=t.profile,sid=t.sid
  const action=deleting?'Delete':'Archive'
  const claw=useHQ(s=>s.host?.engine==='openclaw')
+ const access=useClawSessionInfo(undefined,claw&&deleting)
+ // The gateway decides who may delete a chat. Wait for its answer.
+ const denied=claw&&deleting&&!!access&&!access.can.delete
+ const checking=claw&&deleting&&!access
  const [busy,wait]=useState(false)
  const result=useResource(async()=>{
    if(!sid||!t.requested||t.archived||get().bots.find(b=>b.id===profile)?.session===sid)throw Error('Choose an open side chat.')
@@ -266,24 +283,33 @@ export function RemoveChat({t,deleting}:{t:Thread;deleting:boolean}){
    return row
  },[profile,sid])
  const blocked=t.running||t.submitting||t.queued.length>0||t.prompts.length>0||t.held||t.loading||!!t.readonly||!!t.error||
-   hasSessionDraft(get().key,t)
+   t.rows.some(m=>m.delivery)||!!sid&&hasQueued(profile,sid)||
+   // An OpenClaw delete has no Undo, so a draft would be lost with the chat.
+   claw&&deleting&&hasSessionDraft(get().key,t)
  async function confirm(){
    const row=result.value
-   if(busy||!row||blocked||current()!==t||get().host?.readOnly)return
+   if(busy||!row||blocked||denied||checking||current()!==t||get().host?.readOnly)return
    wait(true)
    try{
-     await selectBot(profile)
-     if(get().active===profile&&get().key===keyFor(profile))await changeSession(profile,row,deleting?'delete':'archive')
+     if(claw&&deleting){
+       if(await changeClawSession(profile,row,{action:'delete'}))toast(uiText('Chat deleted'))
+       if(get().modal==='deleteCurrent')modal()
+     }else{
+       modal()
+       await changeSession(profile,row,deleting?'delete':'archive')
+     }
    }catch(e){toast(errorText(e))}finally{wait(false)}
  }
  return <Dialog header label={action+' chat?'} onClose={()=>{if(!busy)modal()}} footer={<>
   <button className="secondary" data-focus disabled={busy} onClick={()=>modal()}>{uiText("Cancel")}</button>
-  <button className={deleting?'danger':'primary'} disabled={busy||!!blocked||!result.value} onClick={()=>void confirm()}>{action} chat</button>
+  <button className={deleting?'danger':'primary'} disabled={busy||!!blocked||denied||checking||!result.value} onClick={()=>void confirm()}>{action} chat</button>
  </>}>
   <div className="dialog-body">
     <Feedback {...result}/>
     {result.value&&<p>{[result.value.title||t.title||'Untitled chat',sessionCount(result.value,claw)].filter(Boolean).join(' · ')}</p>}
-    {blocked?<p role="alert">{uiText("Finish pending work and check for unsent messages first.")}</p>:
+    {denied?<p role="alert">{uiText("This connection can’t delete chats.")}</p>:
+     blocked?<p role="alert">{uiText("Finish pending work and check for unsent messages first.")}</p>:
+     claw&&deleting?<p>{uiText("This removes the chat and its history from your OpenClaw gateway. You can’t undo this.")}</p>:
       <p>{deleting?uiText("The chat will be deleted after eight seconds. You can undo during that time."):uiText("You can restore this chat from Archived in Sessions.")}</p>}
   </div>
  </Dialog>

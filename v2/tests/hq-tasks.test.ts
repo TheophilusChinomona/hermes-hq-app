@@ -5,7 +5,9 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GoalFields, TaskChange } from '../src/shared/taskActions'
-import { agentOperations, chatLinkStore } from '../electron/agent'
+import { DatabaseSync } from 'node:sqlite'
+import { agentOperations, chatLinkStore, reminderStore } from '../electron/agent'
+import { taskCalendar } from '../src/shared/taskSchedule'
 import { Profiles } from '../electron/profiles'
 import { hasTasks, prepareTasks } from './support/tasks'
 
@@ -73,6 +75,17 @@ test(
       await ops.taskUpdate({ ...revision, rev: next.rev, fields: { status: 'open' } })
       const result = (await ops.tasks(request)).tasks.find((t) => t.id === task.id)
       assert.equal(result?.status, 'open')
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+      const importing = reminderStore(profiles)
+      const apple = [{ id: 'paper-1', fields: { title: 'Water the press', due: taskCalendar('en-US', zone).stamp('2028-05-09', '09:00'), repeat: 'daily' } }]
+      assert.equal((await importing(apple)).added, 1)
+      assert.equal((await importing(apple)).added, 0)
+      assert.deepEqual((await importing()).known, ['paper-1'])
+      const db = new DatabaseSync(join(process.env.HERMES_HQ_PUSH_DATA_DIR, 'tasks.db'), { readOnly: true })
+      const stored = JSON.parse(String(db.prepare("select source from tasks where title='Water the press'").get()?.source))
+      db.close()
+      assert.equal(stored.reminder_id, 'paper-1')
+      assert.equal(stored.hq_recurrence.zone, zone)
       assert.equal(result?.title, task.title)
       assert.deepEqual(result?.tags, ['studio'])
 
@@ -81,7 +94,8 @@ test(
       await apply({ kind: 'idea', id: initial.ideas![0].id, action: 'dismiss' })
       const savedIdea = await apply({ kind: 'idea', id: initial.ideas![1].id, action: 'add' })
       assert.equal(savedIdea.ideas?.length, 0)
-      assert.equal(savedIdea.tasks.length, initial.tasks.length + 2)
+      // The task, the imported reminder and the idea.
+      assert.equal(savedIdea.tasks.length, initial.tasks.length + 3)
       const offer = initial.offers![0]
       const accepted = await apply({ kind: 'offer', id: offer.id, action: 'accept' })
       assert.ok(accepted.tasks.some((t) => t.title === 'Review prototype notes'))
@@ -213,9 +227,17 @@ test(
       assert.equal(child.goal, goal.id)
       assert.equal(promoted.tasks.find((t) => t.id === timed.id)?.steps?.length, 0)
       await assert.rejects(apply({ kind: 'delete', items: [child, timed] }), /changed in HQ/)
+      const ungrouped = await apply({ kind: 'deleteGoal', id: goal.id })
+      assert.deepEqual(ungrouped.goals, [])
+      for (const id of [child.id, timed.id]) {
+        const kept = ungrouped.tasks.find((t) => t.id === id)
+        assert.ok(kept)
+        assert.equal(kept.goal || kept.milestone || null, null)
+      }
+      assert.deepEqual((await apply({ kind: 'deleteGoal', id: goal.id })).goals, [])
       const after = await apply({
         kind: 'delete',
-        items: [child, promoted.tasks.find((t) => t.id === timed.id)!],
+        items: [child.id, timed.id].map((id) => ungrouped.tasks.find((t) => t.id === id)!),
       })
       assert.equal(
         after.tasks.some((t) => t.id === child.id || t.id === timed.id),
@@ -293,6 +315,51 @@ test('QA17 single and batch completions keep the selected local hour through sea
       else process.env[key] = original[i]
     }
     await rm(home,{recursive:true,force:true,maxRetries:5})
+  }
+})
+
+test('the add-on keeps a goal’s color, its number’s reader and each quick answer, and takes every task status', { skip: !hasTasks }, async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'hq-goal-answers-')))
+  const keys = ['HERMES_HOME', 'HERMES_HQ_PUSH_DATA_DIR']
+  const original = keys.map(key => process.env[key])
+  t.after(async () => {
+    keys.forEach((key, i) => { if (original[i] === undefined) delete process.env[key]; else process.env[key] = original[i] })
+    await rm(home, { recursive: true, force: true, maxRetries: 5 })
+  })
+  process.env.HERMES_HOME = home
+  process.env.HERMES_HQ_PUSH_DATA_DIR = join(home, 'plugin-data', 'hermes-hq-push')
+  const profiles = new Profiles(() => { throw Error('No gateway in unit tests') })
+  profiles.rows.set('default', { name: 'default', path: home })
+  const ops = agentOperations(profiles)
+  await prepareTasks(home, true)
+  const profile = 'default'
+  const apply = async (change: TaskChange) => (await ops.taskChange({ profile, change })).goals![0]
+  const fields: GoalFields = { title: 'Bind a book', why: '', status: 'active', due: null, lead: null, helpers: [], review: null, adds: 'ask',
+    known_to_all: true, color: 'pink', milestones: [{ id: 'm1', title: 'Draft', due: null, done: false }],
+    measure: { start: 0, now: 1, target: 10, unit: 'pages', source: { bot: 'default', what: 'Shelf list' } } }
+  let goal = await apply({ kind: 'goal', fields })
+  assert.equal(goal.color, 'pink')
+  assert.deepEqual(goal.measure?.source, { bot: 'default', what: 'Shelf list' })
+  const { source: _, ...measure } = fields.measure!
+  goal = await apply({ kind: 'goal', task: goal, fields: { ...fields, color: '', measure: { ...measure, now: 2 } } })
+  assert.equal(goal.color, 'pink')
+  assert.deepEqual([goal.measure?.now, goal.measure?.source], [2, { bot: 'default', what: 'Shelf list' }])
+  goal = await apply({ kind: 'goalAnswer', task: goal, fields: { keep: true } })
+  assert.ok(goal.kept_at)
+  // With nothing to answer, the add-on takes it and changes nothing.
+  goal = await apply({ kind: 'goalAnswer', task: goal, fields: { offer_answer: 'keep' } })
+  const { measure: __, ...rest } = fields
+  goal = await apply({ kind: 'goal', task: goal, fields: { ...rest, why: 'A print sample' } })
+  assert.deepEqual([goal.measure?.now, goal.why], [2, 'A print sample'])
+  goal = await apply({ kind: 'goalAnswer', task: goal, fields: { milestones: [{ ...goal.milestones[0], done: true }] } })
+  assert.equal(goal.milestones[0].done, true)
+  goal = await apply({ kind: 'goalAnswer', task: goal, fields: { status: 'let_go' } })
+  assert.equal(goal.status, 'let_go')
+  assert.equal(goal.title, 'Bind a book')
+  let task = await ops.taskCreate({ profile, fields: { title: 'Fold the pages' } })
+  for (const status of ['working', 'ready', 'needs_you', 'open'] as const) {
+    task = await ops.taskUpdate({ profile, id: task.id, rev: task.rev, fields: { status } })
+    assert.equal(task.status, status)
   }
 })
 

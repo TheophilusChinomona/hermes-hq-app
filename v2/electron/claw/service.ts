@@ -1,14 +1,20 @@
 import { botModel } from './agents'
+import { needs } from './attention'
+import { shortcutJob } from './shortcutJobs'
 import { randomUUID } from 'node:crypto'
 import {
   clawTools,
+  fieldShown,
   isClawTool,
   type ClawInput,
+  type ClawJobRequest,
   type ClawResult,
   type ClawTool,
 } from '../../src/shared/clawTools'
 import { label, readFields, rows, safe, selected, type Values } from './fields'
 import { controlUi, webBase } from './frames'
+import { askPolicy } from './askPolicy'
+import { WidgetFrames } from './widgetFrames'
 import { expired, Page, screen, type Screen, type HostOps, type ClawWire, type Edit } from './page'
 
 type Route = Screen & { parent?: Route }
@@ -22,6 +28,7 @@ export class ClawService {
   private reviews = new Map<string, Pending>()
   private applying = new Set<string>()
   private pruning?: ReturnType<typeof setTimeout>
+  private frames: WidgetFrames
   private prune() {
     const now = Date.now()
     for (const { page, expires } of this.pages.values())
@@ -45,7 +52,32 @@ export class ClawService {
     private wire: (profile: string) => ClawWire,
     private host: HostOps,
     private writable: () => boolean,
-  ) {}
+  ) {
+    this.frames = new WidgetFrames(host)
+  }
+  async frame(input: import('../../src/shared/clawTools').ClawFrameInput) {
+    const q = structuredClone(input)
+    if (q.action !== 'open') return this.frames.run(q)
+    const { page } = this.pages.get(q.page) ?? {}
+    const view = typeof q.widget === 'string' ? page?.widgets.get(q.widget) : undefined
+    if (!page || page.profile !== q.profile || page.signal.aborted || !page.wire.valid() || !view)
+      throw Error(expired)
+    return this.frames.open(q.profile, view)
+  }
+  async ask(input: import('../../src/shared/clawAsk').ClawAskInput) {
+    const q = structuredClone(input)
+    const page = new Page(q.profile, this.wire(q.profile), this.host, this.writable)
+    const { epoch } = page.wire
+    if (q.action === 'read') return askPolicy(page, q).finally(() => page.dispose())
+    if (this.applying.has(epoch)) throw Error('Wait for the current OpenClaw change to finish.')
+    this.applying.add(epoch)
+    try {
+      return await askPolicy(page, q)
+    } finally {
+      this.applying.delete(epoch)
+      page.dispose()
+    }
+  }
   // Use the same grants as the management pages, without opening a panel,
   // refreshing a checkout, or reading configuration and update history.
   async updateNotices(profile: string) {
@@ -64,6 +96,38 @@ export class ClawService {
       page.dispose()
     }
   }
+  // One place to keep what a visit to a section has shown, from any of its details.
+  private visits = new WeakMap<Route, Map<string, unknown>>()
+  private visit(route: Route) {
+    let root = route
+    while (root.parent) root = root.parent
+    let kept = this.visits.get(root)
+    if (!kept) this.visits.set(root, (kept = new Map()))
+    return kept
+  }
+  // The same list Gateway status shows first, read without opening a panel.
+  async attention(profile: string) {
+    const page = new Page(profile, this.wire(profile), this.host, this.writable)
+    try {
+      const list = await needs(page)
+      if (!page.wire.valid()) throw Error(expired)
+      return list
+    } finally {
+      page.dispose()
+    }
+  }
+  /** One job request from Shortcuts, with the grants and account checks of the management pages. */
+  async job(q: ClawJobRequest) {
+    const page = new Page(q.profile, this.wire(q.profile), this.host, this.writable)
+    try {
+      const result = await shortcutJob(page, q)
+      // A job that started stays started, whatever happened to the account since.
+      if (q.action !== 'run' && !page.wire.valid()) throw Error(expired)
+      return result
+    } finally {
+      page.dispose()
+    }
+  }
   private close(id: string) {
     this.pages.get(id)?.page.dispose()
     this.pages.delete(id)
@@ -73,7 +137,7 @@ export class ClawService {
     for (const [id, current] of this.pages)
       if (current.page.live && (only === undefined || id === only)) current.page.dispose()
   }
-  async stream({ profile, page: id, input }: import('../../src/shared/clawLive').LiveInput) {
+  async stream({ profile, page: id, input, shell }: import('../../src/shared/clawLive').LiveInput) {
     const current = this.pages.get(id)
     if (
       !current ||
@@ -85,15 +149,17 @@ export class ClawService {
       !current.page.wire.allows('admin', '') ||
       current.expires <= Date.now() ||
       !input ||
-      typeof input !== 'object'
+      typeof input !== 'object' ||
+      (shell !== undefined && typeof shell !== 'string')
     )
       throw Error(expired)
     current.expires = Date.now() + 1800000
-    await current.page.live.handle(input)
+    await current.page.live.handle(input, shell)
   }
   clear() {
     if (this.pruning) clearTimeout(this.pruning)
     this.pruning = undefined
+    this.frames.clear()
     this.host.clear?.()
     for (const view of this.pages.values()) view.page.dispose()
     this.pages.clear()
@@ -114,7 +180,9 @@ export class ClawService {
       this.host,
       this.writable,
       old?.route === route ? old.page.samples : undefined,
+      this.visit(route),
     )
+    page.renew = () => new Page(profile, this.wire(profile), this.host, this.writable)
     if (depth > 24) throw Error('Return to the main section before opening another detail.')
     try {
       await route.draw(page)
@@ -140,7 +208,12 @@ export class ClawService {
         id,
         title: safe(route.title),
         groups,
+        empty: page.empty,
         live: page.live?.view,
+        dashboard: page.dashboard,
+        feed: page.feed?.(),
+        log: page.log,
+        scene: page.scene,
         refreshAfter: page.refreshAfter,
         access,
         back: route.parent && safe(route.parent.title),
@@ -166,6 +239,17 @@ export class ClawService {
       }
       await this.host.open(target.href)
       return {}
+    }
+    if (q.action === 'ping') {
+      // The round trip of one small read, measured where the socket is.
+      const page = new Page(profile, this.wire(profile), this.host, this.writable)
+      try {
+        const start = performance.now()
+        await page.call('last-heartbeat', {}, 'read', 8000)
+        return { ping: Math.max(0.1, performance.now() - start) }
+      } finally {
+        page.dispose()
+      }
     }
     if (q.action === 'botModel') return this.draw(profile, screen('Default model', botModel), 0)
     if (q.action === 'page') {
@@ -214,14 +298,25 @@ export class ClawService {
         const next = op.next(values)
         return this.draw(profile, { ...next, parent: route }, depth + 1, q.page)
       }
+      if (q.action === 'visit' && op.kind === 'here') {
+        op.before()
+        return this.draw(profile, route, depth, q.page)
+      }
       if (q.action !== 'review' || op.kind !== 'edit') throw Error(expired)
       page.assert(op.method, op.grant)
       op.validate?.(values)
       const token = randomUUID()
       for (const [key, v] of this.reviews) if (v.page === q.page) this.reviews.delete(key)
       this.reviews.set(token, { page: q.page, op, values, expires: Date.now() + 120000 })
-      const items: [string, string][] = view.fields.map((f) => {
+      const items: [string, string][] = view.fields.filter((f) => fieldShown(f, view.fields, values)).map((f) => {
         const value = values[f.key]
+        if (f.kind === 'order')
+          return [
+            f.label,
+            selected(f, value, true)
+              .map((i, place) => place + 1 + '. ' + f.choices![i].label)
+              .join('\n'),
+          ]
         if (f.kind === 'checklist') {
           const indices = selected(f, value)
           return [
@@ -277,9 +372,9 @@ export class ClawService {
       if (this.pages.get(q.page) !== current || Date.now() > review.expires) throw Error(expired)
       page.assert(op.method, op.grant)
       const result = await op.complete(values)
-      const { notice, next, replace } =
-        typeof result === 'string' ? { notice: result, next: undefined, replace: false } : result
-      if (!page.wire.valid() || this.pages.get(q.page) !== current)
+      const { notice, next, replace, restarted } =
+        typeof result === 'string' ? { notice: result, next: undefined, replace: false, restarted: false } : result
+      if ((!page.wire.valid() && !restarted) || this.pages.get(q.page) !== current)
         throw Error('OpenClaw received the request. Refresh to check its status.')
       const back = next === 'back' && route.parent
       const destination =

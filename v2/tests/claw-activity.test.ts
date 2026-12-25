@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { workbench } from './support/claw-tools'
 import { boundaries } from '../electron/claw/activity'
+import { joinEvents, shownEvents, toolNames } from '../src/shared/clawFeed'
 const sessionKey = 'agent:main:desk',
   agentId = 'main'
 test('Activity keeps local bucket boundaries, summary scope, people filters and live auto-refresh separate', async () => {
@@ -143,4 +144,74 @@ test('Accepting tasks verifies the exact suggestion and sends only mode-specific
     mode: 'session',
   })
   assert.deepEqual(a.sent('taskSuggestions.accept'), [{ taskId: 'a', mode: 'session', cwd: '/studio' }])
+})
+test('Live activity collects tool calls from every session, once each, across refreshes', async () => {
+  const packets: { page: string; data: { kind: string; feed?: string; events?: { id: string; status: string }[] } }[] = []
+  const a = workbench(
+    {
+      'sessions.list': () => ({ sessions: [{ key: sessionKey, agentId, title: 'Ink', status: 'running' }] }),
+      'audit.run.inspect': ({ runId }) => ({ run: { status: 'started', sessionKey: runId } }),
+    },
+    { live: (packet) => void packets.push(packet as never) },
+  )
+  const view = await a.visit(await a.open('activity'), 'Live activity')
+  const tool = (phase: string, extra: Record<string, unknown> = {}, name = 'agent') =>
+    a.event(name, {
+      runId: 'r1',
+      sessionKey,
+      ...(name === 'agent' ? { stream: 'tool' } : {}),
+      data: { phase, toolCallId: 'c1', ...extra },
+    })
+  tool('start', { name: 'read_file' })
+  tool('result', { result: { exitCode: 2 }, summary: 'Missing token=private-value-123456' }, 'session.tool')
+  a.event('agent', { runId: 'r1', sessionKey, stream: 'assistant', data: { text: 'Never listed' } })
+  a.event('agent', { runId: 'r1', sessionKey, stream: 'tool', hidden: true, data: { type: 'thinking', phase: 'start', name: 'plan' } })
+  a.event('agent', { runId: 'r2', sessionKey, stream: 'item', data: { kind: 'answer_candidate', itemId: 'i', status: 'selected' } })
+  const next = (await a.service.run({ profile: 'main', action: 'refresh', page: view.id })).panel!
+  assert.equal(next.feed!.id, view.feed!.id)
+  assert.deepEqual(next.feed!.events.map((e) => [e.tool, e.status, e.who]), [
+    ['Answer candidate', 'done', 'main · Ink'],
+    ['read_file', 'error', 'main · Ink'],
+  ])
+  assert.doesNotMatch(JSON.stringify(next), /private-value|Never listed/)
+  tool('start', { name: 'write_file', toolCallId: 'c2' })
+  await new Promise((done) => setTimeout(done, 200))
+  const [newest] = packets.at(-1)!.data.events!
+  assert.deepEqual([newest.id, newest.status], ['r1:tool:c2', 'running'])
+  assert.equal(packets.at(-1)!.data.feed, view.feed!.id)
+  const run = (
+    await a.service.run({ profile: 'main', action: 'visit', page: next.id, id: next.feed!.inspect!.id, values: { runId: 'r1' } })
+  ).panel!
+  assert.deepEqual(a.sent('audit.run.inspect').at(-1)?.runId, 'r1')
+  assert.equal(run.feed, undefined)
+  // Calls made while a run is open are there on the way back.
+  tool('start', { name: 'press', toolCallId: 'c3' })
+  const back = (await a.service.run({ profile: 'main', action: 'back', page: run.id })).panel!
+  assert.equal(back.feed!.events[0].tool, 'press')
+  assert.equal(a.listeners.size > 0, true)
+  // A refresh that fails leaves the page on screen, so its feed goes on.
+  const list = a.methods['sessions.list']
+  a.methods['sessions.list'] = () => {
+    throw Error('Timed out')
+  }
+  await assert.rejects(a.service.run({ profile: 'main', action: 'refresh', page: back.id }), /Timed out/)
+  tool('start', { name: 'fold', toolCallId: 'c4' })
+  a.methods['sessions.list'] = list
+  const again = (await a.service.run({ profile: 'main', action: 'refresh', page: back.id })).panel!
+  assert.deepEqual(again.feed!.events.slice(0, 2).map((e) => e.tool), ['fold', 'press'])
+  a.event('connection.closed', {})
+  a.service.clear()
+})
+test('the feed joins page and streamed calls, and filters by tool, result and text', () => {
+  const event = (id: string, seq: number, extra = {}) => ({
+    id, seq, at: 1, sessionKey, who: 'main · Ink', runId: 'r', tool: 'read', status: 'running' as const, detail: '', ...extra,
+  })
+  const joined = joinEvents([event('a', 1), event('b', 2)], [event('a', 3, { status: 'done', tool: 'write' })])
+  assert.deepEqual(joined.map((e) => [e.id, e.status]), [['a', 'done'], ['b', 'running']])
+  assert.deepEqual(toolNames(joined), ['read', 'write'])
+  const all = { query: '', status: 'all', tool: 'all' }
+  assert.equal(shownEvents(joined, { ...all, status: 'done' }).length, 1)
+  assert.equal(shownEvents(joined, { ...all, tool: 'read' })[0].id, 'b')
+  assert.equal(shownEvents(joined, { ...all, query: 'INK' }).length, 2)
+  assert.equal(joinEvents(Array.from({ length: 150 }, (_, i) => event('e' + i, i + 1))).length, 120)
 })

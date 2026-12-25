@@ -6,12 +6,6 @@ import { liveModel, nextSource, type LiveAccess, type LiveAccessOps, type LivePa
 import { liveEngines, type LiveRefusal, type VoiceEngine } from '../src/shared/liveVoice'
 
 const payments: LivePayment[] = ['auto', 'subscription', 'api_key', 'nous']
-const engineDefaults: Partial<Record<VoiceEngine, string>> = {
-  'gpt-live': 'cedar',
-  'grok-live': 'ara',
-  'elevenlabs-live': 'brian',
-  'gemini-live': 'kore',
-}
 export const noGemini = 'This bot’s gateway does not have Gemini Live. Update Hermes on it first.'
 const section = (engine: VoiceEngine) => engine.replaceAll('-', '_')
 
@@ -46,17 +40,14 @@ export function readAccess(engine: VoiceEngine, status: unknown, config: unknown
       ...(known ? { gemini: readGemini(saved) } : {}),
     }
   }
-  const voice = string(row.voice).slice(0, 128)
-  const chosen = string(saved.voice).trim()
   const look = {
     available: row.available === true,
     reason: reasonText(row.reason),
-    ...(voice ? { voice, picked: !!chosen && chosen.toLowerCase() !== engineDefaults[engine] } : {}),
   }
   const credentials = record(row.credentials)
   // Older gateways do not say what pays for a call, so there is nothing to choose.
   if (typeof credentials.subscription !== 'boolean' && typeof credentials.api_key !== 'boolean')
-    return voice ? { ...look, auth: 'auto', held: {} } : undefined
+    return string(row.voice) ? { ...look, auth: 'auto', held: {} } : undefined
   const held: LiveAccess['held'] = {
     subscription: credentials.subscription === true,
     api_key: credentials.api_key === true,

@@ -11,6 +11,10 @@ import {
   strings,
   text,
   textField,
+  sentence,
+  setupChip,
+  chip,
+  some,
 } from './fields'
 import { row, screen, type Page } from './page'
 import { patch, optionalConfig } from './config'
@@ -32,10 +36,16 @@ export async function speech(p: Page) {
     if (!data && !base) return
     const speech = record(base?.value.tts)
     const provider = text(speech.provider || data?.provider)
+    const auto = text(speech.auto ?? data?.auto)
+    const fallbacks = strings(data?.fallbackProviders).join(', ')
     p.group('Speak replies', [
-      row(
-        provider || 'Gateway voice',
-        parts(data?.auto, strings(data?.fallbackProviders).join(', ')),
+      { ...row(
+        'Spoken replies',
+        parts(
+          provider || 'Gateway voice',
+          { always: 'Every reply', inbound: 'After a voice message', tagged: 'When the bot asks to speak' }[auto],
+          fallbacks && 'Falls back to ' + fallbacks,
+        ),
         patch(
           p,
           base,
@@ -74,12 +84,12 @@ export async function speech(p: Page) {
             },
           },
         ),
-      ),
+      ), status: chip(auto === 'off' ? 'off' : auto && 'on') },
       ...rows(data?.providerStates).map((item) =>
-        row(label(item, 'label', 'id'), parts(item.id, item.configured ? 'Configured' : 'Needs setup')),
+        ({ ...row(label(item, 'label', 'id')), status: setupChip(item) }),
       ),
       ...rows(data?.personas).map((item) =>
-        row(label(item, 'label', 'id'), parts(item.id, item.provider, item.description)),
+        row(label(item, 'label', 'id'), parts(item.provider, item.description)),
       ),
     ])
   })
@@ -98,8 +108,8 @@ export async function speech(p: Page) {
     const voices = choices.length ? choices : strings(active?.voices)
     p.group('Live voice', [
       row(
-        text(voice?.voice ?? voice?.speakerVoice ?? rt.speakerVoice) || 'Live voice',
-        parts(rt.provider, rt.model, rt.mode, rt.brain, talk.speechLocale),
+        text(voice?.voice ?? voice?.speakerVoice ?? rt.speakerVoice) || 'Default voice',
+        parts(rt.provider, rt.model, rt.mode, rt.brain, talk.speechLocale) || 'The voice you hear when you talk to a bot out loud.',
         p.operation(
           'Set live voice',
           'talk.voice.set',
@@ -138,15 +148,13 @@ export async function speech(p: Page) {
         ),
       ),
       ...providers.map((item) =>
-        row(
+        ({ ...row(
           label(item, 'label', 'id'),
           parts(
-            item.id,
-            item.configured ? 'Configured' : 'Needs setup',
-            strings(item.models).join(', '),
-            strings(item.voices).join(', '),
+            some(strings(item.models).length, 'model'),
+            some(strings(item.voices).length, 'voice'),
           ),
-        ),
+        ), status: setupChip(item) }),
       ),
     ])
     for (const provider of providers) {
@@ -202,7 +210,10 @@ export async function speech(p: Page) {
     p.group('Wake words', [
       row(
         phrases.join(', ') || 'Default phrases',
-        parts(routing.mode || routing.strategy, routing.agentId || routing.defaultAgentId),
+        parts(
+          sentence(routing.mode || routing.strategy),
+          text(routing.agentId || routing.defaultAgentId) && '@' + text(routing.agentId || routing.defaultAgentId),
+        ) || 'Say one of these to start talking.',
         p.edit(
           'Edit wake words',
           'voicewake.set',

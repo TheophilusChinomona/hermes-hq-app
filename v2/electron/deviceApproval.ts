@@ -1,3 +1,4 @@
+import { say } from './dialogText'
 import { app, BrowserWindow, dialog, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
@@ -66,7 +67,7 @@ export function deviceSheet(owns: (win: BrowserWindow) => boolean) {
         type: 'none',
         message: label,
         detail: value,
-        buttons: ['Hide'],
+        buttons: [say('Hide')],
         noLink: true,
         signal,
         cancelId: 0,

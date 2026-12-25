@@ -18,13 +18,13 @@ test('a saved conversation reopens offline and refreshes once without losing the
   await expect(page.locator('.cached-chat')).toContainText('Last saved')
   await expect(page.locator('.message').filter({hasText:'Studio review'})).toHaveCount(1)
   await expect(page.locator('#composer')).toHaveValue('Pick up the notes tomorrow')
-  await page.locator('#composer').press('Enter')
-  expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
+  // Enter would queue it (outbox.spec.ts). A draft that is only typed stays a draft.
   server.offline=false
   await page.locator('.offline-toast').click()
   await expect(page.locator('.cached-chat')).toHaveCount(0)
   await expect(page.locator('.message').filter({hasText:'Studio review'})).toHaveCount(1)
   await expect(page.locator('#composer')).toHaveValue('Pick up the notes tomorrow')
+  expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
 })
 
 test('pasted files survive reload and a missing selection can be removed separately',async ({hq})=>{
@@ -50,4 +50,46 @@ test('pasted files survive reload and a missing selection can be removed separat
   await expect(page.locator('.attachment-tray .file-chip')).toHaveCount(1)
   await page.getByRole('button',{name:'Remove first.txt'}).click()
   await expect.poll(async()=>page.evaluate(()=>window.hq.call('draftIndex',undefined))).toEqual([])
+})
+
+test('the chat list and Jobs open from saved copies while the gateway is away', async ({ hq: { page, server, dir } }, info) => {
+  server.threads.set('jasper-outline', [{ row_id: 1, role: 'user', text: 'Draft the outline' }])
+  server.titles.set('jasper-outline', 'Book outline')
+  await jasper(page)
+  const workspace = page.getByRole('navigation', { name: 'Workspace' })
+  const sessions = async () => {
+    await workspace.getByRole('button', { name: 'More', exact: true }).click()
+    await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Sessions', exact: true }).click()
+  }
+  const jobs = page.locator('.jobs-workspace')
+  await workspace.getByRole('button', { name: 'Jobs', exact: true }).click()
+  await expect(jobs.locator('.job-summary')).toHaveCount(5)
+  await sessions()
+  await expect(page.getByText('Book outline', { exact: true }).first()).toBeVisible()
+  await expect.poll(async () => (await readdir(dir)).includes('offline-pages.bin')).toBe(true)
+  expect((await readFile(join(dir, 'offline-pages.bin'))).includes('Morning briefing')).toBe(false)
+
+  server.offline = true
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (server.offline && method !== 'profiles.list') throw Error('The gateway is offline.')
+    return answer(profile, method, params)
+  }
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Offline · Reconnect' })).toBeEnabled()
+  await page.locator('.bot-button[data-profile="jasper"]').click()
+  await workspace.getByRole('button', { name: 'Jobs', exact: true }).click()
+  await expect(jobs).toContainText('Morning briefing')
+  await expect(jobs.getByText(/^Last saved .* Reconnect to refresh$/)).toBeVisible()
+  await page.screenshot({ path: info.outputPath('jobs-offline.png'), scale: 'css' })
+  await sessions()
+  await expect(page.getByText('Book outline', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/^Last saved .* Reconnect to refresh$/).first()).toBeVisible()
+  await page.screenshot({ path: info.outputPath('sessions-offline.png'), scale: 'css' })
+
+  server.offline = false
+  await page.locator('.offline-toast').click()
+  await expect(page.getByText(/Reconnect to refresh$/)).toHaveCount(0)
+  await page.evaluate(() => window.hq.call('offlineCopies', { on: false }))
+  await expect.poll(async () => (await readdir(dir)).filter((name) => name.startsWith('offline-'))).toEqual([])
 })

@@ -252,6 +252,8 @@ const virtualModules = new Map<string, string>([
     export const openAgent = (page, query, profile) => globalThis.__mockStore.calls.openAgent.push([page, query, profile])
     export const openBotInfo = () => set({ manage: true, sidebarOpen: false, floatInfo: false })
     export const loadChat = async () => {}
+    export const read = async () => {}
+    export const sendQueued = async () => true
     export const pref = (patch) => Object.assign(globalThis.__mockStore.state.prefs, patch)
     export const selectBot = async () => {}
     export const navigate = () => {}
@@ -266,8 +268,12 @@ const virtualModules = new Map<string, string>([
     export const sendTyped = async () => {}
     export const sendMode = () => 'queue'
     export const openSide = () => {}
+    export const hasUnread = () => false
+    export const markSeen = () => {}
+    export const markUnread = () => {}
     export const current = () => globalThis.__mockStore.state.threads[globalThis.__mockStore.state.key]
     export const closeBrowser = () => {}
+    export const openOutside = () => {}
     export const stableGatewayScope = (host, tab) => globalThis.__mockStore.stableGatewayScope(host, tab)
     export const canEditDraft = (host, thread) => globalThis.__mockStore.canEditDraft(host, thread)
     export const consumeSideQuestion = (expected) => {
@@ -296,6 +302,8 @@ const virtualModules = new Map<string, string>([
     `
     export const Fragment = Symbol.for('react.fragment')
     export const memo = (fn) => fn
+    export const Suspense = Symbol.for('react.suspense')
+    export const lazy = (load) => ({ load })
     export const useState = (init) => globalThis.__hookHost.useState(init)
     export const useRef = (init) => globalThis.__hookHost.useRef(init)
     export const useMemo = (fn, deps) => globalThis.__hookHost.useMemo(fn, deps)
@@ -328,6 +336,7 @@ const virtualModules = new Map<string, string>([
     'virtual:react-dom',
     `
     export const flushSync = (fn) => fn()
+    export const createPortal = (children) => children
     `,
   ],
   [
@@ -340,12 +349,16 @@ const virtualModules = new Map<string, string>([
     export const Share = function Share() { return null }
     export const botMuteActions = () => []
     export const RenameChat = function RenameChat() { return null }
+    export const MoveProject = function MoveProject() { return null }
+    export const useSavedProjects = () => ({ all: [], projects: [], find: () => 'home' })
     export const Dialog = function Dialog() { return null }
     export const Section = () => null
     export const Row = () => null
     export const useResource = () => ({})
     export const Feedback = () => null
     export const anchor = (e) => ({ x: 0, y: 0, trigger: e?.currentTarget })
+    export const keyboardContext = () => {}
+    export const TalkMenu = () => null
     export const copy = async () => {}
     export const Menu = function Menu() { return null }
     export const menuGroups = (...g) => g.flat()
@@ -359,6 +372,7 @@ const virtualModules = new Map<string, string>([
     export const ThreadRoute = () => null
     export const Prompt = () => null
     export const Queue = () => null
+    export const LateAnswer = () => null
     export const GroupDecisions = () => null
     export const useMentions = () => ({ visible: false, keyDown: () => false, preview: () => undefined, aria: {}, list: null, dialog: null })
     export const useHermesCommands = () => ({ keyDown: () => false, aria: {}, list: null })
@@ -414,12 +428,12 @@ registerHooks({
     if (
       context.parentURL?.includes('/v2/src/components/') &&
       [
-        './SessionMarks', './SessionView', './Details', './ui', './BotMute', './RenameChat',
-        './DraftTools', './Message', './Threads', './Prompts', './RoomInfo', './ComposerReferences',
+        './SessionMarks', './SessionView', './Details', './ui', './BotMute', './RenameChat', './MoveProject', './SavedProjects',
+        './DraftTools', './Message', './Threads', './Prompts', './LateAnswer', './RoomInfo', './ComposerReferences',
         './HermesCommands', './PhoneCall', './PhoneControls', './GBrainChat', './SessionStart',
         './ProviderMark', './NoteReader', './TablePreview', './PhotoMarkup', './MediaPlayer',
         './inspectAttachment', './ArtifactPins', './GeneratedPage', '../utilityWindows',
-        './agent/Vault', './agent/OnePassword', './BrowserFind',
+        './agent/Vault', './agent/OnePassword', './BrowserFind', './LiveVoicePicker',
       ].includes(specifier)
     ) {
       return { url: 'virtual:stubs', shortCircuit: true }

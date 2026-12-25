@@ -3,7 +3,7 @@ import { useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast, useHQ } from '../store'
 import { useSessionChanges } from '../sessionChanges'
-import { changeSession, undoDeletes } from '../sessionActions'
+import { changeSession, undoDeletes, undoSnooze } from '../sessionActions'
 import './sessions.css'
 
 export function SessionUndo() {
@@ -28,11 +28,18 @@ export function SessionUndo() {
       ) : (
         restore && (
           <>
-            <span>{uiText("Chat archived")}</span>
+            <span>
+              {restore.snoozed
+                ? uiText('Snoozed “%@”. Find it in Snoozed at the foot of the list.').replace('%@', () => restore.snoozed!)
+                : <>
+                    <span className="ellipsis">{uiText(restore.done ? 'Done “%@”' : 'Archived “%@”').replace('%@', () => restore.row.title || uiText('Untitled chat'))}</span>
+                    <small>{uiText(restore.done ? 'Find it under Done, at the bottom of this project.' : 'Find it in Archived.')}</small>
+                  </>}
+            </span>
             <button
               className="secondary"
               disabled={busy.length > 0}
-              onClick={() => void changeSession(restore.profile, restore.row, 'restore').catch(toast)}
+              onClick={() => void (restore.snoozed ? undoSnooze() : changeSession(restore.profile, restore.row, 'restore')).catch(toast)}
             >
               {uiText("Undo")}
             </button>

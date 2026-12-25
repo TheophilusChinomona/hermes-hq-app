@@ -42,15 +42,17 @@ export interface Bot extends Face {
   hasAvatar?: boolean
   avatarRevision?: string
   avatarChecked?: boolean
-  primary?:boolean
-  gatewayReadOnly?:boolean
-  pendingSave?:'photo'|'appearance'
+  primary?: boolean
+  gatewayReadOnly?: boolean
+  pendingSave?: 'photo' | 'appearance'
   id: string
   name: string
   description: string
   section: string
   pinned: boolean
   hidden: boolean
+  /** False when alerts about its screen and browser are off. Shared with iPhone as `screenAutoOpen`. */
+  computerAlert?: boolean
   model: string
   provider: string
   preview: string
@@ -65,24 +67,36 @@ export interface Bot extends Face {
   sessionStamp?: string
   roomRevision?: number
   localRoom?: boolean
-  appRoom?:boolean
+  appRoom?: boolean
+  /** The group's key in Favorites, as the iPhone writes it. */
+  roomKey?: string
   handles?: Record<string, string>
   memberIds?: Record<string, string>
   linkedMembers?: Record<string, string>
   roomSeq?: number
 }
 export type BotEdit = Partial<
-  Pick<Bot, 'name' | 'description' | 'shape' | 'color' | 'section' | 'pinned' | 'hidden'>
-> & { photoData?: string | null; head?: Head | null; headRevision?: number }
+  Pick<Bot, 'name' | 'description' | 'shape' | 'color' | 'section' | 'pinned' | 'hidden' | 'computerAlert'>
+> & {
+  photoData?: string | null
+  head?: Head | null
+  headRevision?: number
+  /** The section is only renamed: a Bot still filed under this name keeps the section's id. */
+  sectionFrom?: string
+  /** IPC-only: a color choice must not replace the picture. Never persisted. */
+  preservePhoto?: boolean
+}
 export type RoomFile = Required<Omit<W.GroupsAttachmentDownloadParams, 'profile'>>
 export interface Attachment {
   taskFile?: import('./tasks').TaskFile
-  memo?:import('./voiceMemo').Memo
-  indexed?:import('./artifacts').ArtifactRef
+  memo?: import('./voiceMemo').Memo
+  indexed?: import('./artifacts').ArtifactRef
   roomFile?: RoomFile
   missing?: boolean
   cached?: boolean
-  upload?: 'waiting'|'uploading'|'uploaded'|'failed'
+  upload?: 'waiting' | 'uploading' | 'uploaded' | 'failed'
+  /** How much of an upload this gateway can report has left this Mac. */
+  uploadPercent?: number
   id: string
   name: string
   mime: string
@@ -95,6 +109,10 @@ export interface Attachment {
   at?: number
 }
 export interface Message {
+  /** A reply whose stored row could not be read yet: the admission to check again. */
+  replyCheck?: string
+  /** Words of a turn whose answer went to another Bot; folded with the exchange. */
+  forBot?: boolean
   id: string
   /** Display marker preserved when a memo is reduced to text for offline reading. */
   isVoiceMemo?: boolean
@@ -107,13 +125,15 @@ export interface Message {
   name?: string
   args?: string
   result?: string
-  inlineDiff?:string
-  screenCapture?:string
-  imagePath?:string
+  inlineDiff?: string
+  screenCapture?: string
+  imagePath?: string
   outputToken?: string
   partialOutput?: boolean
   progress?: string
   durationSeconds?: number
+  /** A long command's exit code and error output, read before its result was cut. */
+  exit?: { code?: number; stderr?: string }
   /** Wall time of the reply, recorded on its first tool when it finishes. */
   workSeconds?: number
   toolFailed?: boolean
@@ -125,19 +145,27 @@ export interface Message {
   files?: Attachment[]
   author?: string
   authorID?: string
-  plugin?: {name:string;attrs:Record<string,string>}
-  recovery?: 'billing'|'reconnect'|'owner'|'busy'|'context'|'start'|'retry'
+  plugin?: { name: string; attrs: Record<string, string> }
+  recovery?: 'billing' | 'reconnect' | 'owner' | 'busy' | 'context' | 'start' | 'retry'
   sourceLine?: string
   sourceId?: string
-  replyContext?: {id?:string; text:string}
-  fallback?: {title:string; detail?:string}
+  replyContext?: { id?: string; text: string }
+  fallback?: { title: string; detail?: string; notice?: import('./modelFallback').ModelFallback }
   revealAt?: number
   reaction?: string
-  reactionRow?:number
+  reactionRow?: number
   roomThread?: string
-  update?: { title: string; kind: 'job' | 'helper' | 'process' | 'continuation' | 'wake' | 'notice' | 'plugin' | 'command' | 'side'; question?: boolean; deliveryTarget?: string; silent?: boolean; attention?: boolean; failed?: boolean }
+  update?: {
+    title: string
+    kind: 'job' | 'helper' | 'process' | 'continuation' | 'wake' | 'notice' | 'plugin' | 'command' | 'side'
+    question?: boolean
+    deliveryTarget?: string
+    silent?: boolean
+    attention?: boolean
+    failed?: boolean
+  }
   decision?: { id: string; kind: string; choice: string }
-  reactions?: { author: string; emoji: string;at?:number }[]
+  reactions?: { author: string; emoji: string; at?: number }[]
   callId?: string
   deferredTool?: boolean
   /** Local display state. A live dismissal can also identify its pending tool call. */
@@ -145,9 +173,11 @@ export interface Message {
   questionDismissed?: boolean
   dismissedCall?: { id?: string; question: string }
   thought?: string
-  thoughtSeconds?:number
-  outputWarning?:string
+  thoughtSeconds?: number
+  outputWarning?: string
   commentary?: boolean
+  /** Window-local accepted admission awaiting an authoritative history echo. */
+  sent?: { owner: string; sid: string; storedId?: string; groupSource?: string; generation: number; until: number }
   delivery?: 'sending' | 'queued' | 'failed' | 'unknown'
   uploadAttempt?: string
   /** A projection of a summarized, truncated or command turn cannot be resubmitted as plain text. */
@@ -171,13 +201,13 @@ export type Question = {
   toolExplanation?: string
   context?: string
   minimized?: boolean
-  protectedKind?: 'password'|'code'|'unlock'|'save'
-  vaultHost?:string
-  vaultOrigin?:string
-  onePasswordUnlock?:boolean
-  site?:string
-  recommended?:string
-  locked?:Record<string,string|null>
+  protectedKind?: 'password' | 'code' | 'unlock' | 'save'
+  vaultHost?: string
+  vaultOrigin?: string
+  onePasswordUnlock?: boolean
+  site?: string
+  recommended?: string
+  locked?: Record<string, string | null>
   expiresAt?: number
   frame?: string
   reasonAllowed?: boolean
@@ -223,7 +253,7 @@ export interface Chat extends Page {
   interruptedReply?: { admission: string; generation: number; detached: boolean }
   queued: W.CanonicalPendingAdmission[]
   todos?: W.TodoState
-  todoRun?:string
+  todoRun?: string
   source?: string
   archived?: boolean
   roomFiles?: boolean
@@ -231,52 +261,75 @@ export interface Chat extends Page {
   reasoning?: string
   tier?: string
   approvalMode?: string
-  fullAccess?:boolean
-  storedId?:string
-  modelSession?:boolean
-  autoGuidance?:boolean
-  contextLength?:number
-  repoBranch?:string
-  projectName?:string
-  projectId?:string
-  reactionsMissing?:boolean
+  fullAccess?: boolean
+  storedId?: string
+  modelSession?: boolean
+  autoGuidance?: boolean
+  contextLength?: number
+  repoBranch?: string
+  messageCount?: number
+  /** When the running turn began, as the gateway reports it. */
+  turnStartedAt?: number
+  /** The chat an OpenClaw side chat came from. */
+  parent?: { sid: string; title?: string; main: boolean }
+  projectName?: string
+  projectId?: string
+  reactionsMissing?: boolean
   seq?: number
   epoch?: string
   usage?: W.Usage | null
   readonly?: string
+  /** The gateway's words when it refuses to open this chat any more. Only a new chat can go on. */
+  locked?: string
   groupActions?: W.RoomDriverStatus['pending_actions']
-  groupPause?:string
+  groupPause?: string
   // Which group the loaded rows came from. Unlike groupWindow it survives a reconnect.
   groupSource?: string
   groupWindow?: { identity: string; seq: number; pause?: string; events: boolean }
-  groupActivity?:W.RoomMemberActivity[]
-  groupMethods?:string[]
-  groupError?:string
-  appGroup?:Omit<import('./appGroups').AppStatus,'prompts'>
+  groupActivity?: W.RoomMemberActivity[]
+  groupMethods?: string[]
+  groupError?: string
+  appGroup?: Omit<import('./appGroups').AppStatus, 'prompts'>
 }
-export type ReplyLink = { sid: string; cut?: string; created?:number; seeded?:boolean; unread?:boolean; pendingNote?:boolean; seen?:number }
+export type ReplyLink = {
+  sid: string
+  cut?: string
+  created?: number
+  seeded?: boolean
+  unread?: boolean
+  pendingNote?: boolean
+  seen?: number
+}
 export interface Thread extends Chat {
   /** Last accepted live event, never a successful history read. */
   lastActivityAt?: number
-  faceResult?:{state:'success'|'failure';until:number}
-  unread?:boolean
-  busyThread?:{key:string;at:number;optedOut?:boolean}
-  returning?:boolean
-  branchProblem?:string
+  faceResult?: { state: 'success' | 'failure'; until: number }
+  unread?: boolean
+  busyThread?: { key: string; at: number; optedOut?: boolean }
+  returning?: boolean
+  branchProblem?: string
   helpers?: import('./helpers').Helper[]
   promptDisconnected?: boolean
-  cachedAt?:number
+  cachedAt?: number
   openingRows?: Message[]
-  waitingReason?:string
-  pendingThought?:string
-  thinkingSince?:number
-  thinkingMs?:number
-  compacting?:boolean
-  attention?:{key:string;text:string;detail?:string;until?:number;level?:string}[]
+  waitingReason?: string
+  pendingThought?: string
+  thinkingSince?: number
+  thinkingMs?: number
+  compacting?: boolean
+  attention?: { key: string; text: string; detail?: string; until?: number; level?: string }[]
   browserScope?: string
-  suggestedPage?:{url:string;label:string}
+  suggestedPage?: { url: string; label: string }
   suggestion?: import('./promptSuggestion').SuggestionTrack
-  branch?: { parent: string; row: number; ref: string; id: string; title: string;expected?:string;independent?:boolean }
+  branch?: {
+    parent: string
+    row: number
+    ref: string
+    id: string
+    title: string
+    expected?: string
+    independent?: boolean
+  }
   profile: string
   requested?: string
   loading?: boolean
@@ -291,45 +344,82 @@ export interface Thread extends Chat {
   submitting?: boolean
   streamId?: string
   /** Transient input only. Never copy raw stream data onto a Message or into storage. */
-  segmentBuffer?: { id: string; run?: string; segment?: number; source: string; since: number; incomplete?: boolean; deferSpeech?: boolean }
-  turn?: { id: string; since: number }
+  segmentBuffer?: {
+    id: string
+    run?: string
+    segment?: number
+    source: string
+    since: number
+    incomplete?: boolean
+    deferSpeech?: boolean
+  }
+  /** `joined` marks a turn first seen part way, whose start is unknown. */
+  turn?: { id: string; since: number; joined?: boolean }
   activity?: string
   modelOverride?: W.CanonicalModelOverride
 }
+export type WaitingChats = {
+  busy: boolean
+  chats: { profile: string; sid: string; main: boolean }[]
+  /** Chats that are replying, when their Bot is known. */
+  working?: { profile: string; sid: string; main: boolean }[]
+}
+/** A download this window follows. `total` is absent when the gateway doesn't say. */
+export type TransferEvent = { kind: 'transfer'; id: string; received: number; total?: number }
+type Followed = { transfer?: string }
 export type DesktopEvent =
   | { kind: 'linkedBotsChanged' }
-  | { kind: 'gatewayDirectoryChanged'; view:string; sections:import('./gateways').BrowseSection[] }
+  /** A Bot here was changed from another window. */
+  | { kind: 'rosterChanged' }
+  | { kind: 'gatewayDirectoryChanged'; view: string; sections: import('./gateways').BrowseSection[] }
   | { kind: 'openingHistory'; id: string; profile: string; sid: string; rows: Message[] }
   | { kind: 'linkedChat'; token: string; view: import('./linkedBots').LinkedView }
+  /** The Approvals card should ask again what waits on the other gateways. */
+  | { kind: 'gatewayRequests' }
   | import('./macShortcuts').ShortcutEvent
-  | {kind:'reviewConnection'; address:string}
-  | {kind:'macShareReady'}
-  | {kind:'macAccessChanged'; draft?:boolean}
-  | {kind:'macPushChanged'}
-  | {kind:'userDeviceChanged'}
-  | {kind:'clawChange';profile:string;page:string}
-  | {kind:'clawProgress';profile:string;detail:string}
+  | { kind: 'reviewConnection'; address: string }
+  | import('./appLinks').AppLinkEvent
+  | { kind: 'macShareReady' }
+  | import('./macShare').ShareSendEvent
+  | { kind: 'macAccessChanged'; draft?: import('./draftNotice').ReadyDraft }
+  | { kind: 'macPushChanged' }
+  | { kind: 'userDeviceChanged' }
+  | { kind: 'clawChange'; profile: string; page: string }
+  | { kind: 'clawProgress'; profile: string; detail: string }
   | import('./liveVoice').VoiceEvent
-  | {kind:'vaultChanged';profile?:string}
-  | {kind:'utilityOwner';intent:import('./utilityWindows').UtilityIntent}
-  | {kind:'utilityAccess';readOnly:boolean}
+  | { kind: 'vaultChanged'; profile?: string }
+  | { kind: 'utilityOwner'; intent: import('./utilityWindows').UtilityIntent }
+  | { kind: 'utilityAccess'; readOnly: boolean }
   | import('./shells').ShellEvent
   | import('./watch').WatchEvent
-  | {kind:'preview';profile:string;sid:string;close:boolean;url:string;label:string}
-  | {kind:'noticeError'; detail:string}
-  | { kind: 'upload'; message: string; file: string; state: NonNullable<Attachment['upload']> }
+  | { kind: 'preview'; profile: string; sid: string; close: boolean; url: string; label: string }
+  | { kind: 'noticeError'; detail: string }
+  | TransferEvent
+  | {
+      kind: 'upload'
+      message: string
+      file: string
+      state: NonNullable<Attachment['upload']>
+      percent?: number
+    }
+  /** A file that travels while its message is still written. No state means there is nothing to show. */
+  | { kind: 'draftUpload'; file: string; state?: NonNullable<Attachment['upload']>; percent?: number }
   | { kind: 'releaseTools' }
   | { kind: 'awake' }
+  /** Another window asked this one to connect again. */
+  | { kind: 'reconnect' }
   | { kind: 'audioInterrupted' }
   | { kind: 'serviceChanged'; profile: string; service: 'platforms.changed' | 'connection.update' }
   | { kind: 'usageChanged'; profile: string; accounts?: boolean }
   | { kind: 'providerAuth'; profile: string; auth: import('./providerAuth').ProviderAuth }
-  | { kind: 'gatewayRenamed'; name:string }
+  | { kind: 'gatewayRenamed'; name: string }
   | { kind: 'combinedTasksChanged'; source: string }
   | { kind: 'viewingRefresh' }
   | { kind: 'remoteTasks'; available: boolean }
   | { kind: 'gatewaySwitching'; available: boolean }
   | { kind: 'gatewayRosterChanged' }
+  | import('./addOns').AddOnEvent
+  | { kind: 'hermesUpdates'; answer: import('./hermesUpdate').HermesUpdateAnswer; show?: string }
   | { kind: 'gatewaySessionEdit'; edit: import('./gatewaySessions').SessionDispatch }
   | { kind: 'gatewayTabs'; snapshot: import('./gatewayTabs').GatewayTabSnapshot }
   | ({ kind: 'gatewayTabPage' } & import('./gatewayTabs').GatewaySelection)
@@ -351,11 +441,28 @@ export type DesktopEvent =
       generation?: number
       run?: string
     }
-  | { kind:'boardChanged'; board:string }
-  | { kind:'commandHistory'; profile:string; sid:string }
-  | { kind: 'connection'; profile: string; state: 'online' | 'offline' | 'reconnecting' }
+  | { kind: 'boardChanged'; board: string }
+  | { kind: 'browserActivity'; rows: import('./browserActivity').BrowserActivity[] }
+  | { kind: 'commandHistory'; profile: string; sid: string }
+  | {
+      kind: 'connection'
+      profile: string
+      state: 'online' | 'offline' | 'reconnecting'
+      /** Milliseconds until the connection tries again by itself. */
+      retryIn?: number
+    }
   | { kind: 'request'; profile: string; sid: string; request: Question }
-  | { kind: 'navigate'; action: string; profile?: string; sid?: string; task?: string }
+  | {
+      kind: 'navigate'
+      action: string
+      profile?: string
+      sid?: string
+      task?: string
+      item?: string
+      model?: { provider: string; id: string }
+    }
+  | { kind: 'callAsked'; profile: string; sid: string; call: string; question?: { id: string; text: string } }
+  | { kind: 'updateEnded'; gateway: string; own: boolean; at: number; title: string; detail: string }
   | { kind: 'refresh'; profile: string; rooms?: boolean; jobs?: boolean; tasks?: boolean }
   | { kind: 'voice'; profile: string; type: string; text: string }
 
@@ -368,6 +475,7 @@ export const allowedMethods = [
   'projects.update',
   'projects.set_active',
   'projects.archive',
+  'projects.delete',
   'projects.add_folder',
   'projects.remove_folder',
   'projects.set_primary',
@@ -385,7 +493,12 @@ export const allowedMethods = [
   'learning.frames',
   'insights.get',
   'bot_delivery.list',
-  'skills.manage','delegation.status','session.foreign.list','session.foreign.preview','session.foreign.import',
+  'skills.manage',
+  'delegation.status',
+  'session.active_list',
+  'session.foreign.list',
+  'session.foreign.preview',
+  'session.foreign.import',
   'subagent.list',
   'process.list',
   'plugins.list',
@@ -435,18 +548,23 @@ type RpcMap = Omit<W.RpcMethods, keyof W.CanonicalRpcMethods> & W.CanonicalRpcMe
 export type RpcName = Extract<(typeof allowedMethods)[number], keyof RpcMap>
 // The desktop host consumes the refresh hint before calling Hermes.
 export type RpcInput<M extends RpcName> = RpcMap[M]['params'] &
-  (M extends 'profiles.describe' ? { refresh?: boolean } :
-    M extends 'projects.tree' ? { include_discovered?: false } : unknown)
+  (M extends 'profiles.describe'
+    ? { refresh?: boolean }
+    : M extends 'projects.tree'
+      ? { include_discovered?: false }
+      : unknown)
 export type RpcOutput<M extends RpcName> = RpcMap[M]['result']
 export type HostInfo = {
   /** Renderer-only, account-scoped positive GBrain status results. */
   gbrainProfile?: string
   gbrainInstalled?: Record<string, boolean>
+  /** Renderer-only: pages that plugins add, with the Bots that have them. */
+  pluginPages?: import('./pluginPages').PluginPlace[]
   appUpdate?: 'downloading' | 'ready'
   guideBookmark?: string
-  readOnly?:boolean
-  forcedReadOnly?:boolean
-  deviceReadOnly?:boolean
+  readOnly?: boolean
+  forcedReadOnly?: boolean
+  deviceReadOnly?: boolean
   attachmentLimitMB: number
   hardware: boolean
   startupHardware: boolean
@@ -455,18 +573,24 @@ export type HostInfo = {
   system: string
   version: string
   platform: string
-  quitReminders?:boolean
-  macPush?:boolean
-  protectedPrompt?:boolean
+  quitReminders?: boolean
+  /** This app carries the Tile and Tasks widgets for the desktop. */
+  tileWidgets?: boolean
+  macPush?: boolean
+  protectedPrompt?: boolean
   nativeWorkspace?: boolean
   /** Stable identity of this window's gateway. Never resolve Favorites by display name. */
   gatewayId?: string
   favoriteAccountDigest?: string
   pluginAccountScope?: string
   gatewayName?: string
+  /** This window reaches its gateway over SSH, so pages on that computer open through the same tunnel. */
+  sshPages?: boolean
   canSwitchGateways?: boolean
   remoteTasks?: boolean
   engine?: 'openclaw'
+  /** This gateway is a Hermes Cloud agent: its address's host name. */
+  cloudAgent?: string
   clawCatalogs?: {
     tools?: string[]
     identity?: boolean
@@ -489,12 +613,14 @@ export type HostInfo = {
     pluginBrowse: boolean
     pluginPages: boolean
   }
-  account?:{user:string;provider:string}
+  account?: { user: string; provider: string }
   gatewayPrefill?: { address: string; name: string }
   zone: string
 }
 export type ChatRef = { profile: string; sid?: string }
-export type ChatProject = { id: string; name: string; key?: string }
+// `folder` starts the chat in the folder `key`, which nobody saved as a project.
+export type ChatProject = { id: string; name: string; key?: string; folder?: boolean }
+export type FoundFolder = { path: string; name: string; own?: boolean }
 export type RecoveryItem = ChatRef & {
   id: string
   text: string
@@ -504,9 +630,11 @@ export type RecoveryItem = ChatRef & {
   cardSource?: string
   roomThread?: string
 }
-export type RecoveredSend = {payload:Outgoing; time:number; admission?:string}
-export type DeliveryReview = {accepted:string[]; waiting:RecoveredSend[]}
+export type RecoveredSend = { payload: Outgoing; time: number; admission?: string }
+export type DeliveryReview = { accepted: string[]; waiting: RecoveredSend[] }
 export type Outgoing = ChatRef & {
+  /** Taken from this Mac's queue. The main process sends each queued message once. */
+  outbox?: true
   /** Local to a single IPC send. Never serialized to the gateway or recovery journal. */
   uploadAttempt?: string
   reviewedShare?: import('./macShare').ShareChat
@@ -526,415 +654,878 @@ export type Outgoing = ChatRef & {
   commandToken?: string
   roomThread?: string
   replyTo?: import('./replyTo').ReplyTo
-  seedThread?:boolean
-  threadNote?:string
+  seedThread?: boolean
+  threadNote?: string
+  /** Model-only words for a question about a page, or a prompt the page sent. */
+  page?: import('./pageAsk').PageRequest
   /** A user-typed chat message only. Automatic actions, replies and retries never redirect an execution. */
-  mode?:import('./busyMode').BusyMode
-  steerGeneration?:number
-  correctionOnly?:boolean
+  mode?: import('./busyMode').BusyMode
+  steerGeneration?: number
+  correctionOnly?: boolean
+  /** Stop the running reply and send this ahead of the queue. The main process finds that reply itself. */
+  stopReply?: boolean
   model?: W.CanonicalModelOverride
   voice?: boolean
-  voiceContext?:string
+  voiceContext?: string
+  /** The person talked over the last reply. */
+  interrupted?: boolean
 }
-export type Receipt = { sid: string; status: string; run: string; cwd?: string; generation?: number; queueId?: string; modelSession?:boolean; autoGuidance?:boolean }
+export type Receipt = {
+  sid: string
+  status: string
+  run: string
+  cwd?: string
+  generation?: number
+  queueId?: string
+  modelSession?: boolean
+  autoGuidance?: boolean
+}
 /** What a queued correction reached after its answer was lost. */
-export type SteerOutcome = 'consumed' | 'needs_confirmation' | 'unknown' | 'delivered' | 'cancelled' | 'unsupported'
+export type SteerOutcome =
+  'consumed' | 'needs_confirmation' | 'unknown' | 'delivered' | 'cancelled' | 'unsupported'
 export type Inspection = Pick<
   W.ProfilesDescribeResult,
   'soul' | 'toolsets' | 'skills' | 'model' | 'mcp_servers'
 >
-export type FolderGrant = { remote?:boolean; grant: string; profile: string; root: string; jump?:{changes:boolean;file?:string;cwd?:string} }
+// Browse a remote gateway's folders. The window never names a path of its own.
+export type ProjectFolderRequest = { profile: string } & (
+  | { action: 'start'; from?: string }
+  | { action: 'open'; grant: string; name: string }
+  | { action: 'up' | 'retry' | 'use'; grant: string }
+)
+export type ProjectFolderPage = {
+  grant: string
+  path: string
+  name: string
+  shown: string
+  folders: string[]
+  // The folder above by name, empty for the top. Missing at the top itself.
+  up?: string
+  error?: string
+}
+export type FolderGrant = {
+  remote?: boolean
+  grant: string
+  profile: string
+  root: string
+  jump?: { changes: boolean; file?: string; cwd?: string }
+}
 export type FolderRef = Pick<FolderGrant, 'grant' | 'profile'> & { path: string }
 export type FolderRow = { name: string; kind: 'file' | 'folder' | 'link' }
-export type PlayerRequest = {ticket:string;position:number;playing:boolean;volume:number;muted:boolean;speed:number}
+export type PlayerRequest = {
+  ticket: string
+  position: number
+  playing: boolean
+  volume: number
+  muted: boolean
+  speed: number
+}
 export type FilePreview = {
-  sourceId?:string
-  ticket?:string
+  sourceId?: string
+  ticket?: string
   name: string
-  type: 'image' | 'text' | 'audio' | 'video' | 'other' | 'workbook'
-  truncated?:boolean
+  type: 'image' | 'text' | 'audio' | 'video' | 'other' | 'workbook' | 'pdf'
+  truncated?: boolean
   data?: string
   size: number
 }
 export type ScreenOwner = 'bot' | 'you' | 'another'
 export type ScreenPacket = { id: string } & (
-  { kind: 'open' | 'close' } | { kind: 'owner'; owner: ScreenOwner; mac?:boolean; epoch?:number } | { kind: 'data'; data: ArrayBuffer }
+  | { kind: 'open' | 'close' }
+  | { kind: 'owner'; owner: ScreenOwner; mac?: boolean; epoch?: number }
+  | { kind: 'data'; data: ArrayBuffer }
 )
 export type RemoteGatewayState = {
   active: string
-  gateways: { id: string; name: string; base: string; engine?: 'openclaw'; transport?: 'ssh' | 'cloud' }[]
+  gateways: {
+    id: string
+    name: string
+    base: string
+    engine?: 'openclaw'
+    transport?: 'ssh' | 'cloud'
+    access?: true
+  }[]
 }
-export type Viewing = { profile: string; session: string }
-export type Ops = import('./combinedTasks').CombinedTaskOps & import('./dockIcon').DockOps & import('./tasks').TaskDocumentOps & import('./macShortcuts').ShortcutOps & import('./macShare').ShareOps & import('./macTasks').MacTaskOps & import('./macAccess').MacAccessOps & import('./clawCommands').CommandOps & import('./clawTools').ClawToolOps & import('./clawSide').SideOps & import('./phone').PhoneOps & import('./liveVoice').LiveVoiceOps & import('./liveAccess').LiveAccessOps & import('./gatewayVersions').GatewayVersionOps & import('./botTransfer').BotTransferOps & import('../../electron/debugShare').DebugShareOps & import('./speechToText').SpeechToTextOps & import('./liveWords').WordsOps & import('../../electron/composio').ComposioOps & import('../../electron/nousAccounts').NousOps & import('../../electron/dashboard').DashboardOps & import('../../electron/connectorHealth').HealthOps & import('../../electron/marketplace').MarketOps & import('../../electron/mcpPolicies').PolicyOps & import('../../electron/jobExtras').JobExtrasOps & import('../../electron/safetyRules').SafetyOps & import('./userDevice').UserDeviceOps & import('./expiredRule').SaveRuleOps & import('../../electron/mcpAccounts').McpAccountOps & import('../../electron/linkWallet').LinkOps & import('./vault').VaultOps & import('../../electron/browserPolicy').BrowserPolicyOps & import('./ssh').SSHOps & import('./agent').AgentOps & import('../../electron/serviceSettings').ServiceOps & {
-  recentChats: [undefined, import('./continuity').Shelf|undefined]
-  keepChats: [import('./continuity').Shelf,void]
-  clearChats: [undefined,void]
-  draftIndex: [undefined | { generation: string }, import('./continuity').DraftIndex[]]
-  draftFiles: [import('./continuity').DraftRef & {ids:string[];links?:string[]},void]
-  restoreFiles: [
-    { generation: string } & (import('./continuity').DraftRef | { finish: true }),
-    Attachment[] | undefined,
-  ]
-  desktopModels: [import('../../electron/uiPreferences').ModelView,import('../../electron/uiPreferences').ModelView]
-  preferenceSync: [import('./sync').SyncRequest,import('./sync').SyncAnswer]
-  gatewayReadOnly:[{enabled:boolean},boolean]
-  gatewayRename: [{id:string;name:string},RemoteGatewayState]
-  gatewayList: [undefined, RemoteGatewayState]
-  cloud:[import('./cloud').CloudCommand,import('./cloud').CloudView]
-  systemChat:[{enabled?:boolean},boolean]
-  shareMenuSettings:[undefined,void]
-  menuCommands:[undefined,import('./menuSearch').PaletteCommand[]]
-  desktopMenu:[import('./desktop').DesktopMenu,void]
-  closeWindow:[undefined,void]
-  liveTool: [{token:string;tool:import('../liveTools').LiveTool;active:boolean},void]
-  gatewayProbe: [{address:string;access?:import('./gateways').AccessToken},import('./gateways').SignInOptions]
-  gatewayAdd: [import('./gateways').GatewayLogin, void]
-  openClawFind:[undefined,import('./gateways').NearbyClaw[]]
-  openClawInspect:[{address:string},{address:string;fingerprint:string;trusted:boolean}]
-  openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string; request?: string } | undefined]
-  gatewayCancel: [undefined, void]
-  gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
-  gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
-  gatewayViewing: [Viewing[], void]
-  gatewayPresence: [import('./gateways').GatewaySnapshot,void]
-  gatewayBackground: [{enabled?:boolean},boolean]
-  gatewayDirectory: [{refresh:boolean},import('./gateways').GatewaySection[]]
-  gatewayBrowse: [import('./gateways').BrowseRequest,import('./gateways').BrowseResult]
-  linkedBots: [{
-    refresh?: boolean; source?: string; change?: import('./linkedBots').LinkChange
-    placement?: import('./linkedBots').LinkedPlacement
-    edit?: import('./linkedBots').LinkedTarget
-    info?: import('./linkedBots').LinkedTarget
-  }, {
-    sources: import('./linkedBots').LinkedSource[]; directory: import('./gateways').GatewaySection[]
-  }]
-  gatewaySessions: [import('./gatewaySessions').SessionRequest, import('./gatewaySessions').SessionList | undefined]
-  linkedSidebar: [{ id: string; choices: { profile: string; mode: string }[] }, import('./linkedBots').LinkedChildren[]]
-  linkedChat: [import('./linkedBots').LinkedRequest, import('./linkedBots').LinkedView | undefined]
-  gatewayRemove: [{ id: string }, RemoteGatewayState]
-  hqImport: [import('./legacy').LegacyRequest,import('./legacy').LegacyResult]
-  gatewayBackup: [import('./gatewayBackup').GatewayBackupRequest,import('./gatewayBackup').GatewayBackupResult]
-  modelSetup: [import('./modelSetup').ModelSetupRequest,import('./modelSetup').ModelSetupResult]
-  jobDetails: [import('./jobs').JobRequest, import('./jobs').JobResponse]
-  tileWindow:[import('./tileWindow').WindowRequest,boolean]
-  tileWork:[import('./tileRequests').TileWorkChange,import('./tileRequests').TileWorkState]
-  tiles: [import('./tiles').TileRequest, import('./tiles').TileBoard]
-  pageVersions: [import('./tiles').VersionRequest, import('./tiles').VersionResult]
-  tileVersions: [import('./tiles').VersionRequest, import('./tiles').VersionResult]
-  tileSnapshot: [import('./tiles').TileSnapshot, Uint8Array|undefined]
-  artifactList:[import('./artifacts').ArtifactQuery,import('./artifacts').ArtifactResult]
-  remotePreview:[import('./artifacts').ArtifactRef,FilePreview & {path:string}]
-  historyThumbnail: [{ ticket: string }, string | undefined]
-  replyImage:[import('./artifacts').ArtifactRef,FilePreview|undefined]
-  artifactPreview:[import('./artifacts').ArtifactRef,FilePreview & {path:string}]
-  tilePreview: [{ profile: string; id: string; media?:boolean }, FilePreview & {managedTile?:boolean; usage?:import('./dashboard').TileUsage}]
-  terminalOpen: [import('./setup').TerminalOpen, void]
-  terminalClose: [{ id: string }, void]
-  hermesHelp: [{ profile: string; topic?: string }, import('./setup').HelpIndex]
-  providerKey: [
-    { profile: string; slug: string } & (
-      { action: 'save'; apiKey: string } | { action: 'disconnect'; confirm: string }
-    ),
-    void,
-  ]
-  managePlugin:[import('./plugins').PluginManagement,import('./plugins').PluginReport]
-  checkins:[import('./checkins').CheckRequest,import('./checkins').CheckOverview]
-  deck:[import('./checkins').DeckRequest,import('./checkins').DeckSnapshot]
-  gbrain: [import('./gbrain').GBrainQuery, import('./gbrain').GBrainData]
-  pluginAction: [
-    { profile: string; key: string; change?: import('./agent').PluginChange },
-    { plugin: import('./agent').PluginView; restart?: boolean; refused?: import('../../electron/pluginRefusal').PluginRefusal },
-  ]
-  mcpAction: [
-    { profile: string } & import('./agent').McpAction,
-    { message: string; tools?: { name: string; description: string; hints?:string[] }[] },
-  ]
-  sessionControl: [
-    {
-      profile: string
-      sid: string
-      action: import('./agent').ControlAction
-      revision: string
-      args?: W.SessionControlArgs
-    },
-    { output: string; control: W.SessionControlSnapshot },
-  ]
-  chatReport: [{ profile: string; sid: string; name: string }, string]
-  chatApproval: [import('./chatApprovals').ChatApprovalRequest, import('./chatApprovals').ChatApprovalState]
-  chatCommand: [import('./hermesCommands').CommandRequest, import('./hermesCommands').CommandReply]
-  promptHistory: [{profile?:string;add?:import('./pastPrompts').PastPrompt[];clear?:boolean},string[]]
-  commandHistory: [{profile:string;sid:string},import('./hermesCommands').CommandEntry[]]
-  modelContext:[{profile:string},{model?:string;provider?:string;automatic?:number;configured?:number}]
-  toolOutput:[{token:string;offset?:number;full?:boolean},import('./toolOutput').OutputPage]
-  modelControls:[{profile:string;sid:string},import('./modelPreferences').ChatControls]
-  modelChange:[import('./modelPreferences').ModelChange,import('./modelPreferences').ControlResult]
-  moveProjectChat:[{profile:string;sid:string;project:string;name:string;directory:string;generation:number;revision:number},void]
-  sessionChange: [
-    { profile: string; sid: string } & (
-      | { action: 'reasoning'; effort: string }
-      | { action: 'workspace'; directory: string; generation?:number; revision?:number }
-      | { action: 'compress'; focus: string; preview: true }
-      | { action: 'compress'; focus: string; preview: false; generation: number; revision: number }
-    ),
-    { generation: number; revision: number; lines: string[]; status: string; notice?: string },
-  ]
-  watchBoard:[{board?:string;cards?:string[]},void]
-  environmentReveal:[import('../../electron/environment').RevealRequest,void]
-  providerSignIn:[import('../../electron/providerSignIn').ProviderQuery,Awaited<ReturnType<import('../../electron/providerSignIn').ProviderSignIns['run']>>]
-  providerRotation:[import('../../electron/providerPool').RotationQuery,string]
-  providerPool:[import('../../electron/providerPool').PoolQuery,Awaited<ReturnType<typeof import('../../electron/providerPool').providerPool>>]
-  browserCloud:[{edit?:import('../../electron/cloudBrowser').CloudEdit},import('../../electron/cloudBrowser').CloudState]
-  agentMachines:[import('./agentMachines').MachinesRequest,import('./agentMachines').MachinesView]
-  watchConfig:[{profile:string;change?:import('./watch').BrowserChange;sources?:boolean;review?:string},import('./watch').BrowserConfig]
-  shells:[import('./shells').ShellRequest,import('./shells').ShellView|undefined]
-  watchBrowser:[import('./watch').WatchRequest,void]
-  browserSnapshot: [{ id: string; scope: string; document: number; url: string }, ArrayBuffer]
-  browserLogin:[import('./browser').LoginTarget&{handle:string},number]
-  browser: [import('./browser').BrowserCommand, void]
-  browserHistory:[import('./browser').BrowserHistoryCommand,import('./browser').SavedPages]
-  screenOpen: [{ profile: string; id: string }, void]
-  screenClose: [{ id: string }, void]
-  screenCheck: [{profile:string}, string]
-  screenSetup:[undefined,{sha256:string;file:Attachment}]
-  screenShots:[import('./screenShots').CaptureRequest,import('./screenShots').CaptureResult]
-  screenControl: [{ id: string; take: boolean; force?:boolean }, ScreenOwner]
-  localRoster: [undefined, { bots: Bot[]; installation?: 'installed' | 'missing' | 'override' }]
-  host: [undefined, HostInfo]
-  reviewAppUpdate: [undefined, void]
-  guideBookmark: [string, void]
-  clawUpdates: [{ profile: string }, { gateway: boolean; plugins: string[] }]
-  gatewayInfo: [
-    { profile: string },
-    { version?: string; status?: string; platforms: { label: string; state: string }[] },
-  ]
-  favoriteStatus: [{profile:string}, Awaited<ReturnType<typeof import('../../electron/favoriteStatus').favoriteStatus>>]
-  cancelSetup: [{id:string},void]
-  roster: [{ restart?: boolean; start?: boolean; setupId?:string }, Bot[]]
-  preview: [{ profile: string }, Partial<Bot>]
-  open: [ChatRef & { sideThread?: boolean; connect?: 'retry' | 'start'; showCards?: boolean; opening?: string; historyToken?: string; background?: boolean }, Chat]
-  verifySession: [{ profile: string; sid: string }, boolean]
-  history: [{ profile: string; sid: string; cursor: string; sideThread?: boolean }, Page]
-  /** Take back a message by the ID it was sent with, even before Hermes has admitted it. */
-  withdrawSend: [{ profile: string; sid: string; id: string },
-    'withdrawn' | 'stopped' | 'received' | 'unconfirmed' | 'unsupported']
-  steerQueued: [{ profile: string; sid: string; admission: string },
-    { sent: true } | { sent: false; error: string; outcome?: SteerOutcome }]
-  steerReceipt: [{ profile: string; sid: string; admission: string }, SteerOutcome]
-  withdrawQueued:[{profile:string;sid:string;admission:string;text:string;generation:number},boolean]
-  branch: [
-    { profile: string; parent: string; id: string; title: string } & (
-      { kind?: 'reply'; row: number;expected?:string;fromQueue?:string;independent?:boolean } | { kind: 'chat'; row?: number; generation: number; revision: number }
-    ),
-    ReplyLink,
-  ]
-  rename: [{ profile: string; sid: string; title: string; listed?: import('./sessionReview').ReviewStamp }, string]
-  readMark:[{profile:string;sid:string;intent?:import('./readMark').ReadIntent},import('./readMark').ReadResult]
-  sessionAction: [
-    { profile: string; sid: string; listed?: import('./sessionReview').ReviewStamp } & (
-      | { action: 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unread' | 'prepareDelete' }
-      | { action: 'delete'; revision: number; generation: number }
-      | { action: 'rewind'; row: number; replay?: { count: number; text: string }; revision: number; generation: number }
-    ),
-    { revision: number; generation: number },
-  ]
-  searchMessages: [
-    { profile: string; query: string; scope?: 'stored' | 'archived' | 'pinned' | 'unread'; includeArchived?: boolean },
-    import('./sessionSearch').SessionMatches,
-  ]
-  sessions: [
-    {
-      profile: string
-      scope?: 'live' | 'stored' | 'history' | 'archived' | 'unread' | 'pinned'
-      query?: string
-      cursor?: string
-    },
-    W.CanonicalListResult,
-  ]
-  cancelUpload: [{ profile: string; id: string; attempt: string }, boolean]
-  sendGroup: [Outgoing, W.GroupsSendResult]
-  getGroupFile: [RoomFile, Attachment]
-  reactionSetting:[{profile:string;sid:string;on:boolean},void]
-  appGroup:[import('./appGroups').LocalGroupRequest,import('./appGroups').LocalGroupResponse]
-  groupControl:[import('./rooms').RoomRequest,import('./rooms').RoomResult]
-  recoveryList: [undefined, RecoveryItem[]]
-  recoveryReview:[{profile:string;sid:string},DeliveryReview]
-  recoveryDraft:[{profile:string;id:string},Outgoing]
-  recoveryRemove: [{ profile: string; id: string }, void]
-  recoveryCheck: [{ profile: string; id: string }, 'accepted' | 'unconfirmed' | 'uncertain']
-  send: [Outgoing, Receipt]
-  dismissQuestionCard: [{ profile: string; sid: string; source: string; review: string }, void]
-  orderCheckout: [Pick<Ops['answerCard'][0], 'profile'|'sid'|'generation'|'source'|'token'|'review'>, void]
-  cardAccess: [{ profile: string; repair: boolean }, { title: string; state: string }[]]
-  answerCard: [
-    {
-      profile: string
-      sid: string
-      generation: number
-      source: string
-      token: string
-      action: string
-      entry: string
-      review: string
-      previous?: string
-    },
-    Receipt & { label: string; mark: string },
-  ]
-  connectionCard: [
-    {
-      profile: string
-      sid: string
-      id: string
-      action: 'approve' | 'skip' | 'retry' | 'continue' | 'wake'
-      name?: string
-      env?: Record<string, string>
-    },
-    void,
-  ]
-  answer: [
-    {
-      profile: string
-      sid: string
-      id: string
-      generation: number
-      type: Question['type']
-      value: string
-      review: string
-      dismiss?: boolean
-      dismissedCall?: string
-      frame?: string
-      reason?: string
-      /** The listed jobs to keep, on an approval that lists any. */
-      include?: number[]
-      answers?: Record<string, string|null>
-      lock?: {qid:string; answer:string|null}
-      anchor?:string
-      rpc?: boolean
-      nativeInput?:boolean
-      managerTicket?:string
-    },
-    {remaining?:string[]; receipt?:Message; cancelled?:boolean},
-  ]
-  instructions:[{profile:string;action:'read'|'forget'}|{profile:string;action:'remember';draft:{original:string;text:string}}, {original:string;text:string}|undefined]
-  photo:[{profile:string;data:string|null},Bot]
-  changeBotHandle:[{profile:string;confirmation:string;displayName:string;next:string},{bot:Bot;cleanupFailed?:boolean}]
-  deleteBot:[{profile:string;confirmation:string;displayName:string},{removed:boolean;cleanupFailed?:boolean}]
-  create: [
-    {
-      head?: Head | null
-      cloneFrom?:string
-      id: string
-      name: string
-      shape: string
-      color: string
-      description?: string
-      section?: string
-      photoData?: string|null
-    },
-    Bot,
-  ]
-  edit: [{ profile: string; changes: BotEdit }, Bot]
-  configure: [
-    {
-      profile: string
-      expectedSoul?: string
-      changes: Pick<
-        W.ProfilesConfigureParams,
-        | 'soul'
-        | 'model'
-        | 'provider'
-        | 'enabled_toolsets'
-        | 'disabled_skills'
-        | 'enabled_mcp_servers'
-        | 'confirm_expensive_model'
-      >
-    },
-    W.ProfilesConfigureResult,
-  ]
-  folderOpen: [ChatRef & {projectId?:string;startAt?:string;favorite?:{id:string;action:'open'|'choose'|'forget'}}, FolderGrant | undefined]
-  referenceList: [ChatRef & {kind:'file'|'folder';value:string}, import('./composerReferences').ReferencePath[]]
-  referencePick: [ChatRef & {choice:import('./composerReferences').ReferenceChoice;grant?:string}, Attachment]
-  referenceReview: [ChatRef & {id:string}, import('./composerReferences').ReferencePreview]
-  folderClose: [{ grant: string }, void]
-  folderRead: [FolderRef & { hidden: boolean }, FolderRow[]]
-  folderPreview: [FolderRef, FilePreview & { path: string }]
-  folderReveal: [FolderRef, void]
-  folderChanges: [FolderRef, { name: string; code: string }[]]
-  folderDiff: [FolderRef & { name: string }, { staged: string; working: string }]
-  defaultFolder: [{ action:'read'|'choose'|'clear'; profile?:string; path?:string }, string|undefined]
-  pick: [{ folder?: boolean; showHidden?: boolean }, Attachment[]]
-  stage: [{ name: string; mime: string; data: ArrayBuffer }, Attachment]
-  inspect: [{ path: string }, FilePreview]
-  showFile: [{ path: string }, void]
-  mediaClose:[{ticket:string},void]
-  webVideoOpen:[{url:string},FilePreview]
-  webVideoSave:[{url:string},boolean]
-  memoAudio:[{ticket:string},ArrayBuffer|undefined]
-  mediaWindow:[PlayerRequest,void]
-  fileRelease:[{token:string},void]
-  fileExport:[{token:string;share?:boolean},boolean]
-  linkedNote:[{token:string;href:string},FilePreview&{path:string}]
-  mediaThumb:[{id:string;path:string},FilePreview|undefined]
-  savePhoto:[{name:string;data:ArrayBuffer;share:boolean},boolean]
-  channelSetup:[Parameters<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>[0],Awaited<ReturnType<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>>]
-  clawTheme:[import('./clawTheme').ThemeRequest,import('./clawTheme').GatewayTheme]
-  clawRead:[import('./clawSections').ClawRead,import('./clawSections').ClawItem[]]
-  clawAnalytics: [import('./clawAnalytics').ReportRequest, import('./clawAnalytics').Analytics]
-  clawUsageDetail: [{ profile:string; token:string; id:string }, import('./clawAnalytics').SessionDetail]
-  clawUsage: [{ profile: string }, { groups: import('./usageLimits').ProviderLimits[]; refreshing: boolean }]
-  maintenanceCheck:[{force?:boolean; summary?:boolean},Awaited<ReturnType<typeof import('../../electron/maintenance').checkUpdate>>]
-  maintenanceReceipt:[{},Awaited<ReturnType<typeof import('../../electron/maintenance').lastUpdate>>]
-  maintenanceStatus:[import('../../electron/maintenance').Run,Awaited<ReturnType<typeof import('../../electron/maintenance').operationStatus>>]
-  maintenanceRun:[import('../../electron/maintenance').Job&{review?:string},import('../../electron/maintenance').Run]
-  maintenanceChange:[import('../../electron/maintenance').UpdateChange,Awaited<ReturnType<typeof import('../../electron/maintenance').changeUpdate>>]
-  billing:[{profile:string},Awaited<ReturnType<typeof import('../../electron/billing').billing>>]
-  gatewayUsage:[{days:number},Awaited<ReturnType<typeof import('../../electron/maintenance').usage>>]
-  mergedChats:[{profile:string;ids:string[]},string[]]
-  projectReview:[{profile:string}&({kind:'repo';project:string}|{kind:'status';id:string}),{
-    repository?:{path:string;main:string;publicRepo:string;mirror:boolean}
-    folders?:string[]
-    destinations?:string[]
-    manual?:boolean
-    items?:{state:string;title:string;branch:string;base:string;repo:string;checks:string[];files:string[];comments:string[];summary:string;url?:string;number?:number;failed:boolean;patches:{path:string;patch:string;cut:boolean}[]}[]
-  }]
-  projectReviewChange:[{profile:string}&({kind:'mark';id:string;closed:boolean}|{kind:'link'|'unlink';project:string;folder?:string;publicRepo:string;before?:Ops['projectReview'][1]['repository']}),void]
-  skillContent:[{profile:string;name:string},string]
-  toolsetUsage:[{profile:string},import('./gatewayTools').ToolStats[]]
-  settingsIndex:[{profile:string},import('./settingsIndex').FieldInfo[]]
-  skillReview:[import('../../electron/skillReview').SkillReviewRequest,import('../../electron/skillReview').SkillReviewResult]
-  learningGraph:[{profile:string},ReturnType<typeof import('./gatewayTools').learningGraph>]
-  learningRecord:[{profile:string;id:string},string]
-  notices: [undefined, string]
-  external: [{ url: string }, void]
-  clipboardText: [undefined, string]
-  export: [{ name: string; content: string }, boolean]
-  shareText:[{text:string; chooseFile?:boolean},void]
-  shareTable:[{rows:string[][]},boolean]
-  linkPreview:[{url:string},import('./browser').LinkPreview]
-  reminderSchedule:[{rows:import('../../electron/quitReminders').Deadline[]},string[]]
-  replyAudience: [{ profile:string;sid:string;id:string;text:string },boolean]
-  notify: [import('./notifications').Notice,void]
-  macPush: [{action:'status'|'enable'|'disable'},import('../../electron/macPush').MacPushStatus]
-  clearNotices:[import('./notifications').ClearNotices,void]
-  openWorkspace: [{ id: string }, void]
-  relaunch: [undefined, void]
-  attachmentLimit: [{ mb: number }, void]
-  hardware: [{ enabled: boolean }, void]
-  stageMemo:[{data:ArrayBuffer;wave:number[];transcript:string},Attachment]
-  speechClip:[{profile:string;text:string},string]
-  talkTiming: [{profile:string}, import('./talkEndpoint').TalkTiming]
-  speechStatus:[{profile:string},{mode:string;engines:{id:string;available:boolean}[]}]
-  transcribe: [{ profile: string; data: ArrayBuffer; mime?:import('./recordingFormat').RecordingMime;relay?:boolean }, string]
+export type Viewing = {
+  profile: string
+  session: string
+  linked?: { token: string; scope?: string; owner: import('./linkedBots').ConversationOwner }
 }
+export type Ops = import('./diagnostics').DiagnosticsOps &
+  import('./desktopThemes').DesktopThemeOps &
+  import('./addOns').AddOnOps &
+  import('./outbox').OutboxOps &
+  import('../../electron/camera').CameraOps &
+  import('./memoTakes').MemoTakeOps &
+  import('./combinedTasks').CombinedTaskOps &
+  import('./dockIcon').DockOps &
+  import('./tasks').TaskDocumentOps &
+  import('./macShortcuts').ShortcutOps &
+  import('./macShare').ShareOps &
+  import('./tileWidgets').TileWidgetOps &
+  import('./tasksWidget').TasksWidgetOps &
+  import('./macTasks').MacTaskOps &
+  import('./macAccess').MacAccessOps &
+  import('./clawCommands').CommandOps &
+  import('./clawTools').ClawToolOps &
+  import('./clawSide').SideOps &
+  import('./phone').PhoneOps &
+  import('./liveVoice').LiveVoiceOps &
+  import('./liveWords').WordsOps &
+  import('../../electron/composio').ComposioOps &
+  import('../../electron/nousAccounts').NousOps &
+  import('../../electron/dashboard').DashboardOps &
+  import('../../electron/connectorHealth').HealthOps &
+  import('../../electron/marketplace').MarketOps &
+  import('../../electron/mcpPolicies').PolicyOps &
+  import('../../electron/mcpAccounts').McpAccountOps &
+  import('../../electron/linkWallet').LinkOps &
+  import('./vault').VaultOps &
+  import('../../electron/browserPolicy').BrowserPolicyOps &
+  import('./ssh').SSHOps &
+  import('./agent').AgentOps &
+  import('../../electron/serviceSettings').ServiceOps &
+  import('../../electron/terminalBackends').TerminalBackendOps &
+  import('./liveVoices').LiveVoiceChoiceOps &
+  import('./clawSession').ClawSessionOps &
+  import('./liveAccess').LiveAccessOps &
+  import('./botTransfer').BotTransferOps &
+  import('../../electron/debugShare').DebugShareOps &
+  import('./speechToText').SpeechToTextOps &
+  import('../../electron/jobExtras').JobExtrasOps &
+  import('../../electron/safetyRules').SafetyOps &
+  import('./userDevice').UserDeviceOps &
+  import('./expiredRule').SaveRuleOps & {
+    recentChats: [undefined, import('./continuity').Shelf | undefined]
+    keepChats: [import('./continuity').Shelf, void]
+    clearChats: [undefined, void]
+    /** Whether lists, boards and seen pictures are kept for offline use. Turning it off removes them. */
+    offlineCopies: [{ on: boolean }, void]
+    /** A picture that was shown before, by the label its saved chat keeps. */
+    offlinePicture: [{ id: string }, string | undefined]
+    draftIndex: [undefined | { generation: string }, import('./continuity').DraftIndex[]]
+    draftFiles: [import('./continuity').DraftRef & { ids: string[]; links?: string[] }, void]
+    restoreFiles: [
+      { generation: string } & (import('./continuity').DraftRef | { finish: true }),
+      Attachment[] | undefined,
+    ]
+    desktopModels: [
+      import('../../electron/uiPreferences').ModelView,
+      import('../../electron/uiPreferences').ModelView,
+    ]
+    preferenceSync: [import('./sync').SyncRequest, import('./sync').SyncAnswer]
+    gatewayReadOnly: [{ enabled: boolean }, boolean]
+    gatewayRename: [{ id: string; name: string }, RemoteGatewayState]
+    gatewayList: [undefined, RemoteGatewayState]
+    /** This window's Cloudflare Access token. The secret is never read back. */
+    gatewayAccess: [{ access?: { client: string; secret?: string } | null }, { client?: string }]
+    cloud: [import('./cloud').CloudCommand, import('./cloud').CloudView]
+    systemChat: [{ enabled?: boolean }, boolean]
+    shareMenuSettings: [undefined, void]
+    menuCommands: [undefined, import('./menuSearch').PaletteCommand[]]
+    desktopMenu: [import('./desktop').DesktopMenu, void]
+    closeWindow: [undefined, void]
+    lookUp: [undefined, void]
+    liveTool: [{ token: string; tool: import('../liveTools').LiveTool; active: boolean }, void]
+    keepAwake: [import('./keepAwake').AwakeRequest, void]
+    gatewayProbe: [
+      { address: string; access?: import('./gateways').AccessToken },
+      import('./gateways').SignInOptions,
+    ]
+    gatewayAdd: [import('./gateways').GatewayLogin, { gateway: string } | void]
+    /** The Hermes or OpenClaw version this window's gateway runs, when it says. */
+    gatewayVersion: [undefined, string | undefined]
+    gatewayStatus: [undefined, ReturnType<typeof import('../../electron/favoriteStatus').gatewayStatus>]
+    gatewayLogs: [{ profile: string; level: import('./gatewayLogs').LogLevel }, string[]]
+    hermesUpdate: [import('./hermesUpdate').HermesUpdateRequest, import('./hermesUpdate').HermesUpdateAnswer]
+    /** Starts a sleeping Hermes Cloud gateway and reads its Bots again. */
+    /** False when the machine started but its gateway hasn't answered yet. */
+    gatewayWake: [{ id: string }, boolean]
+    /** Connects an offline gateway in the combined list again, in its own window when that is open. */
+    gatewayReconnect: [{ id: string }, void]
+    signInUpdate: [import('./gateways').SignInUpdateRequest, import('./gateways').SignInUpdate]
+    openClawFind: [undefined, import('./gateways').NearbyClaw[]]
+    openClawInspect: [{ address: string }, { address: string; fingerprint: string; trusted: boolean }]
+    openClawAdd: [import('./gateways').OpenClawLogin, { pairing: string; request?: string } | undefined]
+    gatewayCancel: [undefined, void]
+    gatewayUse: [{ id: string } & Partial<import('./gatewayTabs').GatewaySelection>, void]
+    gatewayTabs: [import('./gatewayTabs').GatewayTabRequest, import('./gatewayTabs').GatewayTabSnapshot]
+    gatewayViewing: [Viewing[], void]
+    gatewayPresence: [import('./gateways').GatewaySnapshot, void]
+    gatewayBackground: [{ enabled?: boolean }, boolean]
+    gatewayChildren: [
+      { id: string; choices: { profile: string; mode: string }[] },
+      import('./gateways').GatewayChildren[],
+    ]
+    gatewayDirectory: [{ refresh: boolean }, import('./gateways').GatewaySection[]]
+    gatewayBrowse: [import('./gateways').BrowseRequest, import('./gateways').BrowseResult]
+    linkedBots: [
+      {
+        refresh?: boolean
+        source?: string
+        change?: import('./linkedBots').LinkChange
+        placement?: import('./linkedBots').LinkedPlacement
+        /** One of this window's sections was renamed. */
+        section?: { from: string; to: string }
+        edit?: import('./linkedBots').LinkedTarget
+        info?: import('./linkedBots').LinkedTarget
+      },
+      {
+        sources: import('./linkedBots').LinkedSource[]
+        directory: import('./gateways').GatewaySection[]
+      },
+    ]
+    gatewaySessions: [
+      import('./gatewaySessions').SessionRequest,
+      import('./gatewaySessions').SessionList | undefined,
+    ]
+    linkedSidebar: [
+      { id: string; choices: { profile: string; mode: string }[] },
+      import('./linkedBots').LinkedChildren[],
+    ]
+    linkedProfile: [
+      import('./linkedProfile').LinkedProfileRequest,
+      import('./linkedProfile').LinkedProfileResult,
+    ]
+    linkedChat: [
+      import('./linkedBots').LinkedRequest & Followed,
+      import('./linkedBots').LinkedView | undefined,
+    ]
+    gatewayRequests: [
+      import('./gatewayRequests').GatewayRequestsCall,
+      import('./gatewayRequests').GatewayRequestsReply,
+    ]
+    gatewayRemove: [{ id: string }, RemoteGatewayState]
+    gatewayPending: [{ id: string }, import('./memoTakes').GatewayPending]
+    /** Removes this window's gateway, closes the window and opens the next saved gateway. */
+    gatewaySignOut: [undefined, void]
+    hqImport: [import('./legacy').LegacyRequest, import('./legacy').LegacyResult]
+    gatewayBackup: [
+      import('./gatewayBackup').GatewayBackupRequest,
+      import('./gatewayBackup').GatewayBackupResult,
+    ]
+    modelSetup: [import('./modelSetup').ModelSetupRequest, import('./modelSetup').ModelSetupResult]
+    jobDetails: [import('./jobs').JobRequest, import('./jobs').JobResponse]
+    waitingChats: [undefined, WaitingChats]
+    jobAttention: [{ profiles: string[] }, import('./jobAttention').JobRead[]]
+    tileWindow: [import('./tileWindow').WindowRequest, boolean]
+    tileWork: [import('./tileRequests').TileWorkChange, import('./tileRequests').TileWorkState]
+    tiles: [import('./tiles').TileRequest, import('./tiles').TileBoard]
+    pageVersions: [import('./tiles').VersionRequest, import('./tiles').VersionResult]
+    tileVersions: [import('./tiles').VersionRequest, import('./tiles').VersionResult]
+    tileSnapshot: [import('./tiles').TileSnapshot, Uint8Array | undefined]
+    artifactList: [import('./artifacts').ArtifactQuery, import('./artifacts').ArtifactResult]
+    remotePreview: [import('./artifacts').ArtifactRef & Followed, FilePreview & { path: string }]
+    historyThumbnail: [{ ticket: string }, string | undefined]
+    replyImage: [import('./artifacts').ArtifactRef, FilePreview | undefined]
+    artifactPreview: [import('./artifacts').ArtifactRef & Followed, FilePreview & { path: string }]
+    /** Whether opening this file failed because it is gone, not because the gateway is away. */
+    artifactGone: [import('./artifacts').ArtifactRef, boolean]
+    /** Stops a download this window follows. False once it has finished. */
+    cancelTransfer: [{ id: string }, boolean]
+    videoPoster: [
+      { ref: import('./videoCard').VideoRef; save?: import('./videoCard').VideoFacts },
+      import('./videoCard').VideoFacts | undefined,
+    ]
+    artifactThumbnail: [
+      import('./artifacts').ArtifactRef,
+      import('./artifacts').ArtifactThumbnail | undefined,
+    ]
+    tilePreview: [
+      { profile: string; id: string; media?: boolean; quiet?: boolean } & Followed,
+      FilePreview & { managedTile?: boolean; usage?: import('./dashboard').TileUsage },
+    ]
+    terminalOpen: [import('./setup').TerminalOpen, void]
+    terminalClose: [{ id: string }, void]
+    hermesHelp: [{ profile: string; topic?: string }, import('./setup').HelpIndex]
+    providerKey: [
+      { profile: string; slug: string } & (
+        { action: 'save'; apiKey: string } | { action: 'disconnect'; confirm: string }
+      ),
+      void,
+    ]
+    managePlugin: [import('./plugins').PluginManagement, import('./plugins').PluginReport]
+    checkins: [import('./checkins').CheckRequest, import('./checkins').CheckOverview]
+    deck: [import('./checkins').DeckRequest, import('./checkins').DeckSnapshot]
+    gbrain: [import('./gbrain').GBrainQuery, import('./gbrain').GBrainData]
+    pluginAction: [
+      { profile: string; key: string; change?: import('./agent').PluginChange },
+      {
+        plugin: import('./agent').PluginView
+        restart?: boolean
+        refused?: import('../../electron/pluginRefusal').PluginRefusal
+      },
+    ]
+    mcpAction: [
+      { profile: string } & import('./agent').McpAction,
+      { message: string; tools?: { name: string; description: string; hints?: string[] }[] },
+    ]
+    sessionControl: [
+      {
+        profile: string
+        sid: string
+        action: import('./agent').ControlAction
+        revision: string
+        args?: W.SessionControlArgs
+      },
+      { output: string; control: W.SessionControlSnapshot },
+    ]
+    chatReport: [{ profile: string; sid: string; name: string }, string]
+    chatApproval: [import('./chatApprovals').ChatApprovalRequest, import('./chatApprovals').ChatApprovalState]
+    chatCommand: [import('./hermesCommands').CommandRequest, import('./hermesCommands').CommandReply]
+    promptHistory: [
+      { profile?: string; add?: import('./pastPrompts').PastPrompt[]; clear?: boolean },
+      string[],
+    ]
+    commandHistory: [{ profile: string; sid: string }, import('./hermesCommands').CommandEntry[]]
+    modelContext: [
+      { profile: string },
+      { model?: string; provider?: string; automatic?: number; configured?: number },
+    ]
+    toolOutput: [{ token: string; offset?: number; full?: boolean }, import('./toolOutput').OutputPage]
+    modelControls: [{ profile: string; sid: string }, import('./modelPreferences').ChatControls]
+    modelChange: [import('./modelPreferences').ModelChange, import('./modelPreferences').ControlResult]
+    createProject: [
+      { profile: string; name: string; folder?: string; description?: string },
+      import('../../vendor/hermes/gateway-contract.generated').ProjectInfo,
+    ]
+    projectFolder: [ProjectFolderRequest, ProjectFolderPage]
+    moveProjectChat: [
+      {
+        profile: string
+        sid: string
+        project: string
+        name: string
+        directory: string
+        generation: number
+        revision: number
+        archived?: boolean
+      },
+      void,
+    ]
+    startChat: [
+      { profile: string; id: string; fresh?: boolean; project?: ChatProject; draftTitle?: string },
+      {
+        sid: string
+        revision: number
+        generation: number
+        cwd?: string
+        modelSession?: boolean
+        autoGuidance?: boolean
+      },
+    ]
+    sessionChange: [
+      { profile: string; sid: string } & (
+        | { action: 'reasoning'; effort: string; waiting?: boolean }
+        | {
+            action: 'workspace'
+            directory: string
+            generation?: number
+            revision?: number
+            archived?: boolean
+          }
+        | { action: 'compress'; focus: string; preview: true }
+        | { action: 'compress'; focus: string; preview: false; generation: number; revision: number }
+      ),
+      { generation: number; revision: number; lines: string[]; status: string; notice?: string },
+    ]
+    watchBoard: [{ board?: string; cards?: string[] }, void]
+    environmentReveal: [import('../../electron/environment').RevealRequest, void]
+    providerSignIn: [
+      import('../../electron/providerSignIn').ProviderQuery,
+      Awaited<ReturnType<import('../../electron/providerSignIn').ProviderSignIns['run']>>,
+    ]
+    providerRotation: [import('../../electron/providerPool').RotationQuery, string]
+    providerPool: [
+      import('../../electron/providerPool').PoolQuery,
+      Awaited<ReturnType<typeof import('../../electron/providerPool').providerPool>>,
+    ]
+    browserCloud: [
+      { edit?: import('../../electron/cloudBrowser').CloudEdit },
+      import('../../electron/cloudBrowser').CloudState,
+    ]
+    agentMachines: [import('./agentMachines').MachinesRequest, import('./agentMachines').MachinesView]
+    watchConfig: [
+      { profile: string; change?: import('./watch').BrowserChange; sources?: boolean; review?: string },
+      import('./watch').BrowserConfig,
+    ]
+    shells: [import('./shells').ShellRequest, import('./shells').ShellView | undefined]
+    /** Follow every bot's browser while the bot list is on screen. */
+    browserActivity: [{ on: boolean }, void]
+    watchBrowser: [import('./watch').WatchRequest, void]
+    browserSnapshot: [{ id: string; scope: string; document: number; url: string }, ArrayBuffer]
+    browserLogin: [import('./browser').LoginTarget & { handle: string }, number]
+    browser: [import('./browser').BrowserCommand, void]
+    browserHistory: [import('./browser').BrowserHistoryCommand, import('./browser').SavedPages]
+    screenOpen: [{ profile: string; id: string }, void]
+    screenClose: [{ id: string }, void]
+    screenCheck: [{ profile: string }, string]
+    screenHealth: [{ profile: string }, import('./macScreen').MacScreen | undefined]
+    screenSetup: [undefined, { sha256: string; file: Attachment }]
+    screenShots: [import('./screenShots').CaptureRequest, import('./screenShots').CaptureResult]
+    screenControl: [{ id: string; take: boolean; force?: boolean }, ScreenOwner]
+    localRoster: [undefined, { bots: Bot[]; installation?: 'installed' | 'missing' | 'override' }]
+    host: [undefined, HostInfo]
+    reviewAppUpdate: [undefined, void]
+    guideBookmark: [string, void]
+    clawUpdates: [{ profile: string }, { gateway: boolean; plugins: string[] }]
+    clawAttention: [{ profile: string }, import('./clawTools').ClawNeed[]]
+    gatewayInfo: [
+      { profile: string },
+      { version?: string; status?: string; platforms: { label: string; state: string }[] },
+    ]
+    favoriteStatus: [
+      { profile: string },
+      Awaited<ReturnType<typeof import('../../electron/favoriteStatus').favoriteStatus>>,
+    ]
+    cancelSetup: [{ id: string }, void]
+    roster: [{ restart?: boolean; start?: boolean; setupId?: string }, Bot[]]
+    preview: [{ profile: string }, Partial<Bot>]
+    open: [
+      ChatRef & {
+        sideThread?: boolean
+        connect?: 'retry' | 'start'
+        showCards?: boolean
+        opening?: string
+        historyToken?: string
+        background?: boolean
+      },
+      Chat,
+    ]
+    verifySession: [{ profile: string; sid: string }, boolean]
+    history: [{ profile: string; sid: string; cursor: string; sideThread?: boolean }, Page]
+    /** Take back a message by the ID it was sent with, even before Hermes has admitted it. */
+    withdrawSend: [
+      { profile: string; sid: string; id: string },
+      'withdrawn' | 'stopped' | 'received' | 'unconfirmed' | 'unsupported',
+    ]
+    steerQueued: [
+      { profile: string; sid: string; admission: string },
+      { sent: true } | { sent: false; error: string; outcome?: SteerOutcome },
+    ]
+    steerReceipt: [{ profile: string; sid: string; admission: string }, SteerOutcome]
+    withdrawQueued: [
+      { profile: string; sid: string; admission: string; text: string; generation: number },
+      boolean,
+    ]
+    branch: [
+      { profile: string; parent: string; id: string; title: string } & (
+        | { kind?: 'reply'; row: number; expected?: string; fromQueue?: string; independent?: boolean }
+        | { kind: 'chat'; row?: number; generation: number; revision: number; archived?: boolean }
+      ),
+      ReplyLink,
+    ]
+    rename: [
+      {
+        profile: string
+        sid: string
+        title: string
+        listed?: import('./sessionReview').ReviewStamp
+        archived?: boolean
+      },
+      string,
+    ]
+    readMark: [
+      { profile: string; sid: string; intent?: import('./readMark').ReadIntent },
+      import('./readMark').ReadResult,
+    ]
+    sessionAction: [
+      // `archived` says the person chose this from an archived chat. Otherwise an archived chat is left alone.
+      { profile: string; sid: string; listed?: import('./sessionReview').ReviewStamp; archived?: boolean } & (
+        | { action: 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unread' | 'prepareDelete' }
+        | { action: 'delete'; revision: number; generation: number }
+        | {
+            action: 'rewind'
+            row: number
+            replay?: { count: number; text: string }
+            revision: number
+            generation: number
+          }
+      ),
+      { revision: number; generation: number },
+    ]
+    searchMessages: [
+      {
+        profile: string
+        query: string
+        scope?: 'stored' | 'archived' | 'pinned' | 'unread'
+        includeArchived?: boolean
+      },
+      import('./sessionSearch').SessionMatches,
+    ]
+    sessions: [
+      {
+        profile: string
+        scope?: 'live' | 'stored' | 'history' | 'archived' | 'unread' | 'pinned'
+        query?: string
+        cursor?: string
+      },
+      /** `savedAt` marks the copy this Mac kept, shown while the gateway is away. */
+      W.CanonicalListResult & { savedAt?: number },
+    ]
+    cancelUpload: [{ profile: string; id: string; attempt: string }, boolean]
+    /** Tries a file of a draft again. */
+    draftUpload: [{ id: string }, void]
+    sendGroup: [Outgoing, W.GroupsSendResult]
+    getGroupFile: [RoomFile, Attachment]
+    reactionSetting: [{ profile: string; sid: string; on: boolean }, void]
+    appGroup: [import('./appGroups').LocalGroupRequest, import('./appGroups').LocalGroupResponse]
+    groupControl: [import('./rooms').RoomRequest, import('./rooms').RoomResult]
+    recoveryList: [undefined, RecoveryItem[]]
+    recoveryReview: [{ profile: string; sid: string }, DeliveryReview]
+    recoveryDraft: [{ profile: string; id: string }, Outgoing]
+    recoveryRemove: [{ profile: string; id: string }, void]
+    recoveryCheck: [{ profile: string; id: string }, 'accepted' | 'unconfirmed' | 'uncertain']
+    send: [Outgoing, Receipt]
+    dismissQuestionCard: [{ profile: string; sid: string; source: string; review: string }, void]
+    orderCheckout: [
+      Pick<Ops['answerCard'][0], 'profile' | 'sid' | 'generation' | 'source' | 'token' | 'review'>,
+      void,
+    ]
+    cardAccess: [{ profile: string; repair: boolean }, { title: string; state: string }[]]
+    answerCard: [
+      {
+        profile: string
+        sid: string
+        generation: number
+        source: string
+        token: string
+        action: string
+        entry: string
+        review: string
+        previous?: string
+      },
+      Receipt & { label: string; mark: string },
+    ]
+    startSuggestion: [
+      { profile: string; sid: string; generation: number; id: string; title: string },
+      Receipt & { label: string; mark: string },
+    ]
+    connectionCard: [
+      {
+        profile: string
+        sid: string
+        id: string
+        action: 'approve' | 'skip' | 'retry' | 'continue' | 'wake'
+        name?: string
+        env?: Record<string, string>
+      },
+      void,
+    ]
+    answer: [
+      {
+        profile: string
+        sid: string
+        id: string
+        generation: number
+        type: Question['type']
+        value: string
+        review: string
+        dismiss?: boolean
+        dismissedCall?: string
+        frame?: string
+        reason?: string
+        /** The listed jobs to keep, on an approval that lists any. */
+        include?: number[]
+        answers?: Record<string, string | null>
+        lock?: { qid: string; answer: string | null }
+        anchor?: string
+        rpc?: boolean
+        nativeInput?: boolean
+        managerTicket?: string
+      },
+      { remaining?: string[]; receipt?: Message; cancelled?: boolean },
+    ]
+    instructions: [
+      (
+        | { profile: string; action: 'read' | 'forget' }
+        | { profile: string; action: 'remember'; draft: { original: string; text: string } }
+      ),
+      { original: string; text: string } | undefined,
+    ]
+    photo: [{ profile: string; data: string | null }, Bot]
+    changeBotHandle: [
+      { profile: string; confirmation: string; displayName: string; next: string },
+      { bot: Bot; cleanupFailed?: boolean },
+    ]
+    deleteBot: [
+      { profile: string; confirmation: string; displayName: string },
+      { removed: boolean; cleanupFailed?: boolean; groupsLeft?: boolean },
+    ]
+    create: [
+      {
+        head?: Head | null
+        cloneFrom?: string
+        id: string
+        name: string
+        shape: string
+        color: string
+        description?: string
+        section?: string
+        photoData?: string | null
+      },
+      Bot,
+    ]
+    edit: [{ profile: string; changes: BotEdit }, Bot]
+    configure: [
+      {
+        profile: string
+        expectedSoul?: string
+        changes: Pick<
+          W.ProfilesConfigureParams,
+          | 'soul'
+          | 'model'
+          | 'provider'
+          | 'enabled_toolsets'
+          | 'disabled_skills'
+          | 'enabled_mcp_servers'
+          | 'confirm_expensive_model'
+        >
+      },
+      W.ProfilesConfigureResult,
+    ]
+    folderOpen: [
+      ChatRef & {
+        projectId?: string
+        startAt?: string
+        favorite?: { id: string; action: 'open' | 'choose' | 'forget' }
+      },
+      FolderGrant | undefined,
+    ]
+    referenceList: [
+      ChatRef & { kind: 'file' | 'folder'; value: string },
+      import('./composerReferences').ReferencePath[],
+    ]
+    referencePick: [
+      ChatRef & { choice: import('./composerReferences').ReferenceChoice; grant?: string },
+      Attachment,
+    ]
+    referenceReview: [ChatRef & { id: string }, import('./composerReferences').ReferencePreview]
+    folderClose: [{ grant: string }, void]
+    folderRead: [FolderRef & { hidden: boolean }, FolderRow[]]
+    folderPreview: [FolderRef, FilePreview & { path: string }]
+    folderReveal: [FolderRef, void]
+    folderChanges: [FolderRef, { name: string; code: string }[]]
+    folderDiff: [FolderRef & { name: string }, { staged: string; working: string }]
+    defaultFolder: [
+      { action: 'read' | 'choose' | 'clear'; profile?: string; path?: string },
+      string | undefined,
+    ]
+    pick: [{ folder?: boolean; showHidden?: boolean }, Attachment[]]
+    stage: [{ name: string; mime: string; data: ArrayBuffer }, Attachment]
+    inspect: [{ path: string }, FilePreview]
+    showFile: [{ path: string }, void]
+    mediaClose: [{ ticket: string }, void]
+    webVideoOpen: [{ url: string }, FilePreview]
+    webVideoSave: [{ url: string }, boolean]
+    memoAudio: [{ ticket: string }, ArrayBuffer | undefined]
+    mediaWindow: [PlayerRequest, void]
+    fileRelease: [{ token: string }, void]
+    fileExport: [{ token: string; share?: boolean } & Followed, boolean]
+    // Quick Look: its first page as a picture, or the whole document in its own panel.
+    filePreview: [{ token: string; open?: boolean }, string | undefined]
+    linkedNote: [{ token: string; href: string }, FilePreview & { path: string }]
+    mediaThumb: [{ id: string; path: string }, FilePreview | undefined]
+    savePhoto: [{ name: string; data: ArrayBuffer; share: boolean }, boolean]
+    channelSetup: [
+      Parameters<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>[0],
+      Awaited<ReturnType<ReturnType<typeof import('../../electron/channelSetup').channelSetup>>>,
+    ]
+    clawTheme: [import('./clawTheme').ThemeRequest, import('./clawTheme').GatewayTheme]
+    clawRead: [import('./clawSections').ClawRead, import('./clawSections').ClawItem[]]
+    clawAnalytics: [import('./clawAnalytics').ReportRequest, import('./clawAnalytics').Analytics]
+    clawUsageDetail: [{ profile: string; token: string; id: string }, import('./clawAnalytics').SessionDetail]
+    clawUsage: [
+      { profile: string },
+      {
+        groups: import('./usageLimits').ProviderLimits[]
+        refreshing: boolean
+        silent?: { name: string; failed: boolean }[]
+      },
+    ]
+    maintenanceCheck: [
+      { force?: boolean; summary?: boolean },
+      Awaited<ReturnType<typeof import('../../electron/maintenance').checkUpdate>>,
+    ]
+    maintenanceReceipt: [{}, Awaited<ReturnType<typeof import('../../electron/maintenance').lastUpdate>>]
+    maintenanceStatus: [
+      import('../../electron/maintenance').Run,
+      Awaited<ReturnType<typeof import('../../electron/maintenance').operationStatus>>,
+    ]
+    maintenanceRun: [
+      import('../../electron/maintenance').Job & { review?: string },
+      import('../../electron/maintenance').Run,
+    ]
+    maintenanceChange: [
+      import('../../electron/maintenance').UpdateChange,
+      Awaited<ReturnType<typeof import('../../electron/maintenance').changeUpdate>>,
+    ]
+    billing: [{ profile: string }, Awaited<ReturnType<typeof import('../../electron/billing').billing>>]
+    gatewayUsage: [{ days: number }, Awaited<ReturnType<typeof import('../../electron/maintenance').usage>>]
+    mergedChats: [{ profile: string; ids: string[] }, string[]]
+    chatPulls: [
+      { profile: string; ids: string[]; fresh?: boolean },
+      { supported: false } | { supported: true; chats: Record<string, import('./pullStatus').PullStatus> },
+    ]
+    foundFolders: [{ profile: string }, FoundFolder[]]
+    projectRepository: [{ profile: string; project: string }, { supported: boolean; linked?: string }]
+    projectCheckout: [{ profile: string; project: string }, import('./checkout').Checkout | undefined]
+    codingHistory: [
+      { profile: string; id: string; started?: number; limit: number },
+      import('./codingHistory').CodingHistory,
+    ]
+    projectAutoLink: [{ profile: string; project: string }, 'linked' | 'notRepository' | 'unsupported']
+    projectReview: [
+      { profile: string } & (
+        { kind: 'repo'; project: string } | { kind: 'status'; id: string; brief?: boolean }
+      ),
+      {
+        /** Where the chat stands as a whole. */
+        lead?: { state: string; number?: number }
+        repository?: { path: string; main: string; publicRepo: string; mirror: boolean }
+        folders?: string[]
+        destinations?: string[]
+        manual?: boolean
+        items?: {
+          state: string
+          title: string
+          branch: string
+          base: string
+          repo: string
+          checks: string[]
+          files: string[]
+          comments: string[]
+          summary: string
+          url?: string
+          number?: number
+          failed: boolean
+          patches: { path: string; patch: string; cut: boolean }[]
+          tally?: import('./pullStatus').PullChecks
+          changes: { path: string; counts?: string; note?: 'binary' | 'large' }[]
+          more: number
+        }[]
+        /** Which item the chat's own mark stands for. */
+        leadIndex?: number
+      },
+    ]
+    projectReviewChange: [
+      { profile: string } & (
+        | { kind: 'mark'; id: string; closed: boolean }
+        | {
+            kind: 'link' | 'unlink'
+            project: string
+            folder?: string
+            publicRepo: string
+            before?: Ops['projectReview'][1]['repository']
+          }
+      ),
+      void,
+    ]
+    skillContent: [{ profile: string; name: string }, string]
+    skillHub: [
+      import('../../electron/skillHub').SkillHubRequest,
+      import('../../electron/skillHub').SkillHubResult,
+    ]
+    toolsetUsage: [{ profile: string }, import('./gatewayTools').ToolStats[]]
+    settingsIndex: [{ profile: string }, import('./settingsIndex').FieldInfo[]]
+    skillReview: [
+      import('../../electron/skillReview').SkillReviewRequest,
+      import('../../electron/skillReview').SkillReviewResult,
+    ]
+    learningGraph: [{ profile: string }, ReturnType<typeof import('./gatewayTools').learningGraph>]
+    learningRecord: [{ profile: string; id: string }, string]
+    notices: [undefined, string]
+    /** `browser` is one of `linkBrowsers`. Without it, or when it is gone, the default browser opens the page. */
+    external: [{ url: string; browser?: string }, void]
+    linkBrowsers: [undefined, import('./linkBrowsers').LinkBrowser[]]
+    clipboardText: [undefined, string]
+    /** True once, for the first window to connect on a new Mac. */
+    arrival: [undefined, boolean]
+    clipboardImage: [undefined, Uint8Array<ArrayBuffer> | undefined]
+    export: [{ name: string; content: string }, boolean]
+    shareText: [{ text: string; chooseFile?: boolean }, void]
+    shareTable: [{ rows: string[][] }, boolean]
+    linkPreview: [{ url: string }, import('./browser').LinkPreview]
+    placePicture: [import('./placeMap').PlaceView, string | undefined]
+    cardPhoto: [import('./cardPhotos').CardPhotoRequest, import('./cardPhotos').CardPhoto]
+    reminderSchedule: [{ rows: import('../../electron/quitReminders').Deadline[] }, string[]]
+    replyRetry: [{ profile: string; sid: string; run: string }, void]
+    replyAudience: [
+      { profile: string; sid: string; id: string; text: string; run?: string; row?: number },
+      boolean | 'withheld',
+    ]
+    notify: [import('./notifications').Notice, void]
+    /** What runs in this window, for the menu bar. */
+    liveProgress: [import('./liveProgress').LiveProgress, void]
+    liveProgressChoice: [Partial<import('./liveProgress').LiveChoice>, import('./liveProgress').LiveChoice]
+    /** `ids` are the allowances on screen. The answer names the ones with a reminder. */
+    resetReminder: [
+      { q: import('../../electron/resetReminders').ResetQuestion; ids: string[] },
+      { set: string[]; denied?: boolean },
+    ]
+    notificationAccess: [
+      { action: 'status' | 'open' },
+      { app: string; status: import('../../electron/macBridge').AlertPermission },
+    ]
+    macPush: [
+      { action: 'status' | 'check' | 'enable' | 'disable' },
+      import('../../electron/macPushGateways').MacPushOverview,
+    ]
+    /** Each Bot's face as a small PNG for its alerts, or null when it left. */
+    alertFaces: [{ faces: { profile: string; png: string | null }[] }, void]
+    clearNotices: [import('./notifications').ClearNotices, void]
+    openWorkspace: [{ id: string }, void]
+    relaunch: [undefined, void]
+    attachmentLimit: [{ mb: number }, void]
+    hardware: [{ enabled: boolean }, void]
+    stageMemo: [{ data: ArrayBuffer; wave: number[]; transcript: string }, Attachment]
+    speechClip: [{ profile: string; text: string }, string]
+    macSpeech: [{ text: string; voice: string; speed: number }, ArrayBuffer]
+    /** The language some text is written in, when this Mac is sure. */
+    textLanguage: [{ text: string }, string | undefined]
+    /** Languages this Mac's speech models offer. */
+    speechLanguages: [void, string[]]
+    /** The voices of the gateway's ElevenLabs account. Null when it cannot list them. */
+    elevenLabsVoices: [{ profile: string }, { id: string; label: string }[] | null]
+    microphoneAccess: [
+      { open?: boolean },
+      { status: 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown' },
+    ]
+    talkTiming: [
+      { profile: string },
+      import('./talkEndpoint').TalkTiming & {
+        barge?: import('./bargeIn').BargeSettings
+        speechToTextOff?: boolean
+        readsReplies?: boolean
+      },
+    ]
+    /** `known` means the gateway keeps live engines of its own and lists every one it has. */
+    speechStatus: [
+      { profile: string },
+      { mode: string; known?: boolean; engines: { id: string; available: boolean; reason?: string }[] },
+    ]
+    transcribe: [
+      {
+        profile: string
+        data: ArrayBuffer
+        mime?: import('./recordingFormat').RecordingMime
+        relay?: boolean
+      },
+      string,
+    ]
+  }
 export interface Bridge {
   utility?: import('./utilityWindows').WindowView['kind']
-  windowAction(command:import('./utilityWindows').UtilityCommand):Promise<import('./utilityWindows').UtilityLaunch|void>
+  windowAction(
+    command: import('./utilityWindows').UtilityCommand,
+  ): Promise<import('./utilityWindows').UtilityLaunch | void>
   call<K extends keyof Ops>(key: K, payload: Ops[K][0]): Promise<Ops[K][1]>
   rpc<M extends RpcName>(profile: string, method: M, params: RpcInput<M>): Promise<RpcOutput<M>>
   listen(fn: (event: DesktopEvent) => void): () => void
   dropped(file: File): Promise<Attachment>
   terminalSend(packet: import('./setup').TerminalInput): void
   terminalListen(fn: (packet: import('./setup').TerminalOutput) => void): () => void
-  clawLiveListen(fn:(packet:import('./clawLive').LivePacket)=>void):()=>void
+  clawLiveListen(fn: (packet: import('./clawLive').LivePacket) => void): () => void
   screenSend(id: string, data: ArrayBuffer): void
   tileListen(fn: (event: import('./tileWindow').TileWindowEvent) => void): () => void
   viewerVisible?(fn: (visible: boolean) => void): () => void

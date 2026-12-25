@@ -10,27 +10,15 @@ import {
   productOrder,
   reviewWindow,
 } from '../src/shared/cardActions'
-import type { Ops, Receipt } from '../src/shared/types'
+import type { Chat, Message, Ops, Receipt } from '../src/shared/types'
 import type { Hermes } from './gateway'
 import type { Suggestions } from './suggestions'
 import type { Recovery } from './recovery'
 import type { CardCapabilities } from './cardCapabilities'
 
-async function currentCard(hermes: Hermes, q: Ops['orderCheckout'][0]) {
-  const { profile, sid, source, token } = q
-  if (!sid || !source || !token || !hermes.hasChat(profile, sid) || profile.startsWith('room:'))
-    throw Error('Reopen this conversation and review the card.')
-  const chat = await hermes.open({ profile, sid })
-  if (
-    chat.sid !== sid ||
-    chat.readonly ||
-    chat.archived ||
-    chat.generation !== q.generation ||
-    chat.prompts.length ||
-    chat.held
-  )
-    throw Error('The conversation changed. Refresh before answering.')
-  const rows = chat.rows
+// Find the exact card a person reviewed in the latest messages.
+export async function reviewedCard(rows: Message[], q: { source?: string; token: string; review: string }) {
+  const { source, token } = q
   const at = rows.findLastIndex(
     (m) =>
       (m.role === 'tool' || m.id.startsWith('row:')) && (m.callId ? 'call:' + m.callId : m.id) === source,
@@ -45,16 +33,41 @@ async function currentCard(hermes: Hermes, q: Ops['orderCheckout'][0]) {
   if (!card || ids.lastIndexOf(token) !== index || reviewDetails(card) !== q.review)
     throw Error('The result changed. Review the updated details first.')
   const later = rows.slice(at + 1)
-  return { chat, card, ids, options, later }
+  return { card, ids, options, later }
+}
+
+// Hermes and OpenClaw chats answer the same way: the reply is an ordinary message.
+type CardChat = Pick<Hermes, 'hasChat' | 'open' | 'send'>
+
+async function currentCard(hermes: CardChat, q: Ops['orderCheckout'][0]) {
+  const { profile, sid, source, token } = q
+  if (!sid || !source || !token || !hermes.hasChat(profile, sid) || profile.startsWith('room:'))
+    throw Error('Reopen this conversation and review the card.')
+  const chat = await hermes.open({ profile, sid })
+  if (
+    chat.sid !== sid ||
+    chat.readonly ||
+    chat.archived ||
+    chat.generation !== q.generation ||
+    chat.prompts.length ||
+    chat.held
+  )
+    throw Error('The conversation changed. Refresh before answering.')
+  return { chat, ...(await reviewedCard(chat.rows, q)) }
 }
 
 // A receipt is not permission to launch an arbitrary URL. Resolve the
 // destination again from this exact result and its own accepted reply.
-export async function orderCheckout(hermes: Hermes, q: Ops['orderCheckout'][0]) {
-  const { card, later, chat } = await currentCard(hermes, q)
+export async function orderCheckout(hermes: CardChat, q: Ops['orderCheckout'][0]) {
+  return checkoutURL(await currentCard(hermes, q), q.token)
+}
+export function checkoutURL(
+  { card, later, chat }: { chat: Chat } & Pick<Awaited<ReturnType<typeof reviewedCard>>, 'card' | 'later'>,
+  token: string,
+) {
   const approval = paymentApproval(card.approval?.url)
   const answers = later.filter(
-    (m) => m.role === 'user' && m.decision?.id === q.token && m.delivery !== 'failed',
+    (m) => m.role === 'user' && m.decision?.id === token && m.delivery !== 'failed',
   )
   if (
     card.kind !== 'order' ||
@@ -72,11 +85,62 @@ export async function orderCheckout(hermes: Hermes, q: Ops['orderCheckout'][0]) 
   return approval.url
 }
 
+// The words and the admission id for one answer, or the reason it can no longer be given.
+export async function cardDecision(
+  q: {
+    profile: string
+    sid: string
+    source?: string
+    token: string
+    action: string
+    entry: string
+    previous?: string
+  },
+  { chat, card, ids, options, later }: { chat: Chat } & Awaited<ReturnType<typeof reviewedCard>>,
+) {
+  const { profile, sid, source, token, action, entry } = q
+  const row = productOrder(card, chat.rows)
+  const order = row && cardsFor(row)[0]
+  const orderId = order ? await cardId(order) : undefined
+  if (
+    decisionState(
+      card,
+      token,
+      later,
+      chat.queued.map((item) => item.text),
+      Date.now(),
+      { orderId, rows: chat.rows, ids },
+    )
+  )
+    throw Error('This request expired, changed or was already answered. Refresh the chat.')
+  const booked = bookings(
+    options,
+    ids,
+    later,
+    chat.queued.map((r) => r.text),
+  )
+  const prior = booked.at(-1)
+  const previous = prior ? options[ids.indexOf(prior)] : undefined
+  if ((prior || '') !== (q.previous || ''))
+    throw Error('The selected option changed. Check it before switching.')
+  const choice = cardChoices(card, previous).find((c) => c.action === action)
+  if (!choice) throw Error('This option is no longer available.')
+  if ((card.kind === 'order' || action === 'book') && (chat.running || chat.queued.length))
+    throw Error('Wait for current work and queued messages before confirming.')
+  const text = cardMessage(card, token, choice, entry, previous)
+  const label = cardReceipt(text)
+  // The same claim on two windows shares an admission id. Include the
+  // choice and the earlier selection for distinct, deliberate switches.
+  const claim = JSON.stringify([profile, sid, source, token, action, q.previous || '', booked.length, text])
+  const id = 'card-' + createHash('sha256').update(claim).digest('hex').slice(0, 32)
+  return { text, label, id }
+}
+
 // Use the conversation the person reviewed. Re-read the stored call and the
 // queue before submission. No command, draft, file grant or model override from
 // another composer can hitch a ride on the decision.
 export function cardAnswers(
-  hermes: Hermes,
+  hermes: CardChat,
   recovery: Recovery,
   warn: () => void,
   suggestions?: Suggestions,
@@ -85,7 +149,7 @@ export function cardAnswers(
 ) {
   const inFlight = new Set<string>()
   return async (q: Ops['answerCard'][0]): Promise<Receipt & { label: string; mark: string }> => {
-    const { profile, sid, source, token, action, entry } = q
+    const { profile, sid, source, token, entry } = q
     const key = JSON.stringify([profile, sid, source])
     if (!sid || !source || !token || !hermes.hasChat(profile, sid) || profile.startsWith('room:'))
       throw Error('Reopen this conversation and review the card.')
@@ -96,49 +160,10 @@ export function cardAnswers(
     try {
       const { chat, card, ids, options, later } = await currentCard(hermes, q)
       await capabilities?.verify(profile, card.kind)
-      const row = productOrder(card, chat.rows)
-      const order = row && cardsFor(row)[0]
-      const orderId = order ? await cardId(order) : undefined
-      if (
-        decisionState(
-          card,
-          token,
-          later,
-          chat.queued.map((item) => item.text),
-          Date.now(),
-          { orderId, rows: chat.rows, ids },
-        )
+      const { text, label, id } = await cardDecision(
+        { ...q, profile, sid },
+        { chat, card, ids, options, later },
       )
-        throw Error('This request expired, changed or was already answered. Refresh the chat.')
-      const booked = bookings(
-        options,
-        ids,
-        later,
-        chat.queued.map((r) => r.text),
-      )
-      const prior = booked.at(-1)
-      const previous = prior ? options[ids.indexOf(prior)] : undefined
-      if ((prior || '') !== (q.previous || ''))
-        throw Error('The selected option changed. Check it before switching.')
-      const choice = cardChoices(card, previous).find((c) => c.action === action)
-      if (!choice) throw Error('This option is no longer available.')
-      if ((card.kind === 'order' || action === 'book') && (chat.running || chat.queued.length))
-        throw Error('Wait for current work and queued messages before confirming.')
-      const text = cardMessage(card, token, choice, entry, previous)
-      const label = cardReceipt(text)
-      // The same claim on two windows shares an admission id. Include the
-      // choice and the earlier selection for distinct, deliberate switches.
-      const claim = JSON.stringify([
-        profile,
-        sid,
-        source,
-        token,
-        action,
-        q.previous || '',
-        booked.length,
-        text,
-      ])
-      const id = 'card-' + createHash('sha256').update(claim).digest('hex').slice(0, 32)
       const duplicate = recovery
         .list()
         .some((item) => item.profile === profile && item.sid === sid && item.cardSource === source)

@@ -21,6 +21,7 @@ export class BackgroundGateways {
     private connect: (id: string) => (profile: string) => GatewayClient,
     private changed: () => void,
     private directory?: (id: string, markers: ReadonlyMap<string, GatewayMarker>) => Pick<DirectoryReader, 'read' | 'close'>,
+    private alerts?: { start(id: string): void; stop(id: string): void; refresh(id: string): void },
   ) {}
 
   option(id: string, enabled?: boolean) {
@@ -35,6 +36,7 @@ export class BackgroundGateways {
     const baseline = new Map(markers.map((m) => [m.profile, m]))
     const watch: Watch = { markers, reader: this.directory?.(id, baseline) ?? new DirectoryReader(this.connect(id), baseline) }
     this.watching.set(id, watch)
+    this.alerts?.start(id)
     void this.refresh(id)
   }
 
@@ -81,6 +83,7 @@ export class BackgroundGateways {
     if (!watch) return
     if (asleep) {
       watch.asleep = true
+      this.alerts?.stop(id)
       clearTimeout(watch.timer)
       watch.reader.close()
       watch.last = { state: 'offline', bots: [] }
@@ -92,13 +95,17 @@ export class BackgroundGateways {
   }
 
   wake() {
-    for (const id of this.watching.keys()) void this.refresh(id)
+    for (const id of this.watching.keys()) {
+      void this.refresh(id)
+      this.alerts?.refresh(id)
+    }
   }
 
   opened(id: string) {
     const watch = this.watching.get(id)
     if (!watch) return
     this.watching.delete(id)
+    this.alerts?.stop(id)
     clearTimeout(watch.timer)
     watch.reader.close()
     this.changed()

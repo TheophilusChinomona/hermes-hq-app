@@ -71,6 +71,13 @@ extension PhoneDock {
             } else {
                 XCTAssertTrue(provider.wait(for: \.isHittable, toEqual: true, timeout: 6))
                 XCTAssertTrue(provider.label.contains("72% left"))
+                tap(provider)
+                let session = all.matching(NSPredicate(format:
+                    "identifier BEGINSWITH %@ AND label CONTAINS %@", "more.usage.window.", "72% left")).firstMatch
+                XCTAssertTrue(session.waitForExistence(timeout: 6))
+                XCTAssertFalse(session.label.contains("used"), session.label)
+                shot("Expanded allowance left")
+                tap(provider)
                 let anthropic = app.buttons["more.usage.provider.anthropic"].firstMatch
                 if slowPicker {
                     // The cold Codex reading arrives while Google is still loading.
@@ -271,7 +278,12 @@ extension PhoneDock {
         let provider = app.buttons["more.usage.provider.openai"].firstMatch
         XCTAssertTrue(provider.waitForExistence(timeout: 6))
         XCTAssertTrue(provider.label.contains("28% used"), provider.label)
-        shot("Allowance used")
+        tap(provider)
+        let session = all.matching(NSPredicate(format:
+            "identifier BEGINSWITH %@ AND label CONTAINS %@", "more.usage.window.", "28% used")).firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 6))
+        XCTAssertFalse(session.label.contains("left"), session.label)
+        shot("Expanded allowance used")
         tap(app.buttons["sheet.close"].firstMatch)
     }
 

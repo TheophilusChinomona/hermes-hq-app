@@ -10,7 +10,17 @@ export const useSessionChanges = create<{
   busy: string[]
   version: number
   localRevision?: number
-  restore?: { profile: string; sid: string; row: SessionRow }
+  // Saved projects changed in this window.
+  projects?: number
+  // `snoozed` names the chat when Undo wakes it instead of restoring it. `done` was marked on a project's page.
+  restore?: {
+    profile: string
+    sid: string
+    row: SessionRow
+    snoozed?: string
+    done?: boolean
+    scope?: string
+  }
 }>(() => ({ pending: [], busy: [], version: 0 }))
 
 export function lockedSession(profile: string, sid: string) {

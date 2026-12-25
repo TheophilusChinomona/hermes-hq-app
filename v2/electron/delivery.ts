@@ -6,11 +6,17 @@ import type { AppGroups } from './appGroups'
 import type { Hermes } from './gateway'
 import { type Recovery, type SendEvidence, sendDigest } from './recovery'
 
-/** A receipt belongs to the exact admission on the original gateway and chat.
- * A cancelled request is not evidence that the Bot processed the message. */
-export function acknowledged(entry:SendEvidence,receipt:PromptReceiptResult){
+function sameAdmission(entry:SendEvidence,receipt:PromptReceiptResult){
   return !!entry.admission && receipt?.admission_id===entry.admission &&
-    receipt.ref?.session_id===entry.sid && (!receipt.ref.profile_id || receipt.ref.profile_id===entry.profile) &&
+    receipt.ref?.session_id===entry.sid && (!receipt.ref.profile_id || receipt.ref.profile_id===entry.profile)
+}
+function uncertainSteer(receipt: PromptReceiptResult) {
+  return receipt.status === 'terminal' && receipt.outcome === 'interrupted' &&
+    receipt.steer_evidence != null && receipt.steer_evidence !== 'consumed'
+}
+/** A cancelled request is not evidence that the Bot processed the message. */
+export function acknowledged(entry:SendEvidence,receipt:PromptReceiptResult){
+  return sameAdmission(entry,receipt) && !uncertainSteer(receipt) &&
     (receipt.status==='queued'||receipt.status==='started'||(receipt.status==='terminal' &&
       !['cancelled','canceled','rejected','expired','superseded','replaced'].includes(receipt.outcome??'')))
 }
@@ -90,14 +96,19 @@ export class Delivery{
       return result
     }
     const client=this.hermes.client(profile)
+    const uncertain = new Set<string>()
     for(const item of entries){
       if(!item.admission)continue
       try{
         const ack=await client.request<PromptReceiptResult>('prompt.receipt',{session_id:sid,admission_id:item.admission})
         if(acknowledged(item,ack))result.add(item.id)
+        else if(sameAdmission(item,ack) && uncertainSteer(ack))uncertain.add(item.id)
       }catch{/* An expired receipt can still have a stored turn. */}
     }
     if(this.hermes.client(profile)!==client)throw Error('The connection changed. Check delivery again.')
+    // A stored input can precede an interrupted steer. Its echo cannot prove consumption.
+    if(only && uncertain.has(only))throw new IncompleteHistory()
+    if(uncertain.size)entries=entries.filter(item=>!uncertain.has(item.id))
     if(result.size===entries.length||only&&result.has(only))return result
     const cursors=new Set<string>()
     let cursor:string|undefined

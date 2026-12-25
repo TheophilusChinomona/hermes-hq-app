@@ -4,7 +4,9 @@ import {randomUUID} from 'node:crypto'
 import type {Tile,TileBoard} from '../src/shared/tiles'
 import type {Message} from '../src/shared/types'
 import {tileIntent} from '../src/shared/tileIntent'
-import {adjustWork,requestLine,tileRequestRows,tileResult,workItem,workState,type TileWorkItem} from '../src/shared/tileRequests'
+import {tileInstructions} from '../src/shared/dashboard'
+import {changeTilePrompt,duplicateTilePrompt,newTilePrompt} from '../src/shared/tileMaking'
+import {adjustWork,askedWords,changeLead,newLead,requestLine,tileRequestRows,tileResult,workItem,workState,type TileWorkItem} from '../src/shared/tileRequests'
 import {TileWork,tileWorkKey} from '../electron/tileWork'
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
 
@@ -79,4 +81,19 @@ test('a conflicting request update rereads and preserves pending work on the oth
   assert.equal(JSON.stringify(owner.ui_meta).includes('/agenda.html'),false)
   const removed=await work.apply({action:'remove',id:item.id})
   assert.deepEqual(removed.open.map(r=>r.id),[other.id])
+})
+
+test('a version records only what was asked, read from the sent message',()=>{
+  const tail=' and update its data. Return each finished file.\n\nTile request '+item.id
+  assert.equal(askedWords('change','Revise the tile at "/a. b.html"'+changeLead+'Show totals. Keep Monday. Keep the current document format'+tail),
+    'Show totals. Keep Monday')
+  assert.equal(askedWords('new',newLead+'the weather. '+tileInstructions('metric')+' Design for the small size.'+tail),'the weather')
+  // An edited draft keeps the person’s own words.
+  assert.equal(askedWords('change','Please'+changeLead+'use blue\n\nTile request '+item.id),'use blue')
+  assert.equal(askedWords('change','Tile request '+item.id),undefined)
+  // The words HQ sends when the Bot finishes the tile by itself.
+  assert.equal(askedWords('new',newTilePrompt('the weather\n\nby day')+tail),'the weather\n\nby day')
+  assert.equal(askedWords('change',changeTilePrompt('/Users/me/a b.html','use blue: dark')+tail),'use blue: dark')
+  assert.equal(askedWords('duplicate',duplicateTilePrompt('/Users/me/a.html','Sales','costs')+tail),'costs')
+  assert.equal(askedWords('new',newLead+'a'.repeat(900))!.length,600)
 })

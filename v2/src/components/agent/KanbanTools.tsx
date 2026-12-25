@@ -285,7 +285,8 @@ export function KanbanRouting({
 }) {
   const bots = useHQ((s) => (s.bots.length ? s.bots : s.localBots))
   const [skills, type] = useState('')
-  const dependencies = info.tasks.filter((t) => t.status !== 'done')
+  const dependencies = info.tasks.filter((t) => t.status !== 'done' && t.status !== 'archived')
+  const parents = task.parents ?? []
   const titles = new Map<string, number>()
   for (const { title } of dependencies) titles.set(title, (titles.get(title) ?? 0) + 1)
   return (
@@ -353,23 +354,6 @@ export function KanbanRouting({
             }}
           />
         </label>
-        {dependencies.length > 0 && (
-          <div>
-            {uiText("Wait for")}
-            <Select
-              label={uiText("Wait for task")}
-              value={task.parents?.[0] || ''}
-              change={(v) => edit({ ...task, parents: v ? [v] : [] })}
-              options={[
-                ['', uiText("No dependency")],
-                ...dependencies.map(({ id, title }): [string, string] => [
-                  id,
-                  titles.get(title) === 1 ? title : title + ' · ' + id,
-                ]),
-              ]}
-            />
-          </div>
-        )}
         <label>
           <input
             type="checkbox"
@@ -379,11 +363,28 @@ export function KanbanRouting({
           {uiText("Goal mode")}
         </label>
       </div>
+      <details className="kanban-depends">
+        <summary>{uiText("Depends on (%@)").replace('%@', String(parents.length))}</summary>
+        {parents.length > 0 && (
+          <button type="button" className="secondary" onClick={() => edit({ ...task, parents: [] })}>{uiText("Clear dependencies")}</button>
+        )}
+        {!dependencies.length && <p>{uiText("No open tasks on this board.")}</p>}
+        <div>
+          {dependencies.map(({ id, title }) => (
+            <label key={id}>
+              <input type="checkbox" checked={parents.includes(id)} disabled={!parents.includes(id) && parents.length >= 40}
+                onChange={(e) => edit({ ...task, parents: e.target.checked ? [...parents, id] : parents.filter((p) => p !== id) })} />
+              <span>{titles.get(title) === 1 ? title : title + ' · ' + id}</span>
+            </label>
+          ))}
+        </div>
+      </details>
       {task.goalMode && <p>{uiText("Hermes can take multiple turns to reach the goal.")}</p>}
       <p>
         {task.lane === 'ready'
           ? task.parents?.length
-            ? 'Hermes can dispatch this task as soon as its dependency is complete. Model and tool charges may apply.'
+            ? parents.length > 1 ? uiText("Hermes can dispatch this task as soon as every dependency is complete. Model and tool charges may apply.")
+              : 'Hermes can dispatch this task as soon as its dependency is complete. Model and tool charges may apply.'
             : 'Hermes can dispatch this task immediately. Model and tool charges may apply.'
           : task.lane === 'triage'
             ? 'Starts in Triage for review.'

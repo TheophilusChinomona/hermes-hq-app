@@ -71,6 +71,7 @@ function ScopedPicture({
     return (
       <button
         className="photo-tile"
+        data-link={path}
         onClick={() => showFile(file, undefined, chatKey, related)}
         aria-label={'Open ' + file.name}
       >

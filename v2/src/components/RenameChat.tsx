@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useState } from 'react'
 import { maxChatTitleLength, type ReviewStamp } from '../shared/sessionReview'
 import { isOpenClaw } from '../shared/availability'
@@ -9,8 +10,8 @@ import { rememberChatTitle } from '../sessionActions'
 import { useSessionChanges } from '../sessionChanges'
 import { Dialog } from './ui'
 
-export async function saveChatTitle(profile:string,sid:string,name:string,listed?:ReviewStamp) {
-  const title = await window.hq.call('rename', { profile, sid, title: name.trim(), listed })
+export async function saveChatTitle(profile:string,sid:string,name:string,listed?:ReviewStamp,archived?:boolean) {
+  const title = await window.hq.call('rename', { profile, sid, title: name.trim(), listed, ...(archived && { archived }) })
   rememberChatTitle(profile, sid, title)
   for (const [key, thread] of Object.entries(get().threads)) {
     if (thread.profile === profile && thread.sid === sid) update(key, { title })
@@ -22,10 +23,13 @@ export function RenameChat({
   t,
   close = () => modal(),
   listed,
+  archived,
 }: {
   t: Pick<Thread, 'profile' | 'sid' | 'title' | 'requested' | 'draftProject' | 'draftTitle'>
   close?: () => void
   listed?: ReviewStamp
+  // An archived chat keeps its place when it is renamed from its own row.
+  archived?: boolean
 }) {
   const claw = useHQ((s) => isOpenClaw(s.host))
   const draft = !t.requested && !t.sid
@@ -39,7 +43,7 @@ export function RenameChat({
     fail('')
     try {
       if (draft) nameDraft(newDraftKey(t.profile, t.draftProject?.id), name)
-      else if (t.sid && t.requested) await saveChatTitle(t.profile, t.sid, name, listed)
+      else if (t.sid && t.requested) await saveChatTitle(t.profile, t.sid, name, listed, archived)
       else throw Error('Reopen the chat before renaming it.')
       close()
     } catch (e) {
@@ -78,7 +82,7 @@ export function RenameChat({
         />
         {error && (
           <p role="alert" className="error">
-            {error}
+            {errorWords(error)}
           </p>
         )}
       </div>

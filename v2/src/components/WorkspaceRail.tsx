@@ -1,6 +1,9 @@
+import { computerText } from '../computerText'
+import { fill } from '../shared/modelFallback'
 import { thisComputer } from '../shared/computer'
 import { labelMatches, uiText } from '../shared/localization'
 import {useGBrainDiscovery} from './brainAvailability'
+import { useFirstMatch } from './useFirstMatch'
 import { PageActionField, usePageQuery } from './PageActionField'
 import { PageHeading } from './PageHeading'
 import { ArrowRightLeft, CodeXml, Globe } from 'lucide-react'
@@ -9,12 +12,22 @@ import { hqLinks } from '../shared/desktop'
 import { GatewaySwitcher, gatewayChoices } from './GatewaySwitcher'
 import {ConnectorAlert} from './ConnectorHealth'
 import {gatewayTools} from '../shared/gatewayTools'
+import {isPluginPage,pluginPageId,pluginRows} from '../shared/pluginPages'
+import {usePluginPages} from '../pluginPages'
 import {usePlaceHints} from '../desktopKeys'
-import { memo, useRef, useState, type KeyboardEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {isMuted} from '../shared/notifications'
-import { get, hasUnread, modal, pref, returnToBots, set, settings, toast, useHQ } from '../store'
-import {inWindow,kanbanKey,kanbanMode,railLayout,sidebarLayout,railAvailable,moveRail,saveRail,pinChange,defaultRail,visibleRail,isDivider,isWork} from '../shared/rail'
-import { appProviders, retiredTools, marketplaceGroup, railItem, openRail } from '../rail'
+import { badgeText, placeBadges, unreadTaskChats } from '../shared/placeBadges'
+import { sessionListMarks } from '../sessionMetadata'
+import { JobsRunningIcon } from './NavigationIcon'
+import { useAttention } from './BotChats'
+import { attentionText, dismissFailures, failedJobs, runningText, sawJobs, useJobCount, useJobReads, useJobsRunning } from '../jobsBadge'
+import { gatewayScope } from '../sessionReads'
+import { useWaitingReads } from '../liveWaiting'
+import { get, hasUnread, modal, openOutside, pref, returnToBots, set, settings, toast, useHQ } from '../store'
+import {filesPlaces,inWindow,kanbanKey,kanbanMode,railLayout,sidebarLayout,railAvailable,moveRail,saveRail,defaultRail,visibleRail,isDivider,isWork} from '../shared/rail'
+import { filesDetails } from '../filesPlaces'
+import { appProviders, retiredTools, marketplaceGroup, railItem, openRail, placeOnShow } from '../rail'
 import { desktopGroups as nativeGroups } from '../shared/clawSections'
 import { destinations, workPages } from '../workspace'
 import { isOpenClaw } from '../shared/availability'
@@ -22,10 +35,19 @@ import { nativeShortcuts, nativeTools, openNative } from '../native'
 import { keyboardContext, Button, Dialog, Menu, useResource, type Action, type MenuPoint } from './ui'
 import { usePluginNotices } from '../pluginUpdates'
 import { MoreUpdates } from './MoreUpdates'
+import { useAddOnReminder } from '../addOns'
+import { MoreNeeds } from './MoreNeeds'
+import { useClawNeeds, useConnectorIssues } from '../moreAlerts'
+import { moreBadge } from '../shared/moreAlerts'
 import { UsageLimits } from './UsageLimits'
 import { navigationIcons, pinIcon } from './NavigationIcon'
 import { playTabMotion } from './tabMotion'
 import { warm, warmWork } from '../lazy'
+import { togglePin } from '../pinUndo'
+import { useMoreDetails } from '../moreDetails'
+import { onShow, retap } from '../retap'
+import { buildNotes } from '../buildNotes'
+import { windowHidden } from '../windowVisibility'
 
 const moreLinks = [
   { label: 'Website', icon: Globe, url: hqLinks.website },
@@ -33,16 +55,39 @@ const moreLinks = [
   { label: 'Discord', icon: SiDiscord, url: hqLinks.discord },
 ]
 
+const waitingText = (count: number) => uiText('Chats waiting for you: %@').replace('%@', badgeText(count))
+/** A chat that needs an answer is counted in orange. Replies stay a dot unless counts are on. */
+function pinBadge(unread: number, waiting: number, counts: boolean) {
+  if (waiting) return { 'data-updates': badgeText(waiting), 'data-waiting': true }
+  if (!unread) return {}
+  return counts ? { 'data-updates': badgeText(unread) } : { className: 'unread-chats' }
+}
+
 export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact: boolean }) {
   useGBrainDiscovery()
-  const { badgeCount: count, groups, addOns } = usePluginNotices()
-  const updates = count ? count + (count === 1 ? ' plugin update available' : ' plugin updates available') : undefined
+  const { badgeCount: plugins, groups, addOns } = usePluginNotices()
+  const reminder = useAddOnReminder()
+  // One for the add-ons together, as on iPhone. Hiding plugin updates never hides it.
+  const needsAddOn = (reminder ? reminder.badge : addOns.length) ? 1 : 0
+  const count = plugins + needsAddOn
+  const updates = [
+    needsAddOn && uiText(reminder?.state.need?.push === 'missing' ? 'Add-on needed' : 'Add-on update available'),
+    plugins && fill(plugins === 1 ? '%@ plugin update available' : '%@ plugin updates available', String(plugins)),
+  ].filter(Boolean).join(' · ') || undefined
   const drawer = useHQ((s) => s.sidebarOpen)
-  const unread = useHQ(
-    (s) =>
-      (!!s.workspace || !!s.sessionPanel || compact || s.prefs.pinCounts)
-        ? s.bots.filter(b => !b.hidden && !isMuted(s.prefs,b.id) && (hasUnread(b, s.prefs) || s.sideUnread.has(b.id))).length : 0,
-  )
+  const attention = useAttention()
+  const badges = useHQ((s) => {
+    const bots = new Map(s.bots.map(b => [b.id, b]))
+    const taskUnread = unreadTaskChats(s.taskChats, (profile, sid) => {
+      const thread = Object.values(s.threads).find(t => t.profile === profile && [t.requested, t.storedId, t.sid].includes(sid))
+      return !!s.sideUnread.get(profile)?.has(sid) || (thread ? !!thread.unread : !!sessionListMarks(profile)[sid]?.unread)
+    })
+    const { chat, sessions, tasks } = placeBadges({ ...s, taskUnread, attention, sessionsPinned: visibleRail(s.prefs, s.host).includes('sessions'),
+      unread: id => hasUnread(bots.get(id)!, s.prefs), muted: id => isMuted(s.prefs, id) })
+    // The Bot list beside the chat already marks each unread row. A task's chat has no row of its own there.
+    const listed = !s.workspace && !s.sessionPanel && !compact && !s.prefs.pinCounts
+    return [listed ? tasks : chat.unread, chat.waiting, sessions.unread, sessions.waiting].join()
+  }).split(',').map(Number)
   const host = useHQ((s) => s.host)
   const native = host?.nativeWorkspace
   const claw = isOpenClaw(host)
@@ -55,7 +100,13 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
   const pins=visibleRail(prefs,host)
   const mac = host?.platform === 'darwin'
   const hint=usePlaceHints(pins,mac)
-  const toggle=(id:string)=>pref(pinChange(get().prefs,id))
+  const jobOwners = useHQ(s => s.bots.filter(b => !b.members && !b.hidden).map(b => b.id).sort().join('\n'))
+  const jobProfiles = useMemo(() => jobOwners ? jobOwners.split('\n') : [], [jobOwners])
+  useJobReads(jobProfiles, useHQ(s => s.status === 'online') && pins.includes('jobs'), gatewayScope(host))
+  useWaitingReads(useHQ(s => s.status === 'online') && !claw, gatewayScope(host))
+  const jobIssues = useJobCount(jobProfiles, prefs.appearance)
+  const jobsOut = useJobsRunning(jobProfiles)
+  const toggle=togglePin
   const [context,show]=useState<{at:MenuPoint;id:string;trigger:HTMLElement}>()
   const gateways=useResource(async()=>compact&&context?window.hq.call('gatewayList',undefined):undefined,[compact,context])
   const moving=useRef('')
@@ -76,6 +127,9 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         {label:uiText("Move down"),disabled:at===pins.length-1,action:()=>move(id,pins[at+1])},
         {label:uiText("Unpin from sidebar"),disabled:(id==='bots'||id==='sessions')&&!(pins.includes('sessions')&&pins.includes('bots')),action:()=>toggle(id)})
     }
+    const failures = id === 'jobs' ? failedJobs(jobProfiles) : []
+    if (failures.length) items.push({ label: failures.length === 1 ? uiText("Dismiss Failure") : uiText("Dismiss %@ Failures").replace('%@', String(failures.length)),
+      action: () => toast(computerText(dismissFailures(failures) ? 'New failures and overdue runs still appear.' : 'This dismissal could not be saved on this Mac.')) })
     if(at<0&&id!=='more'&&railAvailable(id,host)){
       items.push({label:uiText("Pin to sidebar"),action:()=>toggle(id)})
     }
@@ -92,16 +146,28 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     }
     group('Add to sidebar',['bots','sessions','gateway',...markets.map(({id}) => id),...appProviders,...workPages])
     for(const g of nativeGroups)group('Add from '+g.group,g.entries.map(entry=>entry.id))
+    group('Add from '+uiText('Plugin Pages'),pluginPages.map(page=>pluginPageId(page.name)))
     items.push({label:uiText("Sidebar settings…"),icon:navigationIcons.sidebar,divider:true,action:()=>modal('pins')},
       {label:uiText("Appearance…"),leading:<navigationIcons.appearance className="setting-mark" size={18}/>,action:()=>settings('Appearance')},
       {label:uiText("Gateways…"),icon:navigationIcons.gateway,action:()=>set({gatewayOpen:true})})
     return items
   }
-  const page = useHQ((s) => s.modal === 'skills' ? 'skills' : s.workspace?.page ?? (s.sessionPanel && 'sessions'))
+  const page = useHQ((s) => s.modal === 'skills' ? 'skills' : placeOnShow(s))
+  // OpenClaw's own Jobs page lists every agent's jobs.
+  useEffect(() => { if (claw && page === 'jobs' && jobIssues && !windowHidden()) sawJobs(jobProfiles) }, [claw, page, jobIssues, jobProfiles])
+  const changes = useHQ((s) => s.filesView?.page === 'changes')
+  const here = (id: string) => page === 'files' && filesPlaces.includes(id)
+    ? changes === (id === 'review') && (id === 'review' || !pins.includes('files')) : page === id && !(id === 'files' && changes)
   const more = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const [expanded, expand] = useState(false)
+  usePluginPages(expanded || !!prefs.nativePins?.some(isPluginPage))
+  const names = useHQ(s => s.bots.filter(b => !b.hidden && !b.members).length > 1 ? s.bots : undefined)
+  const connectorIssues = useConnectorIssues(expanded)
+  const needs = useClawNeeds(expanded)
   const [query, search] = usePageQuery('more')
+  const openFirst = useFirstMatch(popup, query, '.place-option > button:first-child')
+  const details = useMoreDetails(expanded)
   const matches = (label: string) => labelMatches(label, query)
   const hidden = page && !pins.includes(page) ? page : undefined
   const browse = compact && !page
@@ -118,7 +184,8 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
       show({at:{x:e.clientX,y:e.clientY},id,trigger:more.current!})
     }}
   }
-  function toolRow(id: string, detail?: string) {
+  const beside = (text?: string) => text && <small className="place-detail" aria-hidden="true">{text}</small>
+  function toolRow(id: string, detail?: string, words = details[id]) {
     if (!railAvailable(id, host)) return null
     const { label, icon } = railItem(id)
     if (!matches(label)) return null
@@ -127,14 +194,17 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
     return (
       <div className="place-option" key={id} {...placeMenu(id)}>
         <button
+          aria-current={filesPlaces.includes(id) && here(id) ? 'page' : undefined}
           title={detail && uiText(detail)}
+          aria-description={words}
           onClick={() => {
             close()
             openRail(id)
           }}
         >
           <Icon size={17} />
-          {uiText(label)}
+          {isPluginPage(id) ? <span className="ellipsis">{label}</span> : uiText(label)}
+          {beside(words)}
         </button>
         <Button
           plain
@@ -148,6 +218,10 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
       </div>
     )
   }
+  // Whose page it is: the Bot's name when only one has it, else how many do.
+  const pluginPages = claw ? [] : pluginRows(host?.pluginPages)
+  const owners = (profiles: string[]) => !names ? undefined : profiles.length === 1
+    ? names.find(b => b.id === profiles[0])?.name : uiText('%@ Bots').replace('%@', String(profiles.length))
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     if (e.key === 'Escape') {
       e.preventDefault()
@@ -180,7 +254,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         e.preventDefault()
         show({at:{x:e.clientX,y:e.clientY},id:'more',trigger:more.current!})
       }}>
-      {context&&<Menu key={compact ? (gateways.loading ? 'loading' : 'ready') : 'rail'} at={context.at} trigger={context.trigger} items={actions(context.id)} close={()=>show(undefined)}/>}
+      {context&&<Menu at={context.at} trigger={context.trigger} items={actions(context.id)} close={()=>show(undefined)}/>}
       {!mac && prefs.railUsage && <UsageLimits />}
       <div className="place-bar" onClick={playTabMotion}
         onContextMenu={e=>{
@@ -216,23 +290,26 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             if(id==='bots')return <Button key={id} draggable data-place={id} {...hint(id)}
              icon={navigationIcons.bots} size={20} label={uiText("Chat")}
              title={browse?(drawer?uiText("Close Bot list"):uiText("Show all Bots")):uiText("Chat")}
-             className={unread && !prefs.pinCounts ? 'unread-chats':''}
-             data-updates={unread && prefs.pinCounts ? Math.min(99,unread)+(unread>99?'+':'') : undefined}
+             {...pinBadge(badges[0], badges[1], prefs.pinCounts)}
              aria-controls={browse?'bot-list':undefined}
              aria-expanded={browse?drawer:undefined}
-             aria-description={unread ? (prefs.pinCounts ? 'Bots with unread chats: '+unread : uiText("Unread messages")) :browse&&!drawer?uiText("Show all Bots"):undefined}
+             aria-description={badges[1] ? waitingText(badges[1]) : badges[0] ? (prefs.pinCounts ? uiText('Bots with unread chats: %@').replace('%@', String(badges[0])) : uiText("Unread messages")) :browse&&!drawer?uiText("Show all Bots"):undefined}
              aria-current={!page?'page':undefined}
-             onClick={()=>browse?set({sidebarOpen:!drawer,floatInfo:false}):returnToBots()}/>
+             onClick={()=>browse?set({sidebarOpen:!drawer,floatInfo:false}):onShow('bots')?retap():returnToBots()}/>
             const {icon,label,description}=railItem(id)
-            return <Button key={id} draggable data-place={id} {...hint(id)} icon={pinIcon(id, icon)} size={20} label={uiText(label)} title={uiText(description||label)} aria-current={page===id?'page':undefined} onPointerEnter={()=>warmWork(id)} onFocus={()=>warmWork(id)} onClick={()=>openRail(id)}/>
+            const [count, waiting] = id === 'sessions' ? badges.slice(2) : id === 'jobs' ? [jobIssues, 0] : [0, 0]
+            return <Button key={id} draggable data-place={id} {...hint(id)} {...pinBadge(count, waiting, id === 'jobs' || prefs.pinCounts)}
+              aria-description={id === 'jobs' ? [jobsOut ? runningText(jobsOut) : '', count ? attentionText(count) : ''].filter(Boolean).join(', ') || undefined : waiting ? waitingText(waiting) : count ? (prefs.pinCounts ? uiText('Unread chats: %@').replace('%@', badgeText(count)) : uiText("Unread messages")) : undefined}
+              icon={id === 'jobs' && jobsOut ? JobsRunningIcon : pinIcon(id, icon)} size={20} label={uiText(label)} title={uiText(description||label)} aria-current={here(id)?'page':undefined} onPointerEnter={()=>warmWork(id)} onFocus={()=>warmWork(id)} onClick={()=>openRail(id)}/>
           })}
         </div>
         <button
           type="button"
           className="icon-button more-places"
+          {...moreBadge(connectorIssues.length, needs)}
           data-place="more"
           ref={more}
-          title={hidden ? uiText('More') + ' · ' + uiText(destinations[hidden].label) : uiText("More")}
+          title={hidden ? uiText('More') + ' · ' + uiText(hidden === 'openclaw' ? 'OpenClaw' : railItem(hidden).label) : uiText("More")}
           aria-label={uiText("More")}
           aria-expanded={expanded}
           aria-controls="workspace-more"
@@ -291,6 +368,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             {uiText("Reset pins")}
           </button>
         </header>
+        {expanded && <MoreNeeds needs={needs} close={close} />}
         <MoreUpdates open={expanded} close={close} groups={groups} addOns={addOns} />
         {markets.length > 0 && (
           <section className="more-marketplace" aria-labelledby="more-marketplace-title">
@@ -298,7 +376,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             <div className="inset-group">{markets.map(({ id, detail }) => toolRow(id, detail))}</div>
           </section>
         )}
-        {!claw&&expanded&&<ConnectorAlert open={expanded} close={close}/>}
+        {!claw&&expanded&&<ConnectorAlert count={connectorIssues.length} close={close}/>}
         {(availableWork.length > 0 || clawWork.length > 0) && (
           <section aria-labelledby="more-work">
             <h3 id="more-work">{uiText("Workspace")}</h3>
@@ -310,7 +388,8 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                 return (
                   <div className="place-option" key={id} {...placeMenu(id)}>
                     <button
-                      aria-current={page === id ? 'page' : undefined}
+                      aria-current={here(id) ? 'page' : undefined}
+                      aria-description={details[id]}
                       onPointerEnter={() => !claw && warmWork(id)}
                       onFocus={() => !claw && warmWork(id)}
                       onClick={() => {
@@ -320,6 +399,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                     >
                       <Icon size={17} />
                       {uiText(label)}
+                      {beside(details[id])}
                     </button>
                     <Button
                       plain
@@ -333,8 +413,15 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
                   </div>
                 )
               })}
+              {!claw && filesPlaces.map((id) => toolRow(id, filesDetails[id]))}
               {clawWork.map(({ id, title }) => toolRow(id, title))}
             </div>
+          </section>
+        )}
+        {pluginPages.some(page => matches(page.label)) && (
+          <section aria-labelledby="more-plugin-pages">
+            <h3 id="more-plugin-pages">{uiText("Plugin Pages")}</h3>
+            <div className="inset-group">{pluginPages.map(page => toolRow(pluginPageId(page.name), undefined, owners(page.profiles)))}</div>
           </section>
         )}
         <section aria-labelledby="more-insights">
@@ -360,6 +447,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
         <section aria-labelledby="more-services">
           <h3 id="more-services">{uiText("Services & support")}</h3>
           <div className="inset-group">
+            {claw && toolRow('openclaw:status', 'Health, what needs you, next jobs and plan limits')}
             {matches('Gateways') && <div className="place-option" {...placeMenu('gateway')}>
               <button
                 onClick={() => {
@@ -383,6 +471,9 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             {!claw && gatewayTools.filter(id => ![...appProviders, ...retiredTools].some(tool => tool === id) && !markets.some(item => item.id === id)).map(id => toolRow(id))}
             {matches('HQ 2 guide') && <div className="place-option">
               <button onClick={() => { close(); modal('hq2Guide') }}><navigationIcons.knowledge size={17} />{uiText("HQ 2 guide")}</button>
+            </div>}
+            {buildNotes.length > 0 && matches('What Changed') && <div className="place-option">
+              <button onClick={() => { close(); modal('buildNotes') }}><navigationIcons.history size={17} />{uiText("What Changed")}</button>
             </div>}
             {matches('Help and community') && <div className="place-option">
               <button onClick={()=>{close();settings('About HQ Bot')}}><navigationIcons.about size={17}/>{uiText("Help and community")}</button>
@@ -433,7 +524,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
               title={url}
               onClick={() => {
                 close()
-                void window.hq.call('external', { url }).catch(toast)
+                openOutside(url)
               }}
             >
               <Icon size={14} aria-hidden="true" />
@@ -441,7 +532,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
             </button>
           ))}
         </footer>
-        {expanded && <PageActionField page="more" query={query} search={search} close={close} />}
+        {expanded && <PageActionField page="more" query={query} search={search} close={close} first={openFirst} />}
       </div>
     </nav>
   )

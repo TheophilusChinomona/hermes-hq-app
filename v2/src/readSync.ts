@@ -85,7 +85,10 @@ export function startReadSync(get:()=>State,save:(p:Partial<Preferences>)=>void,
        const time=Math.max(fresh.lastActive,result.activity)
        if(time>(s.prefs.seen[profile]??0))change.seen={...s.prefs.seen,[profile]:time}
      }
-     if((result.moved||action==='unread')&&!s.prefs.unread.includes(profile))change.unread=[...s.prefs.unread,profile]
+     // Newer activity does not make the chat in front unread: its reply shows
+     // there, and tool or helper work often moves the gateway's time alone.
+     // The gateway keeps its own mark, so nothing unseen is reported as read.
+     if((result.moved&&!inFront||action==='unread')&&!s.prefs.unread.includes(profile))change.unread=[...s.prefs.unread,profile]
      if(!old||old.owed||item.watermark!==old.watermark)change.readMarks={...s.prefs.readMarks,[profile]:item}
      if(Object.keys(change).length)save(change)
     }catch{ /* Keep this account's pending mark for reconnect. */ }

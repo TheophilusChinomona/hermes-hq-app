@@ -1,6 +1,7 @@
 import { record, string } from '../../src/shared/identity'
 import {
   at,
+  count,
   date,
   label,
   longField,
@@ -8,6 +9,7 @@ import {
   pick,
   rows,
   safe,
+  size,
   text,
   textField,
   validKey,
@@ -24,7 +26,7 @@ const markdown = (name: string) => /\.(md|markdown|mdx)$/i.test(name)
 const metadata = (d: Data) =>
   parts(
     d.mimeType,
-    typeof d.size === 'number' ? d.size + ' bytes' : '',
+    size(d.size),
     date(d.updatedAtMs),
     d.truncated ? 'Preview shortened' : '',
   )
@@ -212,7 +214,7 @@ function folder(agentId: string, path = '', offset = 0) {
       parts(
         '@' + agentId,
         path || 'Workspace',
-        data.totalEntries !== undefined ? data.totalEntries + ' items' : '',
+        data.totalEntries !== undefined ? count(data.totalEntries, 'item') : '',
       ),
       [
         ...entries.map((item) => {
@@ -298,8 +300,9 @@ async function detail(p: Page, agentId: string) {
       },
     )
   p.group('Agent', [
-    row(
-      parts(a.emoji, a.name),
+    {
+      ...row(
+      a.name,
       parts(
         '@' + agentId,
         agentId === fallback ? 'Default' : '',
@@ -316,7 +319,9 @@ async function detail(p: Page, agentId: string) {
             agentId,
           ),
         ]),
-    ),
+      ),
+      bot: agentId,
+    },
   ])
   await p.part('Core files', async () => {
     const list = await p.optional('agents.files.list', { agentId })

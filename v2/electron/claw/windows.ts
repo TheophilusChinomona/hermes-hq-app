@@ -1,12 +1,15 @@
 import { BrowserWindow, session } from 'electron'
 import { randomUUID, X509Certificate } from 'node:crypto'
-import { widgetWindow } from './widgetWindow'
+import { widgetDocument, widgetWindow } from './widgetWindow'
+import { clawFrameURL } from '../inlinePage'
 import type { WidgetView } from './widget'
 import { authorizationPage } from '../authorizationPage'
 import { resolveFrame, resolvePortal, webBase } from './frames'
 import { safe, type Data } from './fields'
 import { record } from '../../src/shared/identity'
 import { responseBytes } from '../gatewayHttp'
+import { accessHeaders } from '../remoteAuth'
+import type { AccessToken } from '../../src/shared/gateways'
 import type { OpenClawCredentials } from '../openClawTransport'
 import { externalDownload, hardenFrameHtml, isolatedHeaders } from './isolation'
 import type { CodeWindow } from './page'
@@ -29,13 +32,28 @@ function verify(site: Electron.Session, url: URL, pin?: string, other = false) {
 // saved cookies, automatic downloads or reuse of the WebSocket device token.
 export class ClawWindows {
   private windows = new Set<BrowserWindow>()
-  constructor(private account: () => { base: string; device: OpenClawCredentials }) {}
+  constructor(private account: () => { base: string; device: OpenClawCredentials; access?: AccessToken }) {}
   clear() {
     for (const win of this.windows) if (!win.isDestroyed()) win.destroy()
     this.windows.clear()
+    this.frames.clear()
   }
-  async widget(view: WidgetView) {
-    const { base, device } = this.account()
+  private frames = new Map<string, { view: WidgetView; html: string; policy: string }>()
+  // The frame's address holds only this id. The gateway's address and ticket stay here.
+  async frame(view: WidgetView, id: string) {
+    const { html, policy } = await this.content(view)
+    this.frames.set(id, { view, html, policy })
+    return clawFrameURL + id
+  }
+  unframe(id: string) {
+    this.frames.delete(id)
+  }
+  serve(url: string) {
+    const entry = url.startsWith(clawFrameURL) && this.frames.get(url.slice(clawFrameURL.length))
+    if (entry && entry.view.valid()) return widgetDocument(entry.html, entry.policy)
+  }
+  private async content(view: WidgetView) {
+    const { base, device, access } = this.account()
     const url = resolveFrame(base, view.url)
     if (!url || !view.valid()) throw Error('Refresh the dashboard before opening a widget.')
     const site = session.fromPartition('hq-claw-view-' + randomUUID(), { cache: false })
@@ -46,15 +64,14 @@ export class ClawWindows {
         credentials: 'omit',
         redirect: 'error',
         cache: 'no-store',
+        headers: accessHeaders(access),
       })
       const data = await responseBytes(result, 4 * 1024 * 1024)
       if (!data.length || !view.valid() || view.signal.aborted) throw Error()
-      await widgetWindow(
-        view,
-        data.toString('utf8'),
-        result.headers.get('Content-Security-Policy') ?? '',
-        this.windows,
-      )
+      return {
+        html: data.toString('utf8'),
+        policy: result.headers.get('Content-Security-Policy') ?? '',
+      }
     } catch {
       throw Error('The widget is unavailable or its ticket expired. Refresh the dashboard to try again.')
     } finally {
@@ -62,8 +79,12 @@ export class ClawWindows {
       void site.closeAllConnections().catch(() => {})
     }
   }
+  async widget(view: WidgetView) {
+    const { html, policy } = await this.content(view)
+    await widgetWindow(view, html, policy, this.windows)
+  }
   async download(raw: string, signal: AbortSignal) {
-    const { base, device } = this.account()
+    const { base, device, access } = this.account()
     const same = resolveFrame(base, raw)
     const url = same || new URL(authorizationPage(raw).url)
     if (!same) {
@@ -80,6 +101,7 @@ export class ClawWindows {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         credentials: 'omit',
         redirect: 'error',
+        headers: accessHeaders(access),
       })
       return await responseBytes(result, 32 * 1024 * 1024)
     } catch {
@@ -92,11 +114,11 @@ export class ClawWindows {
   // Browser screenshots are saved on the gateway and returned as a path. Read
   // one from its media route, with this device's access in the request only.
   async media(path: string, signal: AbortSignal) {
-    const { base, device } = this.account()
+    const { base, device, access } = this.account()
     const address = webBase(base).replace(/\/$/, '') + '/__openclaw__/assistant-media'
     const url = resolveFrame(base, address + '?' + new URLSearchParams({ source: path }))
     if (!url) throw Error('Check the gateway address.')
-    const access = device.deviceToken || device.token || device.password
+    const grant = device.deviceToken || device.token || device.password
     const site = session.fromPartition('hq-claw-media-' + randomUUID(), { cache: false })
     verify(site, url, device.tlsFingerprint)
     try {
@@ -104,7 +126,7 @@ export class ClawWindows {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         credentials: 'omit',
         redirect: 'error',
-        headers: access ? { Authorization: 'Bearer ' + access } : {},
+        headers: { ...accessHeaders(access), ...(grant ? { Authorization: 'Bearer ' + grant } : {}) },
       })
       return await responseBytes(result, 8 * 1024 * 1024)
     } finally {
@@ -114,7 +136,7 @@ export class ClawWindows {
   }
   async nostr(accountId: string, fields: Data | undefined, signal: AbortSignal) {
     if (!accountId || /^[.]+$|[\\/\x00-\x1f]/.test(accountId)) throw Error('Choose a valid Nostr account.')
-    const { base, device } = this.account()
+    const { base, device, access } = this.account()
     const url = resolveFrame(
       base,
       '/api/channels/nostr/' + encodeURIComponent(accountId) + '/profile' + (fields ? '' : '/import'),
@@ -129,7 +151,7 @@ export class ClawWindows {
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
         credentials: 'omit',
         redirect: 'error',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...accessHeaders(access), 'Content-Type': 'application/json' },
       })
       const data = await responseBytes(result, 2 * 1024 * 1024)
       const response = data.length ? record(JSON.parse(data.toString('utf8'))) : {}
@@ -158,7 +180,7 @@ export class ClawWindows {
     }
   }
   async open(raw: string, label: string, inline?: string, privateCode = false, portal = false) {
-    const { base, device } = this.account()
+    const { base, device, access } = this.account()
     if (inline !== undefined && (!inline.trim() || Buffer.byteLength(inline) > 4 * 1024 * 1024))
       throw Error('The app did not return a supported page.')
     const url = inline
@@ -193,6 +215,13 @@ export class ClawWindows {
       const embedded = ['image', 'font', 'media'].includes(req.resourceType) && /^(data:|blob:)/.test(req.url)
       done({ cancel: !embedded && !same(req.url, req.resourceType === 'webSocket') })
     })
+    // The service token goes to the gateway itself, never to a portal on another address.
+    const home = new URL(webBase(base)).origin
+    if (access && !inline)
+      site.webRequest.onBeforeSendHeaders((req, done) => {
+        const own = URL.parse(req.url.replace(/^ws(s?):/, 'http$1:'))?.origin === home
+        done({ requestHeaders: own ? { ...req.requestHeaders, ...accessHeaders(access) } : req.requestHeaders })
+      })
     const win = new BrowserWindow({
       title: safe(label, 90) + ' · ' + (inline ? 'OpenClaw' : url.host),
       width: privateCode ? 500 : 1130,
@@ -230,6 +259,7 @@ export class ClawWindows {
       this.windows.delete(win)
       if (inline) site.protocol.unhandle('hq-plugin')
       site.webRequest.onBeforeRequest(null)
+      site.webRequest.onBeforeSendHeaders(null)
       void site.clearData().catch(() => {})
       void site.closeAllConnections().catch(() => {})
     })

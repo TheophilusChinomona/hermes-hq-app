@@ -153,3 +153,41 @@ test('pin, open, create, edit and complete Tasks on the signed-in remote; losing
     studio.gateway.close()
   }
 })
+
+test('a due task on a remote gateway alerts this Mac once, with receipts kept for that gateway', async ({ hq: { page, app } }) => {
+  const studio = new Fixture()
+  try {
+    await installStudio(app, studio)
+    await app.evaluate(({ Notification }, origin) => {
+      const state = Object.assign(globalThis, { studioAttempts: 1, remoteAlerts: [] as string[] })
+      Notification.isSupported = () => true
+      Notification.prototype.show = function () {
+        state.remoteAlerts.push(this.title)
+      }
+      const previous = globalThis.fetch
+      const tasks = [
+        { id: 'due', title: 'Collect the proof', status: 'open', rev: 1, who: 'me', due: new Date(Date.now() - 5000).toISOString() },
+        { id: 'bots', title: 'For the Bot', status: 'open', rev: 1, who: 'bot', bot: 'jasper', due: new Date(Date.now() - 5000).toISOString() },
+      ]
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        if (url.origin !== origin || !url.pathname.startsWith('/api/plugins/hermes-hq-push/tasks')) return previous(input, init)
+        return Response.json(url.pathname.endsWith('/settings') ? { enabled: true } : { rev: 1, tasks, fields: true, settings: { enabled: true } })
+      }
+    }, base)
+    await page.evaluate((address) => window.hq.call('gatewayAdd', { address, name: 'Archive' }), base)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const remote = app.windows().find((w) => w !== page)!
+    await jasper(remote)
+    const alerts = () => app.evaluate(() => (globalThis as unknown as { remoteAlerts: string[] }).remoteAlerts.filter((t) => t === 'Task reminder').length)
+    await expect.poll(alerts, { timeout: 15_000 }).toBe(1)
+    const stored = () => remote.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('hq.tasks.delivered')))
+    await expect.poll(async () => (await stored()).length).toBe(1)
+    expect((await stored())[0]).toMatch(/^hq\.tasks\.delivered:./)
+    await remote.evaluate(() => window.dispatchEvent(new Event('hq.tasks.changed')))
+    await remote.waitForTimeout(500)
+    expect(await alerts()).toBe(1)
+  } finally {
+    studio.gateway.close()
+  }
+})

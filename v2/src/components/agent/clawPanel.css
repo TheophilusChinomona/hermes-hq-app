@@ -1,5 +1,4 @@
 .claw-panel {
-  margin-top: 12px;
   font-size: var(--type-control);
   min-width: 0;
   overflow-wrap: anywhere;
@@ -14,16 +13,12 @@
 .claw-panel .search-field + .section {
   margin-top: 20px;
 }
-.claw-navigation,
 .claw-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--gap-compact);
   margin: 10px 0;
-}
-.claw-navigation span {
-  margin-left: auto;
 }
 .claw-actions {
   justify-content: flex-end;
@@ -102,11 +97,11 @@
 }
 .claw-bars i {
   flex: 1;
-  background: var(--muted);
+  background: color-mix(in srgb, var(--blue) 45%, transparent);
   border-radius: 3px 3px 0 0;
 }
 .claw-bars i[data-current] {
-  background: var(--accent-ink);
+  background: var(--blue);
 }
 .claw-bars input {
   position: absolute;
@@ -149,6 +144,9 @@
 }
 .claw-report-chart {
   position: relative;
+}
+.claw-report-chart {
+  --mark: color-mix(in srgb, var(--blue) 45%, transparent);
 }
 .claw-report-chart > svg,
 .claw-report-chart > input {
@@ -228,4 +226,177 @@
 }
 .claw-directory .section {
   margin: 0;
+}
+.claw-panel .claw-days {
+  display: flex;
+  margin: 0;
+}
+.claw-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-compact);
+  margin-top: var(--gap-compact);
+}
+/* Column places move with the arrows beside them. */
+.claw-order {
+  border-top: 1px solid var(--stroke);
+}
+.claw-order:last-child {
+  border-bottom: 1px solid var(--stroke);
+}
+.claw-countdown {
+  color: var(--usage-warning);
+  font-variant-numeric: tabular-nums;
+}
+.claw-countdown[data-expired] {
+  color: var(--danger);
+}
+.claw-chip {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--soft);
+  font-size: var(--type-caption);
+}
+.claw-chip[data-tone='good'] {
+  color: var(--positive);
+}
+.claw-chip[data-tone='bad'] {
+  color: var(--danger);
+}
+.claw-chip[data-tone='wait'] {
+  color: var(--accent-ink);
+}
+.claw-ping {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: var(--gap-compact);
+  padding: 0 14px 12px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.claw-ping small {
+  display: block;
+}
+.claw-ping strong {
+  color: var(--text);
+  font-size: var(--type-panel-title);
+  font-weight: 550;
+}
+.claw-panel .limit-provider {
+  padding: var(--inset-row);
+}
+
+.agent-dialog progress.claw-allowance {
+  margin: 6px 0 2px;
+}
+
+/* The top of every OpenClaw page. */
+.claw-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--gap-compact) 12px;
+  min-height: var(--control-size);
+  margin-bottom: 18px;
+}
+.claw-head > .setting-mark {
+  padding: 6px;
+}
+.claw-about {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.claw-about p {
+  color: var(--text);
+  font-size: var(--type-control);
+  line-height: 1.45;
+}
+.claw-about h3 {
+  overflow: hidden;
+  font-size: var(--type-panel-title);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.claw-about small {
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.claw-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin-left: auto;
+}
+.claw-tools .select {
+  max-width: 240px;
+  margin-right: 4px;
+}
+.claw-tools .icon-button {
+  width: var(--control-compact);
+  height: var(--control-compact);
+}
+.claw-head + .section {
+  margin-top: 0;
+}
+.claw-loading {
+  display: flex;
+  height: 0;
+  justify-content: center;
+}
+/* Nothing has loaded yet, so the spinner has the page to itself. */
+.claw-first {
+  height: auto;
+  padding: 72px 0;
+}
+.claw-panel .claw-inline {
+  flex-wrap: wrap;
+}
+.claw-inline > .row-body {
+  flex: 1 1 200px;
+}
+.claw-item .row button.secondary,
+.claw-item .row button.primary {
+  min-height: var(--control-compact);
+  padding-block: 3px;
+}
+.claw-emoji {
+  flex: none;
+  width: 28px;
+  font-size: 1.4em;
+  text-align: center;
+}
+.claw-empty {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 20px;
+  padding: 44px 24px;
+  color: var(--muted);
+  text-align: center;
+}
+.claw-empty strong {
+  color: var(--text);
+  font-size: var(--type-panel-title);
+  font-weight: 600;
+}
+.claw-empty p {
+  max-width: 380px;
+  line-height: 1.5;
+}
+.claw-raw {
+  margin: -4px 14px 12px;
+}
+.claw-raw > summary {
+  width: fit-content;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.claw-raw > .claw-text {
+  margin: 8px 0 0;
 }

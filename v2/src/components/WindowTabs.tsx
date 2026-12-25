@@ -16,6 +16,7 @@ import { localTabKey, moveWindowTab, pinWindowTab, sessionTab, trimWindowTabs, w
 import { useSessionChanges } from '../sessionChanges'
 import { command, get, hasUnread, modal, pref, set, useHQ } from '../store'
 import { editWindowBook, emptyDetail, remoteTab, tabIsBusy, visibleWindowTabs } from '../windowTabSync'
+import { fileSpring } from '../fileSpring'
 import { activate, leaveDetail, updateTabLabels, useWindowNavigation } from './useWindowNavigation'
 import { useWindowTabStrip } from './useWindowTabStrip'
 import { openNewChat } from './ChatKeys'
@@ -266,6 +267,7 @@ export const WindowTabs = memo(function WindowTabs() {
               className="window-tab"
               role="presentation"
               {...tabProps(index)}
+              {...(!remoteTab(tab, shared) && fileSpring({ profile: tab.profile, sid: tab.sid, draftKey: tab.draftKey }, () => activate(tab)))}
               onContextMenu={(e) => {
                 e.preventDefault()
                 showMenu({ key: id, at: anchor(e) })

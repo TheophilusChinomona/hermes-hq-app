@@ -4,7 +4,7 @@ export type TaskView = 'today' | 'logbook' | 'upcoming' | 'inbox' | 'bots' | 'al
 // Older desktop Favorites include two additional filters on All tasks.
 export type TaskFilter = TaskView | 'open' | 'mine'
 export type TaskDestination = TaskFilter | 'suggestions' | 'goals'
-type Group = { label: string; rows: HQTask[]; more?: number; view?: TaskView }
+type Group = { label: string; rows: HQTask[]; more?: number; view?: TaskView; stale?: boolean }
 
 // An all-day due date belongs to that calendar day, even west of UTC. An
 // instant, including a Bot update, belongs to the selected display time zone.
@@ -39,7 +39,7 @@ export function taskDates(language: string, timezone: string, now = new Date()) 
 }
 
 // HQ uses zero as the missing position on older lists, including on iOS.
-export function taskPosition(task: HQTask) {
+export function taskPosition(task: Pick<HQTask, 'position' | 'created_at'>) {
   return task.position || Date.parse(task.created_at || '') / 1000 || 0
 }
 
@@ -47,6 +47,15 @@ const ordered = (a: HQTask, b: HQTask) => taskPosition(a) - taskPosition(b)
 const byDue = (a: HQTask, b: HQTask) => (a.due || 'z').localeCompare(b.due || 'z') || ordered(a, b)
 const waiting = (t: HQTask) => t.status === 'ready' || t.status === 'needs_you'
 const personal = (t: HQTask) => t.who !== 'bot' || waiting(t)
+
+const touched = (t: HQTask) => Date.parse(t.updated_at || '') || Date.parse(t.created_at || '') || 0
+
+// An open task a Bot added, with no date, that nobody changed for two weeks. Keep, a date or work on it takes it out.
+export function isStale(task: HQTask, now = Date.now()) {
+  const last = touched(task)
+  return task.status === 'open' && !task.due && !!task.createdBy && task.createdBy !== 'you' &&
+    last > 0 && now - last >= 14 * 86400000
+}
 
 // The week, its selected day and the full list must count each task on the
 // same date. Work that already started stays in Today until it is done.
@@ -68,6 +77,7 @@ export function taskGroups(
   dates: ReturnType<typeof taskDates>,
   botName: (id: string) => string,
   selectedDay = '',
+  now = Date.now(),
 ) {
   const { today, day, label } = dates
   const groups: Group[] = []
@@ -98,7 +108,7 @@ export function taskGroups(
     .sort((a, b) => (b.done_at || '').localeCompare(a.done_at || ''))
   if (!q && (view === 'open' || view === 'mine')) {
     add(view === 'mine' ? 'Assigned to me' : 'Open', open.filter(t => view === 'open' || t.who === 'me').sort(byDue))
-  } else if (q || view === 'all') {
+  } else if (view !== 'logbook' && (q || view === 'all')) {
     add(q ? 'Matching tasks' : 'Open', open.sort(byDue))
     add('Completed', done)
   } else if (view === 'logbook') {
@@ -160,10 +170,33 @@ export function taskGroups(
   } else {
     const matches = (t: HQTask) =>
       view === 'inbox' ? t.who !== 'bot' && !lists.has(t.section || '') : t.section === view.slice(5)
-    add(view === 'inbox' ? 'Inbox' : lists.get(view.slice(5)) || 'Tasks', open.filter(matches).sort(ordered))
+    const rows = open.filter(matches)
+    const stale = view === 'inbox' ? rows.filter((t) => isStale(t, now)) : []
+    add(view === 'inbox' ? 'Inbox' : lists.get(view.slice(5)) || 'Tasks', rows.filter((t) => !stale.includes(t)).sort(ordered))
+    // The longest forgotten first.
+    if (stale.length) groups.push({
+      label: 'Still Need These?',
+      rows: stale.sort((a, b) => touched(a) - touched(b) || a.id.localeCompare(b.id)),
+      stale: true,
+    })
     add('Completed', done.filter(matches))
   }
   return groups
+}
+
+// The number beside each main view: its open tasks. Today counts what is dated or waits on you, because a
+// list's next tasks are counted on the list. Goals counts the active ones.
+export function taskCounts(list: TaskList, dates: ReturnType<typeof taskDates>, now = Date.now()) {
+  const open = (view: TaskView) => taskGroups(list, view, '', dates, (id) => id, '', now)
+    .filter((group) => !group.view)
+    .reduce((n, group) => n + group.rows.filter((t) => t.status !== 'done').length, 0)
+  return {
+    today: open('today'),
+    upcoming: open('upcoming'),
+    inbox: open('inbox'),
+    bots: open('bots'),
+    goals: list.goals?.filter((goal) => goal.status === 'active').length ?? 0,
+  }
 }
 
 // Count the displayed rows before focusing on requests. Dated requests

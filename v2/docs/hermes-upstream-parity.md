@@ -47,6 +47,14 @@ New controls sit on the pages that already held their subject. No top-level page
 - `POST /auth/native/logout` can revoke a sign-in on the gateway. HQ still removes only its local copy.
 - Installing a skill whose scan asks for confirmation still depends on the gateway. `skills.manage` has no override, so HQ shows its refusal.
 
+### Follow-up on 24 December 2026
+
+In a Bot's chat, keep the job picker and send the selected job numbers. A group cannot send job numbers through `groups.approve`. Treat jobs on either the group row or the approval card as requiring the Bot's chat. If the list changes while someone is responding, invalidate the earlier review.
+
+On desktop, a transcript can contain a correction before the Bot has acted on it. Keep that correction unconfirmed when its interrupted receipt reports `needs_confirmation` or `unknown`, even if the same transcript row confirms another message. Continue accepting older receipts without this field.
+
+The follow-up passed 141 focused desktop tests, 36 browser cases and 290 native tests on each of iPhone 16 and iPad mini. The fixtures cover a draft left in a group, a job list changing during a tap and multiple messages sharing a transcript row.
+
 ### Verification for this interval
 
 The release checker's six offline tests passed, including a shallow checkout and tags without shared history. The comparison above ran on a shallow v1.1.0 checkout, so it has no client commit list.

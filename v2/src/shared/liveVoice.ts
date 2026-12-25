@@ -5,7 +5,12 @@ import { fixDictation, stopTalk, type WordFix } from './talk'
 import { voiceTextAllowed } from './voicePreferences'
 import { makeVoiceRecord, voiceRecordTitle, type VoiceTurn } from './voiceRecord'
 
-export const liveEngines = { 'gpt-live': 'GPT-Live', 'grok-live': 'Grok Live', 'elevenlabs-live': 'ElevenLabs Live', 'gemini-live': 'Gemini Live' } as const
+export const liveEngines = {
+  'gpt-live': 'GPT-Live',
+  'grok-live': 'Grok Live',
+  'gemini-live': 'Gemini Live',
+  'elevenlabs-live': 'ElevenLabs Live',
+} as const
 export type VoiceEngine = keyof typeof liveEngines
 export type Spoken = { role: 'user' | 'assistant'; text: string }
 export type Handoff = 'ask_hermes' | 'steer_hermes' | 'cancel_hermes'
@@ -25,20 +30,36 @@ export type LiveEvent =
 export type VoiceControl = { profile: string; id: string } & (
   | { action: 'start'; engine: VoiceEngine; history: Spoken[]; sdp?: string }
   | { action: 'audio'; data: ArrayBuffer }
-  | { action: 'answer'; call: string; text: string; status?: 'working' | 'steered' | 'cancelled' | 'not_sent' }
-  | { action: 'say'; text: string }
+  | {
+      action: 'answer'
+      call: string
+      text: string
+      status?: 'working' | 'steered' | 'cancelled' | 'not_sent'
+    }
+  /** `result`: the Bot's own reply, said whole and offered again when it was talked over. */
+  | { action: 'say'; text: string; result?: true }
+  | { action: 'seed'; history: Spoken[] }
   | { action: 'close' | 'interrupt' | 'clear' | 'respond' }
 )
 export type LiveWireProtocol = 'live' | 'frameless_bidi'
 export function parseLiveProtocol(value: unknown): LiveWireProtocol {
   return value === 'frameless_bidi' ? 'frameless_bidi' : 'live'
 }
+/** A lost connection, which explains nothing the person could change. */
+export const voiceLost = 'Live voice disconnected. Check your connection before starting again.'
 /** The gateway's reason for not starting a call. `key` names the provider key to replace. */
 export type LiveRefusal = { message: string; key?: string }
 export type LiveVoiceOps = {
   liveVoice: [
     VoiceControl,
-    { sdp?: string; greeting?: string; rate?: number; notice?: string; protocol?: LiveWireProtocol; refused?: LiveRefusal },
+    {
+      sdp?: string
+      greeting?: string
+      rate?: number
+      notice?: string
+      protocol?: LiveWireProtocol
+      refused?: LiveRefusal
+    },
   ]
 }
 export type VoiceEvent = { kind: 'liveVoice'; profile: string; id: string; event: LiveEvent }
@@ -48,10 +69,24 @@ export function voiceHistory(rows: Message[]): Spoken[] {
   let budget = 12000
   for (let i = rows.length - 1; i >= 0 && history.length < 20 && budget > 0; i--) {
     const row = rows[i]
-    if (!voiceTextAllowed(row) || row.voiceTitle || (row.role === 'user' && voiceRecordTitle(row.text))) continue
+    if (!voiceTextAllowed(row) || row.voiceTitle || (row.role === 'user' && voiceRecordTitle(row.text)))
+      continue
     const text = maskSecrets(row.text.trim()).slice(0, Math.min(budget, 2000))
     history.unshift({ role: row.role, text })
     budget -= text.length
+  }
+  return history
+}
+/** What a renewed session is told: the chat as shared, then what was said in this call. The newest words win. */
+export function renewalHistory(chat: Spoken[], call: Spoken[]): Spoken[] {
+  const history: Spoken[] = []
+  let budget = 12000
+  for (const { role, text } of [...chat, ...call].reverse()) {
+    if (history.length >= 20 || budget <= 0) break
+    const words = maskSecrets(text.trim()).slice(0, Math.min(budget, 2000))
+    if (!words) continue
+    history.unshift({ role, text: words })
+    budget -= words.length
   }
   return history
 }
@@ -106,7 +141,11 @@ export function voiceEvent(
     }
     if (type === 'session.closed') return { kind: 'closed' }
     if (type === 'input_audio_buffer.speech_started')
-      return { kind: 'interrupt', speech: true, ...(string(data.item_id) && { item: string(data.item_id).slice(0, 200) }) }
+      return {
+        kind: 'interrupt',
+        speech: true,
+        ...(string(data.item_id) && { item: string(data.item_id).slice(0, 200) }),
+      }
     if (type === 'response.cancelled') return { kind: 'interrupt' }
     if (type === 'response.done') {
       const status = string(record(data.response).status)
@@ -161,12 +200,25 @@ export function voiceEvent(
     }
     if (type === 'response.function_call_arguments.done' && callId(data.call_id)) {
       if (data.name === 'cancel_hermes')
-        return { kind: 'ask', call: data.call_id, tool: data.name, request: 'Stop the current spoken request' }
+        return {
+          kind: 'ask',
+          call: data.call_id,
+          tool: data.name,
+          request: 'Stop the current spoken request',
+        }
       if (data.name === 'ask_agent' || data.name === 'ask_hermes' || data.name === 'steer_hermes') {
         try {
           const args = record(JSON.parse(string(data.arguments)))
-          const request = string(data.name === 'steer_hermes' ? args.message : args.request).trim().slice(0, 6000)
-          if (request) return { kind: 'ask', call: data.call_id, request, ...(data.name !== 'ask_agent' && { tool: data.name }) }
+          const request = string(data.name === 'steer_hermes' ? args.message : args.request)
+            .trim()
+            .slice(0, 6000)
+          if (request)
+            return {
+              kind: 'ask',
+              call: data.call_id,
+              request,
+              ...(data.name !== 'ask_agent' && { tool: data.name }),
+            }
         } catch {
           // The provider still expects a result for a malformed tool call.
         }
@@ -190,11 +242,19 @@ export class SpokenExchange {
   private omitted = false
   private delegated: VoiceTurn[] = []
   heardReply(prompt: string, reply: string) {
-    this.delegated.push({users: prompt.split('[Additional user correction]'), answers:[reply]})
+    this.delegated.push({ users: prompt.split('[Additional user correction]'), answers: [reply] })
   }
+  /** The Bot's own list, once it is known. */
+  stopPhrases?: string[]
   constructor(private fixes: WordFix[] = []) {}
   record(elapsed: number) {
-    return makeVoiceRecord([...this.previous, ...this.transcript], elapsed, this.omitted, this.delegated)
+    return makeVoiceRecord(
+      [...this.previous, ...this.transcript],
+      elapsed,
+      this.omitted,
+      this.delegated,
+      this.stopPhrases,
+    )
   }
   get transcript() {
     return this.lines.filter((m) => m.text).map(({ role, text }) => ({ role, text }))
@@ -219,13 +279,18 @@ export class SpokenExchange {
         .slice(-6000)
       this.discardInput(false)
       if (!heard || !listening) return 'unheard'
-      if (stopTalk(heard)) return 'finish'
+      if (stopTalk(heard, this.stopPhrases)) return 'finish'
       const request = event.request ? fixDictation(event.request, this.fixes) : heard
       const context = this.transcript
         .map((m) => (m.role === 'user' ? 'User' : 'Voice') + ': ' + m.text)
         .join('\n')
         .slice(-5700)
-      return { call: event.call, request: request.slice(-6000), context, ...(event.tool && { tool: event.tool }) }
+      return {
+        call: event.call,
+        request: request.slice(-6000),
+        context,
+        ...(event.tool && { tool: event.tool }),
+      }
     }
     if (event.kind !== 'input' && event.kind !== 'output') return
     if (replayedVoiceEvent(this.frames, event.eventId)) return
@@ -254,7 +319,7 @@ export class SpokenExchange {
       line.raw = words.slice(-24000)
       line.text = fixDictation(line.raw, this.fixes).slice(-24000)
       line.final = event.final
-      if (event.final && !line.consumed && stopTalk(line.text)) return 'finish'
+      if (event.final && !line.consumed && stopTalk(line.text, this.stopPhrases)) return 'finish'
       if (!prior) this.lines.push(line)
     }
     if (this.lines.length > 40) {
@@ -300,14 +365,20 @@ function framelessContext(text: string, channel: 'commentary' | 'speakable', cal
 }
 
 export function liveInstructions(content: string, protocol: LiveWireProtocol = 'live'): string[] {
-  const clean = content.trim().slice(0, 1400).replace(/[\uD800-\uDBFF]$/, '')
+  const clean = content
+    .trim()
+    .slice(0, 1400)
+    .replace(/[\uD800-\uDBFF]$/, '')
   if (!clean) return []
   if (protocol === 'frameless_bidi') return framelessContext(clean, 'commentary')
   return [JSON.stringify({ type: 'session.instructions.append', content: clean, delegation_id: null })]
 }
 
 export function liveGreeting(content: string, protocol: LiveWireProtocol = 'live'): string[] {
-  const clean = content.trim().slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '')
+  const clean = content
+    .trim()
+    .slice(0, 1000)
+    .replace(/[\uD800-\uDBFF]$/, '')
   if (!clean) return []
   if (protocol === 'frameless_bidi') return framelessContext(clean, 'speakable')
   return [JSON.stringify({ type: 'session.commentary.append', content: clean, delegation_id: null })]
@@ -329,7 +400,10 @@ export function liveSay(text: string, protocol: LiveWireProtocol = 'live'): stri
 }
 
 function speech(text: string, protocol: LiveWireProtocol, call?: string): string[] {
-  const safe = maskSecrets(text.trim()).slice(0, 6000).replace(/[\uD800-\uDBFF]$/, '') || 'No spoken result.'
+  const safe =
+    maskSecrets(text.trim())
+      .slice(0, 6000)
+      .replace(/[\uD800-\uDBFF]$/, '') || 'No spoken result.'
   if (protocol === 'frameless_bidi') return framelessContext(safe, 'speakable', call)
   const frames: string[] = []
   for (let offset = 0; offset < safe.length; offset += 1500)

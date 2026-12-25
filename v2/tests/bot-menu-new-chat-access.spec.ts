@@ -37,7 +37,7 @@ test('linked Bot menus do not advertise the local-only new-chat action', async (
     const maple = page.getByTitle('Maple · @maple · Print shop', { exact: true })
     await expect(maple).toBeVisible()
     await maple.click({ button: 'right' })
-    await expect(page.getByRole('menuitem', { name: /^Bot Info Opens in Print shop$/ })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: /^Bot Info Print shop$/ })).toBeVisible()
     await expect(page.getByRole('menuitem', { name: /New chat/ })).toHaveCount(0)
     await expect(page.getByRole('menuitem', { name: 'Chat history', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react'
 import { get, useHQ } from '../store'
 import { alertsOn } from '../shared/notifications'
-import { planReminders, readReceipts, reminderLife, type TaskReceipt } from '../shared/taskReminders'
-import { canOpenWork } from '../shared/availability'
+import { planReminders, readReceipts, reminderLife, reminderReceiptKey, type TaskReceipt } from '../shared/taskReminders'
+import type { ReminderTask } from '../shared/tasks'
+import { canOpenWork, isRemote } from '../shared/availability'
 
 const event = 'hq.tasks.changed'
 export function refreshTaskReminders() {
@@ -10,8 +11,8 @@ export function refreshTaskReminders() {
   window.dispatchEvent(new Event(event))
 }
 
-// Only the local primary HQ store is shared between these Bots. Keep reminder
-// identities scoped to this app profile, and never persist task titles.
+// Each gateway has one Tasks list, shared by its Bots. This window reads the
+// list of its own gateway and keeps receipts for it. Never persist task titles.
 export function useTaskReminders() {
   const available = useHQ(
     (s) => canOpenWork(s.host, 'tasks') && s.bots.some((bot) => bot.id === 'default' && !bot.members),
@@ -21,11 +22,14 @@ export function useTaskReminders() {
   const zone = useHQ((s) => s.prefs.timezone)
   const previews = useHQ((s) => s.prefs.showBody)
   const previous = useRef(Promise.resolve())
-  const local = useHQ((s) => !!s.host && s.host.gatewayName === undefined)
+  // A gateway's window has its own storage. The key also holds the gateway, so
+  // receipts never carry over if two lists ever share one.
+  const receiptKey = useHQ((s) => s.host && reminderReceiptKey(s.host))
+  const known = useRef<{ key: string; tasks: ReminderTask[] }>(undefined)
   useEffect(() => {
-    if (!local||window.hq?.utility) return
+    if (!receiptKey||window.hq?.utility) return
     const profile = 'default',
-      key = 'hq.tasks.delivered'
+      key = receiptKey, remote = isRemote(get().host)
     const enabled = available && active
     let closed = false,
       version = 0,
@@ -41,7 +45,12 @@ export function useTaskReminders() {
       let delay = 60000
       const stale = () => closed || ticket !== version
       try {
-        const tasks = enabled ? await window.hq.call('taskReminders', { profile, previews }) : []
+        const tasks = !enabled ? [] : await window.hq.call('taskReminders', { profile, previews }).catch((e) => {
+          // A deadline still counts while the gateway is away. Use the last list it sent.
+          if (remote && known.current?.key === key) return known.current.tasks
+          throw e
+        })
+        if (enabled) known.current = { key, tasks }
         if (stale()) return
         const now = Date.now()
         const receipts = readReceipts(localStorage.getItem(key))
@@ -102,5 +111,5 @@ export function useTaskReminders() {
       window.removeEventListener(event, refresh)
       stop()
     }
-  }, [system,local, available, zone, active, previews])
+  }, [system,receiptKey, available, zone, active, previews])
 }

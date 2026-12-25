@@ -19,6 +19,8 @@ type DocumentHost = {
   remotePreview?: (request: Target & { item: string }) => Promise<FilePreview>
   store: (request: StoreDocument) => Promise<StoreDocumentResponse>
   pick: () => Promise<string | undefined>
+  /** The path behind a file this window already picked or was given. */
+  shared?: (file: unknown) => string | undefined
   files: Pick<Files, 'inspectTile' | 'inspect'>
 }
 
@@ -44,8 +46,9 @@ export function taskDocuments(host: DocumentHost) {
     try {
       const target = { profile: 'default', id, rev }
       let change: StoreDocument
-      if (action === 'file') {
-        const picked = await host.pick()
+      if (action === 'file' || action === 'shared') {
+        const picked = action === 'file' ? await host.pick() : host.shared?.(request.file)
+        if (!picked && action === 'shared') throw Error('Choose a task attachment.')
         if (!picked) return {}
         check()
         const file = await open(picked, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -63,7 +66,7 @@ export function taskDocuments(host: DocumentHost) {
           const after = await file.stat()
           if (count !== bytes.length || before.size !== after.size || before.ctimeMs !== after.ctimeMs)
             throw Error('The file changed. Choose it again.')
-          change = { ...target, action, name: basename(picked), data: bytes.toString('base64') }
+          change = { ...target, action: 'file', name: basename(picked), data: bytes.toString('base64') }
         } finally {
           await file.close()
         }

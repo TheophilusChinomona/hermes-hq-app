@@ -1,5 +1,7 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -13,7 +15,7 @@ import {
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, ChevronRight, LoaderCircle, X, type LucideIcon } from 'lucide-react'
 import { modal, toast } from '../store'
-import { searchRanges } from '../shared/searchText'
+import { searchRanges, wordRanges } from '../shared/searchText'
 import { errorText } from '../shared/identity'
 
 // Keep result snippets and spreadsheet cells as text even when a match contains markup.
@@ -26,6 +28,23 @@ export function highlightMatch(value: string, query: string) {
       {value.slice(0, match)}
       <mark className="search-match">{value.slice(match, end)}</mark>
       {value.slice(end)}
+    </>
+  )
+}
+
+/** Marks every word of a search, wherever it appears. */
+export function highlightWords(value: string, words: string[]) {
+  const spans = wordRanges(value, words)
+  if (!spans.length) return value
+  return (
+    <>
+      {spans.map(({ from, to }, i) => (
+        <Fragment key={from}>
+          {value.slice(i ? spans[i - 1].to : 0, from)}
+          <mark className="search-match">{value.slice(from, to)}</mark>
+        </Fragment>
+      ))}
+      {value.slice(spans[spans.length - 1].to)}
     </>
   )
 }
@@ -118,10 +137,13 @@ export function Row({
   right,
   action,
   detail,
+  drop,
   className = '',
 }: {
+  /** Handlers for files dragged over the row. */
+  drop?: React.HTMLAttributes<HTMLElement>
   current?: boolean
-  onContextMenu?: React.MouseEventHandler<HTMLButtonElement>
+  onContextMenu?: React.MouseEventHandler<HTMLElement>
   settingFocus?: string
   leading?: ReactNode
   icon?: LucideIcon
@@ -144,11 +166,11 @@ export function Row({
     </>
   )
   return action ? (
-    <button aria-current={current || undefined} onKeyDown={onContextMenu?keyboardContext:undefined} onContextMenu={onContextMenu} className={'row ' + className} data-setting-focus={settingFocus} aria-label={label} onClick={action}>
+    <button {...drop} aria-current={current || undefined} onKeyDown={onContextMenu?keyboardContext:undefined} onContextMenu={onContextMenu} className={'row ' + className} data-setting-focus={settingFocus} aria-label={label} onClick={action}>
       {content}
     </button>
   ) : (
-    <div className={'row ' + className}>{content}</div>
+    <div className={'row ' + className} {...(onContextMenu && { tabIndex: 0, role: 'group', onContextMenu, onKeyDown: keyboardContext })}>{content}</div>
   )
 }
 export function Section({
@@ -156,14 +178,17 @@ export function Section({
   action,
   children,
   className = '',
+  drop,
 }: {
   title?: ReactNode
   action?: ReactNode
   children: ReactNode
   className?: string
+  /** Makes the whole section a place to drop something. */
+  drop?: React.HTMLAttributes<HTMLElement>
 }) {
   return (
-    <section className={'section ' + className}>
+    <section className={'section ' + className} {...drop}>
       {(title || action) && (
         <div className="section-title">
           <span>{title}</span>
@@ -181,8 +206,11 @@ export function Select({
   options,
   disabled,
   group,
+  blocked,
 }: {
   disabled?: boolean
+  /** Why an option cannot be chosen. It stays listed, greyed, with the reason beside its name. */
+  blocked?: (id: string) => string | undefined
   group?: (id:string)=>string
   label: string
   value: string
@@ -190,7 +218,10 @@ export function Select({
   options: (string | [string, string])[]
 }) {
   const pairs = options.map((o) => (typeof o === 'string' ? [o, o] : o))
-  const option=([id,name]:string[])=><option key={id} value={id}>{name}</option>
+  const option=([id,name]:string[])=>{
+    const reason=blocked?.(id)
+    return <option key={id} value={id} disabled={!!reason}>{reason?name+' · '+reason:name}</option>
+  }
   const groups=new Map<string,string[][]>()
   if(group) for(const pair of pairs){
     const label=group(pair[0])
@@ -268,7 +299,7 @@ export function Feedback({
   if (error)
     return (
       <div className="feedback" role="alert">
-        {error}
+        {errorWords(error)}
         {reload && <button onClick={reload}>{uiText("Try again")}</button>}
       </div>
     )
@@ -424,15 +455,31 @@ export function Menu({
   trigger?: HTMLElement | null
 }) {
   const root = useRef<HTMLDivElement>(null)
-  const [sub, setSub] = useState<Action>()
+  // Menus can nest more than one level (Assign, then the way, then the Bot). Back returns one level.
+  const [path, setPath] = useState<Action[]>([])
+  const sub = path.at(-1)
+  const steps = useRef<number[]>([])
+  const enter = (item: Action, index: number) => {
+    steps.current.push(index)
+    parent.current = null
+    setPath([...path, item])
+  }
+  const leave = () => {
+    parent.current = steps.current.pop() ?? null
+    setPath(path.slice(0, -1))
+  }
   const origin = useRef<HTMLElement | null>(null)
   const parent = useRef<number | null>(null)
   const quick = !sub && quickActions
   const list = sub?.sub ?? (quick ? [...quick, ...items] : items)
   const hasIcons = list.some((item) => item.icon || item.leading)
   const title = trigger?.getAttribute('aria-label') || 'Actions'
+  const placed = useRef<{ at: MenuPoint; sub?: Action }>(undefined)
   useLayoutEffect(() => {
     const el = root.current!
+    // Items that arrive while the menu is open move it, but the one in use keeps the keyboard.
+    const late = placed.current?.at === at && placed.current.sub === sub
+    placed.current = { at, sub }
     // Replacing the menu items for a submenu can temporarily focus the body.
     if (
       !origin.current &&
@@ -470,15 +517,16 @@ export function Menu({
           : Math.max(0, Math.min(height, (button.top + button.bottom) / 2 - top))
       : Math.max(0, Math.min(height, at.y - top))
     el.style.transformOrigin = `${Math.round(originX)}px ${Math.round(originY)}px`
-    const child = sub
-      ? el.querySelector<HTMLElement>('[role^="menuitem"]:enabled:not([data-back])')
-      : parent.current != null
-        ? el.querySelectorAll<HTMLElement>('[role^="menuitem"]')[parent.current]
+    if (late && el.contains(document.activeElement)) return
+    const child = parent.current != null
+      ? el.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([data-back])')[parent.current]
+      : sub
+        ? el.querySelector<HTMLElement>('[role^="menuitem"]:enabled:not([data-back])')
         : undefined
-    if (!sub) parent.current = null
+    parent.current = null
     if (child) child.focus()
     else el.focus({ preventScroll: true })
-  }, [at, sub])
+  }, [at, sub, list.length])
   useEffect(() => {
     const listener = (e: PointerEvent) => {
       if (!root.current?.contains(e.target as Node) && !trigger?.contains(e.target as Node)) close()
@@ -509,7 +557,7 @@ export function Menu({
         if (e.key === 'ArrowLeft' && sub) {
           e.preventDefault()
           e.stopPropagation()
-          setSub(undefined)
+          leave()
         }
         if (e.key === 'Tab') close()
         if (quick && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -532,14 +580,14 @@ export function Menu({
     >
       {sub && (
         <>
-          <button role="menuitem" data-back aria-label={'Back to ' + title} onClick={() => setSub(undefined)}>
+          <button role="menuitem" data-back aria-label={'Back to ' + (path.at(-2)?.label ?? title)} onClick={leave}>
             ‹ {sub.label}
           </button>
           <hr />
         </>
       )}
       {list.map(({ icon: Icon, ...item }, i) => (
-        <div key={item.label + i} className={quick && i < quick.length ? 'menu-shortcut' : undefined}>
+        <div key={item.label + list.slice(0, i).filter((other) => other.label === item.label).length} className={quick && i < quick.length ? 'menu-shortcut' : undefined}>
           {i > 0 && item.divider && <hr />}
           <button
             role={item.choice ? 'menuitem' + item.choice : 'menuitem'}
@@ -550,16 +598,14 @@ export function Menu({
               if (e.key === 'ArrowRight' && item.sub && !item.disabled) {
                 e.preventDefault()
                 e.stopPropagation()
-                parent.current = i
-                setSub(item)
+                enter(item, i)
               }
             }}
             disabled={item.disabled}
             className={item.danger ? 'danger' : ''}
             onClick={() => {
               if (item.sub) {
-                parent.current = i
-                setSub(item)
+                enter(item, i)
                 return
               }
               close()
@@ -580,6 +626,7 @@ export function Menu({
         </div>
       ))}
     </div>,
-    document.querySelector('dialog[open]') || document.body,
+    // A dialog opened over another one keeps its own menu on top.
+    trigger?.closest('dialog[open]') || document.querySelector('dialog[open]') || document.body,
   )
 }

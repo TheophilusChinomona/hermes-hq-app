@@ -111,7 +111,7 @@ test('a destination keeps its More tint in search and its empty view', async ({ 
     await search.fill('Tiles')
     await expect(page.getByRole('option').first().locator('[data-hq-icon="tiles"]')).toHaveCSS('color', ink)
     await search.press('Enter')
-    await expect(page.locator('.tiles-workspace .library-empty svg')).toHaveCSS('color', ink)
+    await expect(page.locator('.tiles-workspace .library-empty svg[data-hq-tone]')).toHaveCSS('color', ink)
     await page.keyboard.press('Escape')
     await expect(page.locator('#composer')).toBeVisible()
   }
@@ -297,6 +297,8 @@ test('Files filters shared files in loaded chats for one Bot and opens the file 
 }) => {
   const file = join(dir, 'agenda.txt')
   await writeFile(file, 'Friday review · studio')
+  // Files draws a small picture of each image, and moves one it can't read to Unavailable.
+  await writeFile(join(dir, 'Finish samples.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
   const refs = [
     'agenda.txt',
     'Floor plan.pdf',

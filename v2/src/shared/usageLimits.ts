@@ -36,6 +36,36 @@ export type ProviderLimits = {
   danger: number
 }
 
+// Added by HQ, never sent by Hermes: the last reading of a row Hermes answered without one.
+export type SeenUsage = { windows: ProviderUsageWindow[]; at: number; until: number }
+export type SeenRow = ModelOptionProvider & { seen?: Record<string, SeenUsage> }
+
+// `usage_note` comes from the HQ add-on on the gateway (hermes-hq-push 0.9.111).
+const usageNotes: Record<string, string> = {
+  after_reply: 'Shows after the next reply',
+  rejected: 'Key or sign-in rejected',
+  throttled: 'Provider is limiting usage checks',
+  unreachable: 'Couldn’t reach this provider',
+  failed: 'Couldn’t read limits',
+  unsupported: 'Doesn’t report limits',
+}
+// One of several logins has no place for a dated reading in Hermes's own row. The same add-on sends it beside the row.
+export function seenFromGateway(value: unknown): Record<string, SeenUsage> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return
+  const seen: [string, SeenUsage][] = []
+  for (const [id, entry] of Object.entries(value).slice(0, 64)) {
+    const at = reset(entry?.as_of), until = reset(entry?.expires_at)
+    if (id && at != null && until != null && Array.isArray(entry.windows))
+      seen.push([id, { windows: entry.windows, at, until }])
+  }
+  return seen.length ? Object.fromEntries(seen) : undefined
+}
+
+export function usageNote(row: ModelOptionProvider) {
+  const note = (row as { usage_note?: unknown }).usage_note
+  return typeof note === 'string' && Object.hasOwn(usageNotes, note) ? note : undefined
+}
+
 // Catalog labels can come from custom integrations. Never use a credential ID,
 // endpoint, or raw error message as the fallback for a missing display name.
 function label(value: unknown) {
@@ -104,6 +134,8 @@ function claudeSubscription(row: ModelOptionProvider) {
 // A missing Claude reading may mean a throttled request. Leave another
 // attempt to the next ordinary refresh. API keys may have no quota at all.
 export function canWarmUsage(row: ModelOptionProvider) {
+  // The add-on already said why there is no reading. Asking again in a second won't change it.
+  if (usageNote(row)) return false
   if (row.authenticated === false || row.is_user_defined || onDemand(row) || row.usage?.unavailable ||
       row.usage?.last_known || row.limit?.scope === 'account')
     return false
@@ -125,7 +157,7 @@ export function isColdUsage(row: ModelOptionProvider) {
 // up a few times only: a provider without a usage API never reports back.
 export const pendingDelays = [2000, 3000, 5000, 8000, 13000]
 export const usagePending = (row: ModelOptionProvider) =>
-  row.usage_pending === true && row.authenticated !== false && !row.usage?.accounts?.length
+  row.usage_pending === true && !usageNote(row) && row.authenticated !== false && !row.usage?.accounts?.length
 export function pendingDelay(rows: ModelOptionProvider[], tries: number) {
   return rows.some(usagePending) ? pendingDelays[tries] : undefined
 }
@@ -281,6 +313,7 @@ export function providerLimits({
   openRouter,
   stats,
   gauge,
+  explain,
   now,
 }: {
   providers?: ModelOptionProvider[]
@@ -290,6 +323,8 @@ export function providerLimits({
   openRouter?: ReturnType<typeof openRouterUsage>
   stats?: Pick<SessionStats, 'provider' | 'rate_limit' | 'plan_gauge'>
   gauge?: PlanGauge | null
+  // Also name providers that never report limits. Only the full list in Settings has room for them.
+  explain?: boolean
   now: number
 }): ProviderLimits[] {
   const catalog = list(providers).filter((p) => label(p.slug))
@@ -309,6 +344,7 @@ export function providerLimits({
   rows.sort((a, b) => Number(b === active) - Number(a === active))
 
   const result: ProviderLimits[] = []
+  const reasons = new Set<ProviderLimits>()
   for (const row of rows) {
     let usage = row.usage
     if (onDemand(row) && demand) {
@@ -322,6 +358,19 @@ export function providerLimits({
       usage = { ...usage, windows: [], model_shares: [], ...(extra ?? { unavailable: true }) }
     }
     const group = base(row, usage)
+    const note = usageNote(row)
+    const seen = (row as SeenRow).seen
+    // A dated reading, never a live one. It carries its age and drops out at its reset.
+    const recall = (into: ProviderLimits, last?: SeenUsage) => {
+      if (!last || last.until <= now) return false
+      into.windows = windows(last.windows, now, usage?.summary_label).map((w) => ({
+        ...w,
+        stale: true,
+        expiresAt: Math.min(w.resetsAt ?? Infinity, last.until),
+      }))
+      if (into.windows.length) into.notes.push({ label: 'Last read ' + ageText(now - last.at), expiresAt: last.until })
+      return !!into.windows.length
+    }
     const plan = row.plan_usage
     const accounts = list(usage?.accounts)
     const limit = row.limit
@@ -370,7 +419,7 @@ export function providerLimits({
         if (account.state === 'limited' && (resetsAt == null || resetsAt > now)) {
           login.status = 'Rate limited'
           login.notes.push({ label: login.status, resetsAt })
-        } else if (!login.windows.length) {
+        } else if (!login.windows.length && !(account.state === 'unknown' && recall(login, seen?.[account.id]))) {
           login.status = account.state === 'unavailable' ? 'Signed out'
             : account.state === 'unknown' && claudeSubscription(row) ? 'Limits unavailable' : 'Not reported'
           login.notes.push({ label: login.status })
@@ -378,8 +427,11 @@ export function providerLimits({
         result.push(login)
       }
     } else if (usagePending(row) && !usage?.last_known && !list(usage?.windows).length) {
-      group.status ??= 'Checking limits…'
-      group.notes.push({ label: 'Checking limits…' })
+      // A number already on screen stays while Hermes reads it again.
+      if (!recall(group, seen?.[''])) {
+        group.status ??= 'Checking limits…'
+        group.notes.push({ label: 'Checking limits…' })
+      }
     } else {
       group.windows = usage?.unavailable ? [] : windows(usage?.windows, now, usage?.summary_label)
       if (!group.windows.length && usage?.last_known) {
@@ -395,7 +447,8 @@ export function providerLimits({
           }))
           if (dated.length) {
             group.windows = dated
-            const why = last.reason === 'throttled' ? 'refresh throttled' : 'refresh failed'
+            const why = note === 'after_reply' ? 'updates with the next reply'
+              : last.reason === 'throttled' ? 'refresh throttled' : 'refresh failed'
             const retry = retryAt != null && retryAt > now ? ' · retry in ' + spanText(retryAt - now) : ''
             group.notes.push({
               label: 'Last read ' + ageText(now - asOf) + ' · ' + why + retry,
@@ -404,6 +457,7 @@ export function providerLimits({
           }
         }
       }
+      if (!group.windows.length && !usage?.unavailable) recall(group, seen?.[''])
       if (!group.windows.length && usage?.unavailable && usage.show_unavailable !== false) {
         group.status ??= 'Unavailable'
         group.notes.push({ label: 'Usage temporarily unavailable' })
@@ -465,11 +519,20 @@ export function providerLimits({
       !group.windows.length && !group.notes.length
     ) {
       group.status = 'Limits unavailable'
+      if (note) group.status = usageNotes[note]
       group.notes.push({ label: group.status })
+      // An API key or an add-on too old to read replies looks the same from here. Only the full list has room to say so.
+      if (!note && explain) group.notes.push({ label: 'If this stays, update the Hermes HQ add-on on this gateway' })
+    } else if (note && (note !== 'unsupported' || explain) && !accounts.length && !group.windows.length && !group.notes.length) {
+      group.status = usageNotes[note]
+      group.notes.push({ label: group.status })
+      reasons.add(group)
     }
     if (group.windows.length || group.notes.length) result.push(group)
   }
-  return result
+  // A provider with only a reason to give never pushes a real reading out of the rail. The current one stays first.
+  const quiet = (g: ProviderLimits) => reasons.has(g) && g.slug !== active?.slug
+  return reasons.size ? [...result.filter((g) => !quiet(g)), ...result.filter(quiet)] : result
 }
 
 // A model-specific cap must not make an entire subscription look depleted.

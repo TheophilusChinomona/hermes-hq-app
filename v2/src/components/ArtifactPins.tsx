@@ -1,5 +1,6 @@
 import { uiText } from '../shared/localization'
-import {useState} from 'react'
+import {useState,type MouseEvent} from 'react'
+import type {ArtifactTarget} from './artifactMenu'
 import {Link,Pin,PinOff} from 'lucide-react'
 import {artifactID} from '../shared/artifacts'
 import {isOpenClaw} from '../shared/availability'
@@ -19,6 +20,10 @@ function canPin(profile:string){
 }
 function pathOf(file:Attachment){
   return !file.missing&&!file.cached&&!file.roomFile&&file.mime!=='inode/directory'&&file.path&&/^~?\//.test(file.path)?file.path:undefined
+}
+function pinnableLink(value=''){
+  const url=webLink(value)
+  return !!url&&!!previewURL(value)&&!url.search&&!url.hash
 }
 const list=()=>window.hq.call('tiles',{action:'list'})
 function reviewUnpin(board: TileBoard, pin: Tile) {
@@ -67,7 +72,32 @@ export function messagePins(m:Message,key:string):Action[]{
   return !options.length?[]:[{icon:Pin,label:'Pin to Tiles',...(options.length===1?{action:options[0].action}:{sub:options})}]
 }
 
-function usePins(profile:string){
+// One link or path from a message, for its own menu.
+export function pinAction(key:string,value:string,link=false):Action[]{
+  const t=get().threads[key]
+  if(!t||!canPin(t.profile))return []
+  if(link){if(!pinnableLink(value))return []}
+  else if(!pathOf(attachmentOf(value)))return []
+  return [{icon:Pin,label:uiText('Pin to Tiles'),action:()=>void add({profile:t.profile,value,link,
+    sid:t.storedId||t.sid,title:t.title}).then(toast).catch(toast)}]
+}
+
+// The Files menu acts on the board as it is now, not as it was when the page loaded.
+export const canPinArtifact=(file:Attachment,profile:string)=>canPin(profile)&&(file.mime==='text/uri-list'?
+  !!pinnableLink(file.path):!!pathOf(file))
+export const pinArtifact=(target:Target)=>add(target)
+export const pinnedArtifact=async(identity:string)=>{
+  const [profile]=JSON.parse(identity) as [string,string]
+  if(profile.startsWith('room:')||isOpenClaw(get().host)||get().status!=='online')return
+  return (await list()).pins.find(p=>artifactID(p.profile,p.value)===identity)
+}
+export async function unpinArtifact(pin:Tile){
+  const board=await list()
+  const current=board.pins.find(p=>p.id===pin.id&&p.profile===pin.profile&&p.value===pin.value)
+  if(current)changed(await unpin(reviewUnpin(board,current)))
+}
+
+export function usePins(profile:string){
   const revision=useHQ(s=>s.artifactRevision)
   const enabled=useHQ(s=>s.status==='online'&&!isOpenClaw(s.host)&&!profile.startsWith('room:'))
   return useResource(async()=>enabled?list():undefined,[profile,revision,enabled])
@@ -156,7 +186,19 @@ export function HideArtifact({source,dirty}:{source:NonNullable<ReturnType<typeo
   </>
 }
 
-export function PinnedFiles({profile,query,type,kind}:{profile:string;query:string;type:string;kind:(file:Attachment)=>string}){
+export function openPin(pin:Tile){
+  const {profile}=pin
+  if(pin.kind==='link'){set({quickTile:pin.id});navigate('tiles',profile);return}
+  showFile(attachmentOf(pin.value),{profile,sid:pin.sessionId,identity:JSON.stringify([profile,pin.value]),pin})
+}
+export function pinTarget(pin:Tile):ArtifactTarget{
+  const {profile,value}=pin,sid=pin.sessionId||''
+  const file:Attachment=pin.kind==='link'?{id:'link:'+value,name:tileName(pin),mime:'text/uri-list',bytes:0,path:value}:attachmentOf(value)
+  return {file,profile,sid,title:pin.sessionTitle,identity:artifactID(profile,value),
+    sources:sid?[{profile,sid,title:pin.sessionTitle||tileName(pin),time:0}]:[],open:()=>openPin(pin),resolve:async()=>file}
+}
+export function PinnedFiles({profile,query,type,kind,menu}:{profile:string;query:string;type:string;kind:(file:Attachment)=>string;
+  menu:(event:MouseEvent<HTMLElement>,target:ArtifactTarget)=>void}){
   const result=usePins(profile)
   const hidden=useHQ(s=>s.prefs.hiddenArtifacts)
   const pins=result.value?.pins.filter(pin=>pin.profile===profile&&!hidden.includes(artifactID(profile,pin.value))&&
@@ -166,10 +208,8 @@ export function PinnedFiles({profile,query,type,kind}:{profile:string;query:stri
   return <Section title={uiText("Pinned to Tiles")} action={<button onClick={()=>navigate('tiles',profile)}>{uiText("Show Tiles")}</button>}>
     {pins.map(pin=><Row key={pin.id} icon={pin.kind==='link'?Link:Pin}
       detail={<span className="ellipsis" title={pin.value}>{pin.value}</span>}
-      action={()=>{
-        if(pin.kind==='link'){set({quickTile:pin.id});navigate('tiles',profile);return}
-        showFile(attachmentOf(pin.value),{profile,sid:pin.sessionId,identity:JSON.stringify([profile,pin.value]),pin})
-      }}>
+      onContextMenu={event=>menu(event,pinTarget(pin))}
+      action={()=>openPin(pin)}>
       <span className="ellipsis">{tileName(pin)}</span>
     </Row>)}
   </Section>

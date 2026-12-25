@@ -1,9 +1,11 @@
 import { useRef, type HTMLAttributes } from 'react'
 import type { TaskChange } from '../shared/taskActions'
 import type { HQTask } from '../shared/tasks'
+
+type Ranked = Pick<HQTask, 'id' | 'rev' | 'position' | 'created_at'> & { status?: string }
 import { taskPosition } from '../shared/taskViews'
 
-export function taskMove(rows: HQTask[], from: number, to: number) {
+export function taskMove(rows: Ranked[], from: number, to: number) {
   if (!rows[from] || !rows[to] || from === to) return []
   const ordered = rows.slice()
   ordered.splice(to, 0, ...ordered.splice(from, 1))
@@ -45,8 +47,8 @@ export function useTaskOrder({
   focus: (id: string) => void
   fail: (message: string) => void
 }) {
-  const dragging = useRef<HQTask | null>(null)
-  async function move(rows: HQTask[], from: number, to: number) {
+  const dragging = useRef<Ranked | null>(null)
+  async function move(rows: Ranked[], from: number, to: number) {
     if (!enabled || rows[from]?.status === 'done') return
     try {
       const items = taskMove(rows, from, to)
@@ -56,7 +58,7 @@ export function useTaskOrder({
       fail(error instanceof Error ? error.message : 'Could not reorder tasks.')
     }
   }
-  function row(rows: HQTask[], index: number): HTMLAttributes<HTMLDivElement> {
+  function row(rows: Ranked[], index: number): HTMLAttributes<HTMLDivElement> {
     if (!enabled || rows.length < 2 || rows[index].status === 'done') return {}
     return {
       draggable: true,

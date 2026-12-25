@@ -11,12 +11,15 @@ type VoiceFixture = typeof globalThis & {
   output: string
   denied: boolean
   starts: number
+  sounds: string[]
   recorder: MediaRecorder
   reading?: SpeechSynthesisUtterance
   spoken: [string, string, number][]
 }
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+/** The call starts above the message field. The dialog has the rest of its controls. */
+const openCall = (page: Page) => button(page, 'Open call').click()
 const packet = (hq: Session, event: DesktopEvent) =>
   hq.app.evaluate(({ BrowserWindow }, event) => {
     BrowserWindow.getAllWindows()[0].webContents.send('hq:event', event)
@@ -49,6 +52,7 @@ async function setup({ page, app }: Session, settings: Record<string, unknown> =
     state.output = 'Headset'
     state.spoken = []
     state.starts = 0
+    state.sounds = []
     const start = MediaRecorder.prototype.start
     MediaRecorder.prototype.start = function (interval) {
       const attempt = ++state.starts
@@ -99,6 +103,7 @@ async function setup({ page, app }: Session, settings: Record<string, unknown> =
       },
     })
     HTMLMediaElement.prototype.play = async function () {
+      state.sounds.push(this.src)
       active.add(this)
       this.dispatchEvent(new Event('play'))
     }
@@ -168,7 +173,15 @@ const read = async (page: Page) => {
   await page.locator('.assistant .bubble').last().press('Shift+F10')
   await page.getByRole('menuitem', { name: 'Read aloud', exact: true }).press('Enter')
 }
+// Taking turns only. Talking over a reply has its own test.
+const turnTaking = { voice: { barge_in: false } }
+const quiet = (page: Page, on: boolean) =>
+  page.evaluate((on) => { document.documentElement.dataset.quiet = String(on) }, on)
+const submits = ({ server }: Session) => server.calls.filter((c) => c.method === 'prompt.submit')
+
 test.afterEach(async ({ hq }, info) => {
+  // These tests check every request themselves.
+  if (info.tags.includes('@voice-request')) return
   const expected = info.tags.includes('@talk-turn')
     ? [expect.objectContaining({ method: 'prompt.submit', profile: 'jasper', params: expect.objectContaining({ text: 'hold the line' }) })]
     : []
@@ -283,6 +296,7 @@ test('muting while Talk is opening releases a late grant and changing speakers n
   await setup(hq, {}, true)
   const requests = services(server, () => 503)
   await button(page, 'Start voice chat').press('Enter')
+  await openCall(page)
   await live(page, 1)
   await button(page, 'Turn off speaker').click()
   await button(page, 'Turn on speaker').click()
@@ -295,11 +309,16 @@ test('muting while Talk is opening releases a late grant and changing speakers n
   await live(page, 1)
   await grant(page)
   await recorded(page)
-  await button(page, 'Pause and minimize call').press('Enter')
-  await live(page, 0)
-  await expect(button(page, 'Resume call')).toBeFocused()
+  await button(page, 'Minimize call').press('Enter')
+  const call = page.getByRole('group', { name: 'Voice chat', exact: true })
+  await expect(call).toContainText('Jasper · Listening')
   await page.getByTitle('Atlas', { exact: true }).click()
-  await expect(button(page, 'Resume call')).toHaveCount(0)
+  await expect(page.locator('.chat-title')).toContainText('Atlas')
+  await expect(call).toContainText('Jasper · Listening')
+  await live(page, 1)
+  await expect(page.locator('html')).toHaveAttribute('data-mics', '2')
+  await call.getByRole('button', { name: 'End call' }).press('Enter')
+  await expect(call).toHaveCount(0)
   await live(page, 0)
   expect(requests.filter((q) => q.path.includes('transcribe'))).toEqual([])
 })
@@ -357,7 +376,7 @@ test('Mac live words recover from unavailable speech, correct interim and final 
   await expect(draft).toHaveValue('Keep har miss')
   for (const action of ['Discard recording', 'Finish recording']) {
     await button(page, 'Start voice input').click()
-    await expect(page.locator('.listening')).toHaveText('Hermes')
+    await expect(page.locator('.listening > .ellipsis')).toHaveText('Hermes')
     await recorded(page)
     await button(page, action).press('Enter')
     await live(page, 0)
@@ -437,11 +456,12 @@ test('pinned Favorites opens Talk for the intended Bot and a corrected stop phra
     .getByRole('main', { name: 'Favorites' })
     .getByRole('button', { name: 'Talk to Jasper', exact: true })
     .click()
-  const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
-  await expect(dialog).toContainText('Jasper')
+  const call = page.getByRole('group', { name: 'Voice chat', exact: true })
+  await expect(call).toContainText('Jasper')
   await recorded(page)
   await button(page, 'Finish speaking').press('Enter')
-  await expect(dialog).toBeHidden()
+  await expect(call).toHaveCount(0)
+  await expect(page.locator('.voice-ended')).toHaveText(/^Voice chat ended · 0:\d\d$/)
   await live(page, 0)
   await expect(draft).toHaveValue('Keep this draft')
   expect(requests.filter((q) => q.path.includes('transcribe')).map((q) => q.profile)).toEqual(['jasper'])
@@ -456,6 +476,7 @@ test('an ordinary question stops Talk, reads only on request and leaves a correc
     q.path === '/api/audio/transcribe' ? { transcript: 'after lunch with Har miss' } : 404,
   )
   await button(page, 'Start voice chat').click()
+  await openCall(page)
   await live(page, 1)
   await packet(hq, {
     kind: 'request',
@@ -513,6 +534,7 @@ test('a recorder stopping before an ended event cannot transcribe a partial turn
   const requests = services(server, () => ({ transcript: 'Stop listening.' }))
   const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
   await button(page, 'Start voice chat').click()
+  await openCall(page)
   await recorded(page)
   await page.evaluate(() => {
     // Track.stop() changes readyState without dispatching an ended event.
@@ -535,6 +557,7 @@ test('Talk retries denied access, ignores another Bot reconnecting and ends on g
   const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
   await deny(page, true)
   await button(page, 'Start voice chat').press('Enter')
+  await openCall(page)
   await expect(dialog).toContainText('Microphone access is off')
   await live(page, 0)
   await deny(page, false)
@@ -558,6 +581,7 @@ test('Talk discards interrupted words, pauses after microphone loss, and honors 
   const calls = services(server, () => ({ transcript: 'Stop listening.' }))
   const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
   await button(page, 'Start voice chat').press('Enter')
+  await openCall(page)
   await live(page, 1)
   await packet(hq, { kind: 'navigate', action: 'desk.talkMute' })
   await live(page, 0)
@@ -589,6 +613,7 @@ test('Talk pauses on input mute, wake and connection loss and requires deliberat
   const calls = services(server, () => ({ transcript: 'Stop listening.' }))
   const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
   await button(page, 'Start voice chat').click()
+  await openCall(page)
   await live(page, 1)
   await lost(page, 'mute')
   await live(page, 0)
@@ -606,9 +631,11 @@ test('Talk pauses on input mute, wake and connection loss and requires deliberat
   await expect(dialog).toContainText('Call paused')
   await button(page, 'Try again').click()
   await live(page, 1)
+  // Headphones come and go without ending the conversation.
   await switchOutput(page)
-  await live(page, 0)
-  await expect(dialog).toContainText('Audio output changed')
+  await page.waitForTimeout(300)
+  await live(page, 1)
+  await expect(dialog).toContainText('Listening')
   await button(page, 'End call').click()
   expect(calls.filter((q) => q.path.includes('transcribe'))).toHaveLength(0)
 })
@@ -674,13 +701,28 @@ test('reconnecting while gateway speech is pending invalidates the clip and the 
   expect(await page.evaluate(() => (globalThis as VoiceFixture).spoken)).toEqual([])
 })
 
-test('automatic replies stay local, ignore a replay and stop on focus loss', async ({ hq }) => {
+// Two seconds of 8 kHz mono. A clip that can't be decoded would end the reading.
+function silence() {
+  const wav = Buffer.alloc(44 + 32_000)
+  wav.write('RIFF', 0)
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(8000, 24)
+  wav.writeUInt32LE(16_000, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(32_000, 40)
+  return wav
+}
+test('automatic replies use the chosen gateway voice, ignore a replay and stop when the window is hidden', async ({ hq }) => {
   const { page, server } = hq
   await setup(hq, { appearance: { 'hq.voice.readRepliesAloud': true }, gatewaySpeech: true })
-  const requests = services(server, () => 503)
-  await page.evaluate(() => {
-    document.hasFocus = () => true
-  })
+  const requests = services(server, (q) =>
+    q.path === '/api/audio/speak' ? { ok: true, data_url: 'data:audio/wav;base64,' + silence().toString('base64') } : 404)
   const event = (type: string, payload: Record<string, unknown>) =>
     packet(hq, {
       kind: 'chat',
@@ -694,15 +736,19 @@ test('automatic replies stay local, ignore a replay and stop on focus loss', asy
   await event('message.start', {})
   await event('message.delta', { text })
   await event('message.complete', { text, status: 'completed' })
-  const spoken = () => page.evaluate(() => (globalThis as VoiceFixture).spoken)
-  await expect.poll(spoken).toEqual([[text, 'Maple', 1.25]])
+  const clips = () => requests.filter((q) => q.path === '/api/audio/speak').map((q) => q.body?.text)
+  await expect.poll(clips).toEqual([text])
+  const stop = button(page, 'Stop reading reply')
+  await expect(stop).toBeVisible()
   await page.evaluate(() => window.dispatchEvent(new Event('blur')))
-  await expect.poll(() => page.evaluate(() => !!(globalThis as VoiceFixture).reading)).toBe(false)
+  await expect(stop).toBeVisible()
+  await hideWindow(page)
+  await expect(stop).toHaveCount(0)
   await event('message.complete', { text, status: 'completed' })
   await page.locator('.assistant .bubble').last().press('Shift+F10')
   await expect(page.getByRole('menuitem', { name: 'Read aloud', exact: true })).toBeVisible()
-  expect(await spoken()).toEqual([[text, 'Maple', 1.25]])
-  expect(requests.filter((q) => q.path === '/api/audio/speak')).toEqual([])
+  expect(clips()).toEqual([text])
+  expect(await page.evaluate(() => (globalThis as VoiceFixture).spoken)).toEqual([])
 })
 
 test('Dock memo supports slide cancellation, hands-free lock, hidden-window recovery and local review', async ({
@@ -737,7 +783,9 @@ test('Dock memo supports slide cancellation, hands-free lock, hidden-window reco
   await live(page, 0)
   await expect(dialog.getByRole('alert')).toContainText('hidden')
   await expect(dialog.locator('audio')).toBeVisible()
-  await expect(button(page, 'Send memo')).toHaveCount(0)
+  // The words already in the message can go with it.
+  await expect(button(page, 'Send memo')).toBeVisible()
+  await expect(dialog).toContainText('The words and attachments in your message go with it.')
   await button(page, 'Playback speed 1 times').press('Enter')
   await expect(button(page, 'Playback speed 1.5 times')).toBeVisible()
   await button(page, 'Type transcript').click()
@@ -773,6 +821,67 @@ async function holdMemo(hq: Session) {
   await recorded(page)
   return dialog
 }
+
+test('the composer microphone records while it is held and sends on release, and a quick click goes on hands-free', { tag: '@voice-request' }, async ({
+  hq,
+}) => {
+  const { page, server, app } = hq
+  await setup(hq, { appearance: { 'hq.voice.micButtonMode': 'memo' }, memoTranscription: false })
+  await isolateTestPointer(app, page)
+  const mic = page.locator('.compose-bar').getByRole('button', { name: 'Record voice memo' })
+  const dialog = page.getByRole('dialog', { name: 'Voice memo' })
+  const press = async () => {
+    await mic.click({ trial: true })
+    const box = (await mic.boundingBox())!
+    const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    await page.mouse.move(at.x, at.y)
+    await page.mouse.down()
+    await expect(dialog.getByRole('status', { name: 'Microphone state' })).toContainText('Recording')
+    return at
+  }
+  const at = await press()
+  await page.mouse.move(at.x - 160, at.y)
+  await expect(dialog).toContainText('Release to cancel')
+  await page.mouse.up()
+  await expect(dialog).toHaveCount(0)
+  await live(page, 0)
+  await mic.click()
+  await expect(dialog.getByRole('status', { name: 'Microphone state' })).toHaveText('Recording hands-free')
+  await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await recorded(page)
+  await button(page, 'Stop recording').click()
+  await expect(dialog.locator('audio')).toBeVisible()
+  await button(page, 'Discard').click()
+  await page.keyboard.press('Escape')
+  const sent = () => server.calls.filter((c) => c.method === 'prompt.submit')
+  expect(sent()).toHaveLength(0)
+  await press()
+  await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await recorded(page)
+  await page.mouse.up()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => sent().length).toBe(1)
+  await live(page, 0)
+})
+
+test('holding the dictation button sends the words on release', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page, server, app } = hq
+  await setup(hq)
+  services(server, (q) => q.path === '/api/audio/transcribe' ? { transcript: 'Book the table' } : 404)
+  await isolateTestPointer(app, page)
+  const mic = button(page, 'Start voice input')
+  await mic.click({ trial: true })
+  const box = (await mic.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await live(page, 1)
+  await recorded(page)
+  await page.waitForTimeout(1100)
+  await page.mouse.up()
+  await expect.poll(() => server.calls.filter((c) => c.method === 'prompt.submit').map((c) => c.params.text))
+    .toEqual(['Book the table'])
+  await expect(page.locator('#composer')).toHaveValue('')
+})
 
 test('disconnecting after a long release leaves the voice memo and delayed transcript in review', async ({
   hq,
@@ -862,7 +971,9 @@ async function livePeer(hq: Session) {
       value: class {
         iceGatheringState = 'complete'
         localDescription = { sdp }
-        addTrack() {}
+        addTrack() {
+          return { replaceTrack: async () => {} }
+        }
         createDataChannel() {
           return (state.channel = {
             readyState: 'open',
@@ -894,6 +1005,7 @@ async function livePeer(hq: Session) {
     }, events)
   const start = async () => {
     await button(page, 'Start GPT-Live').click()
+    await openCall(page)
     await expect(dialog).toContainText('Listening')
     await live(page, 1)
   }
@@ -910,8 +1022,11 @@ test('live Talk keeps muted words out of requests and handles a declined handoff
   await hq.resize(520, 500)
   const picker = dialog.getByLabel('Bot for voice requests')
   await picker.selectOption('scout')
+  await dialog.getByRole('switch', { name: 'Review transcript after call' }).press('Space')
   await start()
-  expect(http.find((q) => q.path.endsWith('/session'))?.body.history).toBeUndefined()
+  const history = JSON.stringify(http.find((q) => q.path.endsWith('/session'))?.body.history)
+  expect(history).toContain('All set for Friday.')
+  expect(history).not.toContain('Keep these words')
   const words = (delta: string) => ({ type: 'session.input_transcript.delta', delta })
   const ask = (id: string) => ({ type: 'session.delegation.created', delegation: { id } })
   await button(page, 'Mute microphone').press('Enter')
@@ -945,13 +1060,19 @@ test('live speech access and an expired session can be retried without replaying
   const { page } = hq
   const { http, dialog, draft, start, emit, releases } = await livePeer(hq)
   const share = dialog.getByRole('switch', { name: 'Share recent chat' })
-  await share.press('Space')
+  await expect(share).toHaveAttribute('aria-checked', 'true')
   await dialog.getByText('Review shared text', { exact: true }).press('Enter')
   await expect(dialog).toContainText('All set for Friday.')
   await expect(dialog).not.toContainText('Keep these words')
   await share.press('Space')
+  await dialog.getByRole('switch', { name: 'Review transcript after call' }).press('Space')
   await deny(page, true)
   await button(page, 'Start GPT-Live').press('Enter')
+  const stopped = page.getByRole('group', { name: 'Live voice chat' })
+  await expect(stopped).toContainText('Voice Stopped')
+  await expect(stopped).toContainText('Allow microphone access')
+  await expect(stopped.getByRole('button', { name: 'Open System Settings' })).toBeVisible()
+  await openCall(page)
   await expect(dialog).toContainText('Allow microphone access')
   await live(page, 0)
   expect(http.filter((q) => q.path.endsWith('/session'))).toEqual([])
@@ -962,11 +1083,25 @@ test('live speech access and an expired session can be retried without replaying
   await emit(spoken, spoken, reply, reply)
   await expect(dialog.locator('.live-lines p')).toHaveText(['You Good morning.', 'Jasper Hello.'])
   await emit({ type: 'error', error: { code: 'token_expired', message: 'fixture provider details' } })
-  await live(page, 0)
-  await expect(dialog).toContainText('reported a problem')
-  await expect(dialog).not.toContainText('fixture provider details')
+  // The conversation goes on with the standard voice.
+  const standard = page.getByRole('dialog', { name: 'Voice chat', exact: true })
+  await expect(standard).toContainText('Using the standard voice instead')
+  await expect(standard).toContainText('Listening')
+  await expect(standard).not.toContainText('fixture provider details')
+  await live(page, 1)
   await expect.poll(releases).toEqual(['call-1'])
-  await start()
+  await button(page, 'End call').click()
+  await live(page, 0)
+  const words = page.getByRole('dialog', { name: 'Review voice transcript' })
+  await expect(words).toContainText('Good morning.')
+  await button(page, 'Discard').click()
+  await expect(words).toHaveCount(0)
+  // Answered once, so the next call starts without the form.
+  await button(page, 'Composer actions').press('Enter')
+  await page.getByRole('menuitem', { name: 'Start voice chat', exact: true }).press('Enter')
+  await openCall(page)
+  await expect(dialog).toContainText('Listening')
+  await live(page, 1)
   await expect(dialog.locator('.live-lines p')).toHaveCount(0)
   expect(http.filter((q) => q.path.endsWith('/session')).every((q) => !q.body.history)).toBe(true)
   await packet(hq, { kind: 'navigate', action: 'desk.talkEnd' })
@@ -975,20 +1110,18 @@ test('live speech access and an expired session can be retried without replaying
   await expect(draft).toHaveValue('Keep these words with Jasper.')
 })
 
-test('live Talk survives minimize and audio route changes but releases on disconnect and wake', async ({
+test('live Talk survives minimize and audio route changes but releases on a lost microphone and wake', async ({
   hq,
 }) => {
   const { page } = hq
   const { dialog, draft, start, emit, releases } = await livePeer(hq)
+  await dialog.getByRole('switch', { name: 'Review transcript after call' }).press('Space')
   await start()
   await emit({ type: 'session.input_transcript.delta', delta: 'Review the samples.' })
   await expect(dialog).toContainText('Review the samples.')
-  await page.evaluate(() => {
-    const { channel } = globalThis as PeerFixture
-    channel.onclose?.call(channel, new Event('close'))
-  })
+  await lost(page, 'mute')
   await live(page, 0)
-  await expect(dialog).toContainText('disconnected')
+  await expect(dialog).toContainText('Microphone input stopped')
   await expect.poll(releases).toEqual(['call-1'])
   await hq.resize(520, 500)
   const review = dialog.getByText('Review recent transcript', { exact: true })
@@ -1019,13 +1152,17 @@ test('live Talk survives minimize and audio route changes but releases on discon
   await button(page, 'Open call').click()
   await expect(dialog).toContainText('Listening')
   await switchOutput(page)
-  await expect(button(page,'Turn on speaker')).toBeVisible()
+  await expect(button(page,'Turn off speaker')).toBeVisible()
+  const microphones = Number(await page.locator('html').getAttribute('data-mics'))
   await page.evaluate(() => {
     ;(globalThis as VoiceFixture).input = 'Headset'
     navigator.mediaDevices.dispatchEvent(new Event('devicechange'))
   })
+  // The call moves to the new microphone by itself and stays open.
+  await expect(page.locator('html')).toHaveAttribute('data-mics', String(microphones + 1))
   await live(page, 1)
-  await expect(dialog).toContainText('Microphone muted')
+  await expect(dialog).toContainText('Listening')
+  await expect(button(page, 'Mute microphone')).toBeVisible()
   expect(releases()).toEqual(['call-1'])
   await packet(hq, { kind: 'awake' })
   await live(page, 0)
@@ -1073,6 +1210,365 @@ test('an intrinsic microphone mute and Mac inactivity each close one live call w
   await expect(dialog).toHaveCount(0)
   await expect(draft).toHaveValue('Keep these words with Jasper.')
   expect(releases()).toEqual(expected)
+})
+
+test('a remembered live call starts at once, knows the recent chat and sends its request while another chat is open', { tag: '@voice-request' }, async ({
+  hq,
+}) => {
+  const { page } = hq
+  const { http, dialog, draft, start, emit, frames, releases } = await livePeer(hq)
+  await expect(dialog.getByRole('switch', { name: 'Send spoken requests automatically' })).toHaveAttribute('aria-checked', 'true')
+  await start()
+  await button(page, 'End call').click()
+  await expect(dialog).toHaveCount(0)
+  await draft.fill('')
+  await button(page, 'Start voice chat').click()
+  await openCall(page)
+  await expect(dialog).toContainText('Listening')
+  await expect(button(page, 'Start GPT-Live')).toHaveCount(0)
+  const sessions = http.filter((q) => q.path.endsWith('/session'))
+  expect(sessions).toHaveLength(2)
+  // Each call says once that it is connected and listening.
+  expect(await page.evaluate(() => (globalThis as VoiceFixture).sounds.filter((src) => src.includes('voice-connected')).length)).toBe(2)
+  for (const q of sessions) expect(JSON.stringify(q.body.history)).toContain('All set for Friday.')
+  await button(page, 'Minimize call').click()
+  await page.getByTitle('Scout', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  await emit(
+    { type: 'session.input_transcript.delta', delta: 'Check the samples.' },
+    { type: 'session.delegation.created', delegation: { id: 'away' } },
+  )
+  await expect.poll(() => submits(hq).length).toBe(1)
+  expect(submits(hq)[0]).toMatchObject({
+    profile: 'jasper',
+    params: { session_id: 'jasper-main', text: 'Check the samples.', voice_turn: true },
+  })
+  // Spoken context is only added by hand.
+  expect(String(submits(hq)[0].params.voice_context)).not.toContain('Check the samples.')
+  await expect
+    .poll(async () => (await frames()).some((f) => f.delegation_id === 'away' && String(f.content).includes('Check the samples.')))
+    .toBe(true)
+  const call = page.getByRole('group', { name: 'Live voice chat' })
+  await expect(call).toContainText('Jasper · Listening')
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  await call.getByRole('button', { name: 'End call' }).click()
+  await live(page, 0)
+  await expect.poll(releases).toEqual(['call-1', 'call-2'])
+  // The conversation goes into its own chat without a review, once.
+  await expect.poll(() => submits(hq).length).toBe(2)
+  expect(submits(hq)[1]).toMatchObject({ profile: 'jasper', params: { session_id: 'jasper-main' } })
+  const saved = String(submits(hq)[1].params.text)
+  expect(saved).toMatch(/^\[Voice chat transcript · 0:\d\d\]\n/)
+  expect(saved).toContain('User: Check the samples.')
+  expect(submits(hq)[1].params.voice_turn).toBeUndefined()
+  await expect(page.getByRole('dialog', { name: 'Review voice transcript' })).toHaveCount(0)
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  await page.getByTitle('Jasper', { exact: true }).click()
+  await expect(page.locator('.user-content .voice-record')).toHaveCount(1)
+  await expect(page.locator('.chat')).not.toContainText('NO_REPLY')
+  // The answers can be taken back.
+  await button(page, 'Settings').click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('button', { name: 'Voice & microphone' }).click()
+  await settings.getByRole('button', { name: 'Ask again' }).click()
+  await expect(settings.getByRole('button', { name: 'Ask again' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await button(page, 'Start voice chat').click()
+  await expect(button(page, 'Start GPT-Live')).toBeVisible()
+  await live(page, 0)
+})
+
+test('a live call asks the question of a Bot aloud and sends the spoken choice while another chat is open', { tag: '@voice-request' }, async ({ hq }, info) => {
+  const { page, server } = hq
+  const { dialog, start, emit, frames, draft } = await livePeer(hq)
+  await start()
+  const said = (id: string, delta: string) => emit(
+    { type: 'session.input_transcript.delta', delta },
+    { type: 'session.delegation.created', delegation: { id } },
+  )
+  const answers = () => server.calls.filter((c) => c.method === 'clarify.respond')
+  const asked = async (id: string) => (await frames()).filter((f) =>
+    f.delegation_id === id && String(f.content).includes('Before I can go on, I need to know: Which day? The choices are: Friday, or Monday.')).length
+  await said('first', 'clarify demo')
+  await expect(dialog).toContainText('Listening for your answer…')
+  await expect(dialog.getByRole('group', { name: 'Hermes request' })).toContainText('Which day?')
+  await expect.poll(() => asked('first')).toBe(1)
+  await live(page, 1)
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await expect(dialog.getByRole('button', { name: 'Submit' })).toBeInViewport({ ratio: 1 })
+  await page.screenshot({ path: info.outputPath('question.png') })
+  await button(page, 'Minimize call').click()
+  await page.getByTitle('Scout', { exact: true }).click()
+  const call = page.getByRole('group', { name: 'Live voice chat' })
+  await expect(call).toContainText('Jasper · Question')
+  await said('second', 'The second one')
+  await expect.poll(() => answers().length).toBe(1)
+  expect(answers()[0]).toMatchObject({ profile: 'jasper', params: { prompt_id: 'p2', answer: 'Monday' } })
+  // An answer goes to the running turn. It is not a new request.
+  expect(submits(hq)).toHaveLength(1)
+  await expect.poll(async () => (await frames()).filter((f) => String(f.content).includes('Decision received.')).length).toBe(1)
+  await expect(call).toContainText('Jasper · Listening')
+  expect(await asked('first')).toBe(1)
+  // An approval still needs the person. The voice asks for it and the call goes on.
+  await said('third', 'approval demo')
+  await expect.poll(() => submits(hq).length).toBeGreaterThan(1)
+  await expect.poll(async () => (await frames()).some((f) => String(f.content).includes('Should it go ahead? Say yes or no.'))).toBe(true)
+  await live(page, 1)
+  expect(server.calls.filter((c) => c.method === 'approval.respond')).toEqual([])
+  await call.getByRole('button', { name: 'End call' }).click()
+  await live(page, 0)
+  expect(server.calls.filter((c) => c.method === 'approval.respond')).toEqual([])
+  await expect(draft).not.toHaveValue(/Decision/)
+})
+
+test('a spoken answer waits for a review when automatic requests are off', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page, server } = hq
+  const { dialog, start, emit } = await livePeer(hq)
+  await dialog.getByRole('switch', { name: 'Send spoken requests automatically' }).press('Space')
+  await start()
+  const said = (id: string, delta: string) => emit(
+    { type: 'session.input_transcript.delta', delta },
+    { type: 'session.delegation.created', delegation: { id } },
+  )
+  const answers = () => server.calls.filter((c) => c.method === 'clarify.respond')
+  await said('first', 'clarify demo')
+  await button(page, 'Send to Jasper').click()
+  await expect(dialog).toContainText('Listening for your answer…')
+  await said('second', 'Friday please')
+  await expect(dialog).toContainText('Review spoken answer')
+  await expect(dialog).toContainText('Friday please')
+  expect(answers()).toEqual([])
+  await button(page, 'Decline').click()
+  await expect(dialog).toContainText('Listening for your answer…')
+  await said('third', 'Friday please')
+  await button(page, 'Send answer').click()
+  await expect.poll(() => answers().map((c) => c.params.answer)).toEqual(['Friday'])
+  await expect(dialog).toContainText('Listening · Speak to interrupt')
+  await button(page, 'End call').click()
+  await live(page, 0)
+})
+
+test('a request waiting for review is sent to its own chat from another chat, and a typed stop phrase ends the call', { tag: '@voice-request' }, async ({ hq }, info) => {
+  const { page } = hq
+  const { dialog, start, emit, draft } = await livePeer(hq)
+  await draft.fill('')
+  await dialog.getByRole('switch', { name: 'Send spoken requests automatically' }).press('Space')
+  await start()
+  const said = (id: string, delta: string) => emit(
+    { type: 'session.input_transcript.delta', delta },
+    { type: 'session.delegation.created', delegation: { id } },
+  )
+  await button(page, 'Minimize call').click()
+  await page.getByTitle('Scout', { exact: true }).click()
+  const title = page.locator('.chat-title')
+  await expect(title).toContainText('Scout')
+  await said('away', 'Check the samples.')
+  const call = page.getByRole('group', { name: 'Live voice chat' })
+  await expect(call).toContainText('Jasper · Review request')
+  await page.screenshot({ path: info.outputPath('away-bar.png') })
+  expect(submits(hq)).toEqual([])
+  await call.getByRole('button', { name: 'Open call' }).click()
+  await expect(dialog).toContainText('Send to the chat with Jasper where this call started.')
+  await page.screenshot({ path: info.outputPath('away-review.png') })
+  await button(page, 'Send to Jasper').click()
+  await expect.poll(() => submits(hq).length).toBe(1)
+  expect(submits(hq)[0]).toMatchObject({
+    profile: 'jasper',
+    params: { session_id: 'jasper-main', text: 'Check the samples.', voice_turn: true },
+  })
+  await expect(dialog).toContainText('Listening · Speak to interrupt')
+  await expect(title).toContainText('Scout')
+  await button(page, 'Minimize call').click()
+  await call.getByRole('button', { name: 'Return to the conversation' }).click()
+  await expect(title).toContainText('Jasper')
+  await expect(call.getByRole('button', { name: 'Return to the conversation' })).toHaveCount(0)
+  await live(page, 1)
+  await draft.fill('Hey Hermes, stop listening!')
+  await draft.press('Enter')
+  await live(page, 0)
+  await expect(call).toHaveCount(0)
+  await expect(draft).toHaveValue('')
+  // Only the record of the conversation follows.
+  await expect.poll(() => submits(hq).length).toBe(2)
+  expect(String(submits(hq)[1].params.text)).toMatch(/^\[Voice chat transcript/)
+  await draft.fill('stop')
+  await draft.press('Enter')
+  await expect.poll(() => submits(hq).at(-1)?.params.text).toBe('stop')
+})
+
+test('a typed stop phrase ends a Standard conversation and a longer message does not', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page } = hq
+  await streamingTurn(hq)
+  // A spoken conversation starts beside the chat, so there is no call window to put away.
+  const call = page.getByRole('group', { name: 'Voice chat', exact: true })
+  await expect(call).toContainText('Jasper')
+  await page.getByTitle('Scout', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  const draft = page.locator('#composer')
+  await draft.fill('stop the job')
+  await draft.press('Enter')
+  await expect.poll(() => submits(hq).map((c) => c.profile)).toEqual(['jasper', 'scout'])
+  await expect(call).toBeVisible()
+  await draft.fill('Goodbye.')
+  await draft.press('Enter')
+  await expect(call).toHaveCount(0)
+  await live(page, 0)
+  await expect(draft).toHaveValue('')
+  expect(submits(hq)).toHaveLength(2)
+})
+
+test('Talk carries on in another chat, speaks the reply there and listens again', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page, server } = hq
+  const spoken = await streamingTurn(hq)
+  await page.getByTitle('Scout', { exact: true }).click()
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  await hideWindow(page)
+  const call = page.getByRole('group', { name: 'Voice chat', exact: true })
+  await expect(call).toContainText('Jasper · Speaking')
+  server.complete('jasper', opening + ' ' + tail)
+  const finish = () => page.evaluate(() => {
+    ;(globalThis as VoiceFixture).reading!.onend?.(new Event('end') as SpeechSynthesisEvent)
+  })
+  await finish()
+  await expect.poll(spoken).toEqual([opening, tail])
+  await finish()
+  await expect(call).toContainText('Jasper · Listening')
+  await live(page, 1)
+  await expect(page.locator('.chat-title')).toContainText('Scout')
+  await call.getByRole('button', { name: 'Open call' }).click()
+  await expect(page.getByRole('dialog', { name: 'Voice chat', exact: true })).toContainText('Jasper')
+  await button(page, 'End call').click()
+  await live(page, 0)
+  expect(submits(hq).map((c) => c.profile)).toEqual(['jasper'])
+})
+
+test('talking over a spoken reply stops it and sends what was said as the next turn', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page, server } = hq
+  await setup(hq)
+  const words = ['hold the line', 'Wait, hold a table for four instead.']
+  services(server, (q) => q.path === '/api/audio/transcribe' ? { transcript: words.shift() } : 404)
+  await button(page, 'Start voice chat').click()
+  await openCall(page)
+  await recorded(page)
+  await quiet(page, true)
+  await button(page, 'Finish speaking').click()
+  await expect.poll(() => submits(hq).length).toBe(1)
+  expect(submits(hq)[0].params.interrupted).toBeUndefined()
+  server.send('jasper', 'jasper-main', 'message.delta', {
+    text: opening.slice('Received '.length) + ' and every sample ', segment: 1,
+  })
+  const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
+  await expect(dialog).toContainText('Speaking')
+  await expect(dialog).toContainText('Start talking or press Stop response to cut in.')
+  // A quiet room leaves the reply alone.
+  await live(page, 1)
+  await page.waitForTimeout(1200)
+  await expect(dialog).toContainText('Speaking')
+  expect(server.calls.filter((c) => c.method === 'session.interrupt')).toEqual([])
+  await quiet(page, false)
+  await expect(dialog).toContainText('Listening')
+  await expect.poll(() => page.evaluate(() => !!(globalThis as VoiceFixture).reading)).toBe(false)
+  await expect.poll(() => server.calls.filter((c) => c.method === 'session.interrupt').length).toBe(1)
+  await quiet(page, true)
+  await expect.poll(() => submits(hq).length).toBe(2)
+  expect(submits(hq)[1]).toMatchObject({
+    profile: 'jasper',
+    params: { text: 'Wait, hold a table for four instead.', voice_turn: true, interrupted: true },
+  })
+  await button(page, 'End call').click()
+  await live(page, 0)
+})
+
+// The first message gives a new chat its own key. The conversation goes on in it.
+const fresh = (hq: Session) => submits(hq).map((c) => String(c.params.session_id))
+test('a live call started in a new chat goes on in that chat after its first request', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page } = hq
+  const { dialog, draft, start, emit, frames, releases } = await livePeer(hq)
+  await expect(button(page, 'Start GPT-Live')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await packet(hq, { kind: 'navigate', action: 'desk.here' })
+  await expect(page.locator('.chat')).toContainText('New chat')
+  await expect(draft).toHaveValue('')
+  await button(page, 'Start voice chat').click()
+  await start()
+  const said = (id: string, delta: string) => emit(
+    { type: 'session.input_transcript.delta', delta },
+    { type: 'session.delegation.created', delegation: { id } },
+  )
+  const heard = async (id: string, text: string) =>
+    (await frames()).filter((f) => f.delegation_id === id && String(f.content).includes(text)).length
+  await said('first', 'Check the samples.')
+  await expect.poll(() => heard('first', 'Received Check the samples.')).toBe(1)
+  await expect(dialog).toContainText('Listening')
+  await live(page, 1)
+  await button(page, 'Minimize call').click()
+  await page.getByTitle('Scout', { exact: true }).click()
+  await said('second', 'Now count them.')
+  await expect.poll(() => heard('second', 'Received Now count them.')).toBe(1)
+  const call = page.getByRole('group', { name: 'Live voice chat' })
+  await expect(call).toContainText('Jasper · Listening')
+  await call.getByRole('button', { name: 'End call' }).click()
+  await live(page, 0)
+  await expect.poll(releases).toEqual(['call-1'])
+  await expect.poll(() => submits(hq).length).toBe(3)
+  expect(String(submits(hq)[2].params.text)).toMatch(/^User: .*Now count them\.$/m)
+  expect(new Set(fresh(hq)).size).toBe(1)
+  expect(fresh(hq)[0]).not.toBe('jasper-main')
+})
+
+test('a call that ends while its new chat is still being made saves its words there once', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page, server } = hq
+  const { dialog, start, emit } = await livePeer(hq)
+  await expect(button(page, 'Start GPT-Live')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await packet(hq, { kind: 'navigate', action: 'desk.here' })
+  await button(page, 'Start voice chat').click()
+  await start()
+  let make!: () => void
+  const made = new Promise<void>((resolve) => { make = resolve })
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) =>
+    method === 'session.create' ? made.then(() => answer(profile, method, params)) : answer(profile, method, params)
+  await emit(
+    { type: 'session.input_transcript.delta', delta: 'Check the samples.' },
+    { type: 'session.delegation.created', delegation: { id: 'first' } },
+  )
+  await expect.poll(() => server.calls.some((c) => c.method === 'session.create')).toBe(true)
+  await button(page, 'End call').click()
+  await expect(dialog).toHaveCount(0)
+  await live(page, 0)
+  expect(submits(hq)).toEqual([])
+  make()
+  await expect.poll(() => submits(hq).length).toBe(2)
+  expect(String(submits(hq)[1].params.text)).toMatch(/^\[Voice chat transcript · 0:\d\d\]\n/)
+  expect(new Set(fresh(hq)).size).toBe(1)
+  expect(fresh(hq)[0]).not.toBe('jasper-main')
+})
+
+test('Talk started in a new chat reads the first reply and listens again', { tag: '@voice-request' }, async ({ hq }) => {
+  const { page, server } = hq
+  await setup(hq)
+  services(server, (q) => q.path === '/api/audio/transcribe' ? { transcript: 'Check the samples.' } : q.path === '/api/config' ? turnTaking : 404)
+  await packet(hq, { kind: 'navigate', action: 'desk.here' })
+  await expect(page.locator('.chat')).toContainText('New chat')
+  await button(page, 'Start voice chat').click()
+  await openCall(page)
+  await recorded(page)
+  await button(page, 'Finish speaking').click()
+  const dialog = page.getByRole('dialog', { name: 'Voice chat', exact: true })
+  await expect.poll(() => page.evaluate(() => (globalThis as VoiceFixture).reading?.text)).toBe('Received Check the samples.')
+  await expect(dialog).toContainText('Speaking')
+  await page.evaluate(() => {
+    ;(globalThis as VoiceFixture).reading!.onend?.(new Event('end') as SpeechSynthesisEvent)
+  })
+  await expect(dialog).toContainText('Listening')
+  await live(page, 1)
+  await button(page, 'End call').click()
+  await live(page, 0)
+  expect(fresh(hq)).toHaveLength(1)
+  expect(fresh(hq)[0]).not.toBe('jasper-main')
 })
 
 test('recording a Mac dictation shortcut rejects conflicts, supports Cancel and Off and keeps the Chat menu', async ({
@@ -1254,7 +1750,9 @@ test('all sixteen Mac completion tones render audible samples offline, close, ho
   await expect(page.locator('.assistant .bubble').last()).toContainText('Silent sample.')
   await expect(page.locator('#composer')).toHaveValue('Quiet test')
   expect(await tones()).toHaveLength(count)
-  expect(requests.some(r=>r.path.includes('audio')||r.path.includes('transcribe'))).toBe(false)
+  // Settings asks which voice engines the gateway can run. No sound or words go with it.
+  const sound=requests.filter(r=>!(r.method==='GET'&&r.path==='/api/audio/voice-live/status'))
+  expect(sound.some(r=>r.path.includes('audio')||r.path.includes('transcribe'))).toBe(false)
 })
 
 const opening = 'Received a full report from the print shop,'
@@ -1262,7 +1760,7 @@ const tail = 'and every sample is ready.'
 async function streamingTurn(hq: Session) {
   const { page, server } = hq
   await setup(hq)
-  services(server, q => q.path === '/api/audio/transcribe' ? { transcript: 'hold the line' } : 404)
+  services(server, q => q.path === '/api/audio/transcribe' ? { transcript: 'hold the line' } : q.path === '/api/config' ? turnTaking : 404)
   await button(page, 'Start voice chat').click()
   await recorded(page)
   await button(page, 'Finish speaking').click()
@@ -1285,7 +1783,9 @@ test('Talk speaks the opening before completion and reads the remaining words on
     state.reading!.onend?.(new Event('end') as SpeechSynthesisEvent)
   })
   server.complete('jasper', opening + ' ' + tail)
-  await expect(button(page, 'Stop response')).toHaveCount(0)
+  await expect(page.locator('.assistant .bubble').last()).toContainText(tail)
+  // The rest is still to be read, so it can still be stopped.
+  await expect(button(page, 'Stop response')).toBeVisible()
   expect(await spoken()).toEqual([opening])
   await finish()
   await expect.poll(spoken).toEqual([opening, tail])
@@ -1310,6 +1810,7 @@ test('Talk stops a speaking reply without replaying it when listening resumes', 
 test('Talk discards the remaining words if the gateway disconnects mid-speech', { tag: '@talk-turn' }, async ({ hq }) => {
   const { page, server } = hq
   const spoken = await streamingTurn(hq)
+  await openCall(page)
   await packet(hq, { kind: 'connection', profile: 'jasper', state: 'reconnecting' })
   await expect(page.getByRole('dialog', { name: 'Voice chat' })).toContainText('Call paused')
   await packet(hq, { kind: 'connection', profile: 'jasper', state: 'online' })
@@ -1323,6 +1824,7 @@ test('Talk discards the remaining words if the gateway disconnects mid-speech', 
 test('Talk pauses instead of repeating a rewritten opening', { tag: '@talk-turn' }, async ({ hq }) => {
   const { page, server } = hq
   const spoken = await streamingTurn(hq)
+  await openCall(page)
   server.complete('jasper', 'Correction, the samples are still being made.')
   await expect(page.getByRole('dialog', { name: 'Voice chat' })).toContainText('The reply changed')
   await live(page, 0)
@@ -1336,10 +1838,12 @@ test('Talk cancels a pending gateway opening before the rest can be requested', 
   let release!: () => void
   const calls = services(server, q => {
     if (q.path === '/api/audio/transcribe') return { transcript: 'hold the line' }
+    if (q.path === '/api/config') return turnTaking
     if (q.path === '/api/audio/speak') return new Promise(resolve => { release = () => resolve(503) })
     return 404
   })
   await button(page, 'Start voice chat').click()
+  await openCall(page)
   await recorded(page)
   await button(page, 'Finish speaking').click()
   await expect.poll(() => server.calls.some(c => c.method === 'prompt.submit')).toBe(true)

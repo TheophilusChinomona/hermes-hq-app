@@ -156,3 +156,13 @@ export async function wholeChat(page:Page,older:(cursor:string)=>Promise<Page>,v
   for(const part of pages.reverse())for(const m of part)rows.set(m.id,m)
   return [...rows.values()]
 }
+
+// A Hermes chat keeps its revision until it changes. OpenClaw hands out a new one for every read, so there the
+// newest messages have to match instead.
+type Listed = { revision: number; generation: number; rows: Pick<Message, 'role' | 'text'>[] }
+export function sameListedChat(before: Listed, after: Listed, claw: boolean) {
+  if (before.generation !== after.generation) return false
+  if (!claw) return before.revision === after.revision
+  const mark = ({ rows }: Listed) => JSON.stringify([rows.length, rows.slice(-3).map((row) => [row.role, row.text])])
+  return mark(before) === mark(after)
+}

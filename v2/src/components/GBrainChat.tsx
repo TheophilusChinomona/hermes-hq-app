@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { lazy, Suspense, useRef, useState, type ReactNode } from 'react'
 import { BookmarkCheck, FileText, Search } from 'lucide-react'
 import type { Thread } from '../shared/types'
@@ -430,7 +431,7 @@ export function GBrainSave(props: Context & { initial?: string; onSaved?: () => 
             {access.feedback}
             {error && (
               <p className="error" role="alert">
-                {error}
+                {errorWords(error)}
               </p>
             )}
           </>

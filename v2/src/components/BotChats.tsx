@@ -10,16 +10,20 @@ import {useProfileResults} from './sessionDirectory'
 import {useBotDirectory} from './botDirectory'
 import {mergeSession,ordinaryChat,primaryChat} from '../shared/sessionVisibility'
 import { composerMessage } from '../shared/backgroundText'
-import {useEffect,useMemo,useState} from 'react'
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import {chatLine,chatLineKey,chatLines,chatLineTint,lineStatus} from '../shared/chatLines'
+import {ChatLineMark} from './ChatLineMark'
 import {ListChecks,History,CornerDownRight,Pin,MinusCircle,MessageCircle} from 'lucide-react'
 import {get,modal,pref,selectBot,sessionDirectoryScope,useHQ,type Preferences} from '../store'
 import {cardsFor,cardId} from '../shared/chatCards'
 import {cardChoices,decisionState,expiresAt} from '../shared/cardActions'
 import {dismissedTools} from '../shared/questions'
 import {keyFor,millis,storedId} from '../shared/identity'
-import type {Bot,Thread} from '../shared/types'
+import type {Bot,Face,Thread} from '../shared/types'
 import {placement,placements,shortcuts,underBot} from '../shared/chatPlacement'
 import {useSessionChanges} from '../sessionChanges'
+import {fileSpring} from '../fileSpring'
+import {useLiveWaiting,waitingKeys} from '../liveWaiting'
 import {sessionListMarks,type SessionRow} from '../sessionActions'
 import {keyboardContext,Row,Select,type Action} from './ui'
 
@@ -81,6 +85,8 @@ export function useAttention(profile?:string, enabled = true){
        if (until > Date.now()) set.add(key)
        if (until) next = Math.min(next, until)
      }
+     for (const key of waitingKeys(useLiveWaiting.getState().chats, get().threads))
+       if (!profile || key.startsWith(profile+'::')) set.add(key)
      if (Number.isFinite(next)) expiry=setTimeout(run,Math.max(1,Math.min(next-Date.now()+1,2147483647)))
      apply(prev=>prev.size===set.size&&[...prev].every(k=>set.has(k))?prev:set)
    }).catch(()=>{})
@@ -96,11 +102,12 @@ export function useAttention(profile?:string, enabled = true){
     const prior=old.threads[key]
     return (!profile || t.profile===profile || prior?.profile===profile) && t!==prior &&
       (!prior || t.profile!==prior.profile || t.rows!==prior.rows || t.queued!==prior.queued ||
-       t.prompts!==prior.prompts || t.readonly!==prior.readonly || t.archived!==prior.archived)
+       t.prompts!==prior.prompts || t.sid!==prior.sid || t.loading!==prior.loading || t.promptDisconnected!==prior.promptDisconnected || t.readonly!==prior.readonly || t.archived!==prior.archived)
    }))schedule()
   })
+  const offLive=useLiveWaiting.subscribe(schedule)
   onVisibilityChange(run)
-  return ()=>{version++;off();clearTimeout(soon);clearTimeout(expiry);offVisibilityChange(run)}
+  return ()=>{version++;off();offLive();clearTimeout(soon);clearTimeout(expiry);offVisibilityChange(run)}
  },[profile, enabled])
  return enabled ? keys : EMPTY_KEYS
 }
@@ -109,7 +116,10 @@ export function ChatPlacement(){
  return <>
  <Row right={<Select label={uiText("Pinned Bots")} value={p.pinnedLook} change={v=>pref({pinnedLook:v==='rows'?'rows':'faces'})} options={[['faces',uiText("Faces")],['rows',uiText("Rows")]]}/>}>{uiText("Pinned Bots")}</Row>
  <Row right={<Select label={uiText("Chats under Bots")} value={placement(p.chatsUnder)} change={v=>pref({chatsUnder:v})} options={placements}/>}
-  detail={uiText("Applies to rows. Each Bot can have its own choice.")}>{uiText("Chats under Bots")}</Row></>
+  detail={uiText("Applies to rows. Each Bot can have its own choice.")}>{uiText("Chats under Bots")}</Row>
+ <Row right={<Select label={uiText("Line beside chats")} value={chatLine(p.appearance[chatLineKey])}
+   change={v=>pref({appearance:{...get().prefs.appearance,[chatLineKey]:v}})} options={chatLines.map(([id,label])=>[id,uiText(label)])}/>}
+  detail={uiText("The line beside each bot’s chats in the sidebar")}>{uiText("Line beside chats")}</Row></>
 }
 export function chatModeMenu(bot:Pick<Bot,'id'|'name'|'pinned'>,p:Pick<Preferences,'botChats'>):Action{
  const options:[string,string][]=[['','Same as all Bots'],...placements]
@@ -197,31 +207,53 @@ function Children({bot,mode,ids}:{bot:Bot;mode:string;ids:string[]}){
    return {rows:map,...list}
  },[page,profile,bot.session,threads,pending,cards,needs,mode,ids,tasks,unread])
  if(!page)return null
- return <BotChatRows label={bot.name} shown={shown} more={more} partial={page.more&&mode!=='off'}
-   selected={sid=>selected===keyFor(profile,sid)} open={sid=>void selectBot(profile,sid)} history={()=>modal('sessions',profile)}
+ return <BotChatRows label={bot.name} face={bot} shown={shown} more={more} partial={page.more&&mode!=='off'}
+   selected={sid=>selected===keyFor(profile,sid)} open={sid=>void selectBot(profile,sid)} files={sid=>fileSpring({profile,sid},()=>selectBot(profile,sid))} history={()=>modal('sessions',profile)}
    context={(e,c)=>menu.open(e,bot,{...rows.get(c.sid)!,running:c.running,unread:c.unread,pinned:c.pinned},shortcutAction(bot,c.sid))}>
    {menu.view}
  </BotChatRows>
 }
 
 type Child = import('../shared/chatPlacement').SidebarChat
-export function BotChatRows({label,shown,more,partial,selected,open,history,context,children}:{
+export function BotChatRows({label,shown,more,partial,selected,open,history,context,children,face,files}:{
  label:string; shown:Child[]; more:number; partial:boolean; selected?:(sid:string)=>boolean
  open:(sid:string)=>void; history:()=>void; context?:(e:React.MouseEvent<HTMLButtonElement>,c:Child)=>void; children?:React.ReactNode
+ face?:Pick<Face,'color'>&Partial<Pick<Face,'head'>>
+ /** What takes files held over a chat. Only this window's own chats do. */
+ files?:(sid:string)=>React.HTMLAttributes<HTMLElement>
 }){
- if(!shown.length)return null
- return <div className="bot-children" role="group" aria-label={'Chats under '+label}>
+ const line=useHQ(s=>chatLine(s.prefs.appearance[chatLineKey]))
+ const box=useRef<HTMLDivElement>(null)
+ const [height,measure]=useState(30)
+ const some=shown.length>0
+ // Rows share one height, which follows the text size.
+ useLayoutEffect(()=>{
+  const row=box.current?.querySelector('button')
+  if(!row)return
+  const read=()=>measure(row.offsetHeight||30)
+  read()
+  const watch=new ResizeObserver(read)
+  watch.observe(row)
+  return ()=>watch.disconnect()
+ },[some])
+ if(!some)return null
+ const rest=more>0||partial
+ const draw=(index:number,c?:Child)=><ChatLineMark style={line} height={height+1} first={!index} last={index===shown.length-(rest?0:1)}
+   more={!c} status={c?lineStatus(c):'quiet'}/>
+ return <div ref={box} className="bot-children" role="group" aria-label={'Chats under '+label} data-line={line}
+  style={{'--chat-line':chatLineTint(face)} as React.CSSProperties}>
   {children}
-  {shown.map(c=><button type="button" key={c.sid} aria-current={selected?.(c.sid)}
+  {shown.map((c,i)=><button type="button" key={c.sid} {...(c.task?undefined:files?.(c.sid))} aria-current={selected?.(c.sid)}
     onKeyDown={context&&!c.task?keyboardContext:undefined}
     onContextMenu={context&&!c.task?e=>context(e,c):undefined}
     className={c.unread?'unread':''} title={c.name} onClick={()=>open(c.sid)}>
+    {draw(i,c)}
     {c.task&&<ListChecks size={14} aria-hidden="true"/>}
     {c.attention?<MessageCircle size={13} className="attention" aria-label={uiText("Needs you")}/>:c.pinned&&shown.length>1?<Pin size={12}/>:null}
     <span className="ellipsis">{c.name}</span>
     {c.task&&c.running&&<span role="img" aria-label={uiText("Working")}>…</span>}
     {c.task&&c.unread?<span className="unread-dot" role="img" aria-label={uiText("Unread")}/>:c.unread&&<span className="sr-only">{uiText("Unread")}</span>}
   </button>)}
-  {(more>0||partial)&&<button onClick={history}>{partial?uiText("All chats"):more+' more'}</button>}
+  {rest&&<button type="button" onClick={history}>{draw(shown.length)}{partial?uiText("All chats"):more+' more'}</button>}
  </div>
 }

@@ -1,13 +1,18 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, ChevronLeft, RefreshCw } from 'lucide-react'
+import { ArrowUpRight, BookOpen, ChevronLeft, RefreshCw } from 'lucide-react'
 import { useHQ } from '../store'
-import type { PhoneChoices, PhoneDirectory, PhoneReview, PhoneResponse, SavedPhone } from '../shared/phone'
+import { PhoneGuide } from './PhoneGuide'
+import type { PhoneChoices, PhoneDirectory, PhoneFix, PhoneReview, PhoneResponse, SavedPhone } from '../shared/phone'
 import { PhoneFeedback, PhoneHistory, ReviewPhone, returnToCall, usePhone } from './PhoneControls'
 import { Row, Section, Select, Toggle, Spinner } from './ui'
 import { errorText } from '../shared/identity'
 
 type Pair = [string, string]
+const fixLabels: Record<PhoneFix, string> = {
+  connection: 'Fix Voice Connection', link: 'Link Number', optimize: 'Optimize Assistant', recording: 'Sync Recording',
+  number: 'Choose Number', assistant: 'Choose Assistant', portal: 'Open samplehost',
+}
 const outboundFor = (directory: PhoneDirectory, connection?: string) => {
   const app = directory.connections.find((c) => c.id === connection)
   return (
@@ -20,6 +25,13 @@ const selectOptions = (rows: { id: string; name: string }[], create?: string): P
   ...rows.map((item): Pair => [item.id, item.name]),
   ...(create ? [['new', create] as Pair] : []),
 ]
+/** Names, countries and numbers stay as samplehost has them. */
+function checkLabel(label: string) {
+  const country = /^This profile does not allow calls to (.+)\.$/.exec(label)?.[1]
+  if (country) return uiText('This profile does not allow calls to %@.').replace('%@', () => country)
+  const [name, ...rest] = label.split(' · ')
+  return [uiText(name), ...rest].join(' · ')
+}
 function initial(directory: PhoneDirectory, setup?: SavedPhone): PhoneChoices {
   const number = directory.numbers.find((n) => n.id === setup?.number) ?? directory.numbers[0]
   const connection = directory.connections.find((c) => c.id === (setup?.connection || number?.connection))
@@ -38,14 +50,17 @@ function SetupFields({
   directory,
   setup,
   busy,
+  preset,
   submit,
 }: {
+  /** Where a failed check leads. */
+  preset?: Partial<PhoneChoices>
   directory: PhoneDirectory
   setup?: SavedPhone
   busy: boolean
   submit: (choices: PhoneChoices) => void
 }) {
-  const [choices, change] = useState(() => initial(directory, setup))
+  const [choices, change] = useState<PhoneChoices>(() => ({ ...initial(directory, setup), ...preset }))
   const update = (fields: Partial<PhoneChoices>) => change((prev) => ({ ...prev, ...fields }))
   const connection = directory.connections.find((c) => c.id === choices.connection)
   const routed = directory.numbers.find(n => n.id === choices.number)?.connection
@@ -307,6 +322,39 @@ function AccountSettings({ profile, back }: SettingsProps) {
   const { busy } = request
   const setup = data?.setup
   const directory = data?.directory
+  const [guide, showGuide] = useState(false)
+  const [preset, start] = useState<{ choices: Partial<PhoneChoices>; focus?: string; turn: number }>()
+  useEffect(() => {
+    if (!preset?.focus) return
+    const field = form.current?.querySelector<HTMLElement>('[aria-label="' + CSS.escape(uiText(preset.focus)) + '"]')
+    field?.focus()
+    field?.scrollIntoView({ block: 'center' })
+  }, [preset])
+  async function prepare(choices: PhoneChoices) {
+    const result = await request.run({ profile, action: 'prepare', choices })
+    if (result?.review) show(result.review)
+  }
+  /** Lead from a failed check to what puts it right. Changes to the account always go through the review. */
+  async function fix(kind: PhoneFix) {
+    if (!directory?.numbers.length || !setup) return void request.run({ profile, action: 'portal' })
+    if (kind === 'portal') return void request.run({ profile, action: 'portal' })
+    const place = (focus: string, choices: Partial<PhoneChoices> = {}) => start((old) => ({ choices, focus, turn: (old?.turn ?? 0) + 1 }))
+    if (kind === 'number') return place('Caller number')
+    if (kind === 'assistant') return place('Phone assistant')
+    const connection = directory.connections.find((c) => c.id === setup.connection)
+    if (kind === 'connection' && !connection) return place('Voice connection')
+    const outbound = outboundFor(directory, connection?.id)
+    // samplehost sends call details to this address, so only the person can choose it.
+    if (kind === 'connection' && connection!.needsWebhook) return place('Call events webhook', { repair: true, outbound })
+    const country = directory.numbers.find((n) => n.id === setup.number)?.country ?? ''
+    if (kind === 'connection' && outbound === 'new' && !/^[A-Z]{2}$/.test(country)) return place('Destination country', { repair: true, outbound })
+    await prepare({
+      ...initial(directory, setup), number: setup.number, connection: setup.connection, assistant: setup.assistant, outbound, country,
+      questionURL: setup.questions ? undefined : '',
+      ...(kind === 'connection' && { repair: true }),
+      ...(kind === 'optimize' && { optimize: true }),
+    })
+  }
   return (
     <div className="phone-settings">
       {!review && (
@@ -347,6 +395,8 @@ function AccountSettings({ profile, back }: SettingsProps) {
           >
             Open samplehost portal
           </Row>
+          <Row label={uiText("Setup & how to use guide")} icon={BookOpen} action={() => showGuide(true)}
+            detail={uiText("Set up samplehost, place a call from a chat and follow it live.")}>{uiText("Setup & how to use guide")}</Row>
           {!data && !request.error && (
             <Row>
               <Spinner />
@@ -438,16 +488,21 @@ function AccountSettings({ profile, back }: SettingsProps) {
               </Row>
               {directory && <Row right={directory.balance}>{uiText("Balance")}</Row>}
               {data.checks && <Row detail={!setup || data.checks.some(check => !check.ok)
-                ? 'Review the items marked Check before placing a call.'
+                ? uiText('Review the items that need attention before placing a call.')
                 : 'The selected phone resources passed the checks.'}>{uiText("Check my setup")}</Row>}
               {data.checks?.map((check) => (
                 <Row
                   key={check.label}
-                  right={
-                    <span className={check.ok ? 'muted' : 'danger'}>{check.ok ? uiText("Ready") : 'Check'}</span>
-                  }
+                  detail={(!check.ok || check.fix) && check.hint && uiText(check.hint)}
+                  right={!check.fix || readOnly || (check.fix !== 'portal' && (data.active || confirm)) ? (
+                    <span className={check.ok || check.unknown ? 'muted' : 'danger'}>
+                      {check.ok ? uiText("Ready") : check.unknown ? uiText("Couldn’t check") : uiText("Needs fixing")}</span>
+                  ) : (
+                    <button className="secondary" disabled={busy} aria-label={uiText(fixLabels[check.fix]) + ' · ' + check.label}
+                      onClick={() => void fix(check.fix!)}>{uiText(fixLabels[check.fix])}</button>
+                  )}
                 >
-                  {check.label}
+                  {checkLabel(check.label)}
                 </Row>
               ))}
               {!readOnly && (
@@ -473,6 +528,26 @@ function AccountSettings({ profile, back }: SettingsProps) {
           )}
           {readOnly && <Row>{uiText("Phone setup is read-only.")}</Row>}
         </Section>
+        {data?.connected && setup && !replacing && !confirm && (
+          <Section title={uiText("Chat Results")}>
+            <Row
+              detail={uiText("The original chat receives the outcome, answers and transcript. Turning this off takes effect immediately and cancels unsent results. You can also opt out when reviewing a call.")}
+              right={
+                <Toggle
+                  label={uiText("Send Call Results to the Chat")}
+                  on={data.sendResults !== false}
+                  disabled={busy || readOnly}
+                  change={async (on) => {
+                    const result = await request.run({ profile, action: 'sharing', on })
+                    if (result) load((old) => ({ ...old, ...result }))
+                  }}
+                />
+              }
+            >
+              {uiText("Send Call Results to the Chat")}
+            </Row>
+          </Section>
+        )}
         {confirm ? (
           <div className="phone-actions">
             <button className="secondary" onClick={() => ask(undefined)}>
@@ -500,6 +575,7 @@ function AccountSettings({ profile, back }: SettingsProps) {
           !readOnly && (
             <SetupFields
               key={JSON.stringify([
+                preset?.turn,
                 setup,
                 directory.numbers,
                 directory.assistants,
@@ -509,14 +585,13 @@ function AccountSettings({ profile, back }: SettingsProps) {
               directory={directory}
               setup={setup}
               busy={busy}
-              submit={async (choices) => {
-                const result = await request.run({ profile, action: 'prepare', choices })
-                if (result?.review) show(result.review)
-              }}
+              preset={preset?.choices}
+              submit={prepare}
             />
           )
         )}
       </div>
+      {guide && <PhoneGuide close={() => showGuide(false)} portal={readOnly ? undefined : () => void request.run({ profile, action: 'portal' })} />}
       <PhoneFeedback {...request} />
       {!review && !confirm && !replacing && !!data?.calls?.length && (
         <>

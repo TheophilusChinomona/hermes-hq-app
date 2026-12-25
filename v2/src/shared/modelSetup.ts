@@ -1,5 +1,16 @@
 import type { JobModel } from './jobs'
-export const efforts = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const
+export const efforts = [
+  '',
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent',
+] as const
 export const tiers = ['', 'normal', 'fast', 'ultrafast'] as const
 export const protocols = ['', 'chat_completions', 'codex_responses', 'anthropic_messages'] as const
 export type Slot = JobModel & { effort: string; enabled: boolean }
@@ -63,6 +74,19 @@ export type Routes = {
   team: ProfileMap
   presets?: { names: string[]; active: string }
   legacy?: boolean
+}
+/** Whether Subagents still needs the official plugin that adds Model routes and Profile routes. */
+export function needsDelegationPlugin({ legacy, backend, blocked, backends }: Routes) {
+  if (legacy) return false
+  const modes = ['model_map', 'profile_routes']
+  if (modes.includes(backend) && blocked) return true
+  return modes.some((name) => !backends.find((row) => row.name === name)?.available)
+}
+export function delegationPlugin(rows: { name: string; key?: string | null; enabled: boolean }[]) {
+  const name = 'advanced-delegation'
+  const row = rows.find((plugin) => plugin.name === name || plugin.key === name)
+  if (!row) return { kind: 'missing' as const }
+  return row.enabled ? { kind: 'waiting' as const } : { kind: 'off' as const, key: row.key || row.name }
 }
 export type DelegationLimits = {
   max_iterations: number | null

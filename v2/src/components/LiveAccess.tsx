@@ -147,12 +147,6 @@ export function LiveAccessSettings({ bot, engine }: { bot: Bot; engine: VoiceEng
           />
         </Row>
       )}
-      {value.voice && (
-        <Row right={<span className="muted">{value.voice}</span>}
-          detail={value.picked ? uiText('Chosen for this bot.') : uiText('The gateway’s default voice.')}>
-          {uiText('%@ voice').replace('%@', name)}
-        </Row>
-      )}
       {error && <Feedback loading={false} error={error} />}
     </>
   )

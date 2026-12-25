@@ -1,10 +1,12 @@
+import { computerText } from '../computerText'
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
-import {appMethods,type GroupState as GroupsStateResult} from '../shared/appGroups'
+import {appMethods,groupPhotoLimit,type GroupState as GroupsStateResult} from '../shared/appGroups'
 import type { RoomMember } from '../../vendor/hermes/gateway-contract.generated'
-import { GroupFace } from './Sidebar'
+import { GroupFace, pinAction } from './Sidebar'
 import {isMuted} from '../shared/notifications'
-import {squareAvatar} from '../avatar'
+import {groupPhoto} from '../avatar'
 import { errorText, keyFor, linkedMemberName, localMemberProfile, millis } from '../shared/identity'
 import { groupActivityText, approvalModes, availableLead, byteCount, decisionAllowed, decisionCard, groupDecision, purposeOf, roomContext, type GroupDecision, type RoomRequest } from '../shared/rooms'
 import type { Bot, Thread } from '../shared/types'
@@ -141,7 +143,7 @@ export function GroupDecisions({t, chatKey, bot}:{t:Thread;chatKey:string;bot:Bo
     </>:pause?<div className="prompt-options">This discussion reached its round limit.
       {!locked&&<button className="secondary" disabled={sending} onClick={()=>void run({id,action:'continue',discussion:pause})}>{uiText("Continue discussion")}</button>}
     </div>:t.groupActions?.length?<p>{uiText("Open Group info to check the pending request.")}</p>:null}
-    {error&&<p className="error" role="alert">{error}</p>}
+    {error&&<p className="error" role="alert">{errorWords(error)}</p>}
     {(error||!choices.length&&!pause)&&<button className="link" disabled={sending} onClick={()=>{fail('');void loadChat(chatKey,true)}}>{uiText("Refresh group")}</button>}
   </div>
 }
@@ -181,7 +183,7 @@ function MemberPolicy({id,member,locked,name}:{id:string;member:RoomMember;locke
       <div className="group-tools"><button className="secondary" disabled={busy} onClick={()=>choose('')}>{uiText("Cancel")}</button>
         <button className="primary" disabled={locked||busy} onClick={()=>void change()}>{uiText("Apply to")} {name}</button></div></>}
     </>}
-    {error&&<p className="error" role="alert">{error}</p>}
+    {error&&<p className="error" role="alert">{errorWords(error)}</p>}
   </div>
 }
 function Member({member,roster,id,locked,app}:{member:RoomMember;roster:RoomMember[];id:string;locked:boolean;app?:boolean}){
@@ -210,8 +212,8 @@ export function RoomIdentity({bot,editable,afterRename}:{bot:Bot;editable:boolea
    if(!value)return
    wait(true)
    fail('')
-   try{setPhoto(await squareAvatar(value,256))}
-   catch(e){fail(errorText(e))}
+   try{setPhoto(await groupPhoto(value,groupPhotoLimit))}
+   catch(e){fail(uiText(errorText(e)))}
    finally{wait(false);if(file.current)file.current.value=''}
  }
  const renamed=name.trim()!==bot.name
@@ -221,9 +223,10 @@ export function RoomIdentity({bot,editable,afterRename}:{bot:Bot;editable:boolea
    fail('')
    try{
      if(renamed)await editBot(bot.id,{name:name.trim()})
-     if(photo!==undefined){setGroupPhoto(bot.id,photo);setPhoto(undefined)}
-     if(renamed)afterRename()
-     toast('Group details saved')
+     let here=false
+     if(photo!==undefined){here=await setGroupPhoto(bot.id,photo);setPhoto(undefined)}
+     if(renamed||photo!==undefined&&bot.appRoom)afterRename()
+     toast(here?computerText("The shared group history is full, so only this Mac shows the photo."):uiText("Group details saved"))
    }catch(e){fail(errorText(e))}
    finally{wait(false)}
  }
@@ -235,11 +238,11 @@ export function RoomIdentity({bot,editable,afterRename}:{bot:Bot;editable:boolea
      <button disabled={busy} className="secondary" onClick={()=>file.current?.click()}>{uiText("Choose photo")}</button>
      {image&&<button disabled={busy} className="link" onClick={()=>setPhoto(null)}>{uiText("Remove photo")}</button>}
    </div>
-   <p className="hint">{uiText("The group photo stays on this device.")}</p>
+   <p className="hint">{bot.appRoom?uiText("The group photo shows on your other devices too."):uiText("The group photo stays on this device.")}</p>
    <label className="field-label" htmlFor="group-name">{uiText("Group name")}</label>
    <input id="group-name" className="field" maxLength={80} disabled={busy||!editable} value={name} onChange={e=>type(e.target.value)}/>
    <div className="group-tools"><button disabled={busy||!name.trim()||!renamed&&photo===undefined||renamed&&!editable} className="secondary" onClick={()=>void apply()}>{uiText("Save name and photo")}</button></div>
-   {error&&<p role="alert" className="error">{error}</p>}
+   {error&&<p role="alert" className="error">{errorWords(error)}</p>}
  </details>
 }
 function GroupActivity({state}:{state:GroupsStateResult}){
@@ -269,6 +272,7 @@ const routes={everyone:'Everyone',auto:'Automatic',lead:'Lead Bot'}
 function GroupForm({state,methods,bot,reload}:{state:GroupsStateResult;methods:string[];bot:Bot;reload:()=>void}){
   const {room,driver_status:driver}=state
   const id=room.room_id
+  const pin=pinAction(bot)
   const [before,acknowledge]=useState(()=>roomContext(state.context))
   const [context,change]=useState(before)
   const [confirm,type]=useState('')
@@ -349,7 +353,7 @@ function GroupForm({state,methods,bot,reload}:{state:GroupsStateResult;methods:s
     {room.members.map(m=><Member key={seat(m)} member={m} roster={room.members} id={id} locked={!!offline||saving} app={!!state.app}/>)}
     <details onToggle={e=>showActivity(e.currentTarget.open)}><summary>{uiText("Activity")}</summary>{activity&&<GroupActivity state={state}/>}</details>
     <div className="group-tools"><button className="link" onClick={()=>muteBot(bot.id)}>{muted?'Unmute group':'Mute group'}</button>
-    <button className="link" disabled={saving} onClick={()=>void editBot(bot.id,{pinned:!bot.pinned,hidden:false}).catch(toast)}>{bot.pinned?uiText("Unpin group"):uiText("Pin group")}</button></div>
+    <button className="link" disabled={saving} onClick={pin.action}>{pin.label}</button></div>
     {driver?.last_error&&<p className="error">{driver.last_error}</p>}
     {driver?.pending_actions?.length?<p className="hint">{uiText("Review pending requests in this group’s chat.")}</p>:null}
     {!offline&&methods.includes('groups.disband')&&<details className="group-close">
@@ -362,7 +366,7 @@ function GroupForm({state,methods,bot,reload}:{state:GroupsStateResult;methods:s
           onClick={()=>void submit(true)}>{uiText("Disband group")}</button></div>
       </>}
     </details>}
-    {error&&<div role="alert"><p className="error">{error}</p><button className="link" onClick={reload}>{uiText("Reload group info")}</button></div>}
+    {error&&<div role="alert"><p className="error">{errorWords(error)}</p><button className="link" onClick={reload}>{uiText("Reload group info")}</button></div>}
     {saving&&<Spinner/>}
   </>
 }

@@ -1,27 +1,27 @@
-import {current,get,loadMain,modal,navigate,newDraftKey,openAgent,pref,quickSend,selectBot,set,startDraft,send} from '../../store'
+import {openBotVoice} from '../../botVoice'
+import {current,get,loadMain,navigate,newDraftKey,openAgent,pref,quickSend,selectBot,set,startDraft,send} from '../../store'
 import { commandInput, commandRefusal, resolveCommand } from '../../shared/hermesCommands'
 import { needsReview } from '../../shared/commandPlan'
 import { saveCommand } from '../../shared/transcript'
 import {hasSessionDraft} from '../../sessionActions'
-import {canUseMicrophone,isRemote,isOpenClaw,canOpenWork} from '../../shared/availability'
+import {canUseMicrophone,isRemote,isOpenClaw} from '../../shared/availability'
 import {jobKey,quickPageOf,routineIssue,stepIssue,tag,verifiedLink,type QuickAction,type QuickStep} from '../../shared/quickActions'
-import {workPages,type Destination} from '../../workspace'
+import {openPage,pageAvailable} from './pages'
 import {tilePage} from '../../shared/tiles'
-import {keyFor} from '../../shared/identity'
+import {isRoomKey,keyFor} from '../../shared/identity'
 import {folderHint} from '../../shared/folderPreferences'
 import {readOnlyMessage} from '../../shared/readOnly'
 import {delivery,favoriteProject,gatewayIssue,reviewedText,visibleFavoriteTile,type ReviewedMessage} from './targets'
 import {savedSession} from './savedSession'
+import type {GatewayWorld} from './gatewayWorld'
 
 const localOnly=new Set<string>()
 const requiresWrite=new Set(['new-chat','send','prompt','slash-command','run-job','routine','memo','talk','add-task'])
 const needsConnection=new Set(['new-chat','send','prompt','slash-command','routine','run-job','job-card',
  'memo','talk','add-task','proactivity','dashboard-tile','dashboard-page','search','live-peek','group-chat'])
-const pageAlias:Record<string,Destination>={kanban:'board',pinned:'tiles','spawn-tree':'activity',artifacts:'files',favorites:'quick-actions'}
-const dest=(id:string)=>Object.hasOwn(pageAlias,id)?pageAlias[id]:id as Destination
 const profiles=()=>get().bots.filter(b=>!b.members&&!b.hidden).map(b=>b.id)
 export function targetRoom(key?:string){
- return key && get().bots.find(b=>b.members && !b.hidden && (b.id===key || b.id==='room:'+key))
+ return key && get().bots.find(b=>b.members && !b.hidden && isRoomKey(b,key))
 }
 export function unavailable(a:QuickAction){
  const {host}=get()
@@ -45,7 +45,7 @@ export function unavailable(a:QuickAction){
    if(issue)return issue
    if(a.steps?.some(s=>isRemote(host)&&localOnly.has(s.kind)))return 'A step requires Local Hermes.'
  }
- if((a.kind==='open-page'||a.kind==='page') && (!workPages.includes(dest(a.page||''))||!canOpenWork(host,dest(a.page||''))))return 'This page is unavailable here.'
+ if((a.kind==='open-page'||a.kind==='page') && !pageAvailable(a.page,host))return 'This page is unavailable here.'
  return stepIssue(a,profiles())
 }
 export const reviewRequired=(a:QuickAction)=>['routine','send','prompt','slash-command','run-job','link'].includes(a.kind)||a.kind==='new-chat'&&!!a.flag&&!!a.message?.trim()
@@ -57,12 +57,45 @@ function validate(who:QuickStep,isStep=false){
  if(requiresWrite.has(who.kind) && (get().status!=='online'||get().host?.readOnly))throw Error('Connect to a writable gateway first.')
 }
 
+// What this gateway is known not to have. A list that has not been read counts as having everything.
+const usesBot=new Set(['new-chat','memo','talk','send','open-chat','bot-card','prompt','slash-command','quick-ask','inline-ask'])
+export function missingHere(a:QuickAction,world:GatewayWorld={}){
+ const {bots,host}=get()
+ if(!bots.length)return false
+ const gone=(id?:string)=>!!id&&!bots.some(b=>b.id===id&&!b.members)
+ if(usesBot.has(a.kind))return !a.bot||gone(a.bot)
+ switch(a.kind){
+  case 'add-task':case 'proactivity':return gone(a.bot)
+  case 'run-job':case 'job-card':{
+    if(!a.job)return a.kind==='run-job'
+    const job=jobKey(a),known=job&&world.jobs?.[job.profile]
+    return !job||gone(job.profile)||!!known&&!known.includes(job.id)
+  }
+  case 'tasks':return world.tasks===false||!!world.lists&&!!a.taskView?.startsWith('list:')&&!world.lists.includes(a.taskView.slice(5))
+  case 'kanban':{
+    const known=world.boards?.[a.bot||'default']
+    return !!a.boardSlug&&!!known&&!known.includes(a.boardSlug)
+  }
+  case 'dashboard-page':return !!a.dashboardPageId&&a.dashboardPageId!=='main'&&!!world.tilePages&&!world.tilePages.includes(a.dashboardPageId)
+  case 'page':return !pageAvailable(a.page,host)
+  case 'group-chat':return !targetRoom(a.roomKey)
+  case 'chat-session':return !a.sessionId||gone(a.bot)
+  case 'dashboard-tile':return !a.pin||!!world.pins&&!world.pins.includes(a.pin)
+  case 'goal':return !a.goalId||world.tasks===false||!!world.goals&&!world.goals.includes(a.goalId)
+  case 'files-folder':return !a.folderPath?.trim()
+ }
+ return false
+}
+
+// Cards of other pages that a search shows on this one.
+let found=new Set<string>()
+export const showFound=(ids:string[])=>{found=new Set(ids)}
 export function verifyFavorite(action:QuickAction){
  const state=get()
  const {quickBoard,quickPage}=state.prefs
  const page=quickBoard.pages.find(p=>p.id===quickPage)??quickBoard.pages[0]
  const original=quickBoard.tiles.find(t=>t.id===action.id)
- if(state.workspace?.page!=='quick-actions'||!original||quickPageOf(quickBoard,original)!==page.id||
+ if(state.workspace?.page!=='quick-actions'||!original||quickPageOf(quickBoard,original)!==page.id&&!found.has(action.id)||
    JSON.stringify(original)!==JSON.stringify(action))
    throw Error('This action changed. Review the latest version.')
  const issue=unavailable(action)
@@ -148,9 +181,7 @@ export async function runStep(action:QuickStep,currentProfile:string,isStep=fals
   }
   case 'page':
   case 'open-page':{
-    const page=dest(action.page||'')
-    if(!workPages.includes(page)||!canOpenWork(get().host,page))throw Error('This page is unavailable here.')
-    navigate(page,profile)
+    openPage(action.page,profile)
     return 'Opened page'
   }
   case 'open-tile':
@@ -234,13 +265,7 @@ export async function launchAction(a:QuickAction,main:string,progress:(lines:str
   }
   case 'bot-card':await selectBot(profile);return
   case 'talk':case 'memo':
-    if(!canUseMicrophone(get().host,get().prefs))throw Error('Enable voice input on a writable gateway first.')
-    if(get().recording)throw Error('Finish the active recording first.')
-    await selectBot(profile)
-    if(get().active===profile&&!get().workspace&&!current()?.error&&!current()?.readonly){
-      if(get().key!==keyFor(profile)||get().modal||get().gatewayOpen||get().recording)return
-      modal(a.kind==='talk'?'voice':'voiceMemo')
-    }
+    await openBotVoice(profile,a.kind)
     return
   case 'group-chat':{
     const room=targetRoom(a.roomKey)
@@ -278,6 +303,6 @@ export async function launchAction(a:QuickAction,main:string,progress:(lines:str
     }catch(e){await window.hq.call('folderClose',{grant:folder.grant});throw e}
     return
   }
-  case 'link':await window.hq.call('external',{url:verifiedLink(a.url)!});return 'Opened in your browser'
+  case 'link':await window.hq.call('external',{url:verifiedLink(a.url)!,browser:get().prefs.linkBrowser});return 'Opened in your browser'
  }
 }

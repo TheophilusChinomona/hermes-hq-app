@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { useKeepAwake } from './keepAwake'
 
 export type LiveTool = 'microphone'|'voice'|'screen'|'note'|'browser'
 /** Keep the cancellation callback in the owning window, next to the actual
@@ -6,6 +7,8 @@ export type LiveTool = 'microphone'|'voice'|'screen'|'note'|'browser'
 export function useLiveTool(tool:LiveTool,active:boolean,release:()=>void){
   const onRelease=useRef(release)
   onRelease.current=release
+  // A viewer holds the display itself, only once it has a picture.
+  useKeepAwake(tool==='screen'||tool==='browser'?undefined:tool,active)
   useLayoutEffect(()=>{
     if(!active)return
     const token=crypto.randomUUID()

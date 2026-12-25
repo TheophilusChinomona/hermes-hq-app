@@ -1,4 +1,5 @@
 import type { CompletionItemsResult } from '../../vendor/hermes/gateway-contract.generated'
+import type { Bot } from './types'
 
 export type ReferenceKind = 'file' | 'folder' | 'diff' | 'staged'
 export type ReferencePath = { kind: 'file' | 'folder'; path: string }
@@ -27,6 +28,36 @@ export function mentionTrigger(text: string, end: number) {
   const kind = typed?.[1].toLowerCase() as 'file' | 'folder' | 'url' | undefined
   const value = typed?.[2].replace(/^"|"$/g, '') ?? ''
   return { start: end - token.length, end, word, kind, value }
+}
+
+/** `@handle ` after the draft, for Mention in a message's menu. */
+export function appendMention(text: string, handle: string) {
+  return text + (text && !/\s$/.test(text) ? ' ' : '') + '@' + handle + ' '
+}
+// The handle of the member who wrote a group message. A member on another gateway carries its whole seat in the id.
+export function authorHandle(
+  room: Pick<Bot, 'members' | 'handles' | 'memberIds'> | undefined,
+  authorID?: string,
+) {
+  if (!room?.members || !authorID) return
+  if (Object.hasOwn(room.handles ?? {}, authorID)) return room.handles![authorID] || undefined
+  let seat: unknown
+  try {
+    seat = JSON.parse(authorID)
+  } catch {
+    return
+  }
+  if (!Array.isArray(seat) || seat[0] !== 'member') return
+  const key = Object.entries(room.memberIds ?? {}).find(([, id]) => id === seat[2])?.[0]
+  return key ? room.handles?.[key] || undefined : undefined
+}
+/** Everyone comes first while its name is being typed, and below a member whose whole handle is typed. */
+export function everyoneRank(word: string, handles: string[]) {
+  return 'everyone'.startsWith(word) && !handles.some((handle) => handle.toLowerCase() === word)
+    ? 'first'
+    : 'everyone'.includes(word)
+      ? 'last'
+      : undefined
 }
 
 export function mentionEdit(text: string, span: { start: number; end: number }, value = '', space = false) {

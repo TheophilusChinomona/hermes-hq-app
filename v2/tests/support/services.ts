@@ -16,7 +16,8 @@ export function services(fixture:Fixture,answer:(q:Call)=>unknown){
   }
   const chunks:Buffer[]=[]
   for await (const chunk of req)chunks.push(chunk)
-  const call={profile,path:url.pathname,query:url.searchParams,method:req.method!,body:JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}')}
+  const call={profile,path:url.pathname,query:url.searchParams,method:req.method!,body:req.headers['content-type']?.startsWith('multipart/')
+   ?{form:Buffer.concat(chunks).toString('latin1')}:JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}')}
   calls.push(call)
   try{
    const result=await answer(call)

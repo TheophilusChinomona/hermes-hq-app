@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { get, send, useHQ } from '../store'
@@ -99,7 +100,7 @@ export function VoiceRecordReview({
           Copy transcript
         </button>
         {error ? (
-          <p role="alert">{error}</p>
+          <p role="alert">{errorWords(error)}</p>
         ) : (
           !ready &&
           !busy && (

@@ -224,6 +224,13 @@ test('Cloud sign-in, review and refresh use the authorized account without shari
   }
   await panel.getByLabel(/I reviewed the cost/).press('Space')
   await approve.press('Enter')
+  // A finished agent goes straight to its sign-in. Stopping that leaves the agent and its details.
+  await expect(panel).toContainText('Building Marble')
+  await expect(panel.locator('.step-list li[data-state="active"]')).toContainText('Sign you in')
+  await panel.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(panel.getByRole('alert')).toHaveText('Sign-in cancelled.')
+  await expect(panel.getByRole('button', { name: 'Try Again' })).toBeVisible()
+  await panel.getByRole('button', { name: 'Show your agents' }).click()
   await expect(panel).toContainText('2 CPUs')
   await expect(panel).toContainText('$1.5 per month')
   await expect(panel).not.toContainText(/fixture-private|server-only/)
@@ -296,7 +303,7 @@ test('Cloud wake, hosted Desktop, compute, storage, team and lifecycle changes s
   await resize(520, 500)
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
   await button('Change compute').click()
-  await panel.getByRole('combobox', { name: 'Size', exact: true }).selectOption('large')
+  await panel.getByRole('radio', { name: 'Large', exact: true }).check({ force: true })
   await review('Change compute', { paid: true })
   await expect(panel).toContainText('large')
   await button('Grow storage').click()
@@ -395,4 +402,81 @@ test('Cloud can be reviewed inside General and returns to the original draft',as
   await expect(panel).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(page.locator('#composer')).toHaveValue('An unsent local draft')
+})
+
+test('Agent Size from a Hermes Cloud Bot opens that agent, ready to change its compute', async ({ hq: { app, page, server } }) => {
+  server.display.installed = false
+  const panel = await openCloud(app, page, true)
+  await panel.getByRole('button', { name: 'Done' }).click()
+  await page.keyboard.press('Escape')
+  await app.evaluate(({ ipcMain, BrowserWindow }) => {
+    type Handler = (event: unknown, key: string, payload: unknown) => Promise<unknown>
+    const handler = (ipcMain as unknown as { _invokeHandlers: Map<string, Handler> })._invokeHandlers.get('hq:call')!
+    BrowserWindow.getAllWindows()[0].webContents.ipc.handle('hq:call', async (event, key: string, payload: unknown) => {
+      const answer = await handler(event, key, payload)
+      return key === 'host' ? { ...(answer as object), cloudAgent: 'studio.agents.nousresearch.com' } : answer
+    })
+  })
+  await page.reload()
+  await jasper(page)
+  await page.locator('.computer-card').click()
+  await page.getByRole('button', { name: 'Agent Size…' }).click()
+  await expect(panel).toContainText('Agent details')
+  await expect(panel.getByRole('heading', { name: 'Marble' })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Change compute' })).toBeVisible()
+  // Back shows the list and doesn't jump forward again.
+  await panel.getByRole('button', { name: 'Back', exact: true }).click()
+  await expect(panel.getByRole('button', { name: /^Marble/ })).toBeVisible()
+})
+
+test('agent sizes compare what they include and cost, and a new agent’s progress is there after closing', async ({ hq: { app, page, resize } }, info) => {
+  test.setTimeout(90000)
+  const panel = await openCloud(app, page)
+  await app.evaluate(() => {
+    const demo = globalThis as typeof globalThis & { building: string; signIns: number }
+    demo.building = 'provisioning'
+    demo.signIns = 0
+    const next = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.startsWith('https://studio.agents.nousresearch.com')) { demo.signIns++; throw Error('starting') }
+      const body = typeof init?.body === 'string' ? init.body.replace('"size":"pro"', '"size":"small"') : init?.body
+      const reply = await next(input, { ...init, body })
+      if (!String(init?.body).includes('tools/')) return reply
+      const text = (await reply.text()).replace('["small","large"],"default":"small"', '["standard","pro","max"],"default":"standard"')
+        .replaceAll('"status":"running"', '"status":"' + demo.building + '"')
+      return new Response(text, { status: reply.status, headers: reply.headers })
+    }
+  })
+  await panel.getByRole('button', { name: /^Refresh/ }).click()
+  await panel.getByRole('button', { name: 'Create agent' }).click()
+  const max = panel.locator('.cloud-sizes label', { hasText: 'Max' })
+  await expect(max).toContainText('8 GB · 4 CPUs · 100 GB disk')
+  await expect(max).toContainText('Screen')
+  await expect(max).toContainText('$2.50 a day while it runs$0.50 a day while stopped')
+  await expect(panel.getByRole('radio', { name: 'Standard' })).toBeChecked()
+  for (const [width, scheme] of [[1440, 'light'], [520, 'dark']] as const) {
+    await resize(width, width === 520 ? 500 : 910)
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' })
+    expect(await panel.locator('.dialog-body').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2)
+    await page.screenshot({ path: info.outputPath('sizes-' + scheme + '.png') })
+  }
+  await panel.getByRole('radio', { name: 'Standard' }).press('ArrowRight')
+  await expect(panel.getByRole('radio', { name: 'Pro' })).toBeChecked()
+  await panel.getByLabel('Name', { exact: true }).fill('Marble')
+  await panel.getByRole('button', { name: 'Review change' }).click()
+  await expect(panel).toContainText('About $1.08 a day while it runs.')
+  await panel.getByLabel(/I reviewed the cost/).press('Space')
+  await panel.getByRole('button', { name: 'Confirm create agent' }).click()
+  await expect(panel.locator('.step-list li[data-state="active"]')).toContainText('Nous is getting a machine ready')
+  await page.screenshot({ path: info.outputPath('building.png') })
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await page.getByRole('dialog', { name: 'Gateways' }).getByRole('button', { name: /^Hermes Cloud/ }).click()
+  await expect(panel).toContainText('Building Marble')
+  const signIns = () => app.evaluate(() => (globalThis as typeof globalThis & { signIns: number }).signIns)
+  expect(await signIns()).toBe(0)
+  await app.evaluate(() => { (globalThis as typeof globalThis & { building: string }).building = 'running' })
+  await expect(panel.locator('.step-list li[data-state="active"]')).toContainText('Sign you in', { timeout: 15000 })
+  await expect.poll(signIns).toBeGreaterThan(0)
 })

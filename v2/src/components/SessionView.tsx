@@ -1,10 +1,14 @@
 import { uiText } from '../shared/localization'
 import { sessionOrderKey } from '../shared/sessionVisibility'
+import { clawFacts, clawGrouping, clawGroupings, clawGroupingTitles } from '../shared/clawSessionList'
 import { useMemo, useState } from 'react'
 import { ArrowDown, ArrowUp, ListFilter } from 'lucide-react'
 import { millis, record } from '../shared/identity'
 import { stringList, type AdvancedPreferences } from '../shared/sync'
+import { botGroupOrder } from '../shared/chatOrder'
 import type { SessionRow } from '../sessionActions'
+import { markAllAction } from '../markAllChats'
+import type { Bot } from '../shared/types'
 import { get, pref, toggle, useHQ } from '../store'
 import { anchor, Button, Menu, type Action, type MenuPoint } from './ui'
 
@@ -19,6 +23,7 @@ type Entry = {
   unread?: boolean
 }
 const statuses = ['Needs you', 'Working', 'Unread', 'Draft', 'Idle']
+const noProjects: string[] = []
 export function statusOf(c: Entry) {
   return statuses[
     c.attention || c.waiting
@@ -82,7 +87,16 @@ export function sessionOrder(p: AdvancedPreferences, profile = '') {
 export function saveView(change: AdvancedPreferences) {
   pref({ sessionPrefs: { ...get().prefs.sessionPrefs, ...change } })
 }
-export function useSessionFilters<T extends Entry>(source: T[], loading = false) {
+export type SessionProjects<T> = {
+  chosen: string[]
+  loading: boolean
+  keyOf: (entry: T) => string
+  filter: Action
+  opened: (open: boolean) => void
+  reorder?: () => void
+}
+export function useSessionFilters<T extends Entry>(source: T[], loading = false,
+  { projects, bots, ignore = false }: { projects?: SessionProjects<T>; bots?: Bot[]; ignore?: boolean } = {}) {
   const filtersPref = useHQ((s) => s.prefs.sessionFilters)
   const states = useMemo(
     () => stringList(filtersPref?.states).filter((v) => statuses.includes(v)),
@@ -93,27 +107,43 @@ export function useSessionFilters<T extends Entry>(source: T[], loading = false)
     () => [...new Set([...folders, ...source.map((c) => sessionFolder(c.row))])].sort(),
     [folders, source],
   )
+  const chosen = projects?.chosen ?? noProjects
   const filtered = useMemo(() => {
-    if (!states.length && !folders.length) return source
+    if (ignore || (!states.length && !folders.length && !chosen.length)) return source
+    if (chosen.length && projects!.loading) return []
+    const projectSet = chosen.length ? new Set(chosen) : undefined
     const stateSet = states.length ? new Set(states) : undefined
     const folderSet = folders.length ? new Set(folders) : undefined
     return source.filter(
       (c) =>
         (!stateSet || stateSet.has(statusOf(c))) &&
-        (!folderSet || folderSet.has(sessionFolder(c.row))),
+        (!folderSet || folderSet.has(sessionFolder(c.row))) &&
+        (!projectSet || projectSet.has(projects!.keyOf(c))),
     )
-  }, [source, states, folders])
+  }, [source, states, folders, chosen, ignore, projects?.loading, projects?.keyOf])
   const rows = useMemo(() => source.map((c) => c.row), [source])
-  const count = states.length + folders.length
+  // How many chats each status holds, before the status filter narrows them.
+  const counts = useMemo(() => {
+    const totals = new Map<string, number>()
+    if (chosen.length && projects!.loading) return totals
+    for (const c of source) {
+      if (folders.length && !folders.includes(sessionFolder(c.row))) continue
+      if (chosen.length && !chosen.includes(projects!.keyOf(c))) continue
+      const status = statusOf(c)
+      totals.set(status, (totals.get(status) ?? 0) + 1)
+    }
+    return totals
+  }, [source, folders, chosen, projects?.loading, projects?.keyOf])
+  const count = states.length + folders.length + chosen.length
   const filters: Action[] = [
     {
       label: uiText("Status filter"),
       divider: true,
       sub: statuses.map((label) => ({
-        label,
+        label: uiText(label) + (counts.get(label) ? ` (${counts.get(label)})` : ''),
         choice: 'checkbox' as const,
         checked: states.includes(label),
-        action: () => pref({ sessionFilters: { states: toggle(states, label), folders } }),
+        action: () => pref({ sessionFilters: { ...filtersPref, states: toggle(states, label), folders } }),
       })),
     },
     {
@@ -123,18 +153,21 @@ export function useSessionFilters<T extends Entry>(source: T[], loading = false)
         label,
         choice: 'checkbox' as const,
         checked: folders.includes(label),
-        action: () => pref({ sessionFilters: { states, folders: toggle(folders, label) } }),
+        action: () => pref({ sessionFilters: { ...filtersPref, states, folders: toggle(folders, label) } }),
       })),
     },
+    ...(projects ? [projects.filter] : []),
     { label: uiText("Clear filters"), disabled: !count, action: () => pref({ sessionFilters: undefined }) },
   ]
   return {
     filtered,
     count,
-    control: <SessionView rows={rows} filters={filters} count={count} />,
+    control: <SessionView rows={rows} filters={filters} count={count} projects={!!projects} bots={bots} opened={projects?.opened} reorder={projects?.reorder} />,
   }
 }
-function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Action[]; count: number }) {
+function SessionView({ rows, filters, count, projects, bots, opened, reorder }: {
+  rows: SessionRow[]; filters: Action[]; count: number; projects: boolean; bots?: Bot[]; opened?: (open: boolean) => void; reorder?: () => void
+}) {
   const p = useHQ((s) => s.prefs.sessionPrefs)
   const faces = useHQ((s) => s.prefs.sessionFaces !== false)
   const sources = useHQ((s) => s.prefs.sessionSources)
@@ -158,6 +191,10 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
   ].filter(
     ([key]) => rows.some((row) => metric(row, key) != null) || p.sortBy === key || details(p).includes(key),
   )
+  const several = useHQ((s) => s.bots.filter((b) => !b.members && !b.hidden).length > 1)
+  const own = flat ? 'flat' : clawGrouping(p.openClawGrouping)
+  const clawChoices = clawGroupings.filter((id) => id === own ||
+    (id === 'repo' ? rows.some((row) => clawFacts(row)?.repo) : id !== 'agent' || several))
   const items: Action[] = [
     {
       label: uiText("Sort by"),
@@ -175,13 +212,21 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
     },
     {
       label: uiText("Group by"),
-      sub: [
+      sub: claw ? clawChoices.map((id) => ({
+        label: uiText(clawGroupingTitles[id]),
+        choice: 'radio' as const,
+        checked: own === id,
+        action: () => {
+          pref({ flatSessions: false })
+          saveView({ openClawGrouping: id })
+        },
+      })) : [
         ...options(
           'groupBy',
           [
             ['date', 'Recent'],
             ['bot', 'Bot'],
-            ['project', 'Project folder'],
+            ['project', projects ? 'Project' : 'Project folder'],
             ['status', 'Status'],
           ],
           flat ? '' : (p.groupBy ?? 'date'),
@@ -192,6 +237,9 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
           checked: !!flat,
           action: () => pref({ flatSessions: true }),
         },
+        ...(reorder ? [{ label: uiText("Reorder projects…"), divider: true, action: reorder }] : []),
+        ...(p.groupBy === 'bot' && !flat && stringList(p.botGroupOrder).length
+          ? [{ label: uiText("Use default order"), divider: true, action: () => saveView({ botGroupOrder: [] }) }] : []),
       ],
     },
     {
@@ -254,11 +302,12 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
           },
         ]),
     ...filters,
+    ...(bots ? [markAllAction(bots)] : []),
     {
       label: uiText("Reset list settings"),
       divider: true,
       action: () => {
-        saveView({ sortBy: 'updated', groupBy: 'date', recentPreview: true, rowDetail: ['updated', 'preview'] })
+        saveView({ ...(claw ? { openClawGrouping: 'zones' } : {}), sortBy: 'updated', groupBy: 'date', recentPreview: true, rowDetail: ['updated', 'preview'] })
         pref({
           sessionFaces: true,
           projectsInRecent: true,
@@ -279,19 +328,23 @@ function SessionView({ rows, filters, count }: { rows: SessionRow[]; filters: Ac
         label={count ? 'Sort and group chats, ' + count + ' filters' : uiText("Sort and group chats")}
         aria-haspopup="menu"
         aria-expanded={!!menu}
-        onClick={(e) => show(menu ? undefined : { at: anchor(e, false, true), trigger: e.currentTarget })}
+        onClick={(e) => {
+          opened?.(!menu)
+          show(menu ? undefined : { at: anchor(e, false, true), trigger: e.currentTarget })
+        }}
       />
       {!!count && <small>{count}</small>}
-      {menu && <Menu {...menu} items={items} close={() => show(undefined)} />}
+      {menu && <Menu {...menu} items={items} close={() => { opened?.(false); show(undefined) }} />}
     </>
   )
 }
 
-export function orderedGroups<T>(groups: Map<string, T[]>, p: AdvancedPreferences) {
+export function orderedGroups<T extends { time: number }>(groups: Map<string, T[]>, p: AdvancedPreferences) {
   const field = p.groupBy === 'project' ? 'projectOrder' : p.groupBy === 'bot' ? 'botGroupOrder' : undefined
   const order = field ? stringList(p[field]) : []
   const rank = new Map(order.map((id, i) => [id, i]))
-  const sorted = [...groups].sort(([a], [b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity))
+  const sorted = p.groupBy === 'bot' ? botGroupOrder([...groups], order)
+    : [...groups].sort(([a], [b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity))
   const ids = sorted.map(([id]) => id)
   return sorted.map(([id, entries], index) => {
     const move = (offset: number) => {

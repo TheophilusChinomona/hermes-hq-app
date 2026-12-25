@@ -230,7 +230,10 @@ test('Native Share keeps focus and drafts when Shortcuts tries to open another d
     expect((await run(command, args)).error).toMatch(/Finish the current action/)
     await expect(message).toBeFocused()
   }
-  await review.getByLabel('Share with', { exact: true }).selectOption('atlas')
+  await expect(review.getByText('Sent without location or camera details')).toBeVisible()
+  await expect(review.locator('.share-thumb img').first()).toBeVisible()
+  await review.getByRole('button', { name: 'Bot Chat Atlas' }).click()
+  await expect(review.getByRole('button', { name: 'Open draft' })).toBeEnabled()
   await review.getByRole('button', { name: 'Open draft' }).press('Enter')
   await expect(review).toHaveCount(0)
   await expect(page.locator('.chat-title')).toContainText('Atlas')
@@ -281,7 +284,7 @@ test('Voice shortcuts use only the selected Bot and release the synthetic microp
   const bot = await pick()
   await go('talk', { bot })
   const doc = page.locator('html')
-  await expect(page.locator('.voice-dialog')).toContainText('Listening')
+  await expect(page.getByRole('group', { name: 'Voice chat', exact: true })).toContainText('Listening')
   await expect(doc).toHaveAttribute('data-live', '1')
   await page.getByRole('button', { name: 'End call' }).click()
   await expect(doc).toHaveAttribute('data-live', '0')
@@ -448,4 +451,28 @@ test('Apple Shortcuts prefers the configured Bot independently of Command N and 
   await page.getByRole('menuitem', { name: 'Hide from Bots', exact: true }).click()
   expect((await go('bots')).preferred).toBeUndefined()
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
+})
+
+test.describe('A reminder from Siri', () => {
+  test.use({ withAgent: false, withTasks: 'sample' })
+  test('is filed in one of your lists, reads back, and survives a photo that can’t be added', async ({ hq: { page, app, dir } }) => {
+    await jasper(page)
+    const { go } = caller(app)
+    const gateway = (await run(app)).preferred!
+    expect((await go('taskLists', { gateway })).choices).toEqual([{ id: 'design', name: 'Design', detail: '' }])
+    const folder = join(dir, 'HQBot-Share-' + randomUUID())
+    await mkdir(folder)
+    const archive = await shareFile(folder, 'Order linen', [{ name: 'Swatch.txt', data: 'A4' }])
+    const made = await go('addTask', { gateway, title: 'Order linen', who: 'me', list: 'design', due: '2027-07-02T09:00:00-05:00', priority: 1, message: 'Order linen', archive })
+    expect(made.text).toBe('Order linen')
+    expect(made.tasks).toMatchObject([{ title: 'Order linen', due: '2027-07-02T09:00:00-05:00', flagged: true, done: false }])
+    // The sample gateway keeps no files.
+    await expect(page.getByText('The task was added without Swatch.txt.')).toBeVisible()
+    const id = made.tasks![0].id
+    expect((await go('taskDetails', { gateway, ids: [id, 'missing'] })).tasks!.map((task) => task.title)).toEqual(['Order linen'])
+  })
+})
+const run = (app: ElectronApplication) => app.evaluate(async () => {
+  const { testShortcut } = globalThis as unknown as { testShortcut: (command: string, args: object) => Promise<{ result: ShortcutResult }> }
+  return (await testShortcut('gateways', {})).result
 })

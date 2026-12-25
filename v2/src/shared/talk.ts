@@ -46,13 +46,26 @@ const commands = new Set([
   'bye',
   'cancel',
 ])
-export function stopTalk(input: string) {
-  const phrase = input
+const plain = (input: string) =>
+  input
     .normalize('NFKC')
     .toLowerCase()
     .replace(/[\p{P}\s]+/gu, ' ')
     .trim()
-  return commands.has(phrase.replace(/^(?:hey hermes|hermes|ok|okay|hey) /, ''))
+/** `phrases` replaces the usual list. An empty one means “stop” is only a message. */
+export function stopTalk(input: string, phrases?: string[]) {
+  const list = phrases ? new Set(phrases.map(plain).filter(Boolean)) : commands
+  const phrase = plain(input)
+  return list.has(phrase) || list.has(phrase.replace(/^(?:hey hermes|hermes|ok|okay|hey) /, ''))
+}
+/** `voice.stop_phrases` of a Bot. Undefined when it is unset or still Hermes' own default. */
+export function stopPhrases(raw: unknown): string[] | undefined {
+  if (typeof raw !== 'string' && !Array.isArray(raw)) return
+  const phrases = (Array.isArray(raw) ? raw : [raw])
+    .filter((entry) => typeof entry === 'string' || (typeof entry === 'number' && Number.isFinite(entry)))
+    .map((entry) => String(entry).trim())
+    .filter(Boolean)
+  return phrases.length === 1 && phrases[0].toLowerCase() === 'stop' ? undefined : phrases
 }
 
 export type WordFix = { heard: string; meant: string }
@@ -63,6 +76,14 @@ export function addWordFix(fixes: WordFix[], entry: WordFix) {
   return [{ heard, meant }, ...fixes.filter((f) => f.heard.toLowerCase() !== heard.toLowerCase())].slice(
     0,
     200,
+  )
+}
+/** Changes one correction where it stands. The words it now hears replace any other correction for them. */
+export function editWordFix(fixes: WordFix[], index: number, entry: WordFix) {
+  const [next] = addWordFix([], entry)
+  if (!next || !fixes[index]) return fixes
+  return fixes.flatMap((f, i) =>
+    i === index ? [next] : f.heard.toLowerCase() === next.heard.toLowerCase() ? [] : [f],
   )
 }
 // Only whole words in newly recognized audio. Treat both halves literally,

@@ -129,8 +129,9 @@ def fill(req, profile, cron, module=None):
 
 def catalog(profile, cron):
     targets = asyncio.run(cron.get_cron_delivery_targets(profile))["targets"]
-    options = [[row["id"], safe(row.get("name") or row["id"])] for row in targets
-               if row.get("home_target_set") and re.fullmatch(r"[a-zA-Z0-9_-]+", str(row.get("id", "")))]
+    known = [row for row in targets if re.fullmatch(r"(?:bot-chat:)?[a-zA-Z0-9_-]{1,128}", str(row.get("id", "")))]
+    options = [[row["id"], safe(row.get("name") or row["id"])] for row in known if row.get("home_target_set")]
+    needs_home = [[row["id"], safe(row.get("name") or row["id"])[:256]] for row in known if row.get("home_target_set") is False]
     templates = []
     for row in cron._blueprint_catalog_sync(profile)[:100]:
         fields = [{"name": f["name"], "label": safe(f["label"]), "type": f.get("type"),
@@ -139,7 +140,7 @@ def catalog(profile, cron):
                   for f in row["fields"] if f.get("name") and f.get("label")]
         templates.append({"key": row["key"], "revision": digest(row), "title": safe(row["title"]),
                           "description": safe(row.get("description")), "fields": fields})
-    return {"blueprints": templates, "targets": options}
+    return {"blueprints": templates, "targets": options, "needsHome": needs_home}
 
 
 def history(req, profile, job_id, home, cron):
@@ -201,18 +202,19 @@ def restore_pause(store, profile, job):
         raise Refusal(changed)
 
 
-def run_once(store, profile, home, job):
+def run_once(store, profile, home, job, again=False):
     # A sessions-only gateway accepts manual runs but has no scheduled tick.
     # Use the dashboard's claim verb first. Only queue if no request was sent.
     job_id = job["id"]
-    paused = job.get("enabled") is False or job.get("state") == "paused"
+    # A finished job is run again only when asked. It has no schedule left to pause.
+    paused = not again and (job.get("enabled") is False or job.get("state") == "paused")
     ask = getattr(store, "_ask_gateway_cron_checked", None)
     uncertain = "Could not confirm the run. Check Jobs and run history before trying again."
     if callable(ask):
         reached = True  # A transport exception may happen after dispatch.
         try:
             reply, reached = ask(profile, home, "cron-run-now",
-                                 {"job_id": job_id, "home": str(home), "force": paused})
+                                 {"job_id": job_id, "home": str(home), "force": paused or again})
             if reached:
                 require(reply and reply[0] in (200, 202) and reply[1].get("claimed") is True
                         and reply[1].get("job_id") == job_id, uncertain)
@@ -294,8 +296,9 @@ def handle(req, root, home):
         require("expected" not in req or req["expected"] == run_version(job),
                 "This schedule changed. Choose the job again.")
         require(not job.get("manual_run_at") and job.get("state") != "running", "A run has already been requested. Refresh to check its status.")
-        require(job.get("state") not in ("completed", "expired"), "This job has finished. Check Jobs.")
-        return run_once(store, profile, home, job)
+        done = job.get("state") in ("completed", "expired")
+        require(not done or req.get("again") is True, "This job has finished. Check Jobs.")
+        return run_once(store, profile, home, job, done)
     if action in ("runs", "output"):
         return history(req, profile, job_id, home, cron)
     require(action == "update" and req.get("expected") == version(job),

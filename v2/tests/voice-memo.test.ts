@@ -1,12 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { maxChatFiles } from '../src/shared/attachmentLimit'
 import { mkdtemp, rm, realpath, writeFile, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import type { Thread, Message, HostInfo } from '../src/shared/types'
 import { addWordFix, fixDictation, stopTalk, talkQuestion } from '../src/shared/talk'
-import { canRecord } from '../src/shared/availability'
+import { memoMessage, spokenWords } from '../electron/claw/voiceMemo'
+import { openClawOperations } from '../electron/openClawAccount'
+import { canRecord, canUseMicrophone, transcribesOnGateway, voiceWords } from '../src/shared/availability'
 import { allowsRead } from '../src/shared/readOnly'
 import { extractFiles } from '../src/shared/messages'
 import { publicRows } from '../src/shared/continuity'
@@ -14,12 +17,14 @@ import { lastShownMessage } from '../src/shared/chatPreview'
 import { shareMessage, transcript } from '../src/shared/transcript'
 import {
   canSendMemo,
+  canSendWithMemo,
   maxMemoSeconds,
   memoRate,
   memoDuration,
   memoGesture,
   memoRelease,
   memoAsText,
+  memoFallback,
   memoWords,
   messageWords,
   memoReference,
@@ -33,6 +38,7 @@ import {
 } from '../src/shared/voiceMemo'
 import { Files } from '../electron/files'
 import { gatewaySpeech, gatewayTranscript, memoMeta, speechAvailability } from '../electron/speech'
+import { GatewayHttpError } from '../electron/gatewayHttp'
 
 test('Talk can read only one current, ordinary question in its original chat', () => {
   const q = { id: 'a', type: 'clarify' as const, title: 'Which day?', generation: 1 }
@@ -112,6 +118,29 @@ test('cancel wins a diagonal gesture, quick taps lock, long holds respect review
     'queued',
   ])
     assert.ok(!canSendMemo({ ...clean, [name]: ['unresolved'] }, true), name)
+})
+test('a memo can wait behind a running reply, but never behind an unanswered or uncertain one', () => {
+  const busy = { draft: '', files: [], prompts: [], queued: [{}], running: true, held: true, rows: [{ delivery: 'queued' }] } as unknown as Thread
+  assert.equal(canSendMemo(busy, true), false)
+  assert.equal(canSendMemo(busy, true, true), true)
+  for (const change of [{ draft: 'Words' }, { prompts: [{}] }, { submitting: true }, { readonly: 'No' }, { rows: [{ delivery: 'unknown' }] }])
+    assert.equal(canSendMemo({ ...busy, ...change } as unknown as Thread, true, true), false)
+  assert.equal(canSendMemo(busy, false, true), false)
+})
+test('a memo takes typed words, files, links and a quote along, but never a command, a second memo or a busy chat', () => {
+  const file = { id: 'one', name: 'samples.txt', path: '/files/samples.txt', bytes: 3, mime: 'text/plain' }
+  const clean = { draft: '', files: [], prompts: [], queued: [] } as unknown as Thread
+  const written = { ...clean, draft: 'Compare these.', files: [file], links: ['https://example.com'], quoted: { text: 'Which one?' } } as unknown as Thread
+  assert.ok(canSendWithMemo(clean, true))
+  assert.ok(canSendWithMemo(written, true))
+  assert.ok(!canSendWithMemo(written, false))
+  assert.ok(!canSendWithMemo(undefined, true))
+  assert.ok(!canSendWithMemo({ ...written, draft: ' /status' }, true))
+  assert.ok(!canSendWithMemo({ ...written, files: [{ ...file, memo: { transcript: 'Hi' } }] }, true))
+  assert.ok(!canSendWithMemo({ ...written, files: [{ ...file, missing: true }] }, true))
+  assert.ok(!canSendWithMemo({ ...written, files: Array(maxChatFiles).fill(file) }, true))
+  for (const name of ['running', 'loading', 'submitting', 'readonly', 'cachedAt', 'error', 'held', 'prompts', 'queued'])
+    assert.ok(!canSendWithMemo({ ...written, [name]: ['unresolved'] }, true), name)
 })
 test('a sent memo reads as text in chat, previews and offline copies without losing the original or other files', () => {
   const wire = memoReference('/files/voice-memo-3.m4a', 'Bring the oak sample.') + '\n\n@file:/files/music.wav\nOn Friday.'
@@ -193,6 +222,33 @@ test('recording and gateway speech require write access and remote consent', () 
   for (const op of ['stageMemo', 'transcribe', 'speechClip'] as const) assert.equal(allowsRead(op, {}), false)
   for (const op of ['memoAudio', 'speechStatus'] as const) assert.equal(allowsRead(op, {}), true)
 })
+test('OpenClaw chats record only with recognition on this Mac', () => {
+  const claw = { gatewayName: 'Studio', engine: 'openclaw', platform: 'darwin' } as HostInfo
+  // A choice made for a Hermes gateway can never send sound to a service here.
+  for (const prefs of [{}, { recognition: 'gateway', gatewayTranscription: true }, { recognition: 'clip' }] as const) {
+    assert.equal(voiceWords(claw, prefs), 'mac')
+    assert.equal(transcribesOnGateway(claw, prefs), false)
+    assert.equal(canUseMicrophone(claw, prefs), true)
+    assert.equal(canUseMicrophone({ ...claw, readOnly: true }, prefs), false)
+    assert.equal(canUseMicrophone({ ...claw, platform: 'linux' }, prefs), false)
+  }
+  const hermes = { ...claw, engine: undefined } as HostInfo
+  assert.equal(canUseMicrophone(hermes, {}), false)
+  assert.equal(voiceWords(hermes, { recognition: 'gateway', gatewayTranscription: true }), 'gateway')
+  assert.equal(transcribesOnGateway(hermes, { gatewayTranscription: true }), true)
+  for (const op of ['stageMemo', 'liveWords', 'languageModel'] as const) assert.ok(openClawOperations.has(op))
+  for (const op of ['transcribe', 'speechClip', 'liveVoice'] as const) assert.equal(openClawOperations.has(op), false)
+})
+test('an OpenClaw memo leads with the words, then the caption', () => {
+  const memo = (transcript: string) => ({ memo: { transcript, seconds: 2 } })
+  assert.equal(memoMessage([memo('Print the blue proof')], ' By Friday '), 'Print the blue proof\n\nBy Friday')
+  for (const none of ['', noSpeech, missingWords, offWords]) {
+    assert.equal(spokenWords(memo(none)), '')
+    assert.equal(memoMessage([memo(none)], ''), memoFallback)
+    assert.equal(memoMessage([memo(none)], 'Caption'), 'Caption')
+  }
+  assert.equal(memoMessage([{}], 'Only a file'), 'Only a file')
+})
 test('speech requests stay on the selected profile and reject invalid transfers', async () => {
   const bytes = wav(new Float32Array(32))
   const text = await gatewayTranscript(
@@ -256,6 +312,20 @@ test('speech requests stay on the selected profile and reject invalid transfers'
       ],
     },
   )
+  assert.deepEqual(
+    await speechAvailability(async () => ({
+      ok: true,
+      mode: 'chained',
+      engines: { 'gpt-live': { available: true, reason: 'ignored' }, 'grok-live': { available: false, reason: ' no\n key ' } },
+    }), 'jasper'),
+    {
+      mode: 'chained',
+      known: true,
+      engines: [{ id: 'gpt-live', available: true }, { id: 'grok-live', available: false, reason: 'no key' }],
+    },
+  )
+  assert.deepEqual(await speechAvailability(async () => { throw new GatewayHttpError(404, 'Not found') }, 'jasper'), { mode: '', engines: [] })
+  await assert.rejects(speechAvailability(async () => { throw new GatewayHttpError(503, 'Away') }, 'jasper'))
 })
 
 for (const remote of [true, false])

@@ -1,4 +1,8 @@
 import { captureFrames } from './pcmCapture'
+import { microphoneMoved, onConversationSpeaker, openMicrophone } from './audioDevices'
+import { activeRoute } from './audioOutput'
+import { noteVoice } from './voiceEvents'
+import { errorText } from './shared/identity'
 import {
   liveAnswer,
   liveGreeting,
@@ -9,7 +13,9 @@ import {
   type LiveEvent,
   type LiveRefusal,
   type LiveWireProtocol,
+  liveEngines,
   type VoiceControl,
+  voiceLost,
   type VoiceEngine,
   type Spoken,
 } from './shared/liveVoice'
@@ -17,14 +23,33 @@ import {
 type Capture = Awaited<ReturnType<typeof captureFrames>>
 type Controls =
   | { action: 'interrupt' | 'clear' | 'respond' }
-  | { action: 'answer'; call: string; text: string; status?: 'working' | 'steered' | 'cancelled' | 'not_sent' }
-  | { action: 'say'; text: string }
+  | {
+      action: 'answer'
+      call: string
+      text: string
+      status?: 'working' | 'steered' | 'cancelled' | 'not_sent'
+    }
+  | { action: 'say'; text: string; result?: true }
+  | { action: 'seed'; history: Spoken[] }
   | { action: 'audio'; data: ArrayBuffer }
+/** The microphone needs the person. Another engine can take over from the rest. */
+export type LiveFailure = 'microphone' | 'engine'
+const processing = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+const usable = (mic: MediaStream) => {
+  const tracks = mic.getAudioTracks()
+  return !!tracks.length && tracks.every((track) => track.readyState !== 'ended' && !track.muted)
+}
 const interrupted = 'Live voice disconnected. Check your connection before starting again.'
 
 export class LiveCall {
   private id = crypto.randomUUID()
   private mic?: MediaStream
+  private device = ''
+  private route?: Promise<string | undefined>
+  private taking = 0
+  private wanted?: string
+  private sender?: RTCRtpSender
+  private outputs: { release: () => void }[] = []
   private peer?: RTCPeerConnection
   private channel?: RTCDataChannel
   private output?: HTMLAudioElement
@@ -45,26 +70,32 @@ export class LiveCall {
   private protocol: LiveWireProtocol = 'live'
   /** Why the gateway did not start this call, when it said so. */
   refused?: LiveRefusal
+  /** Why the engine ended this call, when it said something the person can act on. */
+  reason?: string
   constructor(
     private profile: string,
     private engine: VoiceEngine,
     private incoming: (event: LiveEvent) => void,
-    private failure: (message: string) => void,
+    private failure: (message: string, kind: LiveFailure) => void,
     private notice: (message: string) => void,
   ) {}
   private get scope() {
     return { id: this.id, profile: this.profile }
   }
-  private fail(message = interrupted) {
+  private fail(message = interrupted, kind: LiveFailure = 'engine') {
     if (this.ended) return
+    noteVoice(liveEngines[this.engine] + ' stopped: ' + message)
     this.close()
-    this.failure(message)
+    this.failure(message, kind)
   }
   private receive(event: LiveEvent) {
     if (this.ended) return
     switch (event.kind) {
       case 'error':
-        return this.fail(event.message || 'The live voice engine reported a problem. Check its settings and try again.')
+        if (event.message !== voiceLost) this.reason = event.message
+        return this.fail(
+          event.message || 'The live voice engine reported a problem. Check its settings and try again.',
+        )
       case 'closed':
         return this.fail('This voice session has ended.')
       case 'ready':
@@ -73,6 +104,7 @@ export class LiveCall {
         this.ready = true
         if (this.greeting && this.engine === 'gpt-live')
           this.write(liveGreeting(this.greeting, this.protocol))
+        this.catchUp()
         break
       case 'interrupt':
         this.flush()
@@ -101,43 +133,133 @@ export class LiveCall {
       45000,
     )
     try {
-      const mic = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
-          ...(device ? { deviceId: { exact: device } } : {}),
-        },
-      })
+      this.route = activeRoute(navigator.mediaDevices, 'audioinput', device || undefined)
+      this.device = device
+      const mic = await openMicrophone(processing, device)
       if (this.ended) {
         for (const track of mic.getTracks()) track.stop()
         return
       }
       this.mic = mic
-      const tracks = mic.getAudioTracks()
-      if (!tracks.length || tracks.some((track) => track.readyState === 'ended' || track.muted))
-        return this.fail('The microphone is unavailable. Check your input and start again.')
-      for (const track of tracks) {
-        track.onended = () => this.fail('The microphone disconnected.')
-        // An intrinsic mute means the operating system stopped supplying data.
-        // Muting with the call button only toggles track.enabled.
-        track.onmute = () => this.fail('Microphone input stopped. Check your input and start again.')
-      }
+      if (!usable(mic))
+        return this.fail('The microphone is unavailable. Check your input and start again.', 'microphone')
+      this.watch(mic)
       if (this.engine === 'gpt-live') await this.webrtc(mic, history)
       else await this.stream(mic, history)
     } catch (error) {
+      if (!this.ended) noteVoice(liveEngines[this.engine] + ' did not start: ' + errorText(error))
       this.fail(
         this.refused?.message ??
-        (error instanceof DOMException && error.name === 'NotAllowedError'
-          ? 'Allow microphone access to start a voice conversation.'
-          : 'Could not start live voice. Check this Bot’s engine, provider sign-in and microphone.'),
+          (error instanceof DOMException && error.name === 'NotAllowedError'
+            ? 'Allow microphone access to start a voice conversation.'
+            : 'Could not start live voice. Check this Bot’s engine, provider sign-in and microphone.'),
+        this.mic ? 'engine' : 'microphone',
       )
     }
   }
+  /** The microphone in use can be replaced. */
+  private get settled() {
+    return this.ready && (this.engine === 'gpt-live' || !!this.frames)
+  }
+  private catchUp() {
+    if (this.settled && this.wanted !== undefined) void this.useMicrophone(this.wanted)
+  }
+  private watch(mic: MediaStream) {
+    for (const track of mic.getTracks()) {
+      track.onended = () => void this.lost(mic, 'The microphone disconnected.')
+      // An intrinsic mute means the operating system stopped supplying data.
+      // Muting with the call button only toggles track.enabled.
+      track.onmute = () => void this.lost(mic, 'Microphone input stopped. Check your input and start again.')
+    }
+  }
+  private drop(mic?: MediaStream) {
+    for (const track of mic?.getTracks() || []) {
+      track.onended = track.onmute = null
+      track.stop()
+    }
+  }
+  /** The call goes on when another microphone took over. Otherwise it ends. */
+  private async lost(mic: MediaStream, message: string) {
+    if (this.ended || this.mic !== mic) return
+    const { route = Promise.resolve(undefined), device } = this
+    // Nothing may be heard while this is decided. A spoken approval that was under way starts again.
+    this.drop(mic)
+    this.incoming({ kind: 'speech', is: 'lost' })
+    const moved = this.ready && (await microphoneMoved(route, device))
+    if (this.ended || this.mic !== mic) return
+    if (moved) await this.useMicrophone(device, message)
+    else this.fail(message, 'microphone')
+  }
+  /** Go on with another microphone. The voice session stays open. */
+  async useMicrophone(device: string, message = 'The microphone disconnected.') {
+    if (this.ended) return
+    // The call is still connecting. It changes as soon as it can.
+    if (!this.settled) return void (this.wanted = device)
+    this.wanted = undefined
+    const turn = ++this.taking
+    const old = this.mic
+    let mic: MediaStream | undefined
+    try {
+      const route = activeRoute(navigator.mediaDevices, 'audioinput', device || undefined)
+      mic = await openMicrophone(processing, device)
+      if (this.ended || turn !== this.taking) return this.drop(mic)
+      if (!usable(mic)) throw Error(message)
+      const track = mic.getAudioTracks()[0]
+      track.enabled = !this.muted
+      if (this.engine === 'gpt-live') await this.sender?.replaceTrack(track)
+      else {
+        const frames = await this.listen(mic)
+        if (this.ended || turn !== this.taking) {
+          frames?.release()
+          return this.drop(mic)
+        }
+        this.frames?.release()
+        this.frames = frames
+      }
+      if (this.ended || turn !== this.taking) return this.drop(mic)
+      this.mic = mic
+      this.device = device
+      this.route = route
+      this.watch(mic)
+      track.enabled = !this.muted
+      this.drop(old)
+      this.incoming({ kind: 'speech', is: 'lost' })
+      noteVoice('microphone: the call goes on with another one')
+    } catch (error) {
+      this.drop(mic)
+      if (this.ended || turn !== this.taking) return
+      noteVoice('microphone: ' + errorText(error))
+      // The one in use still works. Keep talking on it.
+      if (old && usable(old)) {
+        // An attempt before this one may have put its own sound in the call.
+        if (this.engine === 'gpt-live')
+          await this.sender?.replaceTrack(old.getAudioTracks()[0]).catch(() => {})
+        this.notice('Could not use this microphone. The call goes on with the previous one.')
+      } else this.fail(message, 'microphone')
+    }
+  }
+  private async listen(mic: MediaStream) {
+    const input = this.input
+    if (!input) return
+    return captureFrames(
+      input,
+      input.createMediaStreamSource(mic),
+      0.06,
+      (data) => {
+        if (this.ready && !this.muted && !this.ended) this.control({ action: 'audio', data })
+      },
+      () => this.fail(),
+    )
+  }
   private async open(history: Spoken[], sdp?: string) {
     this.opening = true
-    const request: VoiceControl = { ...this.scope, action: 'start', engine: this.engine, history, ...(sdp ? { sdp } : {}) }
+    const request: VoiceControl = {
+      ...this.scope,
+      action: 'start',
+      engine: this.engine,
+      history,
+      ...(sdp ? { sdp } : {}),
+    }
     const answer = await window.hq.call('liveVoice', request)
     if (this.ended) return
     if (answer.refused) {
@@ -151,6 +273,7 @@ export class LiveCall {
     const pc = (this.peer = new RTCPeerConnection({ iceServers: [] }))
     const output = (this.output = new Audio())
     output.autoplay = true
+    this.outputs.push(onConversationSpeaker(output))
     output.muted = this.silent
     pc.ontrack = (event) => {
       if (this.ended || event.track.kind !== 'audio') return
@@ -161,7 +284,7 @@ export class LiveCall {
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.fail()
     }
-    pc.addTrack(mic.getAudioTracks()[0], mic)
+    this.sender = pc.addTrack(mic.getAudioTracks()[0], mic)
     const channel = (this.channel = pc.createDataChannel('oai-events'))
     channel.onmessage = ({ data }) => {
       const event = voiceEvent(data, 'gpt-live', undefined, this.protocol)
@@ -200,19 +323,16 @@ export class LiveCall {
     if (!answer) return
     const { rate } = answer
     if (rate !== 16000 && rate !== 24000) throw Error(interrupted)
-    const input = (this.input = new AudioContext({ sampleRate: rate }))
+    this.input = new AudioContext({ sampleRate: rate })
     this.playback = new AudioContext({ sampleRate: 24000 })
-    const source = input.createMediaStreamSource(mic)
-    this.frames = await captureFrames(
-      input,
-      source,
-      0.06,
-      (data) => {
-        if (this.ready && !this.muted && !this.ended) this.control({ action: 'audio', data })
-      },
-      () => this.fail(),
+    this.outputs.push(
+      onConversationSpeaker(this.playback as AudioContext & { setSinkId?: (id: string) => Promise<void> }),
     )
-    if (this.ended) this.frames.release()
+    const frames = await this.listen(mic)
+    // The microphone can have been changed while this one was opening.
+    if (this.ended || this.mic !== mic) frames?.release()
+    else this.frames = frames
+    this.catchUp()
   }
   private play(base64: string) {
     const ctx = this.playback
@@ -275,9 +395,13 @@ export class LiveCall {
     else this.control({ action: 'answer', call, text, status })
   }
   /** Speak without settling a request. */
-  say(text: string) {
+  say(text: string, result = false) {
     if (this.engine === 'gpt-live') this.write(liveSay(text, this.protocol))
-    else this.control({ action: 'say', text })
+    else this.control({ action: 'say', text, ...(result && { result: true as const }) })
+  }
+  /** What a renewed session starts from. ElevenLabs ends each one after ten minutes. */
+  remember(history: Spoken[]) {
+    if (this.engine === 'elevenlabs-live') this.control({ action: 'seed', history })
   }
   /** Whether the voice can be heard right now, so its echo is not taken for the person. */
   get speaking() {
@@ -312,10 +436,8 @@ export class LiveCall {
     this.unlisten?.()
     this.frames?.release()
     this.flush()
-    for (const track of this.mic?.getTracks() || []) {
-      track.onended = track.onmute = null
-      track.stop()
-    }
+    this.drop(this.mic)
+    for (const output of this.outputs) output.release()
     this.channel?.close()
     this.peer?.close()
     if (this.output) {

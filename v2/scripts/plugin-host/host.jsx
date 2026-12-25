@@ -8,17 +8,127 @@ import * as ReactDOM from "react-dom";
 const { useState, useEffect, useCallback, useMemo, useRef, useContext, createContext } = React;
 const page = window.__HQ_PAGE__ || { name: "", label: "", profile: "" };
 
-function tell(message) {
-  const state = document.getElementById('status')
-  if (!state) return
-  if (message.state === 'ready') {
-    state.hidden = true
-    return
-  }
-  state.hidden = false
-  state.textContent = message.state === 'unregistered'
-    ? 'The plugin did not register its page. Check the plugin version and reopen it.'
-    : 'The plugin could not display this page. Close it and check its installation.'
+const say = (key, value = "") => ((page.words || {})[key] || key).replace("%@", () => value);
+const control = (action, body = {}) => fetch("/__hq/" + action, { method: "POST", body: JSON.stringify(body) });
+
+// The page's alert, confirm and prompt wait for an answer, as a browser's do. The app draws them.
+function question(kind, message, value) {
+  const request = new XMLHttpRequest();
+  try {
+    request.open("POST", "/__hq/dialog", false);
+    request.send(JSON.stringify({ kind, message: message === undefined ? "" : String(message), value: value === undefined ? "" : String(value) }));
+    return JSON.parse(request.responseText).value;
+  } catch { return kind === "confirm" ? false : null; }
+}
+window.alert = (message) => { question("alert", message); };
+window.confirm = (message) => question("confirm", message) === true;
+window.prompt = (message, value) => question("prompt", message, value);
+
+// A web or mail link opens outside, once the app has shown where it goes.
+document.addEventListener("click", (event) => {
+  const link = event.defaultPrevented || event.button > 1 ? null : event.target.closest?.("a[href]");
+  if (!link || !["https:", "http:", "mailto:"].includes(link.protocol)) return;
+  event.preventDefault();
+  void control("link", { url: link.href });
+});
+
+// MARK: - The app's own bar and messages around the page
+
+let phase = { kind: "loading" };
+let troubleWords = "";
+const watchers = new Set();
+const redraw = () => watchers.forEach((fn) => fn());
+function show(next) {
+  if (phase.kind === "restart" && next.kind !== "loading") return;
+  phase = next;
+  const root = document.getElementById("root");
+  if (root) root.hidden = next.kind !== "ready";
+  redraw();
+}
+function tell({ state, message }) {
+  if (state === "ready") { if (phase.kind === "loading") show({ kind: "ready" }); }
+  else if (state === "crashed") show({ kind: "failed", title: say("%@ Stopped", page.label), words: say("Its page hit an error: %@", message) });
+  else if (phase.kind !== "loading") return;
+  else if (state === "slow") show({ kind: "failed", title: say("%@ Didn’t Start", page.label), words: say("Its page took too long to load. Try again.") });
+  else if (state === "unregistered") show({ kind: "failed", title: say("%@ Didn’t Start", page.label),
+    words: say("Its page loaded but never showed itself. It may need a newer version of HQ, or of the plugin.") });
+  else if (state === "no-files") show({ kind: "failed", restart: true, title: say("Couldn’t Open %@", page.label),
+    words: say("Hermes didn’t send this page’s files. Check that the plugin is on for %@ in Plugins. If it was just installed, Hermes may need a restart first.", page.bot) });
+  else if (state === "no-answer") show({ kind: "failed", title: say("Couldn’t Open %@", page.label), words: say("Hermes didn’t answer.") });
+  else show({ kind: "failed", title: say("%@ Didn’t Start", page.label), words: say("Its page hit an error while loading: %@", message) });
+}
+setTimeout(() => tell({ state: "slow" }), 20000);
+
+function useChrome() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const fn = () => tick((n) => n + 1);
+    watchers.add(fn);
+    return () => watchers.delete(fn);
+  }, []);
+}
+function Bar() {
+  useChrome();
+  const [error, fail] = useState("");
+  const [busy, wait] = useState(false);
+  const bots = page.bots || [];
+  const show = async (profile) => {
+    wait(true);
+    fail("");
+    const response = await control("bot", { profile }).catch(() => undefined);
+    if (response && response.ok) return;
+    wait(false);
+    fail(response ? (await response.json().catch(() => ({}))).detail || say("Try again.") : say("Try again."));
+  };
+  return (
+    <>
+      <div className="hq-bar">
+        <strong>{page.label}</strong>
+        {bots.length > 1 ? (
+          <div className="hq-select">
+            <select aria-label={say("Show For")} value={page.profile} disabled={busy} onChange={(e) => void show(e.target.value)}>
+              {bots.map((bot) => <option key={bot.profile} value={bot.profile}>{bot.name}</option>)}
+            </select>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" /></svg>
+          </div>
+        ) : <span>{page.bot}</span>}
+        {page.readOnly ? <span>{say("Read-only")}</span> : null}
+        <button type="button" className="hq-bar-reload" aria-label={say("Reload")} title={say("Reload")} onClick={() => void control("reload")}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-.7 4.5M20 4.5V11h-6.5" /></svg>
+        </button>
+      </div>
+      {error ? <p className="hq-bar-error" role="alert">{error}</p> : null}
+    </>
+  );
+}
+function Status() {
+  useChrome();
+  const [asking, ask] = useState("");
+  if (phase.kind === "ready") return troubleWords ? (
+    <div className="hq-trouble" role="alert">
+      <span>{troubleWords}</span>
+      <Button outlined size="sm" onClick={() => void control("reload")}>{say("Try Again")}</Button>
+    </div>
+  ) : null;
+  if (phase.kind === "loading") return <p className="hq-state">{say("Opening %@…", page.label)}</p>;
+  const restart = phase.kind === "restart";
+  return (
+    <div className="hq-state" role="alert">
+      <h2>{restart ? say("Restart Hermes to Finish") : phase.title}</h2>
+      <p>{restart ? say("%@ is installed, but Hermes loads a plugin’s web routes only when its web server starts. Restart Hermes once and this page will work.", page.label) : phase.words}</p>
+      <div>
+        {(restart || phase.restart) && page.canAsk ? (
+          <Button disabled={asking === "…"} onClick={async () => {
+            ask("…");
+            const response = await control("restart").catch(() => undefined);
+            ask(response && response.ok ? "" : say("HQ couldn’t open the request. Try again."));
+          }}>{say("Ask Hermes to Restart")}</Button>
+        ) : null}
+        <Button outlined onClick={() => void control("reload")}>{say("Try Again")}</Button>
+      </div>
+      {asking && asking !== "…" ? <p>{asking}</p> : null}
+    </div>
+  );
 }
 
 export async function authedFetch(path, init) {
@@ -350,9 +460,14 @@ function Page() {
 }
 
 window.addEventListener("error", (event) => {
+  if (event.target && event.target.id === "entry") {
+    // The file itself didn't come. Hermes says whether it is missing or only not answering.
+    void fetch(event.target.src).then((r) => r.status, () => 0).then((status) => tell({ state: status === 404 ? "no-files" : "no-answer" }));
+    return;
+  }
   if (registered.has(page.name) || crashed) return;
-  tell({ kind: "state", state: "script-error", message: String(event.message || "Script error").slice(0, 500) });
-});
+  tell({ kind: "state", state: "script-error", message: String(event.message || "Script error").slice(0, 300) });
+}, true);
 
 window.__HQ_HOST__ = {
   /** Called right after the plugin's bundle ran: give an async register a moment, then say it never came. */
@@ -363,15 +478,25 @@ window.__HQ_HOST__ = {
     }, 4000);
   },
   /** The app's palette changed (light/dark, skin): new CSS variables in place. */
-  theme(css) {
+  theme(css, dark) {
     const style = document.getElementById("hq-vars");
     if (style) style.textContent = css;
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+  },
+  needsRestart() { show({ kind: "restart" }); },
+  trouble(words) {
+    if (words === troubleWords) return;
+    troubleWords = words;
+    redraw();
   },
 };
 
 function mount() {
   const root = document.getElementById("root");
   if (!root) return;
+  root.hidden = phase.kind !== "ready";
+  ReactDOMClient.createRoot(document.getElementById("bar")).render(<Bar />);
+  ReactDOMClient.createRoot(document.getElementById("status")).render(<Status />);
   ReactDOMClient.createRoot(root).render(<I18nContext.Provider value={null}><Page /></I18nContext.Provider>);
 }
 

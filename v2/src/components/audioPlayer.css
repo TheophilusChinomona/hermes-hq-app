@@ -1,0 +1,80 @@
+.audio-player {
+  display: grid;
+  gap: var(--gap-compact);
+  width: 100%;
+  min-width: 0;
+  padding: var(--inset-row);
+  color: var(--text);
+  background: var(--soft);
+  border-radius: var(--radius-group);
+}
+.audio-player-row {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+}
+.audio-player-wait {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--control-size);
+  height: var(--control-size);
+}
+.audio-player time {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.audio-player small {
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.audio-scrub {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+}
+.audio-shape {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+}
+.audio-shape i {
+  flex: 1;
+  min-height: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--quiet);
+}
+.audio-shape i[data-played] {
+  background: var(--accent-ink);
+}
+.audio-scrub input {
+  width: 100%;
+  accent-color: var(--accent);
+}
+/* The bars are the scrubber. The slider stays on top for the drag, the keyboard and VoiceOver. */
+.audio-scrub[data-shape] input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  appearance: none;
+}
+.audio-scrub[data-shape] input::-webkit-slider-thumb {
+  appearance: none;
+  width: 3px;
+  height: 32px;
+  border-radius: 2px;
+  background: transparent;
+}
+.audio-scrub[data-shape] input:focus-visible::-webkit-slider-thumb {
+  background: var(--text);
+}

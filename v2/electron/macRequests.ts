@@ -99,7 +99,10 @@ const required: Partial<Record<MacRequest, AccessGrant>> = {
   'calendar.create': 'calendar.write',
   'photos.search': 'photos.find',
   'photos.get': 'photos.send',
-  'drafts.create': 'drafts.email',
+  'alarms.set': 'alarms.set',
+  'alarms.timer': 'alarms.set',
+  'alarms.list': 'alarms.set',
+  'alarms.cancel': 'alarms.set',
   'music.now': 'music.nowPlaying',
   'music.control': 'music.control',
 }
@@ -108,7 +111,10 @@ export function scopesFor(r: DeviceRequest, grants: AccessGrant[], visible: bool
   const kind = r.op.split('.')[0] as AccessKind
   const needed = required[r.op]
   if (needed && !grants.includes(needed)) return []
-  if (r.op === 'drafts.create' && r.args.kind !== 'email') return []
+  if (r.op === 'drafts.create') {
+    const { kind: draft } = r.args
+    return (draft === 'email' || draft === 'text') && grants.includes(`drafts.${draft}`) ? [draft] : []
+  }
   if (r.op === 'photos.get' && !grants.includes('photos.find')) return []
   const scopes = grants.filter((key) => key.startsWith(kind + '.')).map((key) => key.split('.')[1])
   if (kind === 'location') {
@@ -219,7 +225,14 @@ export function validArguments({ op, args }: DeviceRequest) {
         action: value => ['play', 'pause', 'previous', 'next'].includes(string(value).toLowerCase()),
         query: text(120),
       }) && 'action' in args && (args.query === undefined || string(args.action).toLowerCase() === 'play')
+    // The alarm list checks its own fields, and says which one is wrong.
+    case 'alarms.set':
+    case 'alarms.timer':
+    case 'alarms.list':
+    case 'alarms.cancel':
+      return true
     case 'drafts.create':
+      if (args.kind === 'text') return args.attachments === undefined || (Array.isArray(args.attachments) && !args.attachments.length)
       return Object.keys(args).every((key) => ['kind', 'to', 'cc', 'subject', 'body', 'attachments'].includes(key)) &&
         (args.attachments === undefined || !!inlineFiles(args.attachments))
   }
@@ -260,7 +273,18 @@ function inlineFiles(value: unknown): InlineFile[] | undefined {
   }
   return files
 }
+/** A text message goes to phone numbers, Apple accounts or names that Messages knows. */
+function textDraft(r: DeviceRequest): StoredMail {
+  const to = (Array.isArray(r.args.to) ? r.args.to : []).filter((v) => typeof v === 'string' && v.trim()).slice(0, 20).map((v: string) => v.trim())
+  // The iPhone keeps the same amount.
+  const body = [...string(r.args.body).trim()].slice(0, 10_000).join('')
+  if (r.op !== 'drafts.create' || !validArguments(r) || !to.length ||
+      to.some((who) => who.length > 254 || /[\x00-\x1f\x7f\u0085\u2028\u2029]/.test(who)) ||
+      !body || body.length > 12000 || body.includes('\0')) throw Error('Check the draft.')
+  return { id: r.id, kind: 'text', at: Date.now(), profile: r.profile, to, cc: [], subject: '', body }
+}
 export function mailDraft(r: DeviceRequest): StoredMail {
+  if (r.args.kind === 'text') return textDraft(r)
   const args = r.args
   const subject = string(args.subject),
     body = string(args.body)

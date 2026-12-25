@@ -243,5 +243,6 @@ export function placeFor(id: string): HQPlace | undefined {
   const local = id.replace(/^openclaw[:-]/, '')
   if (local !== id && Object.hasOwn(openClaw, local)) return openClaw[local]
   if (Object.hasOwn(synonyms, local)) return synonyms[local]
+  if (local.startsWith('plugin-page.')) return 'plugins'
   if (Object.hasOwn(iconNames, local)) return local as HQPlace
 }

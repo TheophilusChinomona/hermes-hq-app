@@ -1,3 +1,4 @@
+import { say } from './dialogText'
 import { BrowserWindow, session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { authorizationPage } from './authorizationPage'
@@ -24,7 +25,8 @@ export function shouldInjectAccessHeaders(input: {
 // Access can require a service token on every visit to the *gateway*,
 // including the return from the identity provider. A one-attempt, in-memory
 // session keeps those headers out of the browser, IPC, URLs and other logins.
-export function accessSignIn(parent: BrowserWindow, address: string, token: AccessToken, attempt: AbortController) {
+// Without a token it is a fresh window, for a login the browser does not remember.
+export function accessSignIn(parent: BrowserWindow, address: string, token: AccessToken | undefined, attempt: AbortController) {
   const signal = attempt.signal
   const base = normalizeGateway(address)
   const baseOrigin = new URL(base).origin
@@ -50,7 +52,7 @@ export function accessSignIn(parent: BrowserWindow, address: string, token: Acce
       const parsed = URL.parse(raw)
       if (!parsed || parsed.username || parsed.password) return false
       if (isMainFrame && parsed.origin === callback.origin && parsed.pathname === callback.pathname) return true
-      if (parsed.origin === baseOrigin && parsed.protocol === 'https:') return true
+      if (parsed.origin === baseOrigin && (parsed.protocol === 'https:' || !token)) return true
       try {
         authorizationPage(raw)
         return true
@@ -90,7 +92,7 @@ export function accessSignIn(parent: BrowserWindow, address: string, token: Acce
     })
     popup = new BrowserWindow({
       parent,
-      title: 'Gateway sign-in',
+      title: say('Gateway sign-in'),
       width: 620,
       height: 760,
       minWidth: 360,

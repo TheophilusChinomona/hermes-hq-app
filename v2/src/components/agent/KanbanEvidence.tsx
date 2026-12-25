@@ -1,4 +1,5 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { useEffect, useState } from 'react'
 import { pretty, type CardEstimate, type TaskDetail } from '../../shared/agent'
 import { errorText } from '../../shared/identity'
@@ -45,7 +46,7 @@ export function Effort({ scope, task, estimates }: { scope: Scope; task: TaskDet
   }
   return (
     <section className="agent-disclosure">
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{errorWords(error)}</p>}
       {request && !result ? (
         <p role="status">{uiText("Estimating effort…")}</p>
       ) : task.writable && confirm ? (

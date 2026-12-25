@@ -1,6 +1,7 @@
 import { record } from '../../src/shared/identity'
 import { isDeepStrictEqual } from 'node:util'
-import { at, label, rows, text, type Data } from './fields'
+import type { ClawField } from '../../src/shared/clawTools'
+import { at, label, rows, strings, text, textField, type Data } from './fields'
 import type { Page } from './page'
 
 export const cardList = 'workboard.cards.list'
@@ -34,6 +35,17 @@ export async function work(p: Page) {
   return { cards, boards, statuses }
 }
 export type Work = Awaited<ReturnType<typeof work>>
+// Labels already on cards, the most used first, offered beside the field.
+export function labelField(cards: Data[], value = ''): ClawField {
+  const counts = new Map<string, number>()
+  for (const card of cards)
+    for (const name of strings(card.labels).map((s) => s.trim()))
+      if (!name.includes(',')) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return {
+    ...textField('labels', 'Labels', value, true, 'Separate labels with commas.'),
+    suggest: [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([name]) => name),
+  }
+}
 export async function checkBoard(p: Page, board: Data) {
   const latest = (await work(p)).boards.find((d) => d.id === board.id)
   if (

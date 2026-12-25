@@ -234,7 +234,7 @@ test('a large upload waits for confirmation and dismissing a failure keeps only 
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
 })
 
-test('cancelling a slow upload retains both drafts, suppresses the late submit and permits one explicit retry', async ({
+test('cancelling a slow upload holds the message behind it, suppresses the late submit and permits one explicit retry', async ({
   hq: { page, server, resize },
 }, info) => {
   const answer = server.answer.bind(server)
@@ -270,13 +270,17 @@ test('cancelling a slow upload retains both drafts, suppresses the late submit a
     await expect(cancel).toBeInViewport()
     await input.fill('Newer draft')
     await input.press('Meta+Enter')
-    await expect(input).toHaveValue('Newer draft')
+    // The next message waits behind the upload, as on iPhone.
+    const queue = page.getByRole('region', { name: 'Queued messages' })
+    await expect(input).toHaveValue('')
+    await expect(queue).toContainText('Newer draft')
     await expect(cancel).toBeEnabled()
     expect(sent()).toHaveLength(0)
     await cancel.press('Enter')
     const row = page.locator('.message.user').filter({ hasText: 'Upload cancelled before sending' })
     await expect(row.getByRole('button', { name: 'Retry', exact: true })).toBeInViewport()
-    await expect(input).toHaveValue('Newer draft')
+    // Nothing written later may leave ahead of the message that was cancelled.
+    await expect(queue.getByRole('status')).toHaveText('Queue Paused')
     await page.screenshot({ path: info.outputPath('upload-cancelled.png'), scale: 'css' })
     expect(sent()).toHaveLength(0)
     release?.()
@@ -286,9 +290,15 @@ test('cancelling a slow upload retains both drafts, suppresses the late submit a
     await row.getByRole('button', { name: 'Retry', exact: true }).press('Enter')
     await expect.poll(() => sent().length).toBe(1)
     expect(uploaded()).toEqual(['One.txt', 'Two.txt', 'Two.txt', 'Three.txt'])
-    await expect(input).toHaveValue('Newer draft')
     await expect(cancel).toHaveCount(0)
     await expect(row).toHaveCount(0)
+    await expect(queue).toContainText('Newer draft')
+    server.complete('jasper', 'All three look right.')
+    await queue.getByRole('button', { name: 'Resume' }).click()
+    await expect.poll(() => sent().length).toBe(2)
+    expect(sent()[0].params.text).toContain('Read these three')
+    expect(sent()[1].params.text).toBe('Newer draft')
+    await expect(queue).toHaveCount(0)
   } finally {
     release?.()
   }

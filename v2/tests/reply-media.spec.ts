@@ -82,7 +82,7 @@ test('a picture from a connected gateway loads in its reply with that chat’s a
     expect(before.some((read) => read.endsWith(earlier))).toBe(false)
     await distant.scrollIntoViewIfNeeded()
     await expect.poll(widths).toEqual([480, 195])
-    const video = reply.locator('.file-chip').filter({ hasText: 'demo.mp4' })
+    const video = reply.locator('.video-card').filter({ hasText: 'demo.mp4' })
     await video.scrollIntoViewIfNeeded()
     await expect(video).toBeInViewport()
     const reads = await app.evaluate(() => (globalThis as PhotoHost).photoReads)
@@ -91,6 +91,8 @@ test('a picture from a connected gateway loads in its reply with that chat’s a
     )
     await video.locator('button').first().click()
     await expect.poll(() => app.evaluate(() => (globalThis as PhotoHost).photoReads.some((read) => read.endsWith('demo.mp4')))).toBe(true)
+    await expect(video.locator('.video-card-open small')).toHaveText('Video · not on your gateway')
+    await expect(video.getByRole('button', { name: 'Play video', exact: true })).toHaveCount(0)
     expect(studio.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()

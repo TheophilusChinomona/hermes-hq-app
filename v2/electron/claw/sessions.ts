@@ -47,26 +47,19 @@ export async function chats(p: Page, limit = 40): Promise<[string, string][]> {
         !ordinaryChat({ source: sessionSource(session, key), id: key })
       )
         continue
-      const title = label(
-        session,
-        'customName',
-        'label',
-        'displayName',
-        'derivedTitle',
-        'title',
-        'key',
-        'sessionKey',
-      )
-      choices.set(key, title)
+      const title = label(session, 'customName', 'label', 'displayName', 'derivedTitle', 'title')
+      choices.set(key, title || keyName(key))
     }
   })
   return [...choices]
 }
 
 export const keyOf = (d: Data) => label(d, 'key', 'sessionKey')
+// The main conversation has no title of its own. Its key is not one.
+const keyName = (key: string) => (/^agent:[^:]+:main$/.test(key) ? 'Bot Chat' : key)
 export const agentOf = (d: Data) => text(d.agentId) || /^agent:([^:]+):/.exec(keyOf(d))?.[1] || ''
 export const sessionTitle = (d: Data) =>
-  label(d, 'customName', 'label', 'derivedTitle', 'displayName', 'subject', 'title') || keyOf(d)
+  label(d, 'customName', 'label', 'derivedTitle', 'displayName', 'subject', 'title') || keyName(keyOf(d))
 export const isConversation = (d: Data) =>
   !!keyOf(d) && ordinaryChat({ source: sessionSource(d, keyOf(d)), id: keyOf(d) })
 export function people(data: Data): [string, string][] {

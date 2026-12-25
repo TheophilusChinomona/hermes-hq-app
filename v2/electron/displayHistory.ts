@@ -51,7 +51,12 @@ type PageRange = { first?: string; before?: string; recoveryOnly?: boolean }
 
 // Hermes projects some tool rows without a row_id. A display-generated
 // entry ID isn't a storage key. Bind those rows to one exact timed call.
+function mixedParent(row: Message) {
+  return row.protectedTurn && (row.role === 'note' || (row.role === 'assistant' && !!row.author))
+    ? /^(row:[1-9]\d*):mixed:\d+$/.exec(row.id)?.[1] : undefined
+}
 function anchor(row?: Message) {
+  if (row && mixedParent(row)) return mixedParent(row)
   if (row?.id.startsWith('row:')) return row.id
   if (row?.role === 'tool' && row.callId && row.name && row.time) return 'call:' + row.callId
 }
@@ -227,6 +232,13 @@ export function supplementDisplay(rows:Message[], history:TranscriptMessage[], r
     let previous = start - 1
     for (const row of rows) {
       const at = positions.get(anchor(row) ?? '')
+      // A derived mixed notice shares its preceding user's physical span. It
+      // cannot start a range, advance it, or anchor a different stored row.
+      if (mixedParent(row)) {
+        if (at === undefined || at < start || at >= end || at !== previous ||
+            (row.time && history[at].timestamp && row.time !== millis(history[at].timestamp))) return rows
+        continue
+      }
       if (at === undefined || at <= previous || at >= end) return rows
       const raw = history[at]
       if ((row.role !== 'note' && raw.role !== row.role &&

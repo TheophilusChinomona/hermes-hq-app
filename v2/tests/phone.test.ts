@@ -220,7 +220,8 @@ test('An encrypted record resumes the correct chat, answers duplicate questions 
   await phone.run({ profile, action: 'disconnect' })
   assert.ok(!state.disk.includes(testPhoneKey))
   assert.deepEqual((await open().run({ ...scope, action: 'history' })).calls, [
-    JSON.parse(JSON.stringify(end)),
+    // Its result was still waiting, and the next account must not send it.
+    { ...JSON.parse(JSON.stringify(end)), result: 'off' },
   ])
   await phone.run({ profile, action: 'forget' })
   assert.ok(!state.disk.includes('Good afternoon'))
@@ -338,4 +339,67 @@ test('assistant tuning is reviewed and applied independently from dialing and re
   assert.equal(Reflect.get(service.assistant,'transcription').model, 'deepgram/flux')
   assert.deepEqual(service.assistant.telephony_settings.recording_settings, { enabled:false, channels:'dual' })
   assert.equal(service.count, 0)
+})
+
+test('each failed setup check says what puts it right, and a passed one asks for nothing', async () => {
+  const { service, phone } = await example(true)
+  const failed = async () => Object.fromEntries((await phone.run({ profile, action: 'refresh' })).checks!.filter((c) => !c.ok).map((c) => [c.label, c.fix]))
+  assert.deepEqual(await failed(), {})
+  service.line.connection_id = 'legacy'
+  service.app.active = false
+  service.assistant.telephony_settings.recording_settings.enabled = !service.assistant.telephony_settings.recording_settings.enabled
+  assert.deepEqual(await failed(), {
+    'Number linked to the selected voice connection': 'link',
+    'Active connection with HTTPS events': 'connection',
+    'Recording matches this Mac': 'recording',
+  })
+  service.assistant.enabled_features = []
+  service.outbound.enabled = false
+  const broken = await phone.run({ profile, action: 'refresh' })
+  assert.equal(broken.checks!.find((c) => c.label === 'Compatible phone assistant')?.fix, 'portal')
+  assert.equal(broken.checks!.find((c) => c.label === 'Recording matches this Mac')?.fix, 'assistant')
+  assert.equal(broken.checks!.find((c) => c.label === 'Active outbound voice profile')?.fix, 'connection')
+  assert.ok(broken.checks!.filter((c) => !c.ok).every((c) => c.hint && c.fix))
+  assert.equal(service.changes.filter((c) => c.path !== 'phone_numbers/line1').length, service.changes.length)
+})
+
+test('a check that cannot be read is no fault, and settings that work can still be tuned', async () => {
+  const { service, phone } = await example(true)
+  const checks = async () => (await phone.run({ profile, action: 'refresh' })).checks!
+  service.respond = (path) => /^(phone_numbers\/line1|call_control_applications\/app1|ai\/assistants\/asst1)$/.test(path)
+    ? Response.json({}, { status: 429 }) : undefined
+  const unread = (await checks()).filter((c) => !c.ok)
+  assert.equal(unread.length, 6)
+  assert.ok(unread.every((c) => c.unknown && !c.fix && c.hint === 'Couldn’t check this right now. Try again.'))
+  service.respond = (path) => path === 'ai/assistants/asst1' ? Response.json({}, { status: 404 }) : undefined
+  assert.deepEqual((await checks()).filter((c) => !c.ok).map((c) => [c.label, c.fix, c.unknown]),
+    [['Compatible phone assistant', 'assistant', undefined], ['Recording matches this Mac', 'assistant', undefined]])
+  service.respond = undefined
+  service.assistant.telephony_settings.noise_suppression = 'other'
+  assert.deepEqual((await checks()).filter((c) => c.fix && c.ok).map((c) => [c.label, c.fix])
+    .filter(([label]) => label === 'Assistant call settings'), [['Assistant call settings', 'optimize']])
+})
+
+test('A call that asks something tells the app once, and again when the question is settled', async () => {
+  const service = new PhoneFixture()
+  const told: (string | undefined)[] = []
+  let disk = ''
+  const phone = new Phone(
+    { check: () => {}, read: () => (disk ? JSON.parse(disk) : undefined), write: (v) => { disk = JSON.stringify(v) } },
+    (name) => name + 'first', async () => {}, async () => {}, () => true, (key) => new samplehost(key, service.fetch),
+    (call) => told.push(call.question?.id && 'asks'),
+  )
+  await phone.run({ profile, action: 'connect', key: testPhoneKey })
+  const setup = await phone.run({ profile, action: 'prepare', choices })
+  await phone.run({ profile, action: 'apply', token: setup.review!.token })
+  const review = await phone.run({ ...scope, action: 'review', plan })
+  const id = (await phone.run({ ...scope, action: 'dial', token: review.review!.token })).call!.id
+  const live = await phone.run({ ...scope, action: 'check', id })
+  const question = live.call?.question?.id
+  assert.ok(question)
+  await phone.run({ ...scope, action: 'check', id })
+  assert.deepEqual(told, ['asks'])
+  await phone.run({ ...scope, action: 'intervene', id, text: 'Monday', question })
+  await phone.run({ ...scope, action: 'check', id })
+  assert.deepEqual(told, ['asks', undefined])
 })

@@ -1,18 +1,24 @@
+import { rememberFork } from './clawParents'
 import { forgetMetadata, cacheKey, sessionMarks, type Mark } from './sessionMetadata'
 export { sessionMarks, sessionListMarks } from './sessionMetadata'
 import { gatewayScope, invalidateSessionCache } from './sessionReads'
+import { uiText } from './shared/localization'
+import type {ClawSessionRequest} from './shared/clawSession'
 import {isTaskRow} from './shared/taskChatIndex'
 import {ordinaryChat} from './shared/sessionVisibility'
-import { readDraftTitle } from './draftTitle'
+import { draftTitleKey, readDraftTitle } from './draftTitle'
+import { persistFiles } from './continuity'
 import {threadLinks} from './shared/threads'
 import {allowedWhileWorking,reviewStamp} from './shared/sessionReview'
 import type { CanonicalSessionListRow } from '../vendor/hermes/gateway-contract.generated'
 import { keyFor, storedId } from './shared/identity'
+import { emptyThread } from './shared/messages'
 import type { Thread } from './shared/types'
 import {
   bumpNavigation,
   get,
   loadChat,
+  markSeen,
   navigationGeneration as storeNavigationGeneration,
   pref,
   selectBot,
@@ -23,8 +29,15 @@ import {
 } from './store'
 import { removeTabDestination } from './windowTabSync'
 import { lockedSession, useSessionChanges } from './sessionChanges'
+import { hasQueued } from './outbox'
+import { memoRecovery, memoScope } from './memoRecovery'
 
-export type SessionRow = CanonicalSessionListRow & { unread?: boolean }
+// `archived` is set on a row that was opened from an archived chat.
+export type SessionRow = CanonicalSessionListRow & { unread?: boolean; archived?: boolean }
+type ClawRowChange =
+  | { action: 'snooze'; until: number | null }
+  | { action: 'group'; group: string | null }
+  | { action: 'fork' | 'compact' | 'reset' | 'delete' }
 export type SideAction = 'archive' | 'restore' | 'pin' | 'unpin' | 'read' | 'unread' | 'delete'
 const changes = useSessionChanges.setState
 let deadline: ReturnType<typeof setTimeout> | undefined
@@ -56,7 +69,7 @@ export function recentSessions(
         title: r.title,
         source: r.source ?? null,
         started_at: r.time,
-        message_count: r.count,
+        message_count: r.count as number,
         running: false,
         pinned: r.pinned,
         unread: r.unread,
@@ -80,11 +93,12 @@ function remember(profile: string, sid: string, action: SideAction, row?: Sessio
     const next: Mark = {
       source: row?.source ?? old?.source,
       title: row?.title || old?.title || '',
-      count: row?.message_count ?? old?.count ?? 0,
+      // A project's list can leave it out. A made-up zero would read as a changed chat later.
+      count: row?.message_count ?? old?.count,
       time: row?.last_active_at ?? row?.started_at ?? old?.time ?? null,
       pinned: row?.pinned ?? old?.pinned,
       unread: row?.unread ?? old?.unread,
-      archived: old?.archived,
+      archived: row?.archived ?? old?.archived,
     }
     if (action === 'archive' || action === 'restore') next.archived = action === 'archive'
     if (action === 'pin' || action === 'unpin') next.pinned = action === 'pin'
@@ -94,12 +108,16 @@ function remember(profile: string, sid: string, action: SideAction, row?: Sessio
   }
   saveMarks(profile, map)
   if (action === 'read' || action === 'delete' || action === 'archive') setSideUnread(profile, sid)
-  if (action === 'unread' && ordinaryChat(row ?? {id:sid})) setSideUnread(profile, sid, true)
+  // An archived chat is on no list that counts what is new.
+  if (action === 'unread' && !map[sid]?.archived && ordinaryChat(row ?? {id:sid})) setSideUnread(profile, sid, true)
   // Tabs and the sidebar follow the open copy of this chat.
   if (action === 'read' || action === 'unread')
     for (const [key, t] of Object.entries(get().threads))
       if (t.profile === profile && (t.sid || t.requested) === sid && !!t.unread !== (action === 'unread'))
         set((s) => ({ threads: { ...s.threads, [key]: { ...s.threads[key], unread: action === 'unread' } } }))
+}
+export function rememberRead(profile: string, sid: string, row: SessionRow, scope: string) {
+  remember(profile, sid, 'read', row, scope)
 }
 function saveMarks(profile: string, map: Record<string, Mark>) {
   try {
@@ -120,7 +138,7 @@ export function hasSessionDraft(key: string, t?: Thread) {
 }
 
 function assertIdle(profile: string, sid: string, action: SideAction) {
-  const { threads, active, key, reply, bots, status } = get()
+  const { threads, active, key, reply, bots, status, recording } = get()
   if (status !== 'online' || !bots.some((b) => b.id === profile && !b.members))
     throw Error('Reconnect this Bot before changing a chat.')
   const matching = Object.values(threads).filter(
@@ -132,22 +150,66 @@ function assertIdle(profile: string, sid: string, action: SideAction) {
       t.queued.length ||
       t.prompts.length ||
       t.held ||
-      t.readonly ||
+      // OpenClaw marks an archived chat read-only until it is restored.
+      t.readonly && !t.archived ||
       t.error)
   )
     throw Error('Finish any pending work and refresh the chat before changing it.')
   if (action !== 'archive' && action !== 'delete') return
-  if (active === profile && (threads[key]?.sid === sid || (reply && threads[reply.key]?.sid === sid)))
-    throw Error('Leave this chat before removing it from the list.')
-  if (hasSessionDraft(keyFor(profile, sid)) || matching.some(t=>hasSessionDraft(keyFor(profile,sid),t)))
+  if (recording && active === profile && (threads[key]?.sid === sid || (reply && threads[reply.key]?.sid === sid)))
+    throw Error('Finish recording before switching chats.')
+  // A message that was not sent, or a saved recording, could never be reached again once its chat is gone.
+  // A draft is different. It stays with the chat, and Undo or Restore brings both back.
+  if (hasQueued(profile, sid) || matching.some(t => t.rows.some(m => m.delivery)) || memoRecovery.has(memoScope('', keyFor(profile, sid), profile, sid)))
     throw Error('This chat has unsent work. Review it before archiving or deleting it.')
 }
+const shows = (profile: string, sid: string) => {
+  const { threads, key, noChat } = get()
+  const open = threads[key]
+  return !noChat && open?.profile === profile && (open.sid === sid || open.requested === sid)
+}
+const savedDraft = (key: string) => {
+  try {
+    const text: unknown = JSON.parse(localStorage.getItem('hq.draft:' + key) || '""')
+    return typeof text === 'string' ? text : ''
+  } catch {
+    return ''
+  }
+}
+// The Bot's own chat takes the place of one that is going away. A list that fills the window stays open, and what is
+// new in the Bot's chat stays new until it is on screen.
+function leaveChat(profile: string, sid: string) {
+  const { reply, threads } = get()
+  const aside = reply && threads[reply.key]
+  if (aside?.profile === profile && (aside.sid === sid || aside.requested === sid)) set({ reply: undefined })
+  if (!shows(profile, sid)) return
+  const key = keyFor(profile)
+  set((s) => ({ key, active: profile, sessionOrigin: undefined, browserOpen: false, find: false,
+    threads: { ...s.threads, [key]: s.threads[key] ?? { ...emptyThread(profile), draft: savedDraft(key) } } }))
+  if (!get().workspace) markSeen(profile, Date.now(), false, true)
+  void loadChat(key, !!get().threads[key]?.sid)
+}
+// A deleted chat takes its draft with it, but only once the time to undo has passed.
+function forgetDraft(profile: string, sid: string) {
+  const keys = new Set([keyFor(profile, sid), ...Object.entries(get().threads)
+    .filter(([, t]) => t.profile === profile && (t.sid === sid || t.requested === sid)).map(([key]) => key)])
+  for (const key of keys) {
+    const thread = get().threads[key]
+    localStorage.removeItem('hq.draft:' + key)
+    localStorage.removeItem(draftTitleKey(key))
+    forgetMetadata(draftTitleKey(key))
+    if (thread?.files.length || thread?.links?.length) void persistFiles(key, profile, [], toast)
+  }
+}
 function removeThread(profile: string, sid: string, deleted: boolean) {
+  if (deleted) forgetDraft(profile, sid)
   set((s) => {
     const threads = { ...s.threads }
     for (const [key, t] of Object.entries(threads)) {
-      if (t.profile === profile && (t.sid === sid || t.requested === sid) && s.key !== key)
-        delete threads[key]
+      if (t.profile !== profile || (t.sid !== sid && t.requested !== sid)) continue
+      // An archived chat keeps its draft here, ready for Undo or a later restore.
+      if (!deleted && hasSessionDraft(key, t)) threads[key] = { ...t, archived: true }
+      else if (s.key !== key) delete threads[key]
     }
     return { threads }
   })
@@ -205,7 +267,7 @@ export async function changeSession(
   profile: string,
   row: SessionRow,
   action: SideAction,
-  expected?: { scope?: string; navigation?: number },
+  expected?: { scope?: string; navigation?: number; done?: boolean },
 ): Promise<boolean> {
   const sid = storedId(row)
   if (!sid || lockedSession(profile, sid)) return false
@@ -222,28 +284,36 @@ export async function changeSession(
       profile,
       sid,
       action: action === 'delete' ? 'prepareDelete' : action,
-      listed:reviewStamp(row),
+      listed:typeof row.message_count === 'number' ? reviewStamp(row) : undefined,
+      ...(row.archived && action !== 'restore' && { archived: true }),
     })
     if (!sameScope() || !sameNav()) return false
     if (action === 'delete') {
       const name = get().bots.find((b) => b.id === profile)?.name || profile
-      changes((s) => ({ pending: [...s.pending, { profile, sid, name, ...receipt }] }))
+      leaveChat(profile, sid)
+      changes((s) => ({ pending: [...s.pending, { profile, sid, name, ...receipt, ...(row.archived && { archived: true }) }] }))
       clearTimeout(deadline)
       deadline = setTimeout(() => void commit(), 8000)
       return true
     }
+    // Leaving the archived chat below is this action's own navigation.
+    const stayed = action === 'archive'
     remember(profile, sid, action, row, originScope)
     if (action === 'archive') {
+      leaveChat(profile, sid)
       removeThread(profile, sid, false)
-      changes({ restore: { profile, sid, row } })
+      changes({ restore: { profile, sid, row, done: expected?.done } })
       clearTimeout(archiveTimer)
       archiveTimer = setTimeout(() => changes({ restore: undefined }), 8000)
     }
     if (action === 'restore') {
       const last = useSessionChanges.getState().restore
       if (last?.profile === profile && last.sid === sid) changes({ restore: undefined })
+      // A chat open for reading can take a message again.
+      for (const [id, t] of Object.entries(get().threads))
+        if (t.profile === profile && t.sid === sid && t.archived) await loadChat(id, true)
     }
-    return sameScope() && sameNav()
+    return sameScope() && (stayed || sameNav())
   } finally {
     release(key, profile, originScope)
   }
@@ -389,44 +459,98 @@ export async function inspectListedChat(profile:string,row:SessionRow){
   if(!sid||lockedSession(profile,sid))throw Error('Refresh the list before continuing.')
   assertIdle(profile,sid,'read')
   const chat=await window.hq.call('open',{profile,sid})
-  if(chat.sid!==sid||chat.running||chat.archived||chat.held||chat.queued.length||chat.prompts.length||
-    chat.revision===undefined||chat.readonly||chat.title&&row.title&&chat.title!==row.title&&chat.title!==row.root_title)
+  if(chat.sid!==sid||chat.running||(chat.archived&&!row.archived)||chat.held||chat.queued.length||chat.prompts.length||
+    chat.revision===undefined||(chat.readonly&&!row.archived)||chat.title&&row.title&&chat.title!==row.title&&chat.title!==row.root_title)
     throw Error('The chat changed or is busy. Refresh the list before continuing.')
   return {...chat,sid,revision:chat.revision}
 }
 
-export async function branchListedChat(profile:string,row:SessionRow){
+// One OpenClaw change from a Sessions row, with the same locks and checks as the shared row actions.
+export async function changeClawSession(profile: string, row: SessionRow, request: ClawRowChange, main = false) {
+  const sid = storedId(row)
+  if (!sid || lockedSession(profile, sid)) return
+  const originScope = gatewayScope(get().host, get().gatewayTabs?.id)
+  const sameScope = () => gatewayScope(get().host, get().gatewayTabs?.id) === originScope
+  const removes = request.action === 'delete'
+  assertIdle(profile, sid, removes ? 'delete' : 'read')
+  const key = keyFor(profile, main ? undefined : sid)
+  changes((s) => ({ busy: [...s.busy, keyFor(profile, sid)] }))
+  try {
+    const result = await window.hq.call('clawSession', {
+      profile,
+      sid,
+      ...request,
+      ...(request.action === 'compact' || request.action === 'reset' || removes ? { listed: reviewStamp(row) } : {}),
+    } as ClawSessionRequest)
+    if (!sameScope()) return
+    if (request.action === 'fork' && result.sid) rememberFork(result.sid, sid)
+    if (removes) {
+      leaveChat(profile, sid)
+      remember(profile, sid, 'delete', undefined, originScope)
+      removeThread(profile, sid, true)
+    } else if ((request.action === 'reset' || request.action === 'compact') && get().threads[key]?.sid === sid)
+      await loadChat(key, true)
+    if (request.action === 'snooze') {
+      if (request.until !== null) {
+        // The Undo bar takes the place of an earlier message.
+        set({ notice: undefined })
+        changes({ restore: { profile, sid, row, snoozed: row.title || uiText('Untitled chat'), scope: originScope } })
+        clearTimeout(archiveTimer)
+        archiveTimer = setTimeout(() => changes({ restore: undefined }), 8000)
+      } else {
+        const last = useSessionChanges.getState().restore
+        if (last?.profile === profile && last.sid === sid) changes({ restore: undefined })
+      }
+    }
+    return result
+  } finally {
+    release(keyFor(profile, sid), profile, originScope)
+  }
+}
+
+export async function undoSnooze() {
+  const { restore } = useSessionChanges.getState()
+  if (!restore?.snoozed || restore.scope !== gatewayScope(get().host, get().gatewayTabs?.id)) return
+  await changeClawSession(restore.profile, restore.row, { action: 'snooze', until: null })
+}
+
+// The copy opens, as on iPhone, unless the person moved on while it was made.
+export async function branchListedChat(profile:string,row:SessionRow,fromDirectory=false){
+  const nav=currentNavigationGeneration(),scope=gatewayScope(get().host,get().gatewayTabs?.id)
   const chat=await inspectListedChat(profile,row)
   const lock=keyFor(profile,chat.sid)
   if(lockedSession(profile,chat.sid)||get().host?.readOnly||get().recording)return
   changes(s=>({busy:[...s.busy,lock]}))
   try{
-    await window.hq.call('branch',{kind:'chat',profile,parent:chat.sid,id:crypto.randomUUID(),
-      revision:chat.revision,generation:chat.generation,title:chat.title||row.title||'Chat'})
-    toast('Branch created. Find it in Sessions.')
+    const {sid}=await window.hq.call('branch',{kind:'chat',profile,parent:chat.sid,id:crypto.randomUUID(),
+      revision:chat.revision,generation:chat.generation,title:chat.title||row.title||'Chat',...(row.archived&&{archived:true})})
+    if(gatewayScope(get().host,get().gatewayTabs?.id)!==scope)return
+    if(currentNavigationGeneration()===nav&&!get().recording&&!get().modal)await selectBot(profile,sid,false,undefined,fromDirectory)
+    else toast('Branch created. Find it in Sessions.')
   }finally{release(lock, profile)}
 }
 
-export async function moveListedChat(profile:string,row:SessionRow,project?:{id:string;name:string;path:string}){
+export async function moveListedChat(profile:string,row:SessionRow,project?:{id:string;name:string;path:string},notify=true){
   let directory=project?.path
   if(!project){
     const folders=await window.hq.call('pick',{folder:true})
-    if(!folders.length)return
+    if(!folders.length)return false
     if(folders.length!==1)throw Error('Choose exactly one working folder.')
     directory=folders[0].path
   }
   if(!directory)throw Error('Choose a project with a working folder.')
   const {sid,generation,revision}=await inspectListedChat(profile,row)
   const lock=keyFor(profile,sid)
-  if(lockedSession(profile,sid)||get().host?.readOnly)return
+  if(lockedSession(profile,sid)||get().host?.readOnly)return false
   changes(s=>({busy:[...s.busy,lock]}))
   try{
-    if(project)await window.hq.call('moveProjectChat',{profile,sid,project:project.id,name:project.name,directory,generation,revision})
-    else await window.hq.call('sessionChange',{profile,sid,action:'workspace',directory,generation,revision})
+    if(project)await window.hq.call('moveProjectChat',{profile,sid,project:project.id,name:project.name,directory,generation,revision,...(row.archived&&{archived:true})})
+    else await window.hq.call('sessionChange',{profile,sid,action:'workspace',directory,generation,revision,...(row.archived&&{archived:true})})
     pref({projectMembership:{...get().prefs.projectMembership,[JSON.stringify([profile,sid])]:directory}})
     for(const [key,t] of Object.entries(get().threads)){
       if(t.profile===profile&&t.sid===sid)await loadChat(key,true)
     }
-    toast('Working folder changed')
+    if(notify)toast('Working folder changed')
+    return true
   }finally{release(lock, profile)}
 }

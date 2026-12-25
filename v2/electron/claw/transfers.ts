@@ -36,7 +36,7 @@ export function suggestedName(filename: string, extension?: string) {
     stem +
     '.' +
     (ext &&
-    /^(?:md|jsonl?|txt|csv|png|jpe?g|gif|webp|pdf|zip|mp4|mov|wav|m4a|mp3|webm|ogg|docx|xlsx|pptx|log|html)$/.test(
+    /^(?:md|jsonl?|txt|csv|png|jpe?g|gif|webp|pdf|zip|mp4|mov|wav|m4a|mp3|webm|ogg|docx|xlsx|pptx|log|html|cpuprofile|heapprofile)$/.test(
       ext,
     )
       ? ext

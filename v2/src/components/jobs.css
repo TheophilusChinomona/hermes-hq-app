@@ -216,6 +216,9 @@
   align-content: start;
   min-width: 0;
 }
+.job-days {
+  grid-column: 1 / -1;
+}
 .job-run,
 .job-history > div + div {
   border-top: 1px solid var(--line);
@@ -241,4 +244,68 @@
 }
 .job-status .danger {
   font-weight: 700;
+}
+.job-status[data-state='Running']::before {
+  background: var(--blue);
+}
+.jobs-list .job-details .markdown,
+.routine-dialog .job-details .markdown {
+  white-space: normal;
+}
+.job-text > .markdown {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.job-text > .short,
+.job-text > .folded {
+  max-height: 7.8em;
+  overflow: hidden;
+}
+.job-text > .folded {
+  mask-image: linear-gradient(#000 65%, transparent);
+}
+.job-text > button {
+  gap: 4px;
+  min-height: var(--control-compact);
+  color: var(--muted);
+}
+.job-history .markdown {
+  max-height: 420px;
+  overflow: auto;
+  padding: var(--inset-row);
+}
+.job-preview {
+  display: grid;
+  gap: 2px;
+  margin-top: var(--gap-standard);
+  font-size: var(--type-control);
+}
+.job-preview small {
+  color: var(--muted);
+}
+.job-editor .job-places {
+  margin-top: var(--inset-panel);
+}
+.job-places legend {
+  padding: 0;
+}
+.job-places > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: var(--gap-compact);
+  margin-top: var(--gap-compact);
+}
+.job-places > div > label {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.job-places small {
+  color: var(--muted);
+}
+.page-action-choice {
+  gap: 6px;
+  max-width: 42%;
 }

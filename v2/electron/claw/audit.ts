@@ -128,6 +128,11 @@ function inspect(target: Target, decisionCursor = '', executionCursor = '') {
 export function runLink(p: Page, runId: string) {
   return !!runId && p.can(method) && p.link('Inspect run', inspect({ runId }))
 }
+export function inspectRun(p: Page) {
+  return (
+    p.can(method) && p.link('Inspect run', (v) => inspect({ runId: v.runId }), [textField('runId', 'Run ID')])
+  )
+}
 export function inspectLink(p: Page) {
   return (
     p.can(method) &&

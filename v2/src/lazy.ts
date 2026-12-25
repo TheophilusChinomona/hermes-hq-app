@@ -11,6 +11,7 @@ export const load = {
   tasks: () => import('./components/Tasks'),
   workspaceFiles: () => import('./components/WorkspaceFiles'),
   botEditor: () => import('./components/BotEditor'),
+  linkedProfile: () => import('./components/LinkedProfile').then((m) => ({ default: m.LinkedProfile })),
   compareBots: () => import('./components/CompareBots'),
   fileViewer: () => import('./components/FileViewer'),
   skills: () => import('./components/Skills'),

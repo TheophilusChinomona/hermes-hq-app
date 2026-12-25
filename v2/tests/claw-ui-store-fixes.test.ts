@@ -366,14 +366,14 @@ test('store round 2 fixes: boot failure, revisioned host merge, terminal errors 
   assert.deepEqual(store.get().agentRoute, { page: 'system', query: 'usage', commandDraft: undefined })
   store.modal()
 
-  // M-51: editBot removes unpinned/hidden bots from prefs.pinned
+  // M-51: editBot removes unpinned bots from prefs.pinned. A hidden Bot keeps its place for Undo and Unhide.
   store.pref({ pinned: ['otto', 'herald'] })
   await store.editBot('herald', { pinned: false })
   assert.deepEqual(store.get().prefs.pinned, ['otto'])
   await store.editBot('herald', { pinned: true })
   assert.deepEqual(store.get().prefs.pinned, ['otto', 'herald'])
   await store.editBot('herald', { hidden: true })
-  assert.deepEqual(store.get().prefs.pinned, ['otto'])
+  assert.deepEqual(store.get().prefs.pinned, ['otto', 'herald'])
 
   // H-22: openSide captures stableGatewayScope (without readOnly) & consumeSideQuestion atomically clears question
   const key = keyFor('otto')

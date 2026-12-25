@@ -159,7 +159,8 @@ test('Execution settings stay with a gated card across moves, feedback, completi
   await panel.getByLabel('Task title').fill('Print sample book')
   await panel.getByLabel('Task details').fill('Make a short print run.')
   await choice('New task assignee').selectOption('jasper')
-  await choice('Wait for task').selectOption(parent.id)
+  await panel.getByText('Depends on (0)').click()
+  await panel.locator('.kanban-depends').getByLabel('Choose paper').check()
   await panel.getByLabel('Priority').fill('9')
   await panel.getByLabel('Skills').fill('preflight,  typeset, preflight')
   await panel.getByLabel('Goal mode').check()
@@ -280,7 +281,7 @@ test('Editing and unblocking a scheduled card preserves its assignee through rev
   await button('Move task').click()
   await afterHermes(panel).toContainText('Review ·')
   await button('Move').click()
-  await expect(lane.locator('option')).toHaveCount(1)
+  await expect(lane.locator('option')).toHaveText(['Ready', 'Triage'])
   await expect(lane).toHaveValue('ready')
   await button('Move task').click()
   await afterHermes(panel).toContainText('Ready · @jasper')
@@ -297,7 +298,7 @@ test('Editing and unblocking a scheduled card preserves its assignee through rev
   )
 })
 
-test('A running card exposes its run, log and recovery without enabling competing moves', async ({ hq }) => {
+test('A running card exposes its run, log and recovery, and can be taken from its worker but not edited', async ({ hq }) => {
   const { dir, page } = hq
   const { panel, button, rail, board, notify, task, watching, sockets } = await kanban(hq)
   const home = join(dir, '.hermes')
@@ -332,14 +333,13 @@ test('A running card exposes its run, log and recovery without enabling competin
   await expect.poll(() => watching(other.board)).toBe(true)
   await button(/Check ink/).click()
   await afterHermes(panel).toContainText('atlas · Running')
-  await expect(button('Assign')).toHaveCount(0)
-  await expect(button('Complete')).toHaveCount(0)
-  await expect(button('Move')).toHaveCount(0)
+  // As on the iPhone, a running card can be handed over, moved or finished. Each is reviewed first.
+  for (const name of ['Assign', 'Complete', 'Move', 'Block', 'Delete task']) await expect(button(name)).toBeVisible()
   await expect(button('Edit task')).toHaveCount(0)
   const scope = { ...other, id: card.id }
   const active = await task(scope)
   await expect(
-    task({ ...scope, change: { action: 'move', lane: 'triage', revision: active.revision } }),
+    task({ ...scope, change: { action: 'edit', title: 'Changed', body: '', priority: 0, revision: active.revision } }),
   ).rejects.toThrow(/running/)
   await expect(
     board({
@@ -525,14 +525,14 @@ test('Identically titled dependencies stay distinguishable in a compact task edi
   await button('New task').click()
   await panel.getByLabel('Task title').fill('Prepare cover')
   await choice('New task assignee').selectOption('jasper')
-  const dependency = choice('Wait for task')
-  await dependency.selectOption(tasks[1].id)
-  const options = await dependency.locator('option').allTextContents()
-  expect(options[1]).toContain(tasks[0].id)
-  expect(options[2]).toContain(tasks[1].id)
+  await panel.getByText('Depends on (0)').click()
+  const dependency = panel.locator('.kanban-depends label')
+  await expect(dependency.nth(0)).toContainText(tasks[0].id)
+  await expect(dependency.nth(1)).toContainText(tasks[1].id)
+  await dependency.nth(1).getByRole('checkbox').check()
   await expect(panel).toContainText('Priority (higher first)')
-  for (const select of [choice('New task assignee'), dependency]) {
-    expect(await select.locator('..').evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  for (const field of [choice('New task assignee').locator('..'), panel.locator('.kanban-depends')]) {
+    expect(await field.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
   }
   await checkPanel(hq)
   await button('Save task').press('Enter')

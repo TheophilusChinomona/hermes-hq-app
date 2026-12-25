@@ -35,7 +35,10 @@ export const destinations = {
   sessions: { label: 'Sessions', icon: History, detail: 'Chats across all Bots' },
 } as const
 export type Destination = keyof typeof workDestinations
-export type Workspace = { page: Exclude<keyof typeof destinations, 'skills'>; profile: string; task?: string; taskView?: import('./shared/taskViews').TaskDestination }
+// OpenClaw's own work pages share one page here. `section` says which one, with its chat when it has one.
+export type Workspace = { page: Exclude<keyof typeof destinations, 'skills'> | 'openclaw'; section?: string; profile: string; task?: string; newTask?: boolean; taskView?: import('./shared/taskViews').TaskDestination }
+/** A page every gateway window can name, so it can sit in the shared tabs and history. */
+export type SharedPage = Exclude<Workspace['page'], 'openclaw'>
 export const workPages = Object.keys(workDestinations) as Destination[]
 export const defaultPins: Destination[] = ['board', 'jobs', 'files']
 export function readPins(value: unknown): Destination[] {

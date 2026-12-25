@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { InlinePage } from './InlinePage'
 import { fitsPage } from '../shared/inlinePage'
 import { windowHidden } from '../windowVisibility'
@@ -7,19 +8,26 @@ import {NativeTile,describeCard} from './NativeTile'
 import {TileFeedback} from './TileFeedback'
 import { EmailTile } from './EmailTile'
 import {embeddedData,useTileData} from './tileData'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { legacyTileFace } from '../shared/dashboard'
 import {tileIntent} from '../shared/tileIntent'
 import {placeTone} from '../icons/catalog'
 import {keyFor,errorText} from '../shared/identity'
 import { startDraft, useHQ, get, toast,quickSend } from '../store'
-import { Copy, Download, Share, FileText, Globe, Image, LayoutDashboard, RefreshCw } from 'lucide-react'
+import { Code2, Copy, Download, Share, FileText, Globe, Image, ImagePlus, LayoutDashboard, MoreHorizontal, RefreshCw, Search } from 'lucide-react'
+import { FrameFind, SourceFind } from './FrameFind'
+import { useTileTalk } from './useTileTalk'
+import { clearPicture, savePicture, useTilePicture } from '../tilePictures'
 import { tileName, tileOwner, tileReference, tileSource, webLink, type Tile } from '../shared/tiles'
-import { Button, Feedback, Spinner } from './ui'
+import { Button, Feedback, Menu, Spinner, type Action, type MenuPoint } from './ui'
+import { PinnedDocument } from './PinnedDocument'
+import { drawnDocument } from '../shared/pictures'
+import { isRemote } from '../shared/availability'
 
 // A template's document is inert. Keep styles and static markup, strip active
 // content and URLs before putting it into an isolated, scriptless frame.
-export function staticPage(source: string) {
+// `links` keeps web links and page anchors aside for a viewer that opens them itself.
+export function staticPage(source: string, links = false) {
   const template = document.createElement('template')
   template.innerHTML = source
   const root = template.content
@@ -55,6 +63,8 @@ export function staticPage(source: string) {
   for (const el of root.querySelectorAll('*')) {
     for (const attr of el.getAttributeNames()) {
       const value = el.getAttribute(attr) || ''
+      if (links && attr === 'href' && el.localName === 'a' && /^(?:https?:\/\/|#)/i.test(value))
+        el.setAttribute('data-hq-link', value)
       if (
         /^on|^(?:srcset|ping|action|formaction|target|autofocus|contenteditable|tabindex|poster|background)$/i.test(
           attr,
@@ -85,7 +95,17 @@ export function staticPage(source: string) {
 }
 
 export type TileReading={checked?:number;error?:string;summary?:string;live?:boolean;asOf?:string;seconds?:number}
-export function TilePreview({ pin, full = false,protect,reportState }: { pin: Tile; full?: boolean;protect?:(kind?:string)=>void;reportState?:(s:TileReading)=>void }) {
+export function TilePreview({ pin, full = false,protect,reportState,menu }: { pin: Tile; full?: boolean;protect?:(kind?:string)=>void;reportState?:(s:TileReading)=>void
+  /** The tile's own menu, for the opened tile. */
+  menu?:(e:MouseEvent<HTMLButtonElement>)=>{at:MenuPoint;items:Action[]}|void }) {
+  const [options,showMenu]=useState<{at:MenuPoint;items:Action[]}>()
+  const [finding,find]=useState(false)
+  const [loaded,drew]=useState(0)
+  const [sourceView,viewSource]=useState(false)
+  const still=useRef<HTMLIFrameElement>(null)
+  const sourceText=useRef<HTMLPreElement>(null)
+  const runner=useRef<HTMLDivElement>(null)
+  const {talk,dialog}=useTileTalk(pin)
   const [feedback,ask]=useState(false)
   const [commenting,block]=useState(false)
   const [mailSection, activateMail] = useState<number>()
@@ -124,6 +144,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         : undefined,
     [preview,data],
   )
+  const raw = full && preview?.type === 'text' && /\.html?$/i.test(preview.name) ? preview.data : undefined
+  const picture = useTilePicture(pin.id, page && preview?.data ? preview.data : undefined)
   const face = useMemo(() => !full && page?.needsRun && preview?.data && fitsPage(preview.data)
     ? legacyTileFace(preview.data, tileName(pin)) : undefined, [full, page, preview, pin])
   // Opening the tile starts only its first document. Stop, a failed read or a
@@ -155,12 +177,25 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       }
     }
   },[sent,running])
+  const held=useRef(false), late=useRef(false)
+  const holding=full&&(editing||feedback||!!candidate||sending||!!sent)
+  useLayoutEffect(()=>{
+    held.current=holding
+    if(holding||!late.current)return
+    late.current=false
+    result.reload()
+  },[holding])
+  // A running tile keeps its state. It is read again once its Bot has answered it.
   useEffect(()=>{
-    if(full)return
-    function reload(e:Event){if((e as CustomEvent).detail===pin.id)result.reload()}
+    function reload(e:Event){
+      if((e as CustomEvent).detail!==pin.id)return
+      // A comment, a chosen email or a request under review keeps the copy it was made on.
+      if(held.current)late.current=true
+      else result.reload()
+    }
     document.addEventListener('hq-tile-refresh',reload)
     return ()=>document.removeEventListener('hq-tile-refresh',reload)
-  },[full,pin.id])
+  },[pin.id])
   const active=enabled&&full&&bot&&writable&&!result.error&&!feedback
   const action=candidate&&page?.actions[candidate.index]
   const locked=sending||running||!!sent||result.loading||!writable
@@ -236,6 +271,20 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       throw Error(get().notice || 'Finish your current draft first.')
     }
   }
+  async function keepPicture(){
+    if(!runner.current||!source)return
+    const frame=runner.current.querySelector('iframe')
+    if(!frame)return
+    const {x,y,width,height}=frame.getBoundingClientRect()
+    try{
+      const image=await window.hq.call('tileSnapshot',{profile:pin.profile,id:pin.id,x,y,width,height,exportImage:true})
+      if(!image)throw Error('Open the entire preview first.')
+      await savePicture(pin.id,source,new Blob([new Uint8Array(image)],{type:'image/png'}))
+      fail('')
+      run(null)
+      toast(uiText('This is now the tile’s picture.'))
+    }catch(e){fail(errorText(e))}
+  }
   async function snapshot(mode:'copy'|'save'|'share'){
     if(!area.current)return
     const {x,y,width,height}=area.current.getBoundingClientRect()
@@ -248,9 +297,15 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       if(ok&&mode==='save')toast('Saved the tile image.')
     }catch(e){fail(errorText(e))}
   }
+  // Kept in the menu, so the whole tile still fits a small window for its picture.
+  const reading:Action[]=raw&&!interactive&&!feedback&&!active?[
+    ...(sourceView||(page&&!page.needsRun)?[{label:uiText('Find on page'),icon:Search,action:()=>find(true)}]:[]),
+    {label:sourceView?uiText('Show preview'):uiText('Show source'),icon:Code2,action:()=>{viewSource(!sourceView);find(false)}},
+  ]:[]
   let view
   if (result.error && !preview) view = full ? <Feedback {...result} /> : <small>{uiText("Preview unavailable")}</small>
   else if (!preview) view = <Spinner />
+  else if (sourceView && raw) view = <pre className="tile-source" ref={sourceText} tabIndex={0}>{raw}</pre>
   else if (data) view = (
     <NativeTile
       data={data}
@@ -273,7 +328,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       }
     />
   )
-  else if (interactive) view = <InlinePage source={source} name={tileName(pin)} dismissParentOnEscape />
+  else if (interactive) view = <div className="tile-runner" ref={runner}><InlinePage source={source} name={tileName(pin)} talk={writable && bot && protect ? talk : undefined} dismissParentOnEscape /></div>
+  else if (!full && picture) view = <img className="tile-picture" draggable={false} src={picture} alt={tileName(pin)} />
   else if (page?.needsRun && preview.data && fitsPage(preview.data))
     view = full ? <small>{uiText("Interactive tile stopped.")}</small> : (
       <InlinePage key={preview.data} source={preview.data} name={tileName(pin)}
@@ -283,10 +339,12 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   else if (page)
     view = (
       <iframe
-        key={feedback?'comment':active?'interactive':'static'}
-        sandbox={active||feedback?'allow-same-origin':''}
+        ref={still}
+        key={feedback?'comment':active?'interactive':finding?'find':'static'}
+        sandbox={active||feedback||finding?'allow-same-origin':''}
         referrerPolicy="no-referrer"
         onLoad={e=>{
+          if(finding)drew(n=>n+1)
           if(active)interact(e.currentTarget)
           if(feedback)e.currentTarget.contentDocument?.addEventListener('click',event=>{
             event.preventDefault()
@@ -301,6 +359,8 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
         srcDoc={page.text}
       />
     )
+  else if (full && preview.type === 'other' && (/\.pdf$/i.test(preview.name) || drawnDocument(preview.name)))
+    view = <PinnedDocument pin={pin} remote={isRemote(get().host)} />
   else if (preview.type === 'image') view = <img draggable={false} src={preview.data} alt={tileName(pin)} />
   else if (preview.type === 'text') view = <pre>{full ? preview.data : preview.data?.slice(0, 1000)}</pre>
   else if (full && preview.type === 'video') view = <video controls src={preview.data} />
@@ -309,10 +369,12 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
   if (!full) return <>{view}{result.error&&preview&&<small className="tile-stale">{uiText("Last available preview")}</small>}</>
   return (
     <>
+      {finding&&sourceView&&<SourceFind text={sourceText} close={()=>find(false)}/>}
+      {finding&&page&&!interactive&&!sourceView&&<FrameFind loaded={loaded} frame={still} close={()=>find(false)}/>}
       <div className="tile-document" ref={area}>
         {view}
       </div>
-      {result.error&&preview&&<p role="alert">Showing the last available preview. {result.error}</p>}
+      {result.error&&preview&&<p role="alert">Showing the last available preview. {errorWords(result.error)}</p>}
       {issue && (
         <p className="error" role="alert">
           {issue}
@@ -330,11 +392,13 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
       </div>}
       {source && !feedback && !candidate && !sent && !sending && (
         <div className="tile-actions">
-          <small>{uiText("Runs this file’s scripts offline without access to HQ or your chats.")}</small>
+          <small>{uiText("Runs offline. You review any message to its Bot.")}</small>
           <button className="secondary" aria-pressed={interactive} disabled={result.loading && !interactive}
-            onClick={() => { enable(false); run(interactive ? null : source) }}>
+            onClick={() => { enable(false); find(false); viewSource(false); run(interactive ? null : source) }}>
             {interactive ? 'Stop interactive tile' : 'Run interactive tile'}
           </button>
+          {interactive&&<button className="secondary" onClick={()=>void keepPicture()}><ImagePlus size={15}/>{uiText('Use as preview')}</button>}
+          {!interactive&&picture&&<button className="secondary" onClick={()=>void clearPicture(pin.id).catch(toast)}>{uiText('Remove saved preview')}</button>}
         </div>
       )}
       {!interactive && bot && writable && !feedback && !result.error && !candidate && !!page?.actions.length && (
@@ -364,7 +428,7 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
           {pin.value}
         </small>
          {!interactive&&bot&&protect&&writable&&!candidate&&!sending&&!sent&&(data||page)&&
-          <button className="secondary" aria-pressed={feedback} disabled={editing} onClick={()=>{ask(!feedback);select('')}}>{feedback?'Close comments':uiText("Ask Bot")}</button>}
+          <button className="secondary" aria-pressed={feedback} disabled={editing} onClick={()=>{ask(!feedback);find(false);viewSource(false);select('')}}>{feedback?'Close comments':uiText("Ask Bot")}</button>}
         {preview&&!result.error&&!selectingMail&&<>
           {data&&<ProtectedReport area={area}/>}
           <Button icon={Copy} plain label={uiText("Copy tile as image")} disabled={result.loading} onClick={()=>void snapshot('copy')}/>
@@ -378,7 +442,14 @@ export function TilePreview({ pin, full = false,protect,reportState }: { pin: Ti
           disabled={result.loading||sending||editing}
           onClick={()=>{clear();report('');result.reload()}}
         />
+        {menu&&<Button icon={MoreHorizontal} plain label={uiText("Tile actions")} aria-haspopup="menu" aria-expanded={!!options}
+          onClick={e=>{
+            const own=options?undefined:menu(e)
+            showMenu(!own?undefined:{...own,items:[...reading,...own.items.map((item,i)=>!i&&reading.length?{...item,divider:true}:item)]})
+          }}/>}
+        {options&&<Menu {...options} close={()=>showMenu(undefined)}/>}
       </div>
+      {dialog}
       {feedback&&bot&&protect&&<TileFeedback pin={pin} bot={bot.name} target={target} select={select} protect={protect} block={block}/>}
     </>
   )

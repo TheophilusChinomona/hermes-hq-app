@@ -1,4 +1,5 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
+import { errorWords } from '../shared/errorWords'
 import { Eye, EyeOff, SquarePlay } from 'lucide-react'
 import { errorText } from '../shared/identity'
 import { fitsPage } from '../shared/inlinePage'
@@ -7,6 +8,8 @@ import { get, useHQ } from '../store'
 import { inspectAttachment } from './inspectAttachment'
 import { InlinePage, RunPageButton } from './InlinePage'
 import { MediaPlayer, releasePreview } from './MediaPlayer'
+import { TransferWords } from './TransferWords'
+import { cancelTransfer, follow, newTransfer, useTransfers } from '../transfers'
 import { Button, Spinner } from './ui'
 import './inlineAttachment.css'
 
@@ -19,11 +22,16 @@ type Result = { file: FilePreview; page?: string; interactive?: string } | { err
 function Preview({ request, close }: { request: Request; close: () => void }) {
   const [result, show] = useState<Result>()
   const { file, owner, run } = request
+  const [transfer, start] = useState('')
+  const progress = useTransfers((s) => s.rows.find((row) => row.id === transfer))
   useEffect(() => {
     let active = true,
       opened: FilePreview | undefined
+    const transfer = newTransfer()
+    start(transfer)
     async function load() {
-      const value = await inspectAttachment(file, undefined, owner)
+      const value = await follow(transfer, (id) => inspectAttachment(file, undefined, owner, id))
+      if (!value) return
       if (!active) return releasePreview(value)
       opened = value
       if (run && (value.type !== 'text' || !value.data || value.truncated || !fitsPage(value.data)))
@@ -48,11 +56,19 @@ function Preview({ request, close }: { request: Request; close: () => void }) {
     })
     return () => {
       active = false
+      cancelTransfer(transfer)
       releasePreview(opened)
     }
   }, [file, owner, run])
-  if (!result) return <Spinner />
-  if ('error' in result) return <small role="alert">{result.error}</small>
+  if (!result)
+    return progress?.late && progress.received ? (
+      <small role="status">
+        <TransferWords row={progress} />
+      </small>
+    ) : (
+      <Spinner />
+    )
+  if ('error' in result) return <small role="alert">{errorWords(result.error)}</small>
   if (result.interactive) return <InlinePage source={result.interactive} name={file.name} />
   if (result.page)
     return (
@@ -72,11 +88,14 @@ export function InlineAttachment({
   file,
   chatKey,
   reply,
+  folded,
   children,
 }: {
   file: Attachment
   chatKey: string
   reply?: string
+  /** A later copy of this page took over. One that is open here stays until it is closed. */
+  folded?: boolean
   children: ReactNode
 }) {
   const id = useId()
@@ -96,7 +115,7 @@ export function InlineAttachment({
   useEffect(() => {
     if (request && !visible) select(undefined)
   }, [request, visible])
-  if (!profile || !canPreview || file.cached || file.missing) return <>{children}</>
+  if (!profile || !canPreview || file.cached || file.missing || (folded && !visible)) return <>{children}</>
   const kind = file.mime === 'text/html' ? 'page' : file.mime.split('/')[0]
   const playable = kind === 'page' && reply && file.path
   const running = visible && !!request.run

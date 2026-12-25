@@ -232,3 +232,9 @@ export function visibleQuestions(rows:Message[],prompts:Question[]){
 }
 
 export const explainFirst = 'Please explain the context and options in chat first before asking me to choose.'
+
+/** Whether dismissing a set of questions drops something the person already chose or typed. One question never asks. */
+export function losesAnswers(q: Pick<Question, 'questions' | 'locked'>, draft: Pick<NonNullable<Question['draft']>, 'answers' | 'picks'>) {
+  return (q.questions?.length ?? 0) > 1 && q.questions!.some(({ qid }) =>
+    Object.hasOwn(q.locked ?? {}, qid) || !!draft.answers[qid]?.trim() || !!draft.picks[qid]?.length)
+}

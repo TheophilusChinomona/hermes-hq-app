@@ -139,3 +139,17 @@ test('railAvailable and visibleRail keep OpenClaw usage navigable and align tool
   assert.deepEqual(visibleRail(saved, limited), ['bots', 'usage'])
   assert.deepEqual(visibleRail(saved, full), ['bots', 'usage', 'openclaw:skills', 'openclaw:session-workspace', 'jobs'])
 })
+
+test('Artifacts and Changes open in this window on a Hermes gateway and stay dormant on OpenClaw', async () => {
+  const { inWindow, railAvailable } = await import('../src/shared/rail')
+  const pins = saveRail({ order: ['bots', 'artifacts', 'review'], hidden: [] })
+  assert.deepEqual(pins.nativePins, ['artifacts', 'review'])
+  for (const id of ['artifacts', 'review']) {
+    assert.ok(inWindow(id), id)
+    // No companion window is needed.
+    assert.ok(railAvailable(id, { gatewayName: 'test' } as HostInfo), id)
+    assert.equal(railAvailable(id, { ...native, engine: 'openclaw' }), false, id)
+  }
+  assert.deepEqual(visibleRail(pins, native), ['bots', 'artifacts', 'review'])
+  assert.deepEqual(readBackup(writeBackup(pins, nativeIds), nativeIds).destinations, pins)
+})

@@ -23,7 +23,12 @@ test('More routes a connector alert to the affected Bot and requires a separate 
     return original(profile, method, q)
   }
   await jasper(page)
-  await page.getByRole('button', { name: 'More', exact: true }).first().click()
+  // The count shows without opening More.
+  const more = page.locator('.place-bar').getByRole('button', { name: 'More', exact: true })
+  await expect(more).toHaveAttribute('data-updates', '1', { timeout: 15_000 })
+  await expect(more).toHaveAttribute('aria-description', '1 connector needs attention')
+  await expect(more).not.toHaveAttribute('data-waiting')
+  await more.click()
   await page.getByRole('button', { name: '1 connector needs attention' }).click()
   await expect(page.locator('.agent-top h2')).toHaveText('Connector health')
   await page.getByLabel('Filter by status').selectOption('sign-in')

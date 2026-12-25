@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import type { GatewayHttp, HttpRequest } from './gatewayHttp'
 import { validProfile } from './connection'
 import { record, string } from '../src/shared/identity'
+import type { InterfaceLanguage } from '../src/shared/localization'
+import { themeCSS } from '../src/shared/pluginPages'
 export type DashboardPage = {
   name: string
   label: string
@@ -13,8 +15,25 @@ export type DashboardPage = {
   revision: string
 }
 export type DashboardQuery = { profile: string } & (
-  { action: 'list' | 'rescan' } | { action: 'open'; name: string; revision: string; dark: boolean }
+  | { action: 'list' | 'rescan' }
+  | ({ action: 'open'; name: string; revision: string } & Look & {
+        bots?: PageBot[]
+        canAsk?: boolean
+        locale?: InterfaceLanguage
+      })
+  | ({ action: 'theme' } & Look)
 )
+type Look = { dark: boolean; theme?: Record<string, string> }
+export type PageBot = { profile: string; name: string }
+export type PageOptions = {
+  css: string
+  /** The Bots that have this page, named as the app names them. */
+  bots: PageBot[]
+  canAsk: boolean
+  locale: InterfaceLanguage
+  /** Shows the same page for another of those Bots. */
+  show: (profile: string, look: { dark: boolean; css: string }) => Promise<void>
+}
 export type DashboardOps = { dashboardPages: [DashboardQuery, { pages: DashboardPage[] }] }
 const named = (s: string) => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(s)
 const asset = (s: string) => s.length <= 512 && s.split('/').every(named)
@@ -64,12 +83,23 @@ export function dashboardRows(data: unknown, profile: string, owner: string): Da
 export function dashboardManager(
   http: GatewayHttp,
   owner: (profile: string) => string | undefined,
-  launch: (profile: string, page: DashboardPage, dark: boolean, current: () => boolean) => Promise<void>,
+  launch: (
+    profile: string,
+    page: DashboardPage,
+    dark: boolean,
+    current: () => boolean,
+    options: PageOptions,
+  ) => Promise<void>,
+  restyle: (dark: boolean, css: string) => void = () => {},
 ) {
-  return async (q: DashboardQuery) => {
+  const run = async (q: DashboardQuery): Promise<{ pages: DashboardPage[] }> => {
     const { profile } = q,
       id = owner(profile)
     if (!id || profile === 'all' || !validProfile(profile)) throw Error('Choose a connected Bot.')
+    if (q.action === 'theme') {
+      restyle(q.dark === true, themeCSS(q.theme))
+      return { pages: [] }
+    }
     const current = () => owner(profile) === id
     const base = { profile, includeDefaultProfile: true }
     if (q.action === 'rescan') await http({ ...base, path: '/api/dashboard/plugins/rescan' })
@@ -80,10 +110,34 @@ export function dashboardManager(
     if (q.action === 'open') {
       const page = pages.find((p) => p.name === q.name && p.revision === q.revision)
       if (!page) throw Error('The plugin changed. Refresh its page before opening it.')
-      await launch(profile, page, q.dark === true, current)
+      const bots = (Array.isArray(q.bots) ? q.bots : [])
+        .slice(0, 200)
+        .map(record)
+        .flatMap((bot) => {
+          const profile = string(bot.profile)
+          return validProfile(profile) && profile !== 'all' && owner(profile)
+            ? [{ profile, name: label(bot.name) || '@' + profile }]
+            : []
+        })
+      const options = (css: string): PageOptions => ({
+        css,
+        bots,
+        canAsk: q.canAsk === true,
+        locale: q.locale === 'zh-Hans' || q.locale === 'zh-Hant' ? q.locale : 'en',
+        show: async (other, look) => {
+          if (!bots.some((bot) => bot.profile === other)) throw Error('Choose a Bot that has this page.')
+          const id = owner(other),
+            { pages } = await run({ action: 'list', profile: other })
+          const next = pages.find((p) => p.name === page.name)
+          if (!next || !id) throw Error('This plugin page is no longer available.')
+          await launch(other, next, look.dark, () => owner(other) === id, options(look.css))
+        },
+      })
+      await launch(profile, page, q.dark === true, current, options(themeCSS(q.theme)))
     } else if (q.action !== 'rescan' && q.action !== 'list') throw Error('Choose an installed page.')
     return { pages }
   }
+  return run
 }
 export const dashboardOrigin = 'hq-plugin://page'
 export const dashboardRoot = (name: string, profile: string) =>
@@ -156,4 +210,10 @@ export function dashboardRoute(
       body,
     },
   }
+}
+/** Only a web or mail address leaves the page, and only after the person has seen it. */
+export function pageLink(raw: string) {
+  const url = URL.parse(raw)
+  if (!url || url.href.length > 8192 || url.username || url.password) return
+  return ['https:', 'http:', 'mailto:'].includes(url.protocol) ? url.href : undefined
 }

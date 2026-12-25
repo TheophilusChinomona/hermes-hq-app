@@ -16,6 +16,7 @@ export async function nativeShareFile(root: string) {
     '-parse-as-library',
     'electron/mac/SharePayload.swift',
     'electron/share/Items.swift',
+    'electron/share/ShareList.swift',
     'electron/share/ShareViewController.swift',
     'tests/mac-share-native.swift',
     '-o',

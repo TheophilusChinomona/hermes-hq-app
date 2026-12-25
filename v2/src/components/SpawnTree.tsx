@@ -1,6 +1,6 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { Copy, MessageSquare, RefreshCw } from 'lucide-react'
 import { offVisibilityChange, onVisibilityChange, windowHidden } from '../windowVisibility'
 import { spawnRows } from '../shared/gatewayTools'
 import { ownerTitle, runtime, wakesTree } from '../shared/spawnTree'
@@ -11,7 +11,7 @@ import { shortcutRows } from '../sessionPage'
 import { threadMeta } from '../threadViews'
 import { collect, fetchSessionsPage, useGatewayScope } from './sessionDirectory'
 import { unsupported, watchActivity } from './activityReads'
-import { Button, Row, Section, Select, Spinner, useResource } from './ui'
+import { Button, copy, keyboardContext, Menu, Row, Section, Select, Spinner, useResource, type MenuPoint } from './ui'
 import { Face } from './Face'
 
 type Snapshot = {
@@ -45,6 +45,7 @@ function BotTree({ bot, snapshot, scope }: { bot: Bot; snapshot: Snapshot; scope
     return [...listed, ...extra]
   }, [scope, bot.id, JSON.stringify(owners)])
   const [now, tick] = useState(Date.now)
+  const [menu, show] = useState<MenuPoint & { goal: string; open?: () => void }>()
   useEffect(() => {
     if (!rows.length) return
     const timer = setInterval(() => { if (!windowHidden()) tick(Date.now()) }, 1000)
@@ -60,7 +61,12 @@ function BotTree({ bot, snapshot, scope }: { bot: Bot; snapshot: Snapshot; scope
       return <div key={owner}>
         <Row action={open}>{ownerTitle(bot.id, owner, Object.values(threads), titles.value ?? [])}</Row>
         {items.map(({ row, depth }) => (
-          <div key={row.subagent_id} style={{ paddingInlineStart: 12 + Math.min(4, depth) * 14 }}>
+          <div key={row.subagent_id} style={{ paddingInlineStart: 12 + Math.min(4, depth) * 14 }}
+            tabIndex={!open && row.goal ? 0 : undefined} onKeyDown={keyboardContext} onContextMenu={e => {
+              if (!open && !row.goal) return
+              e.preventDefault()
+              show({ x: e.clientX, y: e.clientY, trigger: e.currentTarget.querySelector('button') ?? e.currentTarget, goal: row.goal ?? '', open })
+            }}>
             <Row action={open} detail={[
               row.status || 'Running', runtime(row.started_at, now), row.model,
               row.tool_count != null && row.tool_count + (row.tool_count === 1 ? ' tool' : ' tools'),
@@ -71,6 +77,10 @@ function BotTree({ bot, snapshot, scope }: { bot: Bot; snapshot: Snapshot; scope
         ))}
       </div>
     })}
+    {menu && <Menu at={menu} close={() => show(undefined)} items={[
+      ...(menu.open ? [{ label: uiText("Open Chat"), icon: MessageSquare, action: menu.open }] : []),
+      ...(menu.goal ? [{ label: uiText("Copy Task"), icon: Copy, action: () => void copy(menu.goal) }] : []),
+    ]} />}
   </>
 }
 

@@ -406,6 +406,18 @@ async function loadHarness(entry: string, extraStubs?: Record<string, string>): 
             contents: 'export function ProviderMark() { return null }',
             loader: 'js',
           }))
+
+          b.onLoad({ filter: /PlatformMark\.tsx$/ }, () => ({
+            contents: 'export function PlatformMark() { return null }',
+            loader: 'js',
+          }))
+          // Vite lists the wallpaper files. esbuild cannot.
+          b.onLoad({ filter: /wallpaperArt\.ts$/ }, () => ({ contents: 'export const wallpaperURL = () => undefined', loader: 'js' }))
+          // The PDF reader loads on demand from files only the app's own build provides.
+          b.onLoad({ filter: /PdfPreview\.tsx$/ }, () => ({
+            contents: 'export default function PdfPreview() { return null }',
+            loader: 'js',
+          }))
           b.onResolve({ filter: /\?(?:raw|url)/ }, (args) => ({ path: args.path, namespace: 'asset' }))
           b.onLoad({ filter: /\.(css|svg|png|webp|woff2?)$/, namespace: 'file' }, () => ({
             contents: 'export default ""',
@@ -843,7 +855,7 @@ test('M-42 & M-46: ClawUsageReport gates Limits on usage catalog, resets retries
   assert.equal(analyticsCall.input.profile, 'otto')
   assert.equal(analyticsCall.input.allAgents, true)
   assert.doesNotMatch(view.text(), /Unavailable Bot/)
-  assert.match(view.text(), /Current provider limits · @otto/)
+  assert.match(view.text(), /Current provider limits · Otto/)
 
   // Exhaust all 4 retries on otto (1 initial + 4 retries = 5 calls)
   for (const ms of [1000, 2000, 4000, 6000]) {
@@ -859,7 +871,7 @@ test('M-42 & M-46: ClawUsageReport gates Limits on usage catalog, resets retries
   picker.props.onChange({ target: { value: 'herald' } })
   await flushMicrotasks()
   view.rerender()
-  assert.match(view.text(), /Current provider limits · @herald/)
+  assert.match(view.text(), /Current provider limits · Herald/)
   assert.match(view.text(), /Updating provider limits…/)
   t.mock.timers.tick(1000)
   await flushMicrotasks()

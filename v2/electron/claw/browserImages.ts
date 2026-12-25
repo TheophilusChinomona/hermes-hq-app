@@ -23,6 +23,15 @@ export function browserAddress(raw: unknown, display = false) {
   }
   return url.href
 }
+// The whole address, for the clipboard and the person’s own browser. It never goes to the renderer.
+export function browserLink(raw: unknown) {
+  try {
+    const link = browserAddress(raw)
+    return link === 'about:blank' ? '' : link
+  } catch {
+    return ''
+  }
+}
 const dimension = (n: unknown) => typeof n === 'number' && n > 0 && n <= 16384 && Number.isFinite(n)
 export function imageSize(bytes: Buffer) {
   let width = 0,
@@ -66,6 +75,7 @@ export function browserFrame(bytes: Buffer) {
       width: dimension(meta.cssWidth) ? Number(meta.cssWidth) : 1280,
       height: dimension(meta.cssHeight) ? Number(meta.cssHeight) : 720,
       url: meta.url ? browserAddress(meta.url, true) : '',
+      link: meta.url ? browserLink(meta.url) : undefined,
       data: new Uint8Array(data),
     }
   } catch {

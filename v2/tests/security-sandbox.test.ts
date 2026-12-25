@@ -915,6 +915,21 @@ test('accessSignIn scopes CF-Access headers and hardens popup navigation, permis
   assert.equal(emitEvent(connWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: 'javascript:alert(1)' }), true)
   closeConnector()
   assert.equal(connSession.beforeRequestHandler, null)
+
+  // Without a token it is only a fresh window: no service headers, and a private gateway may use its own http address.
+  const local = 'http://192.168.0.2:9119'
+  const fresh = accessMod.accessSignIn(parent as never, local, undefined, new AbortController())
+  await fresh.open(`${local}/auth/native/authorize?provider=nous&redirect_uri=${encodeURIComponent(callback)}`)
+  const freshPopup = harness.windows.at(-1)!
+  const freshSession = (freshPopup.options.webPreferences as Record<string, unknown>).session as MockSession
+  assert.notEqual(freshSession, isolated)
+  const freshPage = invokeWebRequest(freshSession.beforeSendHeadersHandler, {
+    url: local + '/auth/login', resourceType: 'mainFrame', referrer: '', requestHeaders: { 'CF-Access-Client-Id': 'spoofed' },
+  })
+  assert.equal(freshPage.cancel, undefined)
+  assert.deepEqual(freshPage.requestHeaders, {})
+  assert.equal(emitEvent(freshPopup.webContents, 'will-navigate', { url: 'http://192.168.0.3:9119/' }), true)
+  fresh.close()
 })
 
 test('UtilityWindows, MediaWindows, ChatBrowser, and browserPage enforce navigation, dialog sanitization, and nested anchor checks', async () => {

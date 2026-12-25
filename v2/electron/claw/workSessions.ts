@@ -4,9 +4,11 @@ import {
   date,
   safe,
   label,
+  orderField,
   parts,
   pick,
   rows,
+  selected,
   text,
   textField,
   toggle,
@@ -55,11 +57,17 @@ export async function sessionBoard(p: Page, board: Data, v: Values = { person: '
     options.push([v.person, v.person])
   const agentKey = text(at(d, 'board', 'sessions', 'agentSessionKey'))
   const items = rows(d.sessions).filter((s) => keyOf(s) && (v.runs === 'true' || isConversation(s)))
+  const arrange = orderField(
+    'order',
+    'Column order',
+    cols.map((c, i) => ({ label: c.label, detail: 'Column ' + (i + 1) })),
+    'Use the arrows to change their order.',
+  )
   const make = (input: Values) => {
     const list = cols.map((col, i) => ({ ...col, label: input['label' + i], description: input['info' + i] }))
     if (list.some((c) => c.label.length > 60 || c.description.length > 400))
       throw Error('Use up to 60 characters for each label and 400 for its description.')
-    return list
+    return selected(arrange, input.order ?? arrange.initial!, true).map((i) => list[i])
   }
   const check = async () => {
     const fresh = await load()
@@ -88,11 +96,14 @@ export async function sessionBoard(p: Page, board: Data, v: Values = { person: '
         p.edit(
           'Edit columns',
           update,
-          cols.flatMap((c, i) => [
-            textField('label' + i, 'Column ' + (i + 1), c.label),
-            textField('info' + i, 'Description ' + (i + 1), c.description),
-          ]),
-          'Change the column labels and descriptions. Existing match rules are preserved.',
+          [
+            ...(cols.length > 1 ? [arrange] : []),
+            ...cols.flatMap((c, i) => [
+              textField('label' + i, 'Column ' + (i + 1), c.label),
+              textField('info' + i, 'Description ' + (i + 1), c.description),
+            ]),
+          ],
+          'Change the column labels, descriptions and order. Existing match rules are preserved.',
           async (input) => {
             await check()
             await p.call(update, { boardId, patch: { columns: make(input) } }, 'write')

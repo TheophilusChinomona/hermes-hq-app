@@ -1,20 +1,27 @@
 import { uiText } from '../shared/localization'
 import {useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
-import {ArrowDown, ArrowUp, ArrowUpDown, Copy, Download, FileText, Maximize2, Share} from 'lucide-react'
+import {ArrowDown, ArrowUp, ArrowUpDown, Copy, Download, ExternalLink, FileText, Maximize2, Share} from 'lucide-react'
 import {replyCSV,replyMarkdown,type ColumnAlignment} from '../shared/replyTable'
 import {searchText} from '../shared/searchText'
-import {toast,useHQ} from '../store'
+import {get,openWebLink,toast,useHQ} from '../store'
 import {moveCell,orderedRows,type Sort} from './tableGrid'
 import {anchor,Button,copy,Dialog,highlightMatch,keyboardContext,Menu,menuGroups,type MenuPoint} from './ui'
 import './richText.css'
 
-type Snapshot={header:string[];rows:string[][];alignments:ColumnAlignment[];title:string}
+type CellLink={label:string;web:boolean;open:()=>void}
+type Snapshot={header:string[];rows:string[][];links:CellLink[][][];alignments:ColumnAlignment[];title:string}
 
 // Capture only what this table displays. Links keep their captions, and an
 // incoming token cannot change the cell under the pointer in the open view.
 function readTable(table:HTMLTableElement):Snapshot{
   const [header=[],...rows]=Array.from(table.rows,row=>Array.from(row.cells,cell=>
     cell.innerText.replace(/[\t\r\n]+/g,' ').trim()))
+  // A link in the open view does what it does in the reply, and keeps its checks.
+  const links=Array.from(table.rows).slice(1).map(row=>Array.from(row.cells,cell=>
+    Array.from(cell.querySelectorAll<HTMLAnchorElement>('a[href]'),link=>({label:link.innerText.trim()||link.href,web:/^https?:$/.test(link.protocol),open:()=>{
+      if(link.isConnected)link.click()
+      else if(/^https?:$/.test(link.protocol))openWebLink(link.href)
+    }}))))
   const alignments=Array.from(table.rows[0]?.cells ?? [],(cell):ColumnAlignment=>{
     const align=cell.align || cell.style.textAlign
     return align==='center'||align==='right'?align:'left'
@@ -22,7 +29,7 @@ function readTable(table:HTMLTableElement):Snapshot{
   const previous=table.closest('.message-table')?.previousElementSibling
   const label=previous?.matches('p,h1,h2,h3,h4,h5,h6') ? previous.textContent?.trim() : ''
   const title=label&&label.length<=80&&(label.endsWith(':')||previous?.tagName.startsWith('H'))?label.replace(/:$/,''):''
-  return {header,rows,alignments,title}
+  return {header,rows,links,alignments,title}
 }
 export function ChatTable({children}:{children:ReactNode}){
   const table=useRef<HTMLTableElement>(null)
@@ -37,7 +44,7 @@ export function ChatTable({children}:{children:ReactNode}){
 }
 
 function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
-  const {header,rows,alignments}=data
+  const {header,rows,links,alignments}=data
   const mac=useHQ(s=>s.host?.platform==='darwin')
   const [sort,order]=useState<Sort>()
   const [fit,wrap]=useState(true)
@@ -57,6 +64,14 @@ function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
     {label:uiText("Copy row"),action:()=>void copy(rows[cell.row].join('\t'))},
     {label:uiText("Copy column"),action:()=>void copy([column(cell.cell),...list.map(i=>rows[i][cell.cell])].join('\n'))}
   ]:[]
+  const cellLinks=cell?links[cell.row]?.[cell.cell]??[]:[]
+  const follow=(link:CellLink)=>{
+    // A page beside the chat stays hidden while the table is in front of it.
+    if(link.web&&get().prefs.openLinksIn==='chat')close()
+    link.open()
+  }
+  const linkItems=!cellLinks.length?[]:[{label:uiText("Open Link"),icon:ExternalLink,
+    ...(cellLinks.length===1?{action:()=>follow(cellLinks[0])}:{sub:cellLinks.map(link=>({label:link.label,action:()=>follow(link)}))})}]
   const shareItems=menuGroups([
     {label:uiText("Copy as Markdown"),icon:FileText,action:()=>void copy(replyMarkdown(shown(),alignments))},
     {label:uiText("Copy as CSV"),icon:Copy,action:()=>void copy(replyCSV(shown()))}
@@ -114,7 +129,7 @@ function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
         <tbody>
           {list.slice(0,limit).map(i=><tr key={i} data-tracked={cell?.row===i}>
             <th scope="row">{i+1}</th>
-            {rows[i].map((v,c)=><td key={c} data-align={alignments[c]}><button tabIndex={-1} aria-label={'Row '+(i+1)+', '+column(c)+': '+(v||'Empty')}
+            {rows[i].map((v,c)=><td key={c} data-align={alignments[c]} data-linked={!!links[i]?.[c]?.length||undefined}><button tabIndex={-1} aria-label={'Row '+(i+1)+', '+column(c)+': '+(v||'Empty')}
               aria-pressed={cell?.row===i&&cell.cell===c}
               onKeyDown={keyboardContext}
               onContextMenu={event=>{
@@ -132,9 +147,10 @@ function WorkingTable({data,close}:{data:Snapshot;close:()=>void}){
     </div>
     <div className="rich-toolbar table-tools">
       {cell?<><strong>{uiText("Row")} {cell.row+1}</strong>
+        {cellLinks.length===1&&<button className="secondary" onClick={()=>follow(cellLinks[0])}><ExternalLink size={14}/> {uiText("Open Link")}</button>}
         {copyItems.map(item=><button className="secondary" key={item.label} onClick={item.action}>{item.label}</button>)}</>:
         <span>{uiText("Select a cell to track its row or copy a value.")}</span>}
     </div>
-    {menu&&<Menu at={menu} items={menu.cell?copyItems:shareItems} close={()=>showMenu(undefined)}/>}
+    {menu&&<Menu at={menu} items={menu.cell?menuGroups(linkItems,copyItems):shareItems} close={()=>showMenu(undefined)}/>}
   </Dialog>
 }

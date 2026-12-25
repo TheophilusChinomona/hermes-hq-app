@@ -199,6 +199,14 @@
 .place-option > button:first-child:active:not(:disabled) {
   transform: none;
 }
+.place-option .place-detail {
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .place-option .place-pin {
   margin-inline-end: 4px;
   border-radius: var(--radius-small);
@@ -246,6 +254,19 @@
 .more-updates .place-option > button {
   min-width: 0;
 }
+.more-needs .place-option > button {
+  width: 100%;
+}
+.more-needs .place-option > button > :first-child {
+  color: var(--more-orange);
+}
+.more-needs .place-option > button[data-tone='bad'] > :first-child {
+  color: var(--danger);
+}
+.more-needs small {
+  max-width: 55%;
+}
+.more-needs small,
 .more-updates small {
   margin-inline-start: auto;
   font-size: var(--type-caption);
@@ -437,6 +458,7 @@ label.work-profile:hover {
   right: -3px;
   min-width: 16px;
   padding: 0 4px;
+  text-align: center;
   color: var(--rail);
   background: var(--danger);
   border-radius: 10px;
@@ -444,6 +466,9 @@ label.work-profile:hover {
   line-height: 16px;
   font-weight: 650;
   box-shadow: 0 0 0 2px var(--rail);
+}
+.place-bar .icon-button[data-waiting]::after {
+  background: var(--more-orange);
 }
 .place-bar .unread-chats::after {
   content: '';

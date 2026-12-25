@@ -99,7 +99,8 @@ test.describe('with an OpenClaw gateway', () => {
         'terminal.resize': () => ({ ok: true }),
       })
       const page = await openStudio(hq, studio, true)
-      await toolbox(page).open('Live workspace')
+      await toolbox(page).open('Gateway status')
+      await toolbox(page).view('liveWorkspace')
       const child = await detach(hq.app, page)
       const { item, apply } = toolbox(child)
       await item('Terminal').click()

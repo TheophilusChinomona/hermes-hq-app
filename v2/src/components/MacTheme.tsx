@@ -1,5 +1,7 @@
 import { uiText } from '../shared/localization'
-import { useHQ, pref } from '../store'
+import { useState, type CSSProperties } from 'react'
+import { CircleCheck, Moon } from 'lucide-react'
+import { get, useHQ, pref } from '../store'
 import {
   bubbleFinish,
   chooseTheme,
@@ -14,7 +16,8 @@ import {
   toggleDesktop,
   validColor,
 } from '../shared/macTheme'
-import { Row, Select, Toggle } from './ui'
+import { themeGroups, themeNote } from '../shared/themeCards'
+import { Dialog, Row, Select, Toggle } from './ui'
 
 function RadiusChoice({
   field,
@@ -64,11 +67,60 @@ function RadiusChoice({
   )
 }
 
+type Theme = ReturnType<typeof themesFor>[number]
+/** A small chat in a theme's own colors: light on the left, dark on the right. */
+function ThemePreview({ theme, desktop }: { theme: Theme; desktop: boolean }) {
+  const looks = theme[desktop ? 'desktop' : 'native']
+  const colors = looks.light.page === looks.dark.page ? [looks.dark] : [looks.light, looks.dark]
+  return (
+    <span className="theme-preview" aria-hidden="true">
+      {colors.map((c, i) => (
+        <span key={i} style={{ '--page': c.page, '--face': c.accent, '--reply': c.bubble, '--ink': c.text, '--soft-ink': c.muted,
+          '--mine': c.outgoing, '--mine-ink': c.outgoingText } as CSSProperties}>
+          <i /><b><s /><s /></b><em><s /></em>
+        </span>
+      ))}
+    </span>
+  )
+}
+/** Every theme as a card. Picking one shows it at once, so they can be compared. */
+export function ThemeGallery({ claw, close }: { claw: boolean; close: () => void }) {
+  const values = useHQ((s) => s.prefs.appearance)
+  const active = selectedTheme(values, claw)?.id
+  return (
+    <Dialog label={uiText('Themes')} header className="theme-dialog" onClose={close}
+      footer={<button className="primary" onClick={close}>{uiText('Done')}</button>}>
+      <div className="dialog-body">
+        {themeGroups(claw).map(({ title, themes }) => (
+          <fieldset key={title} className="theme-grid">
+            <legend>{uiText(title)}</legend>
+            {themes.map((theme) => (
+              <label key={theme.id}>
+                <input type="radio" name="theme-card" className="sr-only" value={theme.id} checked={theme.id === active}
+                  data-focus={theme.id === active || undefined}
+                  onChange={() => pref({ appearance: chooseTheme(get().prefs.appearance, claw, theme.id) })} />
+                <ThemePreview theme={theme} desktop={values[desktopKey] === true} />
+                <span className="theme-name">
+                  <strong>{theme.id === 'nous' ? 'HQ' : theme.label}</strong>
+                  {title === 'Dark Only' && <small><Moon size={11} aria-hidden="true" /> {uiText('Dark Only')}</small>}
+                  {theme.id === active && <CircleCheck size={16} aria-hidden="true" />}
+                </span>
+                <small>{uiText(themeNote(theme.id))}</small>
+              </label>
+            ))}
+          </fieldset>
+        ))}
+      </div>
+    </Dialog>
+  )
+}
+
 export function ThemePicker({ claw }: { claw: boolean }) {
   const p = useHQ((s) => s.prefs)
   const active = selectedTheme(p.appearance, claw)
   const desktop = p.appearance[desktopKey] === true
   const engine = claw ? 'OpenClaw' : 'Hermes'
+  const [browsing, browse] = useState(false)
   return (
     <>
       <Row
@@ -98,6 +150,8 @@ export function ThemePicker({ claw }: { claw: boolean }) {
       >
         {uiText("App look")}
       </Row>
+      <Row settingFocus="Browse themes" action={() => browse(true)} detail={uiText('See each theme’s colors before you pick one.')}>{uiText('Browse themes')}</Row>
+      {browsing && <ThemeGallery claw={claw} close={() => browse(false)} />}
       <Row
         detail={uiText('Use the %@ desktop palette, tighter corners and solid bubbles.').replace('%@', () => engine)}
         right={

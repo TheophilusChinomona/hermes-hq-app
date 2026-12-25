@@ -5,7 +5,7 @@ These changes target HQ Bot for Mac. The published 2.0.16 build predates them. T
 | From chat | What to check |
 | --- | --- |
 | Settings → Models & providers → Custom endpoints, 3 clicks | Open a saved endpoint, choose Make default and confirm. Clear its key or remove the provider in a separate review. |
-| Settings → Notifications → Notify when closed → Enable push, 4 clicks | An eligible signed build asks for system permission only after review. Confirm a private reply, mute the Bot, then disable push. |
+| Settings → Notifications → Notify when closed → Enable push, 4 clicks | An eligible signed build asks for system permission only after review. Confirm a private reply, mute the Bot, then disable push. The one switch covers every signed-in Hermes gateway and lists the state of each. |
 | Current chat, 0 extra clicks, or select another Bot, 1 click | Reopen a model change, failed tool, task receipt, list proposal and order quote. |
 | Shortcuts → Run, 1 click after setup | Run each [replacement for a saved v1 action](mac-shortcuts.md) on a fictional Bot. |
 | More → Tasks, 2 clicks, or a Tasks pin, 1 click | Set a timed repeat, complete it across a clock change and compare the next occurrence and reminder. |

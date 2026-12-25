@@ -49,6 +49,36 @@ class QuotaCatalogTest {
         assertEquals(3, catalog.view(time = now + 7 * MINUTE).blocks.size)
     }
 
+    @Test fun aRowWithoutANumberSaysWhy() {
+        val rows = """
+            {"slug":"openrouter","models":["demo"],"usage_note":"rejected"},
+            {"slug":"anthropic","models":["demo"],"usage_note":"after_reply","usage":{"windows":[]}},
+            {"slug":"zai","models":["demo"],"usage_note":"unsupported"},
+            {"slug":"meadow","models":["demo"],"usage_note":"something new"},
+            {"slug":"orchard","usage_note":"failed","usage":{"windows":[{"label":"Week","used_percent":40}]}}
+            """
+        val frame = catalog(rows).view()
+        assertEquals(listOf(listOf("Key or sign-in rejected"), listOf("Shows after the next reply"), emptyList()),
+            frame.blocks.map { it.notes })
+        assertEquals(listOf("60%"), frame.blocks.flatMap { it.gauges }.map { it.remaining })
+        assertEquals(listOf("Doesn’t report limits"), catalog(rows).view(route = "zai").blocks.first().notes)
+        assertFalse(catalog("""{"slug":"openrouter","models":["demo"],"usage_note":"rejected"}""").cold)
+        assertTrue(catalog("""{"slug":"openrouter","models":["demo"]}""").cold)
+    }
+
+    @Test fun datedReadingsSayHowOldTheyAre() {
+        fun dated(used: Int) = """{"as_of":"${iso(-120)}","expires_at":"${iso(60)}","windows":[{"label":"Week","used_percent":$used}]}"""
+        val single = catalog("""{"slug":"anthropic","usage_note":"after_reply","usage":{"windows":[],"last_known":${dated(40)}}}""")
+        assertEquals(listOf("Last read 2h ago · updates with the next reply"), single.view().blocks.single().notes)
+        val pool = catalog("""{"slug":"anthropic","usage_seen":{"one":${dated(30)},"three":7},"usage":{"accounts":[
+            {"id":"one","label":"Work","state":"unknown"},{"id":"two","label":"Home","state":"unknown"}]}}""")
+        val block = pool.view().blocks.single()
+        assertEquals("Claude · Work", block.name)
+        assertEquals("70%", block.gauges.single().remaining)
+        assertEquals(listOf("Last read 2h ago"), block.notes)
+        assertTrue(pool.view(time = now + 60 * MINUTE).blocks.isEmpty())
+    }
+
     @Test fun namesSummariesAndModelSharesAreStrictlyDisplayOnly() {
         val report = catalog(
             """

@@ -149,3 +149,56 @@ test('the inline model selector and saved model preview honor the preference to 
   await expect(page.locator('#composer')).toHaveValue('Keep my model draft')
   expect(server.calls.some(c=>c.method==='session.mutate')).toBe(false)
 })
+
+test('thinking and the model can change during a reply, and Fast and thinking start a new chat before its first message',async({hq:{page,server}})=>{
+  catalog(server)
+  const base=server.answer.bind(server)
+  let busy=false
+  server.answer=(profile,method,q)=>{
+    if(profile==='jasper'&&method==='session.mutate'&&q.operation==='model'&&busy)
+      return {operation:'model',session_id:q.session_id,status:'deferred'}
+    return base(profile,method,q)
+  }
+  await jasper(page)
+  await page.locator('#composer').fill('hold the print')
+  await page.locator('#composer').press('Enter')
+  await expect(page.getByRole('button',{name:'Stop reply'})).toBeVisible()
+  busy=true
+  const open=page.getByRole('button',{name:'Model and controls for Jasper'})
+  const dlg=page.getByRole('dialog',{name:'Model',exact:true})
+  await open.click()
+  await dlg.getByRole('radio',{name:'High',exact:true}).click()
+  await dlg.getByRole('button',{name:'Apply changes'}).click()
+  await expect(dlg).toHaveCount(0)
+  expect(server.calls.filter(c=>c.method==='config.set').map(c=>c.params)).toEqual([{session_id:'jasper-main',key:'reasoning',value:'high'}])
+  await open.click()
+  await expect(dlg.getByRole('radio',{name:'High',exact:true})).toBeChecked()
+  await dlg.getByRole('button',{name:'draft',exact:true}).click()
+  await dlg.getByRole('button',{name:'Use model'}).click()
+  await expect(page.getByText('Draft will be used for your next message.')).toBeVisible()
+  await expect(page.locator('.chat-model')).toHaveText('Draft')
+  await expect(page.getByRole('button',{name:'Stop reply'})).toBeVisible()
+  busy=false
+  await page.getByRole('button',{name:'Stop reply'}).click()
+
+  await page.getByRole('button',{name:'Composer actions'}).press('Escape')
+  await page.getByRole('button',{name:'Chat actions'}).click()
+  await page.getByRole('menuitem',{name:'New chat',exact:false}).click()
+  await expect(page.locator('#composer')).toBeFocused()
+  await page.locator('#composer').fill('Keep this first message')
+  await page.getByRole('button',{name:'Composer actions'}).click()
+  await page.getByRole('menuitem',{name:'Model'}).click()
+  await dlg.getByRole('radio',{name:'High',exact:true}).click()
+  await dlg.getByRole('switch',{name:'Fast Mode'}).click()
+  await dlg.getByRole('button',{name:'Apply changes'}).click()
+  await expect(dlg).toHaveCount(0)
+  await expect(page.locator('#composer')).toHaveValue('Keep this first message')
+  const made=server.calls.filter(c=>c.method==='session.create')
+  expect(made).toHaveLength(1)
+  const change=server.calls.findLast(c=>c.method==='session.mutate')!
+  expect(change.params).toMatchObject({operation:'reasoning',session_id:'jasper-'+made[0].params.request_id,payload:{effort:'high'}})
+  expect(server.calls.findLast(c=>c.method==='config.set')?.params).toEqual({session_id:'jasper-'+made[0].params.request_id,key:'service_tier',value:'fast'})
+  await page.locator('#composer').press('Enter')
+  await expect.poll(()=>server.calls.findLast(c=>c.method==='prompt.submit')?.params.session_id).toBe('jasper-'+made[0].params.request_id)
+  expect(server.calls.filter(c=>c.method==='session.create')).toHaveLength(1)
+})

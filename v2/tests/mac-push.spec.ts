@@ -150,6 +150,59 @@ test('Mac push asks before sharing, respects category choices and opens a sealed
   )
 })
 
+test('one switch covers a gateway whose window is closed and lists every gateway', async ({ hq }, info) => {
+  const { app, page } = hq
+  const calls = () => app.evaluate(() => (globalThis as Mock).pushCalls)
+  await settingsGateway(
+    hq,
+    async (app) => {
+      await app.evaluate(({}, base) => {
+        const fixture = globalThis as Mock
+        fixture.pushCalls = []
+        const next = globalThis.fetch
+        globalThis.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input)
+          if (url.origin !== base || !url.pathname.startsWith('/api/plugins/hermes-hq-push/'))
+            return next(input, init)
+          if (init?.method) fixture.pushCalls.push(init.method === 'GET' ? 'check' : init.method)
+          return Response.json({ ok: true, seal: true, macPushTopics: ['com.hqbot.preview2.mac'] })
+        }
+      }, base)
+    },
+    async (remote) => {
+      await openSettingsResult(remote, 'Notifications')
+      await expect(remote.getByRole('switch', { name: 'Notify when closed' })).toBeEnabled()
+      await remote.close()
+      await page.bringToFront()
+      await openSettingsResult(page, 'Notifications')
+      const toggle = page.getByRole('switch', { name: 'Notify when closed' })
+      const row = (name: string) =>
+        page.locator('.row').filter({ has: page.getByText(name, { exact: true }) })
+      await toggle.click()
+      const review = page.getByRole('dialog', { name: 'Notify when closed' })
+      await expect(review.getByRole('listitem')).toHaveText(['Local Hermes', 'Studio'])
+      await page.screenshot({ path: info.outputPath('review.png'), scale: 'css' })
+      // Other features read the add-on's status too. Nothing is registered before the review.
+      expect(await calls()).toContain('check')
+      expect(await calls()).not.toContain('PUT')
+      await review.getByRole('button', { name: 'Enable push' }).click()
+      await expect(toggle).toHaveAttribute('aria-checked', 'true')
+      await expect(row('Studio')).toContainText('Sending alerts')
+      await expect(row('Gateways sending alerts')).toContainText('of 2')
+      expect((await calls()).filter((call) => call === 'PUT')).toHaveLength(1)
+      for (const colorScheme of ['dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+        await row('Studio').scrollIntoViewIfNeeded()
+        await page.screenshot({ path: info.outputPath(colorScheme + '.png'), scale: 'css' })
+      }
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-checked', 'false')
+      await expect(row('Studio')).toHaveCount(0)
+      expect((await calls()).filter((call) => call === 'DELETE')).toHaveLength(1)
+    },
+  )
+})
+
 test('a sealed notification cold launch selects the original chat without answering or sending', async ({
   hq: { page, app, dir, server },
 }) => {

@@ -19,3 +19,4 @@
 .peek-chat > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .peek-chat strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peek-chat > span > span { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.peek-chat > .peek-watch { flex: none; margin-inline-start: auto; color: var(--accent); font-weight: 550; }

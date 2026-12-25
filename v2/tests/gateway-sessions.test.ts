@@ -11,7 +11,7 @@ function fixture() {
   const directory = new GatewaySessions((id,pages)=>grants.has(id) ? {
     id, name:id, incarnation, bots, writable:grants.get(id)!, claw:false, permits:()=>true,
     read: current=>readGatewaySessions(bots,pages,current,()=>undefined,async(profile,cursor)=>{
-      const row = {id:'same',session_id:'same',title:id+profile,message_count:3,started_at:10,source:'desktop',running:false}
+      const row = {id:'same',session_id:'same',title:id+profile,message_count:3,started_at:10,source:'desktop',running:false,preview:profile==='other'?'First words':null,last_reply:profile==='main'?'x'.repeat(900):' '}
       return {scope:'stored',sessions:cursor ? [{...row,id:'older',session_id:'older'}] :
         [row,{...row,id:'hidden',session_id:'hidden',source:'internal'}], next_cursor:cursor?undefined:'page2'}
     }),
@@ -25,6 +25,8 @@ test('merged sessions retain gateway and profile across identical IDs, paginatio
   assert.deepEqual(first.unavailable,['closed'])
   assert.equal(first.rows.length,4)
   assert.ok(first.partial)
+  // The latest reply, or how the chat began. Only a short piece crosses windows.
+  assert.deepEqual(first.rows.filter(r=>r.gateway==='a').map(r=>[r.bot.profile,r.preview?.length]).sort(),[['main',600],['other',11]])
   const page = await directory.list(['a','b'],2,true)
   assert.equal(page.rows.length,8)
   assert.ok(!page.partial)
@@ -58,4 +60,24 @@ test('both windows must be writable and the offered owner must still be connecte
   request.ticket = await ticket()
   grants.delete('b')
   assert.throws(()=>directory.take(request,true))
+})
+
+test('an OpenClaw gateway sends its groups and where each chat belongs, and a Hermes gateway sends neither',async()=>{
+  const bots = [{profile:'main',name:'Otto',working:false,unread:0,attention:'one'}]
+  let named = true
+  const directory = new GatewaySessions(id=>({
+    id, name:id, incarnation:'1', bots, writable:true, claw:id==='claw', permits:()=>true,
+    ...(id==='claw' && {groups:async()=>{ if(!named)throw Error('Unavailable'); return [{id:'g1',name:'Exhibition'}] }}),
+    read: current=>readGatewaySessions(bots,1,current,()=>undefined,async()=>({scope:'stored',sessions:[
+      {id:'one',session_id:'one',title:'Poster ideas',message_count:3,started_at:10,source:'desktop',running:false,
+        claw:{zone:'other',group:'g1'}} as never],next_cursor:undefined})),
+  }),new ReadBudget())
+  const list = await directory.list(['claw','hermes'],1,true)
+  assert.deepEqual(list.claw,{claw:[{id:'g1',name:'Exhibition'}]})
+  assert.deepEqual(list.rows.map(r=>[r.gateway,r.claw]).sort(),[['claw',{zone:'other',group:'g1'}],['hermes',undefined]])
+  assert.ok(list.rows.every(r=>r.waiting))
+  // The chats still arrive when the groups can't be read.
+  named = false
+  const without = await directory.list(['claw'],1,true)
+  assert.deepEqual([without.claw,without.rows.length,without.unavailable],[{claw:[]},1,[]])
 })

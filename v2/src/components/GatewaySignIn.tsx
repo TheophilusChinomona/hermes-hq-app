@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { HostGuide } from './HostGuide'
 import { useEffect, useId, useRef, useState, type InputHTMLAttributes } from 'react'
 import {
@@ -7,13 +8,21 @@ import {
   Check,
   CircleHelp,
   Copy,
+  Eye,
+  EyeOff,
   Globe,
   LockKeyhole,
+  ScanQrCode,
+  Share,
   ShieldCheck,
 } from 'lucide-react'
 import type { SignInOptions } from '../shared/gateways'
 import { errorText } from '../shared/identity'
-import { Dialog, Spinner, Toggle } from './ui'
+import { Button, Dialog, Spinner, Toggle } from './ui'
+import { shareText, useHQ } from '../store'
+import { installGuide, setupProblems } from '../shared/connectHelp'
+import { canReadQRCodes, ReadQRCode } from './ReadQRCode'
+import { SignInUpdate } from './SignInUpdate'
 
 const authGuide = 'https://hermesagent.com/docs/user-guide/features/webapp-auth'
 const connectCommand =
@@ -23,6 +32,11 @@ const guides = [
   ['Mac or Linux', 'https://github.com/mrcharlesiv/hermes-hq#readme'],
   ['Windows or a custom server', authGuide],
 ]
+
+/** Words with something to type between backticks. */
+function Typed({ text }: { text: string }) {
+  return text.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))
+}
 
 function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
   const [error, fail] = useState('')
@@ -43,6 +57,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
         (privateOnly ? ' --private' : ''),
     'Check the connection and give me the HTTPS address and sign-in method to use in HQ.',
   ].join('\n\n')
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
   const sentToClipboard = copied === message
   const alert = useRef<HTMLParagraphElement>(null)
   useEffect(() => onCopy(sentToClipboard), [onCopy, sentToClipboard])
@@ -97,9 +112,17 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
         {sentToClipboard ? <Check size={16} /> : <Copy size={16} />}
         {sentToClipboard ? 'Copy again' : 'Copy message for Hermes'}
       </button>
+      {mac && (
+        <button className="secondary" onClick={() => {
+          fail('')
+          void shareText(message).catch((e) => fail(errorText(e)))
+        }}>
+          <Share size={16} /> {uiText('Share message…')}
+        </button>
+      )}
       {error && (
         <p ref={alert} className="error" role="alert">
-          {error}
+          {errorWords(error)}
         </p>
       )}
       <details className="gateway-assist">
@@ -160,6 +183,25 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
           HTTPS address below the QR code and return here.
         </p>
       </details>
+      {computer !== 'Windows' && (
+        <details className="gateway-assist">
+          <summary>{uiText('If Terminal shows a problem')}</summary>
+          <dl className="gateway-problems">
+            {setupProblems.map(({ problem, fix }, i) => (
+              <div key={problem}>
+                <dt>{uiText(problem)}</dt>
+                <dd>
+                  <Typed text={uiText(fix)} />
+                  {i === 0 && <>{' '}<button type="button" className="link" onClick={() => {
+                    fail('')
+                    void window.hq.call('external', { url: installGuide }).catch(() => fail('Copy the guide link and open it in your browser.'))
+                  }}>{uiText('Hermes setup guide')} <ArrowUpRight size={15} /></button></>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      )}
       <HostGuide />
       <h3>{uiText("Check the link on this Mac")}</h3>
       <p>
@@ -207,26 +249,47 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
 export function Field({
   label,
   change,
+  reveal,
   ...input
 }: InputHTMLAttributes<HTMLInputElement> & {
   label: string
   change: (text: string) => void
+  /** An eye button that shows a typed secret, to check it before it is sent. */
+  reveal?: boolean
 }) {
   const id = useId()
+  const [shown, show] = useState(false)
+  // Someone else may see the screen once HQ is behind another window.
+  useEffect(() => {
+    if (!shown) return
+    const hide = () => show(false)
+    window.addEventListener('blur', hide)
+    return () => window.removeEventListener('blur', hide)
+  }, [shown])
+  const field = (
+    <input
+      id={id}
+      className="field"
+      autoComplete="off"
+      spellCheck={false}
+      required
+      {...input}
+      type={reveal && shown ? 'text' : input.type}
+      onChange={(e) => change(e.target.value)}
+    />
+  )
   return (
     <>
       <label className="field-label" htmlFor={id}>
         {label}
       </label>
-      <input
-        id={id}
-        className="field"
-        autoComplete="off"
-        spellCheck={false}
-        required
-        {...input}
-        onChange={(e) => change(e.target.value)}
-      />
+      {reveal ? (
+        <div className="field-reveal">
+          {field}
+          <Button plain size={16} icon={shown ? EyeOff : Eye} aria-controls={id} aria-pressed={shown}
+            label={uiText(shown ? 'Hide secret' : 'Show secret')} onClick={() => show(!shown)} />
+        </div>
+      ) : field}
     </>
   )
 }
@@ -237,7 +300,7 @@ type Props = {
   start?: 'guide' | 'access'
   prefill?: { address: string; name: string }
   initialError: string
-  onOpenClaw?: (address: string) => void
+  onOpenClaw?: (address: string, setup?: string) => void
   cancel: () => void
   close: () => void
 }
@@ -252,6 +315,9 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
   const [client, setClient] = useState('')
   const [secret, setSecret] = useState('')
   const [older, showOlder] = useState<SignInOptions>()
+  // Update Hermes on the older-release page: sign in, save it, then update before opening its window.
+  const [updating, update] = useState(false)
+  const [updatable, signedIn] = useState<string>()
   const [options, discovered] = useState<SignInOptions>()
   const [passwordMode, setPasswordMode] = useState(false)
   const [username, setUsername] = useState('')
@@ -259,6 +325,8 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
   const [error, fail] = useState(initialError)
   const [openClawMatch, setOpenClawMatch] = useState('')
   const [pending, wait] = useState<'probe' | 'login' | 'cancel'>()
+  const [separate, setSeparate] = useState(false)
+  const [scanning, scan] = useState(false)
   const attempt = useRef<symbol | undefined>(undefined)
   const body = useRef<HTMLDivElement>(null)
   const submit = useRef<HTMLButtonElement>(null)
@@ -290,6 +358,14 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
     },
     [],
   )
+
+  function signInTo(found: SignInOptions, first: boolean) {
+    update(first)
+    discovered(found)
+    setSeparate(!!found.separate)
+    setPasswordMode(!found.browser)
+    showOlder(undefined)
+  }
 
   function resetAccess() {
     setClient('')
@@ -326,7 +402,10 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
     } else cancel()
   }
 
-  async function proceed() {
+  const updateHere = !!older?.olderRelease?.canUpdate && !older.outdated
+  // The browser remembers its own Nous login. A fresh window does not.
+  const nous = options?.browser === 'Nous' && !passwordMode && !access
+  async function proceed(fresh = separate) {
     if (!ready || pending || attempt.current) return
     if (!options && /[?#@]/.test(address)) {
       fail(
@@ -345,6 +424,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
         const found = await window.hq.call('gatewayProbe', { address: address.trim(), access: service })
         if (attempt.current !== id) return
         showOlder(undefined)
+        update(false)
         if (found.openClaw) {
           setAddress(found.address)
           setOpenClawMatch(found.address.replace(/^http(s?):/i, 'ws$1:'))
@@ -364,19 +444,24 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
           )
         } else {
           discovered(found)
+          setSeparate(!!found.separate)
           setPasswordMode(!found.browser)
         }
         return
       }
 
-      await window.hq.call('gatewayAdd', {
+      const saved = await window.hq.call('gatewayAdd', {
         stayInPicker,
         address: options.address,
         name: name.trim(),
         access: service,
+        ...(nous ? { separate: fresh } : {}),
+        ...(updating ? { update: true } : {}),
         ...(passwordMode ? { method: 'password', username, password } : {}),
       })
-      if (attempt.current === id) close()
+      if (attempt.current !== id) return
+      if (saved) signedIn(saved.gateway)
+      else close()
     } catch (e) {
       if (attempt.current !== id) return
       const message = errorText(e)
@@ -405,6 +490,29 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
       }
     }
   }
+
+  if (scanning)
+    return (
+      <ReadQRCode
+        hint={uiText('Use the QR code HQ Connect shows when the setup is done.')}
+        close={() => scan(false)}
+        accept={(code) => {
+          if (code.kind === 'openclaw') {
+            if (!onOpenClaw) return 'This is an OpenClaw code. Connect with OpenClaw instead.'
+            onOpenClaw('address' in code ? code.address : '', 'setup' in code ? code.setup : undefined)
+            return
+          }
+          setAddress(code.address)
+          setOpenClawMatch('')
+          setUsername('')
+          resetAccess()
+          scan(false)
+        }}
+      />
+    )
+  if (updatable)
+    return <SignInUpdate gateway={updatable} name={name.trim() || new URL(options!.address).hostname}
+      older={options?.olderRelease} stayInPicker={stayInPicker} close={close} />
 
   return (
     <Dialog
@@ -439,7 +547,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
               {options || access || older ? uiText("Back") : uiText("Cancel")}
             </button>
             <button ref={submit} className="primary" type="submit" form={form} disabled={!ready}>
-              {older ? uiText("Check again") : !options ? (
+              {older ? uiText(updateHere ? "Update Hermes" : "Check again") : !options ? (
                 <>
                   {access ? uiText("Check access") : uiText("Continue")} <ArrowRight size={16} />
                 </>
@@ -460,19 +568,21 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
     >
       <div className="dialog-body" ref={body}>
         {older?.olderRelease && !pending ? (
-          <form id={form} onSubmit={e => { e.preventDefault(); void proceed() }}>
+          <form id={form} onSubmit={e => { e.preventDefault(); if (updateHere) signInTo(older, true); else void proceed() }}>
             <h3>{uiText("Update Hermes")}</h3>
             <p className="gateway-instructions" role="status">
-              This gateway runs the {older.olderRelease.date} release. Some features need Hermes 2026.9.21 or later.
-              {older.olderRelease.canUpdate ? ' Run “hermes update” on the gateway computer, then check again.'
-                : ' Update Hermes with the tool used to install it, then check again.'}
+              {uiText('This gateway runs the %@ release. Some features need Hermes 2026.9.21 or later.').replace('%@', () => older.olderRelease!.date)}{' '}
+              {uiText(updateHere ? 'Sign in and HQ can update it for you.'
+                : older.olderRelease.canUpdate ? 'Run “hermes update” on the gateway computer, then check again.'
+                : 'Update Hermes with the tool used to install it, then check again.')}
             </p>
-            {error && <p ref={alert} role="alert" className="error">{error}</p>}
+            {error && <p ref={alert} role="alert" className="error">{errorWords(error)}</p>}
+            <div className="gateway-options">
+            {updateHere && <button className="secondary" type="button" onClick={() => void proceed()}>{uiText("Check again")}</button>}
             {!older.outdated && <button className="secondary" type="button" onClick={() => {
-              discovered(older)
-              setPasswordMode(!older.browser)
-              showOlder(undefined)
+              signInTo(older, false)
             }}>{uiText("Continue anyway")}</button>}
+            </div>
           </form>
         ) : guide ? (
           <AddressHelp onCopy={setMessageCopied} />
@@ -504,7 +614,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                     ? uiText("Checking sign-in options…")
                     : passwordMode
                       ? uiText("Verifying your sign-in…")
-                      : access
+                      : access || (nous && separate)
                         ? uiText("Use the separate HQ sign-in window, then return here.")
                         : 'Finish signing in with ' +
                           options?.browser +
@@ -521,6 +631,11 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                     <bdi>{options.address}</bdi>
                   </div>
                 </div>
+                {updating && (
+                  <p className="gateway-instructions" role="status">
+                    {uiText("Sign in first. HQ then checks for the update and asks before it starts.")}
+                  </p>
+                )}
                 {options.password && options.browser && (
                   <div className="gateway-method" role="group" aria-label={uiText("Sign-in method")}>
                     {['Browser', 'Password'].map((label, index) => (
@@ -565,10 +680,25 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                 ) : (
                   <p className="gateway-instructions">
                     {uiText("Use the account you set up with Hermes.")}{' '}
-                    {access
+                    {access || (nous && separate)
                       ? uiText("HQ opens a separate sign-in window.")
                       : uiText("Finish in your default browser, then return here.")}
                   </p>
+                )}
+                {nous && (
+                  <div className="gateway-options">
+                    <button
+                      type="button"
+                      className="link"
+                      title={separate ? undefined : uiText("Signs in to Nous without the login your browser remembers.")}
+                      onClick={() => {
+                        setSeparate(!separate)
+                        void proceed(!separate)
+                      }}
+                    >
+                      {separate ? uiText("Use Your Default Browser") : uiText("Use Another Nous Account")}
+                    </button>
+                  </div>
                 )}
                 <p className="hint">
                   <LockKeyhole size={15} />
@@ -641,6 +771,11 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
                       >
                         <CircleHelp size={16} /> {uiText("Find your address")}
                       </button>
+                      {canReadQRCodes && !gateway && (
+                        <button type="button" className="link" onClick={() => { fail(''); scan(true) }}>
+                          <ScanQrCode size={16} /> {uiText('Read a QR code')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="link"
@@ -661,7 +796,7 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
         )}
         {!guide && error && (
           <p ref={alert} className="error" role="alert">
-            {error}
+            {errorWords(error)}
           </p>
         )}
         {!guide && openClawMatch && onOpenClaw && (

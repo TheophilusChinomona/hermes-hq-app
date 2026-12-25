@@ -27,10 +27,22 @@ let expected: Set<String> = [
   "AskBotIntent", "NewChatIntent", "OpenBotChatIntent", "RecordVoiceNoteIntent", "TalkToBotIntent",
   "OpenQuickActionsIntent", "AddTaskIntent", "GetTasksIntent", "CompleteTaskIntent", "RunJobIntent",
 ]
-guard names == expected, Set(actions.keys) == expected, entries.count == expected.count else {
+// Siri finds this one by its schema, so it has no phrase of its own.
+let schema = "CreateHQReminderIntent"
+guard names == expected, Set(actions.keys) == expected.union([schema]), entries.count == expected.count else {
   stop("Each of the ten actions must have a matching App Shortcut.")
 }
-for (name, row) in actions {
+guard let reminder = actions[schema],
+  let definitions = reminder["assistantDefinedSchemas"] as? [[String: Any]],
+  // Every Xcode 27 writes the domain and name. Only 27.2 and later add the public identifier.
+  definitions.contains(where: {
+    $0["domain"] as? String == "reminders" && $0["name"] as? String == "CreateReminderIntent"
+  }),
+  reminder["isDiscoverable"] as? Bool == true, reminder["openAppWhenRun"] as? Bool == false,
+  reminder["authenticationPolicy"] as? Int == actions["AddTaskIntent"]?["authenticationPolicy"] as? Int
+else { stop("The reminders intent must follow Apple's schema.") }
+// Its type only exists where the schema does, from macOS 27.
+for (name, row) in actions where name != schema {
   guard let type = row["mangledTypeName"] as? String,
     let intent = _typeByName(type) as? any AppIntent.Type,
     String(reflecting: intent) == "HQMacAccess." + name,

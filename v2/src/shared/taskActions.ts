@@ -40,9 +40,13 @@ export type TaskPreferences = {
   ideas_bots?: string[]
   ideas_sources?: IdeaSources
   ideas_note?: string
+  sort?: string
 }
 export type StepLog = { text: string; at: string; by: string }
-export type TaskMeasure = { start: number; target: number; now: number; unit: string; at?: string }
+/** Who reads a goal's number: you, or a Bot and the place it checks. */
+export type MeasureSource = 'you' | { bot: string; what: string }
+export type TaskMeasure = { start: number; target: number; now: number; unit: string; at?: string
+  source?: MeasureSource; checked_at?: string }
 export type Milestone = { id: string; title: string; due: string | null; done: boolean; done_at?: string }
 export type GoalFields = {
   title: string
@@ -56,9 +60,18 @@ export type GoalFields = {
   review: { day: number; time: string } | null
   adds: 'ask' | 'auto'
   known_to_all: boolean
+  color?: string
 }
+/** A saved goal. A number left out stays as it is. `null` removes it. */
+export type GoalChange = Omit<GoalFields, 'measure'> & { measure?: TaskMeasure | null }
+/** One quick answer on a goal. Nothing else on it is written. */
+export type GoalAnswer = { status: GoalFields['status'] } | { position: number } | { milestones: Milestone[] } | { keep: true } | { offer_answer: 'done' | 'keep' }
 export type HQGoal = TaskRef & GoalFields & {
-  chat?: ChatLink; log: StepLog[]; stands: string; created_at?: string; status_at?: string; kept_at?: string
+  chat?: ChatLink; log: StepLog[]; stands: string; created_at?: string; updated_at?: string; status_at?: string; kept_at?: string
+  /** Its place among the goals, smallest first. */
+  position?: number
+  /** The lead's "this looks done", until you answer it. `what` is a milestone or "goal". */
+  done?: { what: string; by: string; text: string }
 }
 export type Suggestion = { id: string; title: string; why: string; help: string; who: string; bot: string }
 export type TaskOffer = {
@@ -75,10 +88,15 @@ export type TaskOffer = {
   move: boolean
   existing?: {id: string; title: string}[]
   held?: boolean
+  /** What accepting it made. */
+  made?: { tasks: number; milestones: number }
 }
 export type TaskChange =
-  | { kind: 'goal'; task?: TaskRef; fields: GoalFields }
+  | { kind: 'goal'; task?: TaskRef; fields: GoalChange }
+  | { kind: 'goalAnswer'; task: TaskRef; fields: GoalAnswer }
+  | { kind: 'deleteGoal'; id: string }
   | { kind: 'section'; rev: number; section: TaskSection; remove?: boolean }
+  | { kind: 'sectionOrder'; rev: number; ids: string[] }
   | { kind: 'delete'; items: TaskRef[] }
   | { kind: 'batch'; items: (TaskRef & { fields: TaskFields })[] }
   | { kind: 'promote'; task: TaskRef; step: string }
@@ -115,11 +133,15 @@ export function taskLog(value: unknown): StepLog[] {
 export function taskGoal(value: unknown): HQGoal {
   const g = record(value),
     metric = record(g.measure),
-    review = record(g.review)
+    review = record(g.review),
+    source = record(metric.source),
+    done = record(g.offer)
   const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
   return {
     id: string(g.id),
     created_at: string(g.created_at),
+    updated_at: string(g.updated_at),
+    ...(number(g.position) && { position: number(g.position) }),
     status_at: string(g.status_at),
     kept_at: string(g.kept_at),
     rev: number(g.rev),
@@ -141,6 +163,8 @@ export function taskGoal(value: unknown): HQGoal {
           now: number(metric.now),
           unit: string(metric.unit),
           at: string(metric.at),
+          source: string(source.bot) ? { bot: string(source.bot), what: string(source.what) } : 'you',
+          checked_at: string(metric.checked_at),
         }
       : null,
     lead: string(g.lead) || null,
@@ -148,7 +172,11 @@ export function taskGoal(value: unknown): HQGoal {
     adds: g.adds === 'auto' ? 'auto' : 'ask',
     known_to_all: g.known_to_all !== false,
     review: g.review ? { day: number(review.day), time: string(review.time) } : null,
+    // A color this app does not know shows as the default and stays as it is on the gateway.
+    color: taskColors.includes(string(g.color)) ? string(g.color) : '',
     chat: chatLink(g.chat),
+    ...(string(done.what) && done.kept !== true && {
+      done: { what: string(done.what), by: string(done.by) || 'default', text: string(done.text) } }),
     stands: string(g.stands),
     log: taskLog(g.log),
   }
@@ -176,6 +204,10 @@ export function taskOffers(value: unknown): TaskOffer[] {
         existing: records(o.move).map(t => ({id: string(t.id), title: string(t.title)})),
       } : {}),
       held: o.held === true,
+      ...(o.state === 'accepted' && o.kind === 'plan' ? { made: {
+        tasks: Array.isArray(o.added) ? o.added.length : 0,
+        milestones: Array.isArray(o.made_milestones) ? o.made_milestones.length : 0,
+      } } : {}),
     }))
 }
 export function taskPreferences(value: unknown): TaskPreferences {
@@ -194,6 +226,7 @@ export function taskPreferences(value: unknown): TaskPreferences {
     ...(typeof v.ideas_bot === 'string' && { ideas_bot: v.ideas_bot }),
     ...(Array.isArray(v.ideas_bots) && { ideas_bots: strings(v.ideas_bots) }),
     ...(typeof v.ideas_note === 'string' && { ideas_note: v.ideas_note }),
+    ...(typeof v.sort === 'string' && { sort: v.sort }),
     ...(v.ideas_sources && typeof v.ideas_sources === 'object' ? { ideas_sources: ideaSources(v.ideas_sources) } : {}),
   }
 }

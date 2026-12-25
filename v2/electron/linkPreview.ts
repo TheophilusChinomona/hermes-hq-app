@@ -16,8 +16,16 @@ for (const item of ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.
 export function publicAddress(ip:string){
   return isIP(ip)===4?!denied.check(ip,'ipv4'):isIP(ip)===6 && /^[23][\da-f]{3}:/i.test(ip)&&!denied.check(ip,'ipv6')
 }
-type Result = {mime:string;data:Buffer;url:URL;location?:string}
+export type Part = {mime:string;data:Buffer;url:URL;location?:string}
+type Result = Part
+type Want = {accept:string;limit:number;whole:boolean;type?:(mime:string)=>boolean}
 async function fetchPart(url:URL,icon:boolean,signal:AbortSignal){
+  return publicPart(url,{accept:icon?'image/png,image/x-icon,image/jpeg,image/webp':'text/html,application/xhtml+xml',
+    limit:icon?96000:128000,whole:icon,type:icon?undefined:mime=>['text/html','application/xhtml+xml'].includes(mime)},signal)
+}
+// One hop, without cookies. `whole` refuses a body over the limit, otherwise it is cut there.
+export async function publicPart(url:URL,want:Want,signal:AbortSignal){
+  const {limit,whole}=want
   const addresses=await lookup(url.hostname,{all:true})
   if(!addresses.length||!addresses.every(a=>publicAddress(a.address)))throw Error('Private site')
   const target=addresses.find(a=>a.family===4)??addresses[0]
@@ -26,7 +34,7 @@ async function fetchPart(url:URL,icon:boolean,signal:AbortSignal){
     const req=request({
       protocol:'https:',hostname:target.address,port:443,servername:url.hostname,
       agent:false,method:'GET',path:url.pathname+url.search,signal,
-      headers:{Host:url.host,Accept:icon?'image/png,image/x-icon,image/jpeg,image/webp':'text/html,application/xhtml+xml','Accept-Encoding':'identity'}
+      headers:{Host:url.host,Accept:want.accept,'Accept-Encoding':'identity'}
     },response=>{
       const code=response.statusCode||0
       const mime=(response.headers['content-type']||'').split(';')[0].toLowerCase()
@@ -35,12 +43,11 @@ async function fetchPart(url:URL,icon:boolean,signal:AbortSignal){
         response.destroy()
         return
       }
-      if(code!==200 || (!icon&&!['text/html','application/xhtml+xml'].includes(mime))){
+      if(code!==200 || (want.type&&!want.type(mime))){
         response.destroy()
         reject(Error('No page'))
         return
       }
-      const limit=icon?96000:128000
       const chunks:Buffer[]=[]
       let size=0,done=false
       const finish=()=>{done=true;resolve({url,mime,data:Buffer.concat(chunks)})}
@@ -48,7 +55,7 @@ async function fetchPart(url:URL,icon:boolean,signal:AbortSignal){
         chunks.push(chunk.subarray(0,limit-size))
         size+=chunk.length
         if(size>=limit){
-          if(icon&&size>limit)reject(Error('Icon too large'))
+          if(whole&&size>limit)reject(Error('File too large'))
           else finish()
           response.destroy()
         }
@@ -62,11 +69,11 @@ async function fetchPart(url:URL,icon:boolean,signal:AbortSignal){
   })
 }
 
-function attribute(tag:string,name:string) {
+export function attribute(tag:string,name:string) {
   const m=new RegExp('\\s'+name+'\\s*=\\s*(?:"([^"]*)"|\\x27([^\\x27]*)\\x27|([^\\s>]+))','i').exec(tag)
   return m?.[1]??m?.[2]??m?.[3]??''
 }
-function title(raw:string){
+export function title(raw:string){
   const codes:Record<string,string>={amp:'&',quot:'"',lt:'<',gt:'>',apos:"'",nbsp:' '}
   return raw.replace(/<[^<>]*>/g,' ').replace(/&(amp|quot|lt|gt|apos|nbsp|#\d{1,7}|#x[0-9a-f]{1,6});/gi,(_,s:string)=>{
     if(s[0]!=='#')return codes[s.toLowerCase()]

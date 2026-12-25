@@ -152,6 +152,7 @@ export function taskOutbox(
       offline,
       pendingEdits: state.pending.map((p) => ({
         key: p.key,
+        id: p.id,
         title: p.fields.title ?? p.base!.title,
         fields: p.fields,
         blocked: p.blocked,
@@ -238,7 +239,7 @@ export function taskOutbox(
     taskCreate: (q: TaskOps['taskCreate'][0]) =>
       serialize(async (check) => {
         const fields = serializeTaskFields(q.fields)
-        if (!fields.title || fields.status || fields.keep_open) throw Error('Enter a title for the new task.')
+        if (!fields.title || fields.status || fields.keep_open || fields.keep) throw Error('Enter a title for the new task.')
         if (storage && state.list) {
           // Only enqueue a create after a failed read, never after an ambiguous POST.
           try {
@@ -263,7 +264,7 @@ export function taskOutbox(
         } catch (e) {
           check()
           const fields = serializeTaskFields(q.fields)
-          if (q.exactRevision || !base || fields.keep_open || !writable()) throw e
+          if (q.exactRevision || !base || fields.keep_open || fields.keep || !writable()) throw e
           if (disconnected(e) && file)
             return enqueue({ key: randomUUID(), id: q.id, base, fields, timezone: q.timezone })
           if (!(e instanceof Error && e.message.includes('changed in HQ'))) throw e

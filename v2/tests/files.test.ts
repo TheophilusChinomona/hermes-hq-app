@@ -13,6 +13,7 @@ import { groupFileError, roomAttachments } from '../src/shared/room-files'
 import { extractFiles } from '../src/shared/messages'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import type { Message } from '../src/shared/types'
+import { wav } from '../src/shared/voiceMemo'
 
 async function folder(t: import('node:test').TestContext) {
   const path = await realpath(await mkdtemp(join(tmpdir(), 'hq-files-')))
@@ -311,4 +312,24 @@ test('a cancelled room upload cannot submit later, cancel a retry or overwrite i
   assert.equal((await second).accepted, true)
   assert.deepEqual(calls, ['groups.attachment.upload', 'groups.attachment.upload', 'groups.send'])
   assert.deepEqual(updates, ['uploading', 'uploading', 'uploaded'])
+})
+
+test('a voice memo in a gateway-run group is one MEDIA line, sent alone', async () => {
+  const files = new Files(tmpdir())
+  const memo = await files.memo(wav(new Float32Array(32)), { transcript: 'Bring oak.' })
+  const sent: Record<string, unknown>[] = []
+  const client = { request: async (method: string, params: Record<string, unknown>) => {
+    assert.equal(method, 'groups.send')
+    sent.push(params)
+    return { accepted: true }
+  } } as unknown as GatewayClient
+  const payload = { profile: 'room:one', sid: 'one', id: 'memo-1', text: ' Friday ', files: [memo] }
+  let committed = 0
+  const upload = { signal: new AbortController().signal, commit: () => { committed++ } }
+  await files.sendGroup(client, payload, upload, async () => 'MEDIA:"/files/voice-memo.wav"')
+  assert.deepEqual(sent, [{ room_id: 'one', event_id: 'memo-1', payload: { text: 'MEDIA:"/files/voice-memo.wav"\n\nFriday', thread_id: 'memo-1' } }])
+  assert.equal(committed, 1)
+  await assert.rejects(files.sendGroup(client, { ...payload, files: [memo, memo] }, upload, async () => ''), /on its own/)
+  await assert.rejects(files.sendGroup(client, payload, upload), /on its own/)
+  assert.equal(sent.length, 1)
 })

@@ -1,5 +1,7 @@
 import {test,expect,jasper,type Fixture} from './support/fixture'
 import type {Page} from '@playwright/test'
+import { services } from './support/services'
+import { fakeInput } from './support/fake-input'
 
 const room_id='fixture-book'
 const row=(page:Page)=>page.getByTitle('Book club',{exact:true})
@@ -192,9 +194,16 @@ test('group pins and sections survive gateway refresh and restart, a draft preve
  await page.getByRole('menuitem',{name:'New section',exact:true}).click()
  await page.locator('dialog input').fill('Club projects')
  await page.locator('dialog .primary').click()
- await expect(pin).toHaveCount(0)
+ await expect(page.locator('dialog input')).toHaveCount(0)
+ // As on the iPhone, a filed group keeps its pin. The section is where unpinning puts it.
+ await expect(pin).toBeVisible()
  await page.reload()
- await expect(page.locator('.sidebar')).toContainText('Club projects',{timeout:30000})
+ await expect(pin).toBeVisible({timeout:30000})
+ await pin.click({button:'right'})
+ await page.getByRole('menuitem',{name:'Unpin group',exact:true}).click()
+ await expect(pin).toHaveCount(0)
+ await expect(page.locator('.sidebar')).toContainText('Club projects')
+ await expect(page.locator('#bot-list .bot-group').filter({hasText:'Club projects'}).locator('[data-profile="room:'+room_id+'"]')).toBeVisible()
  await expect(row(page)).toBeVisible()
  expect(server.calls.some(c=>c.method==='profiles.configure'&&c.params.name?.startsWith('room:'))).toBe(false)
 })
@@ -368,4 +377,48 @@ test('a legacy group with a missing prefix is readable but does not establish a 
  const reads=server.calls.slice(start).filter(c=>c.method==='groups.log')
  expect(reads.some(c=>c.params.since_seq===0&&c.params.limit===180)).toBe(true)
  await expect(page.locator('#composer')).toHaveValue('Draft on a partial page')
+})
+
+test('a gateway-run group takes dictation and voice memos through the main profile', async ({ hq: { page, server } }) => {
+  await seed(page, server)
+  const calls = services(server, q => {
+    if (q.path === '/api/audio/transcribe') return { transcript: 'Bring the oak samples.' }
+    if (q.path === '/api/files') return { path: '/files' }
+    if (q.path === '/api/files/upload-stream')
+      return { path: /\/files\/\.dispatch-attachments\/[\w-]+\/voice-memo\.wav/.exec(String(q.body.form))?.[0] }
+    return 404
+  })
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('button', { name: 'Voice & microphone' }).click()
+  await settings.getByRole('switch', { name: 'Gateway transcription' }).click()
+  await page.keyboard.press('Escape')
+  await row(page).click()
+  await expect(page.locator('.chat-name')).toHaveText('Book club')
+  await fakeInput(page)
+  const field = page.locator('#composer')
+  await page.getByRole('button', { name: 'Start voice input' }).click()
+  await expect(page.getByRole('button', { name: 'Start voice chat' })).toHaveCount(0)
+  await expect.poll(() => page.locator('.wave i').first().evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThan(3.05)
+  await page.getByRole('button', { name: 'Finish recording' }).click()
+  await expect(field).toHaveValue('Bring the oak samples.')
+  expect(calls.find(c => c.path === '/api/audio/transcribe')?.profile).toBe('default')
+  await field.fill('')
+
+  await page.getByRole('button', { name: 'Composer actions' }).click()
+  await page.getByRole('menuitem', { name: 'Voice memo', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'Voice memo' })
+  await dialog.getByRole('button', { name: 'Record voice memo' }).press('Enter')
+  await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await dialog.getByRole('button', { name: 'Stop recording' }).click()
+  await dialog.getByRole('button', { name: 'Send memo' }).click()
+  await expect(dialog).toHaveCount(0)
+  const sent = () => server.calls.filter(c => c.method === 'groups.send')
+  await expect.poll(() => sent().length).toBe(1)
+  expect(sent()[0].params.payload.text).toMatch(
+    /^MEDIA:"\/files\/\.dispatch-attachments\/[\w-]+\/voice-memo\.wav"\n\nVoice memo transcript: Bring the oak samples\.$/)
+  expect(sent()[0].params.payload.attachments).toBeUndefined()
+  expect(calls.filter(c => c.path === '/api/files/upload-stream').map(c => c.profile)).toEqual(['default'])
+  await expect(page.locator('.message.user').last()).toContainText('Bring the oak samples.')
+  await expect(page.locator('.chat')).not.toContainText('MEDIA:')
 })

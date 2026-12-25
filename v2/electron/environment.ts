@@ -12,6 +12,11 @@ const reserved =
   /^(?:LD_|DYLD_|GIT_|PYTHON|NODE_|PERL|RUBY|JAVA_|_JAVA_|JDK_|PIP_|UV_|NPM_CONFIG_|CGO_|HERMES_(?:HOME|PROFILE|ENV|CONFIG|YOLO|ACCEPT|REDACT|INTERACTIVE|EXEC|GATEWAY|CRON|SESSION|SINGLE_QUERY|OPTIONAL_MCPS)|(?:PATH|HOME|TMPDIR|XDG_CONFIG_HOME|SHELL|BROWSER|EDITOR|VISUAL|PAGER|MANPAGER|SSH_AUTH_SOCK|SSH_ASKPASS|SSH_ASKPASS_REQUIRE|SUDO_ASKPASS|ELECTRON_RUN_AS_NODE|CLASSPATH|GOFLAGS|GOPATH|GOBIN|RUSTFLAGS|RUSTC_WRAPPER|CARGO_BUILD_RUSTC_WRAPPER|CC|CXX|MAKEFLAGS|GEM_HOME|GEM_PATH|FPATH|IFS|BASH_ENV|ENV|ZDOTDIR|PROMPT_COMMAND|VIMINIT|EXINIT|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|AWS_CA_BUNDLE|OPENSSL_CONF|OPENSSL_ENGINES|SSLKEYLOGFILE|GLIBC_TUNABLES|GCONV_PATH|HOSTALIASES|CURL_HOME|NETRC)$)/i
 const stale = 'This Bot or its environment changed. Refresh before continuing.'
 const safe = (v: unknown) => maskSecrets(string(v)).slice(0, 500)
+/** The page that makes a key. Hermes gives the address, so only a plain https one is offered. */
+export function keyPage(raw: unknown) {
+  const url = typeof raw === 'string' && raw.length <= 2048 ? URL.parse(raw.trim()) : null
+  return url?.protocol === 'https:' && !url.username && !url.password ? url.href : undefined
+}
 export function remoteEnvironment(http: GatewayHttp, owner: Owner) {
   const key = randomBytes(32)
   const writing = new Set<string>()
@@ -45,6 +50,11 @@ export function remoteEnvironment(http: GatewayHttp, owner: Owner) {
           password: row.is_password !== false,
           channel: row.channel_managed === true,
           advanced: row.advanced === true,
+          ...(row.provider_primary === true ? { primary: true } : {}),
+          ...(/^[a-z0-9][a-z0-9._:-]{0,99}$/i.test(string(row.provider))
+            ? { provider: string(row.provider) }
+            : {}),
+          ...(keyPage(row.url) ? { url: keyPage(row.url) } : {}),
         }
       })
       return { fields, revision, shared: false }

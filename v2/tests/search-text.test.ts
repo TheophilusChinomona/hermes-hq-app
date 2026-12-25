@@ -36,3 +36,19 @@ test('Search handles shifted UTF-16 offsets in repeated snippets, session titles
   assert.ok(snippet.includes(title))
   assert.ok(searchRank('creme brulee',snippet,7)<searchRank('creme brulee','creme',0))
 })
+
+test('every word of a search is marked once, and Return starts on the exact name', async () => {
+  const { startRow, wordRanges } = await import('../src/shared/searchText')
+  const marked = (value: string, ...words: string[]) => wordRanges(value, words).map(({ from, to }) => value.slice(from, to))
+  assert.deepEqual(marked('Paper samples for the paper shop', 'paper', 'shop'), ['Paper', 'paper', 'shop'])
+  assert.deepEqual(marked('Studio', 'stud', 'udio'), ['Studio'])
+  assert.deepEqual(marked('Café notes', 'cafe'), ['Café'])
+  assert.deepEqual(marked('Notes'), [])
+  const hits = [{ name: 'Jobs' }, { name: 'Paper notes' }, { name: 'Café' }]
+  assert.equal(startRow(hits, 'cafe'), 2)
+  assert.equal(startRow(hits, 'paper'), 0)
+  assert.equal(startRow(hits, ''), 0)
+  assert.equal(startRow([], 'paper'), 0)
+  // Settings opens General. Something merely called Settings never takes its place.
+  assert.equal(startRow([{ name: 'General', exact: true }, { name: 'Settings' }], 'settings'), 0)
+})

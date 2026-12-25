@@ -94,7 +94,9 @@ export function useWindowNavigation(bar: RefObject<HTMLDivElement | null>) {
   const key = useHQ((s) => s.key)
   const requested = useHQ((s) => s.threads[s.key]?.requested)
   const threadProfile = useHQ((s) => s.threads[s.key]?.profile)
-  const page = useHQ((s) => s.workspace?.page)
+  // An OpenClaw page has no entry of its own in the shared history. Back returns to the chat under it.
+  const claw = useHQ((s) => s.workspace?.page === 'openclaw')
+  const page = useHQ((s) => (s.workspace?.page === 'openclaw' ? undefined : s.workspace?.page))
   const profile = useHQ((s) => s.workspace?.profile ?? s.active)
   const empty = useHQ((s) => s.noChat)
   const local = useHQ((s) => s.windowHistory)
@@ -155,10 +157,12 @@ export function useWindowNavigation(bar: RefObject<HTMLDivElement | null>) {
   return {
     back: searchBack ? () => {
       if (!get().modal && (!page || window.dispatchEvent(new Event('hq-back', { cancelable: true })))) returnToSearch()
+    } : claw ? () => {
+      if (window.dispatchEvent(new Event('hq-back', { cancelable: true }))) navigate('chat')
     } : target(-1),
     forward: target(1),
     selectedId:
-      page || empty
+      page || empty || claw
         ? undefined
         : windowTabKey({ profile, sid: requested, draftKey, gateway: draftKey ? undefined : shared?.id }),
   }

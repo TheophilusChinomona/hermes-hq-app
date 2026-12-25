@@ -39,3 +39,20 @@ export function searchRanges(source: string, query: string, firstOnly = false) {
   }
   return ranges
 }
+
+/** Every word's matches as one ordered list. Overlapping words join into one mark. */
+export function wordRanges(source: string, words: string[]) {
+  const spans: Span[] = []
+  for (const { from, to } of words.flatMap((word) => searchRanges(source, word)).sort((a, b) => a.from - b.from)) {
+    const last = spans.at(-1)
+    if (last && from <= last.to) last.to = Math.max(last.to, to)
+    else spans.push({ from, to })
+  }
+  return spans
+}
+
+/** Which result Return opens on its own: the one called exactly what was typed, else the first. */
+export function startRow(hits: { name: string; exact?: boolean }[], q: string) {
+  if (!q || hits[0]?.exact) return 0
+  return Math.max(0, hits.findIndex((hit) => searchText(hit.name) === q))
+}

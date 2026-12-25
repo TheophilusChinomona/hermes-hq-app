@@ -12,11 +12,13 @@ export function ChatFind({
   scroll,
   earlier,
   paging,
+  onClose,
 }: {
   request: { selection: string }
   scroll: ReturnType<typeof transcriptScroll>
   earlier?: () => Promise<void>
   paging: boolean
+  onClose?: () => void
 }) {
   const field = useRef<HTMLInputElement>(null)
   const [query, search] = useState(request.selection)
@@ -24,7 +26,7 @@ export function ChatFind({
   const index = useRef<ReturnType<typeof chatFindIndex> | undefined>(undefined)
   useLayoutEffect(() => {
     // Find can open in the same commit as Chat, before sibling refs attach.
-    const pane = field.current?.closest('main.chat')?.querySelector<HTMLElement>('.transcript')
+    const pane = field.current?.closest('.chat')?.querySelector<HTMLElement>('.transcript')
     const history = pane?.querySelector<HTMLElement>('.chat-history')
     if (!history || !pane) return
     const current = chatFindIndex(history, report, (range) => {
@@ -66,6 +68,7 @@ export function ChatFind({
     if (current === index.current) current?.endPage()
   }
   const close = () => {
+    if (onClose) return onClose()
     set({ find: false })
     document.getElementById('composer')?.focus({ preventScroll: true })
   }

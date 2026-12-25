@@ -52,3 +52,9 @@
 .tile-window[data-expanded='true'] .native-tile section {
   min-height: 0;
 }
+.tile-widget {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--surface);
+}

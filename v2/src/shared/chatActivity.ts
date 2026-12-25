@@ -38,6 +38,11 @@ export function rememberDismissals(previous:string[]|undefined,items:string[]){
  const prior=Array.isArray(previous)?previous.filter(s=>typeof s==='string'&&s.length<=2048&&!items.includes(s)):[]
  return [...new Set([...prior,...items])].slice(-256)
 }
+export function workTitle(value: unknown) {
+ const command=clean(value,4096)
+ const title=command.split('\n').find(line=>/^#\s/.test(line))?.slice(2)||command.split('\n')[0]
+ return title?.slice(0,100)
+}
 export function workRows(rows:ProcessEntry[]|undefined){
  const seen=new Set<string>()
  return (Array.isArray(rows)?rows:[]).slice(-100).flatMap(row=>{
@@ -46,8 +51,10 @@ export function workRows(rows:ProcessEntry[]|undefined){
   seen.add(id)
   const command=clean(row.command,4096)
   const tail=clean(string(row.output_tail||row.output_preview).slice(-12000),12000)
-  const title=command.split('\n').find(line=>/^#\s/.test(line))?.slice(2)||command.split('\n')[0]||'Background command'
-  return [{id,title:title.slice(0,100),command,tail,folder:clean(row.cwd),pid:row.pid,started:row.started_epoch??row.started_at,
+  const title=workTitle(command)||'Background command'
+  const watching=(Array.isArray(row.watch_patterns)?row.watch_patterns:[]).slice(0,20).map(word=>clean(word,200)).filter(Boolean)
+  return [{id,title:title.slice(0,100),command,fullCommand:clean(row.command,100_000),tail,folder:clean(row.cwd),pid:row.pid,started:row.started_epoch??row.started_at,
+    watching,watchHit:clean(row.watch_hit,200),
     seconds:typeof row.uptime_seconds==='number'&&row.uptime_seconds>=0?Math.floor(row.uptime_seconds):undefined}]
  })
 }

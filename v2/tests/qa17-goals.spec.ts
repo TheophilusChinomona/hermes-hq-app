@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { Page } from '@playwright/test'
 import { localSource } from '../electron/connection'
 import { expect, jasper, test } from './support/fixture'
-import { hasTasks, taskAction } from './support/tasks'
+import { answerTasks, hasTasks, taskAction } from './support/tasks'
 
 test.use({ withAgent: true, withTasks: true })
 test.skip(!hasTasks, 'Requires the local Hermes Tasks add-on')
@@ -176,7 +176,11 @@ test('review a check-in, repair the goal team and finish the proposed task witho
   await check('Complete milestone Paper stock').check()
   await panel.getByLabel('Goal status').selectOption('achieved')
   await action('Save goal').click()
-  await expect(book).toContainText('1/1 milestones · 1/1 tasks')
+  // Achieved goals wait folded under their own heading.
+  await action('Show Achieved').click()
+  await expect(book).toContainText(/Achieved \w+ \d+/)
+  await book.click()
+  await expect(panel).toContainText('1 of 1 milestone')
   const done = await read()
   expect(done.goals![0]).toMatchObject({
     id: goal.id,
@@ -275,8 +279,9 @@ store.attach(task['id'], kind='file', name='box.txt', data=b'Fictional paper wei
 })
 
 test('an open check-in cannot create tasks after Goals is turned off on another client', async ({
-  hq: { dir, page },
+  hq: { app, dir, page },
 }) => {
+  await answerTasks(app, dir)
   planning(dir)
   await jasper(page)
   const { panel, action, read } = await openTasks(page)

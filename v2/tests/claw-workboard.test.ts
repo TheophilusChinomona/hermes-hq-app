@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { workbench } from './support/claw-tools'
 import { boardId } from '../electron/claw/workboard'
+import { labelField } from '../electron/claw/workData'
+import { addValue, suggestions } from '../src/shared/clawTools'
 const board = { id: 'press', name: 'Press', kind: 'cards', archived: 7 }
 const card = {
   id: 'c1',
@@ -159,4 +161,22 @@ test('A failed stop never marks work reviewed. A confirmed abort moves only its 
   await a.apply(view, 'Stop work')
   assert.deepEqual(a.sent('chat.abort')[1], entry.execution)
   assert.deepEqual(a.sent('workboard.cards.move'), [{ id: 'c1', status: 'review', expectedUpdatedAt: 10 }])
+})
+test('labels in use are offered, the most used first, without the ones already typed', () => {
+  const field = labelField([
+    { labels: ['print', 'proof'] },
+    { labels: ['proof', 'a,b'] },
+    { labels: ['ink'] },
+  ])
+  assert.deepEqual(field.suggest, ['proof', 'ink', 'print'])
+  assert.deepEqual(suggestions(field.suggest, 'Proof, art'), ['ink', 'print'])
+  assert.equal(
+    suggestions(
+      Array.from({ length: 12 }, (_, i) => 'l' + i),
+      '',
+    ).length,
+    8,
+  )
+  assert.equal(addValue('Proof, ', 'ink'), 'Proof, ink')
+  assert.equal(addValue('', 'ink'), 'ink')
 })

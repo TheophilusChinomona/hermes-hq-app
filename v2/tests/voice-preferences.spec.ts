@@ -51,7 +51,7 @@ test('microphone mode, memo rate and voice engine defaults keep a per-Bot except
   await expect(page.locator('#composer')).toHaveValue('Keep the caption')
 })
 
-test('automatic speech reads only new active replies on-device, skips duplicate completions and cancels on blur, Stop or chat change', async ({
+test('automatic speech reads only new replies on screen, carries on behind another app, skips duplicates and ends on Stop, send or chat change', async ({
   hq: { page, server },
 }) => {
   await jasper(page)
@@ -61,7 +61,6 @@ test('automatic speech reads only new active replies on-device, skips duplicate 
     return 404
   })
   const panel = await voiceSettings(page)
-  await panel.getByLabel('Gateway speech', { exact: true }).press('Space')
   await panel.getByLabel('Read replies aloud', { exact: true }).press('Space')
   await page.keyboard.press('Escape')
   await page.evaluate(() => {
@@ -127,9 +126,23 @@ test('automatic speech reads only new active replies on-device, skips duplicate 
     document.documentElement.dataset.away = 'true'
     window.dispatchEvent(new Event('blur'))
   })
+  await expect(root).toHaveAttribute('data-playing', 'true')
+  // One reply is read at a time, and only the newest waits.
+  say('three', 'Passed over')
+  say('three-b', 'Read behind another app')
+  await expect(page.getByRole('log',{name:'Messages'}).getByText('Read behind another app', { exact: true })).toBeVisible()
+  expect(await spoken()).toHaveLength(2)
+  await page.getByRole('button', { name: 'Stop reading reply', exact: true }).click()
+  await expect.poll(spoken).toEqual([
+    ['First sample', 'Local'],
+    ['Second sample', 'Local'],
+    ['Read behind another app', 'Local'],
+  ])
+  // The sample gateway leaves a held message unanswered, so no reply to it can be read here.
+  await page.locator('#composer').fill('Thanks, hold on')
+  await page.locator('#composer').press('Enter')
   await expect(root).toHaveAttribute('data-playing', 'false')
-  say('three', 'Silent while away')
-  await expect(page.getByRole('log',{name:'Messages'}).getByText('Silent while away', { exact: true })).toBeVisible()
+  await expect.poll(async () => (await spoken()).length).toBe(3)
   await page.evaluate(() => {
     document.documentElement.dataset.away = 'false'
   })
@@ -137,6 +150,7 @@ test('automatic speech reads only new active replies on-device, skips duplicate 
   await expect.poll(spoken).toEqual([
     ['First sample', 'Local'],
     ['Second sample', 'Local'],
+    ['Read behind another app', 'Local'],
     ['Return to this chat', 'Local'],
   ])
   await page.getByTitle('Atlas', { exact: true }).click()

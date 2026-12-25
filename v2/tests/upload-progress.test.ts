@@ -76,3 +76,13 @@ test('delivery errors show the reason without Electron or JSON-RPC exception nam
     'Keep JsonRpcGatewayError: in a sentence',
   )
 })
+
+test('a percent shows only while its file uploads', () => {
+  const during = uploadProgress([sending()], { ...event, state: 'uploading', percent: 42 })
+  assert.deepEqual(
+    during[0].files?.map((f) => f.uploadPercent),
+    [42, undefined],
+  )
+  assert.equal(uploadProgress(during, { ...event, state: 'uploaded' })[0].files?.[0].uploadPercent, undefined)
+  assert.equal(finishUploads(during[0].files)?.[0].uploadPercent, undefined)
+})

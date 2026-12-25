@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record } from '../../src/shared/identity'
-import type { ClawField } from '../../src/shared/clawTools'
+import type { ClawField, ClawRow } from '../../src/shared/clawTools'
+import { everyRun, outcome, runHistory, scheduler, schedulerWords, scratchpad } from './cronRuns'
 import {
+  editableTarget,
+  modelChoices,
+  targetWords,
+  type Models,
   delivery,
   deliveryFields,
   destination,
@@ -19,14 +24,19 @@ import {
 } from './cron'
 import {
   at,
-  date,
+  chip,
+  count,
+  dated,
   label,
+  ours,
   parts,
+  pick,
   rows,
   safe,
   strings,
   text,
   toggle,
+  validAgentId,
   validKey,
   type Data,
   type Values,
@@ -43,16 +53,21 @@ function timingSummary(j: Data) {
 }
 const state = (j: Data) => {
   const d = record(j.state)
-  const next = date(d.nextRunAtMs),
-    last = date(d.lastRunAtMs)
   return parts(
-    d.runningAtMs ? 'Running' : '',
     turnedOff(j),
-    next ? 'Next ' + next : '',
-    last ? 'Last ' + last : '',
-    d.lastRunStatus || d.lastStatus,
+    dated('Next', d.nextRunAtMs),
+    dated('Last ran', d.lastRunAtMs),
     d.lastError,
   )
+}
+// How the job is doing: running now, or how its last run went.
+const health = (j: Data): ClawRow['status'] => {
+  const d = record(j.state)
+  if (d.runningAtMs) return chip('running')
+  const last = text(d.lastRunStatus || d.lastStatus)
+  return outcome(last) === 'ok' ? { label: 'Last run OK', tone: 'good' }
+    : outcome(last) === 'error' ? { label: 'Last run failed', tone: 'bad' }
+    : chip(last)
 }
 const updated = 'This schedule or its owner changed. Refresh and review the latest job.'
 async function load(p: Page, id: string, agentId: string) {
@@ -85,54 +100,23 @@ async function fresh(p: Page, job: Data, agentId: string) {
   if (!isDeepStrictEqual(fields(current), fields(job))) throw Error(updated)
   return current
 }
-async function channels(p: Page) {
+async function channels(p: Page): Promise<[string, string][]> {
   const d = await p.optional('channels.status', { probe: false }).catch(() => undefined)
   if (!d) return []
+  const names = record(d.channelLabels)
   return [
     ...new Set([
       ...strings(d.channelOrder),
       ...Object.keys(record(d.channels)),
       ...Object.keys(record(d.channelAccounts)),
     ]),
-  ].filter(validKey)
+  ]
+    .filter((id) => validKey(id) && safe(id) === id)
+    .map((id) => [id, text(names[id]) || id])
 }
-function history(agentId: string, id: string) {
-  return screen('Job history', async (p) => {
-    p.watch('cron.changed', 'cron')
-    const job = await load(p, id, agentId)
-    const response = await p.call('cron.runs', { scope: 'job', id, limit: 200 })
-    const entries = rows(response.entries ?? response.runs ?? response.items).filter(
-      (d) => !d.jobId || d.jobId === id,
-    )
-    p.group(jobTitle(job), [
-      row('Run history', parts('@' + agentId, entries.length + ' recent runs', state(job))),
-    ])
-    p.group(
-      'Runs',
-      entries.length
-        ? entries.map((entry) => {
-            const name = parts(date(entry.runAtMs ?? entry.ts), entry.status) || 'Run'
-            const summary = label(entry, 'summary', 'error', 'errorReason')
-            return body(
-              name,
-              [
-                summary,
-                parts(
-                  entry.deliveryStatus,
-                  entry.deliveryError,
-                  entry.provider,
-                  entry.model,
-                  typeof entry.durationMs === 'number' ? entry.durationMs + ' ms' : '',
-                ),
-                parts(entry.runId, entry.sessionKey),
-              ]
-                .filter(Boolean)
-                .join('\n'),
-            )
-          })
-        : [row('No runs yet')],
-    )
-  })
+const modelList = async (p: Page): Promise<Models> => {
+  const data = await p.optional('models.list').catch(() => undefined)
+  return data ? modelChoices(data) : []
 }
 function editable(fields: ClawField[]) {
   return fields.every((field) => !field.initial || field.initial === safe(field.initial, field.limit || 2048))
@@ -175,10 +159,13 @@ function detail(agentId: string, id: string) {
     const enabled = job.enabled !== false
     const parameters = scheduleFields(job)
     const known =
-      ['agentTurn', 'systemEvent'].includes(text(payload.kind)) &&
-      ['main', 'isolated'].includes(text(job.sessionTarget))
-    const task = taskFields(job)
-    const destinations = deliveryFields(job, p.can('cron.update', 'admin') ? await channels(p) : [])
+      ['agentTurn', 'systemEvent'].includes(text(payload.kind)) && editableTarget(job.sessionTarget)
+    const offered =
+      p.can('cron.update', 'admin') || p.can('cron.add', 'admin')
+        ? await offers(p)
+        : { channels: [], models: [] }
+    const task = taskFields(job, offered.models)
+    const destinations = deliveryFields(job, offered.channels)
     const safeTime =
       !!scheduleText(job.schedule) &&
       ['at', 'cron', 'every'].includes(text(at(job, 'schedule', 'kind'))) &&
@@ -193,13 +180,20 @@ function detail(agentId: string, id: string) {
           () => ({ enabled: !enabled }),
           enabled ? 'Pause automatic runs of' : 'Resume automatic runs of',
         ),
-        p.can('cron.runs') && p.link('Run history', history(agentId, id)),
+        p.can('cron.runs') &&
+          p.link(
+            'Run history',
+            runHistory(agentId, async (page) => {
+              const latest = await load(page, id, agentId)
+              return { job: latest, name: jobTitle(latest), detail: state(latest) }
+            }),
+          ),
         safeTime &&
           update('Edit schedule', parameters, (v) => timing(v, job), 'Replace the timing and options for'),
       ),
       !!text(job.description) && body('Description', text(job.description)),
       body(
-        parts('Instructions', job.sessionTarget, payload.model, payload.thinking),
+        parts('Instructions', targetWords(job.sessionTarget), payload.model, payload.thinking),
         label(payload, 'message', 'text') || 'Managed by the gateway',
         known &&
           update(
@@ -239,6 +233,26 @@ function detail(agentId: string, id: string) {
       row('Job ID', id),
     ])
     p.group('Actions', [
+      p.can('cron.scratch.get') &&
+        ours(
+          row(
+            'Job scratchpad',
+            'Shared notes kept across runs of this job.',
+            p.link('Job scratchpad', scratchpad(id, jobTitle(job))),
+          ),
+        ),
+      known &&
+        safeTime &&
+        ours(
+          row(
+            'Copy this job',
+            'Starts a new job with the same settings.',
+            create(p, 'Clone job', agentId, offered, {
+              ...job,
+              name: jobTitle(job) + ' (Copy)',
+            }),
+          ),
+        ),
       p.can('cron.run', 'admin') &&
         row(
           'Manual run',
@@ -280,70 +294,136 @@ function detail(agentId: string, id: string) {
     ])
   })
 }
-function build(v: Values, agentId: string) {
-  const dest = delivery(v)
+function build(v: Values, agentId: string, from: Data = {}) {
+  const start = record(from.delivery)
+  // A webhook address stays in main. A copy uses it without showing it.
+  const webhook = v.mode === 'webhook' && !v.to && start.mode === 'webhook' ? text(start.to) : ''
+  const dest = delivery(webhook ? { ...v, to: webhook } : v, undefined, start)
   if (dest.mode !== 'none' && v.target === 'main')
     throw Error('Choose an isolated conversation for external delivery.')
   return { agentId, ...timing(v), ...instructions(v), delivery: dest, enabled: v.enabled === 'true' }
 }
-export async function schedules(p: Page, agentId = p.profile) {
-  p.watch('cron.changed', 'cron')
-  const canAdd = p.can('cron.add', 'admin')
-  const [list, agents, names] = await Promise.all([
-    jobList(p.call.bind(p)),
-    p.optional('agents.list'),
-    canAdd ? channels(p) : [],
-  ])
-  const fallback = text(agents?.defaultId) || 'main'
-  const current = list.filter((j) => jobOwner(j, fallback) === agentId)
-  p.group('Scheduled jobs', [
-    row(
-      '@' + agentId,
-      parts(current.length + ' jobs', 'Run history stays separate from ordinary chats.'),
-      canAdd &&
-        p.edit(
-          'New job',
-          'cron.add',
-          [
-            ...scheduleFields(),
-            ...taskFields(),
-            ...deliveryFields({}, names),
-            toggle('enabled', 'Enable this job', true),
-          ],
-          'Create a schedule for @' +
-            agentId +
-            '. Enabled jobs run automatically and can incur charges or deliver output to the selected destination.',
-          async (v) => {
-            if (
-              p.can('agents.list') &&
-              !rows((await p.call('agents.list')).agents).some((a) => a.id === agentId)
-            )
-              throw Error(updated)
-            const result = await p.call('cron.add', build(v, agentId), 'admin')
-            if (result.created === false) throw Error('The gateway did not create a scheduled job.')
-            return 'Scheduled job created.'
-          },
-          {
-            sensitive: true,
-            validate: (v) => {
-              build(v, agentId)
-            },
-          },
-        ),
-    ),
-  ])
+type Offers = { channels: [string, string][]; models: Models; agents?: [string, string][] }
+const offers = async (p: Page): Promise<Offers> => {
+  const [names, models] = await Promise.all([channels(p), modelList(p)])
+  return { channels: names, models }
+}
+// New job and Clone job are one form. A clone starts from the saved job.
+function create(p: Page, title: string, agentId: string, offered: Offers, from: Data = {}) {
+  const fields = [
+    ...(offered.agents ? [pick('agent', 'Bot', offered.agents, agentId)] : []),
+    ...scheduleFields(from, true),
+    ...taskFields(from, offered.models),
+    ...deliveryFields(from, offered.channels, true),
+    toggle('enabled', 'Enable this job', true),
+    toggle('now', 'Run once now', false, 'Runs it as soon as it’s created, so you can check the result.'),
+  ]
+  if (!editable(fields)) return
+  const owner = (v: Values) => v.agent || agentId
+  return p.edit(
+    title,
+    'cron.add',
+    fields,
+    'Create a schedule for ' +
+      (offered.agents ? 'the chosen Bot' : '@' + agentId) +
+      '. Enabled jobs run automatically and can incur charges or deliver output to the selected destination.',
+    async (v) => {
+      if (p.can('agents.list') && !rows((await p.call('agents.list')).agents).some((a) => a.id === owner(v)))
+        throw Error(updated)
+      const result = await p.call('cron.add', build(v, owner(v), from), 'admin')
+      if (result.created === false) throw Error('The gateway did not create a scheduled job.')
+      if (v.now !== 'true') return 'Scheduled job created.'
+      const id = jobID(record(result.job ?? result))
+      try {
+        if (!id) throw Error('The gateway did not name the new job.')
+        const run = await p.call('cron.run', { id, mode: 'force' }, 'admin', 60000)
+        if (run.ran === false || run.queued === false) throw Error('The gateway did not start it.')
+        return 'Scheduled job created. Its first run has started.'
+      } catch (e) {
+        return (
+          'Scheduled job created, but its first run did not start. ' + (e instanceof Error ? e.message : '')
+        )
+      }
+    },
+    {
+      sensitive: true,
+      validate: (v) => {
+        build(v, owner(v), from)
+      },
+    },
+  )
+}
+function groups(p: Page, list: Data[], owner: (j: Data) => string, named = false) {
   for (const enabled of [true, false]) {
     p.group(
       enabled ? 'Enabled' : 'Paused',
-      current
+      list
         .filter((j) => (j.enabled !== false) === enabled)
-        .map((j) =>
-          row(
+        .map((j) => ({
+          ...row(
             jobTitle(j),
-            parts(timingSummary(j), state(j)),
-            validKey(jobID(j)) && p.link('Open job', detail(agentId, jobID(j))),
+            parts(named ? '@' + owner(j) : '', timingSummary(j), state(j)),
+            validKey(jobID(j)) && p.link('Open job', detail(owner(j), jobID(j))),
           ),
-        ),
+          ...(named && { bot: owner(j) }),
+          status: health(j),
+        })),
     )
   }
+}
+// Every Bot's jobs together, as the iPhone lists them.
+function everyJob(agentId: string) {
+  return screen('All jobs', async (p) => {
+    p.watch('cron.changed', 'cron')
+    const canAdd = p.can('cron.add', 'admin')
+    const [list, agents, offered] = await Promise.all([
+      jobList(p.call.bind(p)),
+      p.optional('agents.list'),
+      canAdd ? offers(p) : { channels: [], models: [] },
+    ])
+    const bots = rows(agents?.agents)
+      .filter((a) => validAgentId(a.id))
+      .map((a): [string, string] => [text(a.id), label(record(a.identity), 'name') || label(a, 'name', 'id')])
+    p.group('Scheduled jobs', [
+      ours(
+        row(
+          'All Bots',
+          list.length === 1 ? '1 job' : list.length + ' jobs',
+          canAdd && create(p, 'New job', agentId, bots.length > 1 ? { ...offered, agents: bots } : offered),
+        ),
+      ),
+    ])
+    const fallback = text(agents?.defaultId) || 'main'
+    groups(p, list, (j) => jobOwner(j, fallback), true)
+  })
+}
+export async function schedules(p: Page, agentId = p.profile) {
+  p.watch('cron.changed', 'cron')
+  const canAdd = p.can('cron.add', 'admin')
+  const [list, agents, offered, status] = await Promise.all([
+    jobList(p.call.bind(p)),
+    p.optional('agents.list'),
+    canAdd ? offers(p) : { channels: [], models: [] },
+    scheduler(p),
+  ])
+  const fallback = text(agents?.defaultId) || 'main'
+  const current = list.filter((j) => jobOwner(j, fallback) === agentId)
+  const others = list.length - current.length
+  p.group('Scheduled jobs', [
+    { ...row(
+      '@' + agentId,
+      parts(count(current.length, 'job'), 'Run history stays separate from ordinary chats.'),
+      canAdd && create(p, 'New job', agentId, offered),
+    ), bot: agentId },
+    others > 0 && ours(row('All Bots', list.length + ' jobs', p.link('All jobs', everyJob(agentId)))),
+    (!!status || p.can('cron.runs')) &&
+      ours(
+        row(
+          'Scheduler status and all runs',
+          status ? schedulerWords(status) : '',
+          p.can('cron.runs') && p.link('All runs', everyRun(agentId)),
+        ),
+      ),
+  ])
+  groups(p, current, (j) => jobOwner(j, fallback))
 }

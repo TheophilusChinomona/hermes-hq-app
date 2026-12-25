@@ -8,13 +8,16 @@ import { inboxPage } from '../src/shared/inbox'
 import { deliveryNotice } from '../src/deliveries'
 import { Profiles } from '../electron/profiles'
 import { jobOperations } from '../electron/jobs'
-import { defaultTiming, readTiming, expression, jobIssue, changes } from '../src/shared/jobs'
+import { defaultTiming, readTiming, expression, toggleWeekday, weekdayList, jobIssue, changes } from '../src/shared/jobs'
+import { jobAttention, needsJobs, revisionOf } from '../src/shared/jobAttention'
 
 test('structured schedules round-trip and custom expressions are kept intact', () => {
   for (const time of [
     '45 12 * * 1-5',
     '1 0 * * 0,6',
     '20 1 * * 3',
+    '15 20 * * 1,3,5',
+    '15 20 * * 1,2,3,4,5',
     '7 * * * *',
     '15 21 30 * *',
     '0 0 * * *',
@@ -22,7 +25,7 @@ test('structured schedules round-trip and custom expressions are kept intact', (
     '2032-04-08T06:34:00',
   ])
     assert.equal(expression(readTiming(time)), time)
-  for (const custom of ['15 20 * * 1,3,5', '50 16 2 * 4', '30 12 * * 7'])
+  for (const custom of ['15 20 * * 1-3', '50 16 2 * 4', '30 12 * * 8', '30 12 * * 1,'])
     assert.equal(readTiming(custom).frequency, 'custom')
   assert.equal(expression({ ...defaultTiming, frequency: 'monthly', day: '32' }), '')
   assert.equal(expression({ ...defaultTiming, frequency: 'interval', minutes: '0' }), '')
@@ -212,4 +215,49 @@ test('Inbox previews, unread counts and alerts use the same distinct visible del
   const one = deliveryNotice([row,row],since,[],true,'atlas')
   assert.equal(one.detail,'Daily report · Result ready')
   assert.deepEqual(one.seen,['first'])
+})
+
+test('the Needs You card lists failed and overdue jobs of every bot and skips inactive, running and dismissed ones', () => {
+  const now = Date.parse('2032-04-08T12:00:00Z')
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
+  const job = (job_id: string, fields = {}) => ({ job_id, state: 'scheduled', enabled: true, ...fields })
+  const reason = (fields: object) => jobAttention(job('x', fields), now).kind
+  assert.equal(reason({ last_status: 'Failed' }), 'failed')
+  assert.equal(reason({ last_error: 'No route' }), 'failed')
+  assert.equal(reason({ state: 'error' }), 'failed')
+  assert.equal(reason({ next_run_at: at(16) }), 'overdue')
+  assert.equal(reason({ next_run_at: at(14) }), undefined)
+  assert.equal(reason({ last_delivery_error: 'No chat' }), 'other')
+  for (const state of ['paused', 'completed', 'running'])
+    assert.equal(reason({ state, last_error: 'Old', next_run_at: at(90) }), undefined)
+  assert.equal(reason({ state: '', enabled: false, last_error: 'Old' }), undefined)
+  const out = { last_error: 'Old', latest_run_status: 'claimed', latest_run_claimed_at: at(1) }
+  assert.equal(reason({ ...out, last_run_at: at(5) }), undefined)
+  assert.equal(reason({ ...out, last_run_at: at(0) }), 'failed')
+  assert.equal(reason({ last_error: 'Old', bot_working: 'claimed' }), undefined)
+
+  const failed = job('a', { last_status: 'error', last_run_at: at(30) })
+  const lists = [
+    { profile: 'otto', jobs: [job('ok'), failed] },
+    { profile: 'ivy', jobs: [job('a', { next_run_at: at(60) })] },
+  ]
+  const jobIssueRevision = (row: Parameters<typeof jobIssue>[0]) => revisionOf(row, jobIssue(row))
+  const found = (dismissed: Record<string, string>) =>
+    needsJobs(lists, dismissed, now).map((r) => [r.profile, r.job.job_id, r.reason])
+  assert.deepEqual(found({}), [['otto', 'a', 'failed'], ['ivy', 'a', 'overdue']])
+  const key = JSON.stringify(['otto', 'a'])
+  assert.deepEqual(found({ [key]: jobIssueRevision(failed) }), [['ivy', 'a', 'overdue']])
+  assert.equal(found({ [key]: jobIssueRevision({ ...failed, last_run_at: at(90) }) }).length, 2)
+})
+
+test('a weekly job runs on any set of days, written as the iPhone writes them, and never on none', () => {
+  let day = '1'
+  for (const pick of [5, 3]) day = toggleWeekday(day, pick)
+  assert.equal(expression({ ...defaultTiming, frequency: 'weekly', time: '09:05', day }), '5 9 * * 1,3,5')
+  assert.equal(toggleWeekday(day, 3), '1,5')
+  assert.equal(toggleWeekday('4', 4), '4')
+  assert.deepEqual(readTiming('30 12 * * 7'), { ...defaultTiming, frequency: 'weekly', day: '0', time: '12:30' })
+  assert.equal(readTiming('30 12 * * 5,1,1').day, '1,5')
+  assert.deepEqual(weekdayList('1,9'), [])
+  assert.equal(expression({ ...defaultTiming, frequency: 'weekly', day: '1,9' }), '')
 })

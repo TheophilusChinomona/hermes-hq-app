@@ -166,6 +166,8 @@ test('offline queue survives restart, scopes by owner, and never retries an unce
   assert.equal(current.notes, 'From phone')
   assert.equal(list.pendingEdits?.[0].blocked, true)
   assert.equal(posts, 1)
+  // Undo finds a task made offline by the id its row shows.
+  assert.ok(list.pendingEdits![0].id)
   await box.discardTaskEdit({ key: list.pendingEdits![0].key })
   assert.deepEqual((await open().tasks({ profile })).pendingEdits, [])
 })

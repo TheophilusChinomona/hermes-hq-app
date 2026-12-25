@@ -237,6 +237,42 @@ test('page icons, ordering and job assignment preserve profile, pin and page met
   )
 })
 
+test('keeping a version never asks, records why, and ignores a data refresh', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'hq-tile-keep-')))
+  const path = join(root, 'brief.html')
+  const never = async () => assert.fail('A kept version must not ask.')
+  const keep = (kind: 'made' | 'changed' | 'outside', what?: string) =>
+    versionFiles(path, { profile, id: 'tile', action: 'keep', kind, what }, never)
+  try {
+    const page = (title: string, count: number) =>
+      '<p>' + title + '</p><script type="application/json">{"count":' + count + '}</script>'
+    await writeFile(path, page('Brief', 1))
+    assert.deepEqual((await keep('outside')).versions.map((v) => v.kind), ['first'])
+    await writeFile(path, page('Brief', 2))
+    assert.equal((await keep('changed', 'More')).versions.length, 1)
+    // A field another client added survives the next write.
+    const index = join(root, 'brief.versions', 'versions.json')
+    const saved = JSON.parse(await readFile(index, 'utf8'))
+    saved.versions[0].later = 'kept'
+    await writeFile(index, JSON.stringify({ ...saved, more: 1 }))
+    await writeFile(path, page('Totals', 2))
+    const changed = await keep('changed', '  Show totals  ')
+    assert.equal(changed.current, 2)
+    assert.equal(changed.changed, false)
+    assert.equal(changed.versions[1].kind, 'changed')
+    assert.equal(changed.versions[1].what, 'Show totals')
+    const after = JSON.parse(await readFile(index, 'utf8'))
+    assert.equal(after.more, 1)
+    assert.equal(after.versions[0].later, 'kept')
+    assert.equal(await readFile(join(root, 'brief.versions', 'v1.html'), 'utf8'), page('Brief', 1))
+    await writeFile(path, '<h1>By hand</h1>')
+    assert.equal('what' in (await keep('outside')).versions[2], false)
+    await assert.rejects(keep('other' as never), /verified/)
+  } finally {
+    await rm(root, { force: true, recursive: true })
+  }
+})
+
 test('tile versions preserve native design semantics and reject stale restores, tampering and symlinks', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'hq-tile-version-')))
   const path = join(root, 'brief.html')

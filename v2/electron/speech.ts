@@ -1,4 +1,4 @@
-import type { GatewayHttp } from './gatewayHttp'
+import { GatewayHttpError, type GatewayHttp } from './gatewayHttp'
 import { record, string } from '../src/shared/identity'
 import { readWave, memoWords } from '../src/shared/voiceMemo'
 import type { Ops } from '../src/shared/types'
@@ -57,13 +57,23 @@ export async function gatewaySpeech(http: GatewayHttp, { profile, text }: Ops['s
   return kind ? 'data:audio/' + kind + ';base64,' + url.slice(prefix[0].length) : url
 }
 
+const isTable = (value: unknown) => !!value && typeof value === 'object' && !Array.isArray(value)
+
 export async function speechAvailability(http: GatewayHttp, profile: string) {
-  const response = await http({ profile, path: '/api/audio/voice-live/status', timeout: 10000 })
+  const response = await http({ profile, path: '/api/audio/voice-live/status', timeout: 10000 }).catch((e): Record<string, unknown> => {
+    // A gateway older than Hermes 1.0 has no such page. That is an answer, not a failure.
+    if (e instanceof GatewayHttpError && e.status === 404) return {}
+    throw e
+  })
   const engines = Object.entries(record(response.engines))
     .filter(([id]) => /^[\w-]{1,52}$/.test(id))
     .slice(0, 20)
-    .map(([id, value]) => ({ id, available: record(value).available === true }))
-  return { mode: string(response.mode).slice(0, 64), engines }
+    .map(([id, value]) => {
+      const available = record(value).available === true
+      const reason = available ? '' : string(record(value).reason).replace(/\s+/g, ' ').trim().slice(0, 200)
+      return { id, available, ...(reason ? { reason } : {}) }
+    })
+  return { mode: string(response.mode).slice(0, 64), ...(response.ok === true && isTable(response.engines) ? { known: true } : {}), engines }
 }
 
 export function memoMeta(data: ArrayBuffer, wave: number[], transcript: string) {

@@ -95,3 +95,104 @@ test('a named gateway reviews channel checks and immediate email webhook activat
     },
   )
 })
+
+test('a blocked chat app says why, a channel links to its guide, and a change that waits for a restart offers it', async ({
+  hq,
+}, info) => {
+  await settingsGateway(
+    hq,
+    async (app) =>
+      app.evaluate(({ shell }, base) => {
+        const next = globalThis.fetch
+        const sent: string[] = []
+        Object.assign(globalThis, { restartCalls: sent })
+        const open = shell.openExternal
+        shell.openExternal = async (url) =>
+          url.startsWith('https://example.com/') ? void sent.push('open ' + url) : open.call(shell, url)
+        let enabled = false,
+          polls = 0
+        globalThis.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input)
+          if (url.origin !== base || !/^\/api\/(messaging|gateway\/restart|actions)/.test(url.pathname))
+            return next(input, init)
+          const method = init?.method ?? 'GET'
+          if (method !== 'GET') sent.push(method + ' ' + url.pathname + ' ' + url.searchParams.get('profile'))
+          if (url.pathname === '/api/gateway/restart')
+            return Response.json({ ok: true, name: 'gateway-restart', pid: 7 })
+          if (url.pathname === '/api/actions/gateway-restart/status')
+            return Response.json(
+              polls++
+                ? { name: 'gateway-restart', pid: 7, running: false, exit_code: 0, lines: [] }
+                : { name: 'gateway-restart', pid: 7, running: true, lines: [] },
+            )
+          if (method === 'PUT') {
+            enabled = JSON.parse(String(init!.body)).enabled
+            return Response.json({
+              ok: true,
+              live: { applied: false, detail: 'Slack starts with the gateway' },
+            })
+          }
+          return Response.json({
+            platforms: [
+              {
+                id: 'slack',
+                name: 'Slack',
+                description: 'Team messages',
+                enabled,
+                configured: true,
+                state: 'connected',
+                env_vars: [],
+                docs_url: 'https://example.com/slack',
+              },
+            ],
+            available: [
+              {
+                name: 'signal-chat',
+                title: 'Signal',
+                summary: 'Private chats',
+                blocked: 'lazy_installs_off',
+                blocked_reason: 'Installs are off on this gateway.',
+                install_command: 'hermes plugins install signal-chat',
+              },
+            ],
+          })
+        }
+      }, base),
+    async (page) => {
+      await openSettingsResult(page, 'Channels & pairing')
+      await page.getByRole('button', { name: /Manage messaging platforms/ }).click()
+      await page.getByRole('button', { name: 'Details for Signal' }).click()
+      const why = page.getByRole('dialog', { name: 'Can’t Install Signal Here' })
+      await expect(why).toContainText('Installs are off on this gateway.')
+      await expect(why).toContainText('hermes plugins install signal-chat')
+      await expect(why.getByRole('button', { name: 'Copy Command' })).toBeVisible()
+      await why.screenshot({ path: info.outputPath('blocked.png'), scale: 'css' })
+      await why.getByRole('button', { name: 'Done' }).click()
+      await page.getByRole('button', { name: /Slack.*Team messages/ }).click()
+      await page.getByRole('button', { name: 'Setup Guide' }).click()
+      await page.getByRole('checkbox', { name: /Enable Slack/ }).check()
+      await page.getByRole('button', { name: 'Review channel changes' }).click()
+      await page.getByRole('button', { name: 'Apply channel changes' }).click()
+      await expect(
+        page.getByText('Restart your gateway to use this change (Slack starts with the gateway).'),
+      ).toBeVisible()
+      await page.screenshot({ path: info.outputPath('restart.png'), scale: 'css' })
+      const calls = () =>
+        hq.app.evaluate(() => (globalThis as unknown as { restartCalls: string[] }).restartCalls)
+      await page.getByRole('button', { name: 'Restart Gateway…' }).click()
+      const ask = page.getByRole('dialog', { name: 'Restart Your Gateway?' })
+      await expect(ask).toContainText('Bots stop for a moment and running replies are interrupted.')
+      await ask.getByRole('button', { name: 'Cancel' }).click()
+      expect(await calls()).toEqual([
+        'open https://example.com/slack',
+        'PUT /api/messaging/platforms/slack jasper',
+      ])
+      await page.getByRole('button', { name: 'Restart Gateway…' }).click()
+      await ask.getByRole('button', { name: 'Restart', exact: true }).click()
+      await expect(page.getByText('Restarting…')).toBeVisible()
+      await expect(page.getByText('Gateway Restarted')).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByRole('button', { name: 'Restart Gateway…' })).toHaveCount(0)
+      expect((await calls()).at(-1)).toBe('POST /api/gateway/restart jasper')
+    },
+  )
+})

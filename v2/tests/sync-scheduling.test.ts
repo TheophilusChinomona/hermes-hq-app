@@ -7,6 +7,7 @@ import { startSync, syncNow } from '../src/sync'
 import { startReadSync } from '../src/readSync'
 import { gatewayReadMark } from '../electron/readMark'
 import { readChoice } from '../src/shared/readMark'
+import { keyFor } from '../src/shared/identity'
 
 function fixture(t: TestContext, call: (key: string, request: Ops['readMark'][0]) => Promise<unknown>) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 })
@@ -18,7 +19,8 @@ function fixture(t: TestContext, call: (key: string, request: Ops['readMark'][0]
       return () => { notify = () => {} }
     },
   }
-  const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => false })
+  let focused = false
+  const doc = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => focused })
   const win = Object.assign(new EventTarget(), { hq, setTimeout, clearTimeout })
   let stop: () => void
   t.after(() => stop?.())
@@ -53,6 +55,7 @@ function fixture(t: TestContext, call: (key: string, request: Ops['readMark'][0]
     readSync() { stop = startReadSync(() => state, save, subscribe) },
     preferences() { stop = startSync(() => state, set, save, subscribe) },
     event: (event: DesktopEvent) => notify(event),
+    focus(value: boolean) { focused = value },
     hide(hidden: boolean) {
       doc.hidden = hidden
       doc.dispatchEvent(new Event('visibilitychange'))
@@ -244,4 +247,24 @@ test('20 quiet profiles keep polling on capable servers and recheck missing supp
   await f.tick(450)
   assert.deepEqual(calls.slice(60), ['bot2'])
   assert.equal(f.get().prefs.readMarks.bot2.sid, 'new')
+})
+
+test('newer work on the gateway marks a covered Bot unread, never the chat in front', async t => {
+  const f = fixture(t, async (_, q) => q.intent && !q.intent.unread
+    ? { watermark: 4000, activity: 9000, moved: true } : { watermark: 5000, activity: 5000 })
+  const owed = (id: string, sid: string) => ({ [id]: { sid, owed: { unread: false, through: 5000 }, watermark: 4000 } })
+  f.set({ active: 'bot1', key: keyFor('bot1') } as Partial<State>)
+  f.readSync()
+  f.focus(true)
+  f.save({ readMarks: { ...owed('bot1', 'session1'), ...owed('bot2', 'session2') } })
+  await f.tick(450)
+  assert.deepEqual(f.get().prefs.unread, ['bot2'])
+  // The gateway was not told that anything newer was read.
+  assert.equal(f.get().prefs.readMarks.bot1?.watermark, 4000)
+  assert.equal(f.get().prefs.readMarks.bot1?.owed, undefined)
+  // The same chat behind another app is not being read.
+  f.focus(false)
+  f.save({ readMarks: owed('bot1', 'session1') })
+  await f.tick(450)
+  assert.ok(f.get().prefs.unread.includes('bot1'))
 })

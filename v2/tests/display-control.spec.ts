@@ -25,7 +25,8 @@ test('zoom, control chords, lease loss, reconnect and close only release our dis
  await expect.poll(()=>server.display.keys.at(-1)).toEqual({code:0x0101f331,down:false})
  await app.evaluate(({clipboard,BrowserWindow})=>{
    clipboard.readText=async()=> 'Test Å'
-   BrowserWindow.getFocusedWindow=()=>BrowserWindow.getAllWindows()[0]
+   // Paste answers only the window in front. Test windows open behind, or lose their place to another run.
+   for(const win of BrowserWindow.getAllWindows())if(!win.isDestroyed())win.isFocused=()=>true
  })
  await button('Paste').click()
  await expect(page.getByLabel('Text to paste')).toHaveValue('Test Å')

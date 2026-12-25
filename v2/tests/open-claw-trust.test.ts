@@ -13,10 +13,11 @@ import { setNetworkProxy } from '../electron/networkProxy'
 import { certificatePin, openClawSetup } from '../src/shared/openClaw'
 import { inspectOpenClawCertificate } from '../electron/openClawTrust'
 import { OpenClawTransport, createOpenClawCredentials } from '../electron/openClawTransport'
-test('Bonjour reads only valid advertised OpenClaw names and keeps remote plaintext unavailable', () => {
+test('Bonjour reads only valid advertised OpenClaw names and marks private plaintext', () => {
   const rec = { gatewayPort: '19811', gatewayTls: '1', lanHost: 'studio.local.' }
   assert.equal(advertisedClaw('Studio', rec)?.address, 'wss://studio.local:19811/')
-  assert.equal(advertisedClaw('Studio', { ...rec, gatewayTls: '0' })?.address, undefined)
+  assert.equal(advertisedClaw('Studio', { ...rec, gatewayTls: '0' })?.address, 'ws://studio.local:19811/')
+  assert.equal(advertisedClaw('Studio', { ...rec, gatewayTls: '0', lanHost: '192.168.0.2' })?.address, 'ws://192.168.0.2:19811/')
   assert.equal(
     advertisedClaw('Studio', { ...rec, tailnetDns: 'hq.example.ts.net', gatewayPort: '443' })?.address,
     'wss://hq.example.ts.net/',
@@ -64,9 +65,11 @@ test(
     const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) })
     const ws = new WebSocketServer({ server })
     let requests = 0,
-      logins = 0
-    ws.on('connection', (socket) => {
+      logins = 0,
+      access: unknown
+    ws.on('connection', (socket, request) => {
       requests++
+      access = request.headers['cf-access-client-secret']
       socket.on('message', (raw) => {
         const m = JSON.parse(raw.toString())
         if (m.method !== 'connect') return
@@ -133,7 +136,15 @@ test(
     const saved = new OpenClawTransport(url, good.credentials)
     await saved.connect()
     assert.equal(logins, 2)
+    assert.equal(access, undefined)
     saved.close()
+    // A service token goes with the handshake, once the certificate has matched and never in the open.
+    const token = { 'CF-Access-Client-Id': 'fixture-client', 'CF-Access-Client-Secret': 'fixture-secret' }
+    const behind = new OpenClawTransport(url, good.credentials, {}, token)
+    await behind.connect()
+    assert.equal(access, 'fixture-secret')
+    behind.close()
+    assert.throws(() => new OpenClawTransport('ws://127.0.0.1:18789', createOpenClawCredentials({ token: 'x' }), {}, token))
   },
 )
 

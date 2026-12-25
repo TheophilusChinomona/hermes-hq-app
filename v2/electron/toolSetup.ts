@@ -2,9 +2,8 @@ import type { GatewayHttp } from './gatewayHttp'
 import { GatewayHttpError } from './gatewayHttp'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
-import { toolOptions } from './serviceSettings'
 
-export type ToolJob = 'tools-post-setup' | 'computer-use-grant'
+export type ToolJob = 'computer-use-grant'
 const clean = (value: unknown, max = 300) => maskSecrets(string(value)).replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, max)
 const process = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
 const missing = (error: unknown) => error instanceof GatewayHttpError && [404, 405, 501].includes(error.status)
@@ -14,14 +13,8 @@ async function start(http: GatewayHttp, profile: string, path: string, job: Tool
   if (r.ok === false || (r.name !== undefined && r.name !== job)) throw Error('The gateway did not confirm this. Try again.')
   return { job, pid: process(r.pid) }
 }
-/** Installs what a provider needs on the computer that runs Hermes. */
-export async function installTool(http: GatewayHttp, q: { profile: string; name: string; provider: string }) {
-  const provider = (await toolOptions(http, q)).find((p) => p.name === q.provider)
-  if (!provider?.setup) throw Error('This provider has nothing to install.')
-  return start(http, q.profile, '/api/tools/toolsets/' + encodeURIComponent(q.name) + '/post-setup', 'tools-post-setup', { key: provider.setup })
-}
 export async function toolJob(http: GatewayHttp, { profile, job, pid }: { profile: string; job: ToolJob; pid?: number }) {
-  if (job !== 'tools-post-setup' && job !== 'computer-use-grant') throw Error('Choose a setup step.')
+  if (job !== 'computer-use-grant') throw Error('Choose a setup step.')
   const r = await http({ profile, path: '/api/actions/' + job + '/status', query: { lines: '30' }, timeout: 10_000 })
   // Hermes keeps one slot per kind of job. A later run is not this one.
   if (pid && process(r.pid) && process(r.pid) !== pid) throw Error('Another setup started. Check again when it finishes.')

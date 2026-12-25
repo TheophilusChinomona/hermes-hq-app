@@ -81,6 +81,10 @@ async function configure(page: Page, ask = false) {
   await press(page, 'Review phone setup')
   await press(page, 'Apply phone setup')
   await expect(page.getByText('Phone setup verified.')).toBeVisible()
+  // These flows check that nothing is sent without the person. phone.spec.ts covers automatic results.
+  const results = page.getByRole('switch', { name: 'Send Call Results to the Chat' })
+  await results.press('Space')
+  await expect(results).not.toBeChecked()
   await page.keyboard.press('Escape')
 }
 async function review(page: Page, recipient = 'Studio') {
@@ -312,6 +316,7 @@ test('A proposed call can be edited, canceled, refused and approved exactly once
     await page.getByLabel('Send guidance to the assistant').press('Enter')
     await expect(page.locator('.phone-transcript')).toContainText('Please ask about parking.')
     await press(page, 'End call')
+    await button(page, 'End Call').click()
     await expect(page.locator('.phone-status')).toContainText('Finished')
     await page.keyboard.press('Escape')
     await expect(page.locator('#composer')).toHaveValue('Unsent studio draft')
@@ -417,6 +422,7 @@ test('An interruption during supervision offers a retry with the same command an
     service.respond = (path) =>
       path.endsWith('/hangup') ? Response.json({ errors: [{}] }, { status: 503 }) : undefined
     await press(page, 'End call')
+    await button(page, 'End Call').click()
     await expect(page.locator('.phone-status')).toContainText('Ending')
     await expect(page.getByRole('alert')).toContainText('End request unconfirmed')
     await expect(page.getByText(/End request unconfirmed/)).toHaveCount(1)
@@ -567,6 +573,7 @@ test('An interrupted question keeps the approved words once and only shares them
     await press(page, 'Refresh call')
     await expect(page.getByLabel('Send guidance to the assistant')).toBeVisible()
     await press(page, 'End call')
+    await button(page, 'End Call').click()
     await expect(page.locator('.phone-status')).toContainText('Finished')
     await page.keyboard.press('Escape')
     await page.locator('.phone-chip').press('Enter')

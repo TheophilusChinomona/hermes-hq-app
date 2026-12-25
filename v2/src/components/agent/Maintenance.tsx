@@ -1,6 +1,11 @@
 import { uiText } from '../../shared/localization'
 import { useEffect, useState } from 'react'
 import { useHQ } from '../../store'
+import { callUpdates, useHermesUpdates } from '../../hermesUpdates'
+import { UpdateChanges, updateDetails, UpdateSteps, UpdateSummary } from '../HermesUpdate'
+import { CommandOutput, UpdateCommand } from '../CommandOutput'
+import { GatewayStatus } from './GatewayStatus'
+import type { FeatureProps } from './AgentHub'
 import type { Operation, Run, UpdateChange, UpdateChannel, updateActivity } from '../../../electron/maintenance'
 import { Feedback, Row, Section, Select, useResource } from '../ui'
 
@@ -10,6 +15,11 @@ const labels = {
   doctor: 'Run Doctor',
   'security-audit': 'Security audit',
   backup: 'Create backup',
+}
+// The saved file's name, as the iPhone app names the output page.
+const outputs: Record<Operation, string> = {
+  'gateway-restart': 'Gateway Restart', 'hermes-update': 'Update Output', doctor: 'Doctor',
+  'security-audit': 'Security Audit', backup: 'Backup',
 }
 function ActiveWork({ work }: { work: Awaited<ReturnType<typeof updateActivity>> }) {
   if (!work) return <Row>{uiText("This gateway did not report active work.")}</Row>
@@ -21,7 +31,7 @@ function ActiveWork({ work }: { work: Awaited<ReturnType<typeof updateActivity>>
   </>
 }
 
-export function Maintenance({ profile }: { profile: string }) {
+export function Maintenance({ profile, go }: { profile: string; go: FeatureProps['go'] }) {
   const locked = useHQ((s) => s.host?.readOnly)
   const [force, setForce] = useState(0)
   const check = useResource(() => window.hq.call('maintenanceCheck', { force: force > 0 }), [force])
@@ -31,6 +41,19 @@ export function Maintenance({ profile }: { profile: string }) {
   const [change, confirmChange] = useState<UpdateChange>()
   const [notice, announce] = useState('')
   const operation = run?.operation
+  // The update under way on this gateway, wherever it was started. It ends by reading the version again.
+  const { runs, own } = useHermesUpdates()
+  const updating = runs.find((item) => item.gateway === own && (item.phase === 'working' || item.phase === 'ended'))
+  useEffect(() => {
+    if (own !== undefined) void callUpdates({ action: 'attach', gateway: own }).catch(() => {})
+  }, [own])
+  // While this page follows it, its end needs no notification.
+  const watched = updating?.serial
+  useEffect(() => {
+    if (watched === undefined || own === undefined) return
+    void callUpdates({ action: 'show', gateway: own }).catch(() => {})
+    return () => { void callUpdates({ action: 'hide', gateway: own }).catch(() => {}) }
+  }, [watched, own])
   const [busy, wait] = useState(false)
   const [error, fail] = useState('')
   const status = useResource(
@@ -114,6 +137,19 @@ export function Maintenance({ profile }: { profile: string }) {
   }
   return (
     <>
+      <GatewayStatus tick={force} open={() => go('channels', 'catalog')} logs={() => go('system', 'logs')} />
+      {updating && (
+        <Section title={uiText("Hermes update")}
+          action={updating.phase === 'ended' && <button className="secondary"
+            onClick={() => void callUpdates({ action: 'dismiss', gateway: updating.gateway }).catch(() => {})}>{uiText("Done")}</button>}>
+          <UpdateSummary run={updating} />
+          {updating.steps.length > 1 && <UpdateSteps run={updating} />}
+          {updating.end?.kind === 'cantUpdate' && updating.end.command && updating.end.command !== v?.command &&
+            <UpdateCommand command={updating.end.command} />}
+          {updating.phase === 'ended' && <CommandOutput title="Update Output" lines={updating.lines}
+            details={updating.end?.kind === 'failed' ? updateDetails(updating) : undefined} />}
+        </Section>
+      )}
       <Section
         title={uiText("Gateway maintenance")}
         action={
@@ -143,6 +179,7 @@ export function Maintenance({ profile }: { profile: string }) {
               .join(' · ')}
           </Row>
         )}
+        {v?.available && !v.canApply && v.command && !v.offered && <UpdateCommand command={v.command} />}
         {v?.rollback && <Row>Updating moves Hermes back to {v.rollback}.</Row>}
         {v?.selectable && !locked && <Select
           label={uiText("Hermes update channel")}
@@ -208,6 +245,7 @@ export function Maintenance({ profile }: { profile: string }) {
         {notice && <Row><span role="status">{notice}</span></Row>}
         <Feedback loading={false} error={error} />
       </Section>
+      {v?.available && <UpdateChanges commits={v.commits} />}
       <Section title={uiText("Operation status")}>
         <Select
           label={uiText("Check operation")}
@@ -258,7 +296,8 @@ export function Maintenance({ profile }: { profile: string }) {
                 )}
                 {change && change.action !== 'channel' && confirmation}
                 {r.lines.length > 0 && (
-                  <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{r.lines.join('\n')}</pre>
+                  <CommandOutput title={outputs[operation]} lines={r.lines}
+                    details={!r.running && r.code ? [uiText(labels[operation]), uiText('Stopped with code') + ' ' + r.code] : undefined} />
                 )}
               </>
             )}

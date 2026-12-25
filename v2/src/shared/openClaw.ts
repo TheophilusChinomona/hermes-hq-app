@@ -1,3 +1,5 @@
+import { isPrivateCleartextHost } from './privateHost'
+
 export class OpenClawError extends Error {
   readonly retryable?: boolean
   readonly retryAfterMs?: number
@@ -27,7 +29,7 @@ export function openClawAddress(raw: string) {
   if (value && value.length <= 2048 && !/:\/\//.test(value) && !/[\s\\?#\x00-\x1f\x7f@]/.test(value))
     throw new OpenClawError(
       'INVALID_ADDRESS',
-      'Include wss:// (or ws:// for this Mac) in the OpenClaw gateway address.',
+      'Include wss:// in the OpenClaw gateway address (or ws:// on this computer or a private network).',
     )
   const url = URL.parse(value)
   if (
@@ -49,13 +51,24 @@ export function openClawAddress(raw: string) {
   if (url.protocol === 'ws:') {
     // Avoid relying on DNS to keep a plaintext connection on this machine.
     if (url.hostname === 'localhost') url.hostname = '127.0.0.1'
-    if (url.hostname !== '127.0.0.1' && url.hostname !== '[::1]')
+    // Anywhere else, plaintext needs a private network, and sign-in warns first.
+    if (!isPrivateCleartextHost(url.hostname))
       throw new OpenClawError(
         'INVALID_ADDRESS',
-        'Use wss:// for a remote OpenClaw gateway. ws:// works only on this computer.',
+        'Use wss:// for a public OpenClaw gateway. ws:// works only on this computer or a private network.',
       )
   }
   return url.href
+}
+/** A connection other people on the network could read. Loopback stays on this computer. */
+export function unencryptedOpenClaw(address: string) {
+  const url = URL.parse(address)
+  return (
+    url?.protocol === 'ws:' &&
+    !/^127\./.test(url.hostname) &&
+    url.hostname !== '[::1]' &&
+    url.hostname !== 'localhost'
+  )
 }
 
 type Setup = {

@@ -1,4 +1,5 @@
 import { searchRanges } from '../shared/searchText'
+import { unfold } from './useFold'
 
 // Retain rendered text and offsets while Find is open. A match may cross
 // emphasis and links, but never the edge of a message or closed private details.
@@ -109,6 +110,8 @@ export function chatFindIndex(
     if (move) {
       const folded = next.range.startContainer.parentElement?.closest<HTMLDetailsElement>('details.chat-update,details.voice-record')
       if (folded && !folded.open) folded.open = true
+      // The word may sit under the fold of a long message or code block.
+      unfold(next.range.startContainer)
       reveal(next.range)
     }
   }
@@ -120,6 +123,8 @@ export function chatFindIndex(
       if (target === history) reorder = true
       else {
         const element = target instanceof Element ? target : target.parentElement
+        // A new turn moves the buttons under the last reply. Its text is the same.
+        if (element?.closest('.message-actions')) continue
         const row = element?.closest<HTMLElement>('[data-history]')
         if (row && history.contains(row)) dirty.add(row)
       }

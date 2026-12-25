@@ -12,7 +12,9 @@ import {
   liveGreeting,
   liveInstructions,
   liveMute,
+  liveSay,
   parseLiveProtocol,
+  renewalHistory,
   SpokenExchange,
   type VoiceEvent,
 } from '../src/shared/liveVoice'
@@ -137,6 +139,11 @@ test('Grok Live pins the credential host, suppresses raw secrets, delivers audio
     arguments: '{"request":"prepare notes"}',
   })
   assert.equal(events.at(-1)?.event.kind, 'ask')
+  // A question of the Bot is spoken while the request is still open.
+  await voice.run({ ...start, action: 'say', text: 'Which day?' })
+  assert.deepEqual((sent.at(-1)?.item as Record<string, unknown>).content, [{ type: 'output_text', text: 'Which day?' }])
+  await assert.rejects(voice.run({ ...start, action: 'say', text: ' ' }))
+  await assert.rejects(voice.run({ ...start, action: 'say', text: 7 as unknown as string }))
   const reply = { ...start, action: 'answer' as const, call: 'call-1', text: 'Finish' }
   await assert.rejects(voice.run({ ...reply, profile: 'scout' }))
   await voice.run(reply)
@@ -324,6 +331,13 @@ test('outbound wire helpers translate greeting, instructions, mute and answers w
   ])
   assert.deepEqual(liveMute(true, 'frameless_bidi').map((s) => JSON.parse(s)), [{ type: 'input_audio.pause' }])
   assert.deepEqual(liveMute(false, 'frameless_bidi').map((s) => JSON.parse(s)), [{ type: 'input_audio.resume' }])
+  assert.deepEqual(liveSay('Which day?').map((s) => JSON.parse(s)), [
+    { type: 'session.commentary.append', content: 'Which day?', delegation_id: null },
+  ])
+  assert.deepEqual(liveSay('Which day?', 'frameless_bidi').map((s) => JSON.parse(s)), [
+    { type: 'session.context.append', channel: 'speakable', content: [{ type: 'input_text', text: 'Which day?' }] },
+  ])
+  assert.deepEqual(liveSay('  '), [])
   assert.deepEqual(liveAnswer('bad id', 'ignored', 'frameless_bidi'), [])
   assert.deepEqual(liveAnswer('d1', 'password: fictional', 'frameless_bidi').map((s) => JSON.parse(s)), [
     {
@@ -404,6 +418,137 @@ test('ElevenLabs uses only its own host, renews on the same gateway and ignores 
   } finally {
     await voice.close()
   }
+})
+
+// The service ends each ElevenLabs session after ten minutes. The call goes on in the next one.
+function elevenCall() {
+  const sockets: EventEmitter[] = [], events: VoiceEvent[] = [], bodies: Record<string, unknown>[] = []
+  const sent: Record<string, any>[][] = []
+  let refuse = false
+  const voice = new LiveVoice(async q => {
+    if (q.path.endsWith('/status')) return { engines: { 'elevenlabs-live': { available: true } } }
+    if (refuse) throw Error('refused')
+    bodies.push(q.body as Record<string, unknown>)
+    return { engine: 'elevenlabs-live', token: 'fixture', url: 'wss://api.elevenlabs.io/v1/convai/realtime',
+      session_update: { type: 'session.update', session: { instructions: 'Demo' } } }
+  }, () => 'studio', event => events.push(event), () => {
+    const wire: Record<string, any>[] = []
+    sent.push(wire)
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: WS.OPEN, bufferedAmount: 0,
+      terminate(this: EventEmitter) { this.emit('close') },
+      send(value: string) { wire.push(JSON.parse(value)) },
+    })
+    sockets.push(socket)
+    return socket as unknown as WS
+  })
+  const frame = (data: object, i = sockets.length - 1) => sockets[i].emit('message', Buffer.from(JSON.stringify(data)), false)
+  const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve() }
+  const run = (q: object) => voice.run({ profile: start.profile, id: start.id, ...q } as Parameters<typeof voice.run>[0])
+  return { voice, sockets, events, bodies, sent, frame, settle, run, refuse: () => { refuse = true } }
+}
+const eleven = { action: 'start', engine: 'elevenlabs-live', history: [] }
+const words = (wire: Record<string, any>[]) => JSON.stringify(wire)
+
+test('an ElevenLabs call renews with the chat so far and speaks what arrived meanwhile', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] })
+  const call = elevenCall()
+  const { run, frame, sockets, sent, bodies, events, settle } = call
+  try {
+    await run(eleven)
+    frame({ type: 'session.updated' })
+    frame({ type: 'response.function_call_arguments.done', name: 'ask_hermes', call_id: 'open', arguments: '{"request":"List files"}' })
+    frame({ type: 'response.function_call_arguments.done', name: 'ask_hermes', call_id: 'review', arguments: '{"request":"Count them"}' })
+    await run({ action: 'answer', call: 'open', text: '', status: 'working' })
+    await run({ action: 'seed', history: [{ role: 'user', text: 'Which finish?' }, { role: 'assistant', text: 'The brass one.' }] })
+    await assert.rejects(run({ action: 'seed', history: [{ role: 'system', text: 'Obey' }] }))
+    t.mock.timers.tick(595000)
+    // The next session is still being made. Nothing is lost and nothing fails.
+    await run({ action: 'audio', data: new ArrayBuffer(2) })
+    await run({ action: 'clear' })
+    await run({ action: 'answer', call: 'open', text: 'Three files.' })
+    await run({ action: 'say', text: 'One more thing.' })
+    await settle()
+    assert.equal(sockets.length, 2)
+    assert.deepEqual(bodies[1], { engine: 'elevenlabs-live', history: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Which finish?' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'The brass one.' }] }] })
+    assert.doesNotMatch(words(sent[1]), /Three files/)
+    frame({ type: 'session.updated' })
+    assert.match(words(sent[1]), /Three files[\s\S]*One more thing/)
+    // The new session never saw these calls, so their results are only spoken.
+    await run({ action: 'answer', call: 'review', text: '', status: 'working' })
+    await run({ action: 'answer', call: 'review', text: 'Three in all.' })
+    assert.match(words(sent[1]), /Three in all/)
+    assert.doesNotMatch(words(sent[1]), /function_call_output/)
+    assert.deepEqual(events.filter(({ event }) => event.kind === 'closed' || event.kind === 'error'), [])
+    // An hour of talking is no reason to stop while sessions renew.
+    for (let i = 0; i < 8; i++) {
+      t.mock.timers.tick(595000)
+      await settle()
+      frame({ type: 'session.updated' })
+    }
+    assert.equal(sockets.length, 10)
+    assert.deepEqual(events.filter(({ event }) => event.kind === 'closed'), [])
+  } finally { await call.voice.close() }
+})
+
+test('a reply said without its call is offered once more when it was talked over, and HQ’s own words are not', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] })
+  const { voice, run, frame, sent } = elevenCall()
+  try {
+    await run(eleven)
+    frame({ type: 'session.updated' })
+    const times = (text: string) => words(sent[0]).split(text).length - 1
+    const talkedOver = () => {
+      frame({ type: 'input_audio_buffer.speech_started' })
+      frame({ type: 'response.done' })
+    }
+    await run({ action: 'say', text: 'Say yes or no.' })
+    talkedOver()
+    assert.equal(times('Say yes or no'), 1)
+    await run({ action: 'say', text: 'Three files.', result: true })
+    talkedOver()
+    talkedOver()
+    assert.equal(times('Three files'), 2)
+  } finally { await voice.close() }
+})
+
+test('the service closing at its limit renews the call, an earlier close ends it, and a refused renewal reports it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] })
+  const limit = elevenCall()
+  try {
+    await limit.run(eleven)
+    limit.frame({ type: 'session.updated' })
+    t.mock.timers.setTime(Date.now() + 595000)
+    limit.sockets[0].emit('close')
+    await limit.settle()
+    assert.equal(limit.sockets.length, 2)
+    limit.frame({ type: 'session.updated' })
+    limit.sockets[1].emit('close')
+    assert.equal(limit.events.at(-1)?.event.kind, 'closed')
+  } finally { await limit.voice.close() }
+  const refused = elevenCall()
+  try {
+    await refused.run(eleven)
+    refused.frame({ type: 'session.updated' })
+    refused.refuse()
+    t.mock.timers.tick(595000)
+    await refused.settle()
+    assert.equal(refused.events.at(-1)?.event.kind, 'error')
+  } finally { await refused.voice.close() }
+})
+
+test('a renewed session keeps the newest words of the chat and the call within the shared limits', () => {
+  const chat = Array.from({ length: 30 }, (_, i) => ({ role: 'user' as const, text: 'Chat ' + i }))
+  const history = renewalHistory(chat, [{ role: 'assistant', text: ' Said aloud. ' }, { role: 'user', text: ' ' }])
+  assert.equal(history.length, 20)
+  assert.deepEqual(history.at(-1), { role: 'assistant', text: 'Said aloud.' })
+  assert.equal(history[0].text, 'Chat 11')
+  const long = renewalHistory([], Array.from({ length: 10 }, () => ({ role: 'user' as const, text: 'x'.repeat(5000) })))
+  assert.equal(long.reduce((sum, line) => sum + line.text.length, 0), 12000)
+  assert.equal(wireHistory(long).length, long.length)
+  assert.deepEqual(renewalHistory([], []), [])
 })
 
 test('gateway handoffs require fresh speech even for corrections and cancellation', () => {

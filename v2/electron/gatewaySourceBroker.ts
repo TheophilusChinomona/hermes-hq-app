@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { safePresence, type GatewayPresence, type GatewaySection, type BrowseSection } from '../src/shared/gateways'
+import { safePresence, withoutWords, type GatewayPresence, type GatewaySection, type BrowseSection } from '../src/shared/gateways'
 
 /** A process-wide lane, shared across sources and operation-specific readers.
  * Keys must include account incarnation, permission set and data kind. No settled cache. */
@@ -138,10 +138,21 @@ export class GatewaySourceBroker {
       if (entry) this.release(id, entry)
     }
   }
+  ids() { return this.sources().map(source => source.id) }
+  /** The last checked answer of a gateway without a window, as it was read. */
+  peek(id: string): GatewayPresence | undefined {
+    const source = this.source(id), entry = this.entries.get(id)
+    return source && !source.presence && entry && stamp(entry.source) === stamp(source) ? entry.value : undefined
+  }
+  /** A held gateway whose last answer went with its old account or connection. */
+  dropped(id: string) {
+    const source = this.source(id), entry = this.entries.get(id)
+    return !!source && (!entry || (!entry.flight && stamp(entry.source) !== stamp(source)))
+  }
   read(id: string, transient = true): Promise<GatewayPresence> {
     const source = this.source(id)
     if (!source) return Promise.resolve(closed)
-    if (source.presence) return Promise.resolve(safePresence(source.presence(), true))
+    if (source.presence) return Promise.resolve(safePresence(source.presence(), true, true))
     const entry = this.entry(source)
     // Legacy picker reads are temporary owners too: closing a Browse view must
     // not cancel a compatible picker read that joined its queued/in-flight work.
@@ -157,7 +168,7 @@ export class GatewaySourceBroker {
         })])
       } finally { clearTimeout(timer) }
     }, current)
-      .then(value => current() ? safePresence(value, true) : closed)
+      .then(value => current() ? safePresence(value, true, true) : closed)
       .catch(() => ({state:'offline' as const, bots:[]}))
       .then(value => {
         if (current()) {
@@ -216,11 +227,12 @@ export class GatewaySourceBroker {
     if (!view || view.token !== token) throw Error(unavailable)
     return view
   }
+  /** With last messages, for main only. Main and the picker below strip them for whoever may not show them. */
   sections(): GatewaySection[] {
     return this.sources().map(source => {
       const entry = this.entries.get(source.id)
       const presence = source.presence?.() ?? (entry && stamp(entry.source) === stamp(source) ? entry.value : { state: 'connecting' as const, bots: [] })
-      return { id: source.id, name: source.name, ...(source.sleeping ? {sleeping:true} : {}), ...(source.engine ? { engine: source.engine } : {}), ...safePresence(presence, true) }
+      return { id: source.id, name: source.name, ...(source.sleeping ? {sleeping:true} : {}), ...(source.engine ? { engine: source.engine } : {}), ...safePresence(presence, true, true) }
     })
   }
   snapshot(window: number, token: string): BrowseSection[] {
@@ -231,7 +243,7 @@ export class GatewaySourceBroker {
     const targetKey = (value: Pick<Offer, 'id' | 'profile' | 'sid' | 'stamp'>) => JSON.stringify([value.id, value.profile, value.sid, value.stamp])
     const prior = new Map([...view.offers].filter(([,value]) => value.expires > this.now()).map(entry => [targetKey(entry[1]), entry]))
     const offers = new Map<string, Offer>()
-    const sections = this.sections().map(section => {
+    const sections = this.sections().map(withoutWords).map(({hidden: _hidden, ...section}) => {
       const source = this.source(section.id)!
       const offer = (profile?: string, sid?: string) => {
         const scope = this.scope(source)

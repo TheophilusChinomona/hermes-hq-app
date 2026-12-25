@@ -2,6 +2,7 @@ import { uiText } from '../shared/localization'
 import { memo, useEffect, useLayoutEffect, useState, type ReactNode } from 'react'
 import {
   Columns2,
+  CopyPlus,
   Boxes,
   SquareTerminal,
   Brain,
@@ -15,52 +16,78 @@ import {
   ChevronDown,
   ChevronRight,
   Grid2X2Plus,
-  History,
+  Import,
+  LibraryBig,
+  Moon,
   Settings2,
   SlidersHorizontal,
+  Trash2,
   BookOpen,
   FolderKanban,
   ShieldCheck,
+  Wrench,
   X,
 } from 'lucide-react'
 import type { Bot, Inspection } from '../shared/types'
 import { openNative } from '../native'
 import { botActions, workRoute } from '../shared/gatewayActions'
-import { isOpenClaw } from '../shared/availability'
+import { canOpenAgent, isOpenClaw } from '../shared/availability'
 import { openWork, openWorkRoute } from '../rail'
 import { botStatus } from '../hq/bot-status'
+import { liveStep, presenceOf, usePresence } from '../botPresence'
+import { useBrowserFollow } from './useBrowserFollow'
+import { useShallow } from 'zustand/react/shallow'
 import { isMuted } from '../shared/notifications'
 import { get, modal, openAgent, pref, requestCloseBotInfo, selectBot, set, setDraft, settings, toast, useHQ, muteBot } from '../store'
 import { Editable } from './Inspector'
 import { Face } from './Face'
+import { botVoiceActions } from '../botVoice'
+import { viewingActions, viewingMenu } from './chatViewing'
+import { BotInfoChats, BotInfoGroups } from './BotInfoChats'
+import { chatWorking } from '../shared/kanbanCards'
+import { keyFor } from '../shared/identity'
+import { useLiveWaiting, waitingKeys } from '../liveWaiting'
+import { BotVoiceRow } from './LiveVoicePicker'
 import { Button, Dialog, Feedback, Row, Section, useResource } from './ui'
 import { BotInstructions, useBotInstructions } from './BotInstructions'
-import { pinAction } from './Sidebar'
+import { BotArtifacts } from './BotArtifacts'
+import { deleteBotAction, pinAction } from './Sidebar'
+import { BotPlacement, useMuteValue } from './BotPlacement'
 import { headerModel } from '../shared/header-model'
 import { ProviderMark } from './ProviderMark'
 
-const sections = ['Brain', 'Instructions', 'Activity', 'Profile & connections'] as const
+const sections = ['Brain', 'Instructions', 'Activity', 'Artifacts', 'Profile & connections'] as const
 const tabId = (tab: (typeof sections)[number]) => 'manage-' + sections.indexOf(tab)
 
 function Profile({ bot }: { bot: Bot }) {
   const quiet = useHQ((s) => isMuted(s.prefs, bot.id))
+  const until = useMuteValue(bot.id)
   const pin = pinAction(bot)
-  const claw = useHQ((s) => isOpenClaw(s.host))
   const readOnly = useHQ((s) => !!s.host?.readOnly && s.host.engine !== 'openclaw')
+  // Watch what the voice and viewing actions read from the store.
+  useHQ(useShallow((s) => [s.status, s.host, s.prefs, s.recording]))
   const thread = useHQ((s) =>
     !s.noChat && s.threads[s.key]?.profile === bot.id ? s.threads[s.key] : undefined,
   )
-  const working = !!thread?.running
-  const prompt = thread?.prompts[0]?.type
+  // The Bot's own chat speaks for it, whichever chat is open.
+  const main = useHQ((s) => s.threads[keyFor(bot.id)])
+  const live = [thread, main].find((t) => t?.running) ?? main
+  const working = useHQ((s) => !!live?.running || chatWorking(s.chatCards, main, bot.session))
+  const elsewhere = useLiveWaiting((s) => waitingKeys(s.chats, main ? { [keyFor(bot.id)]: main } : {}).has(keyFor(bot.id)))
+  const prompt = (thread?.prompts[0] ?? main?.prompts[0])?.type
+  useBrowserFollow()
+  const presence = usePresence(useShallow((s) => presenceOf(s, bot, main)))
   const status = botStatus(
     {
+      ...presence,
       lastActive: bot.lastActive,
       working: working ? 'thinking' : null,
       approval: prompt === 'approval' ? {} : undefined,
-      awaitingReply: !!prompt,
+      awaitingReply: !!prompt || elsewhere,
     },
     'info',
   )
+  const watch = viewingActions(bot).find((action) => action.label === 'View screen')
   return (
     <div className="manage-profile">
       <button className="avatar" aria-label={uiText("Edit Bot")} title={uiText("Edit Bot")} onClick={() => modal('edit', bot.id)}>
@@ -73,7 +100,11 @@ function Profile({ bot }: { bot: Bot }) {
         <Editable bot={bot} />
         <div className="manage-status">
           <span>@{bot.id}</span>
-          {status.text && <span>{status.text}</span>}
+          {status.text && <span className={status.tone === 'orange' ? 'attention' : ''}>
+            {status.key === 'working' ? liveStep(live) || uiText(status.text) : uiText(status.text)}</span>}
+          {status.key === 'computer' && watch && (
+            <button className="link" title={uiText('Shows what it is doing on its computer.')} onClick={watch.action}>{uiText('Watch')}</button>
+          )}
           {!readOnly && <button className="link" onClick={() => modal('editFace', bot.id)}>{uiText("Edit Face")}</button>}
         </div>
         <Editable bot={bot} field="description" placeholder={uiText("Add description")}>
@@ -85,12 +116,14 @@ function Profile({ bot }: { bot: Bot }) {
           <MessageCircle size={16} />
           {uiText("Chat")}
         </button>
-        {!bot.primary && (claw || bot.id !== 'default') && (
-          <Button icon={pin.icon} label={pin.label} onClick={pin.action} disabled={readOnly} />
-        )}
+        {[...botVoiceActions(bot), ...viewingMenu(bot)].map(({ label, icon, disabled, action }) => (
+          <Button key={label} icon={icon} label={label} disabled={disabled} onClick={action} />
+        ))}
+        <Button icon={pin.icon} label={pin.label} onClick={pin.action} disabled={readOnly} />
         <Button
           icon={quiet ? BellOff : Bell}
           label={quiet ? uiText("Unmute") : uiText("Mute")}
+          title={quiet ? uiText("Unmute") + ' · ' + until : undefined}
           onClick={() => muteBot(bot.id)}
         />
         <Button icon={Share} label={uiText("Share")} onClick={() => modal('share', bot.id)} />
@@ -152,6 +185,9 @@ function InfoLayout({
 }) {
   const [view, choose] = useState<InfoSection>('Brain')
   const linked = useHQ((s) => typeof s.manage === 'object')
+  // OpenClaw keeps no list of what its agents made.
+  const files = useHQ((s) => !bot.members && !!workRoute(s.host, 'files'))
+  const tabs = files ? sections : sections.filter((tab) => tab !== 'Artifacts')
   return (
     <main className="manage" aria-label={uiText("Bot Info")}>
       <header className="manage-toolbar window-drag">
@@ -162,7 +198,7 @@ function InfoLayout({
         <Profile bot={bot} />
         <div className="manage-content">
           <div role="tablist" className="manage-tabs" aria-label={uiText("Bot Info")}>
-            {sections.map((tab, i) => (
+            {tabs.map((tab, i) => (
               <button
                 autoFocus={linked && tab === 'Brain'}
                 aria-selected={view === tab}
@@ -172,14 +208,14 @@ function InfoLayout({
                 aria-controls="manage-panel"
                 tabIndex={view === tab ? 0 : -1}
                 onKeyDown={(e) => {
-                  const n = sections.length
+                  const n = tabs.length
                   const offsets: Record<string, number> = {
                     Home: 0,
                     End: n - 1,
                     ArrowLeft: (n + i - 1) % n,
                     ArrowRight: (i + 1) % n,
                   }
-                  const next = sections[offsets[e.key]]
+                  const next = tabs[offsets[e.key]]
                   if (!next) return
                   e.preventDefault()
                   choose(next)
@@ -187,7 +223,7 @@ function InfoLayout({
                 }}
                 onClick={() => choose(tab)}
               >
-                {tab}
+                {uiText(tab)}
                 {dirty && tab === 'Instructions' ? ' •' : ''}
               </button>
             ))}
@@ -201,6 +237,14 @@ function InfoLayout({
   )
 }
 
+// The rest of this agent’s own pages, as its page on the phone lists them.
+const agentPlaces = [
+  ['skillManager', 'Skills', Wrench],
+  ['dreaming', 'Dreaming', Moon],
+  ['wiki', 'Memory Wiki', LibraryBig],
+  ['memorySettings', 'Memory settings and search', Brain],
+  ['memoryImport', 'Memory Import', Import],
+] as const
 function OpenClawInstructions({
   profile,
   access,
@@ -211,6 +255,7 @@ function OpenClawInstructions({
   const files = access !== 'unavailable'
   const readable = access === 'preview'
   const managing = useHQ((s) => s.modal === 'agent')
+  const host = useHQ((s) => s.host)
   const preview = useResource(async () => {
     if (!readable || managing) return
     const request = { profile, section: 'files' } as const
@@ -240,6 +285,11 @@ function OpenClawInstructions({
       ) : (
         <Row>{uiText("Agent files are unavailable on this connection.")}</Row>
       )}
+      {agentPlaces.filter(([section]) => canOpenAgent(host, 'system', section)).map(([section, name, icon]) => (
+        <Row key={section} icon={icon} action={() => openAgent('system', section, profile)}>
+          {uiText(name)}
+        </Row>
+      ))}
     </Section>
   )
 }
@@ -297,6 +347,7 @@ function CardAccess({ profile }: { profile: string }) {
 
 function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBotInstructions> }) {
   const host = useHQ((s) => s.host)
+  const online = useHQ((s) => s.status === 'online')
   const chat = useHQ((s) => (s.noChat ? undefined : s.threads[s.key]))
   const actions = botActions(host)
   const result = editor?.data
@@ -405,15 +456,17 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
               <OpenClawInstructions key={bot.id} profile={bot.id} access={actions.instructions} />
             ))}
           {view === 'Activity' && (
-            <Section title={uiText("Activity")}>
-              {work('projects', FolderKanban, 'Projects')}
-              {work('jobs', Clock3, 'Jobs')}
-              {work('terminal', SquareTerminal, 'Terminal')}
-              <Row icon={History} action={() => modal('sessions', bot.id)}>
-                {uiText("Chat history")}
-              </Row>
-            </Section>
+            <>
+              <BotInfoChats bot={bot} />
+              <BotInfoGroups bot={bot} />
+              {['projects', 'jobs', 'terminal'].some((id) => workRoute(host, id as 'projects')) && <Section title={uiText("Activity")}>
+                {work('projects', FolderKanban, 'Projects')}
+                {work('jobs', Clock3, 'Jobs')}
+                {work('terminal', SquareTerminal, 'Terminal')}
+              </Section>}
+            </>
           )}
+          {view === 'Artifacts' && <BotArtifacts key={bot.id} bot={bot} />}
           {view === 'Profile & connections' && (
             <>
               <Section title={uiText("Profile")}>
@@ -424,9 +477,15 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                 >
                   Name and face
                 </Row>
+                <BotVoiceRow bot={bot} standard />
                 {connections === 'apps' && (
                   <Row icon={Columns2} action={() => modal('compareBots', bot.id)}>
                     {uiText("Compare Bots")}
+                  </Row>
+                )}
+                {connections === 'apps' && !host?.readOnly && (
+                  <Row icon={CopyPlus} action={online ? () => modal('duplicateBot', bot.id) : undefined}>
+                    {uiText("Duplicate Bot")}
                   </Row>
                 )}
                 {actions.advanced && (
@@ -438,7 +497,13 @@ function BotPanels({ bot, editor }: { bot: Bot; editor?: ReturnType<typeof useBo
                     {uiText("Advanced settings")}
                   </Row>
                 )}
+                {deleteBotAction(bot).map(({ label, disabled, action }) => (
+                  <Row key={label} icon={Trash2} className="danger" action={disabled ? undefined : action}>
+                    {label}
+                  </Row>
+                ))}
               </Section>
+              <BotPlacement bot={bot} />
               <Section title={uiText("Connections")}>
                 {connections === 'apps' ? (
                   <Row icon={Grid2X2Plus} action={() => modal('apps', bot.id)}>

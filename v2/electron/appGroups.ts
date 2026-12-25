@@ -1,12 +1,13 @@
-import {appGroup,type GroupState,type LocalGroupRequest} from '../src/shared/appGroups'
+import {appGroup,sharedGroupPhoto,type GroupState,type LocalGroupRequest} from '../src/shared/appGroups'
 import {roomHandles,type RoomRequest} from '../src/shared/rooms'
 import {localMemberProfile,record,string} from '../src/shared/identity'
+import {randomUUID} from 'node:crypto'
 import type {Ops,RpcName} from '../src/shared/types'
 import type {GroupsCapabilitiesResult,GroupsListResult,Room} from '../vendor/hermes/gateway-contract.generated'
 import type {VaultCipher} from './continuity'
 import type {Hermes} from './gateway'
 import {AppGroupDriver} from './groupDriver'
-import {cleanName,canDrive,handle,memberGroups,groupMeta,renamed,roomChanged,roomDescriptor,roomEvent,roomId,roomRevision,type AppRoom,type Seat} from './groupMirror'
+import {cleanName,canDrive,handle,memberGroups,groupMeta,renamed,roomChanged,roomDescriptor,roomEvent,roomId,roomRevision,seatId,type AppRoom,type Seat} from './groupMirror'
 import {GroupRepository} from './groupRepository'
 
 const absent=(e:unknown)=>Number(record(e).code)===-32601||/unknown method|method not found|not implemented|no such method|unsupported method/i.test(String(e))
@@ -85,6 +86,31 @@ export class AppGroups{
    }
    if(this.driver.busy)throw Error('Finish the group discussion first.')
  }
+ /** A deleted Bot's seat leaves the groups it was in, as on iPhone. One group that can't change never stops the
+  *  others. False when a group still lists it: a gateway-hosted one needs two members, so a smaller one keeps its record. */
+ async forgetMember(profile:string){
+   let left=true
+   const each=async<T>(rooms:Promise<T[]>,change:(room:T)=>Promise<unknown>|false|undefined)=>{
+     try{
+       for(const room of await rooms)try{if(await change(room)===false)left=false}catch{left=false}
+     }catch{left=false}
+   }
+   await each(this.repo.pull(),room=>{
+     if(!this.isApp(room.id)||!room.members.some(m=>canDrive(m)&&m.name===profile))return
+     return this.repo.change({id:room.id,expected:roomRevision(room),
+       modify:r=>({...r,members:r.members.filter(m=>!(canDrive(m)&&m.name===profile))})})
+   })
+   await each(this.hostedRooms(),room=>{
+     const rest=room.members.filter(m=>localMemberProfile(m)!==profile)
+     if(room.disbanded_at||rest.length===room.members.length)return
+     if(rest.length<2||rest.some(m=>!localMemberProfile(m)))return false
+     return this.hermes.rpc('default','groups.members.update',{room_id:room.room_id,event_id:randomUUID(),expected_revision:room.revision,
+       members:rest.map(m=>({member_id:m.member_id||m.profile!,profile:m.profile!,handle:m.handle||m.profile!,
+         display_name:m.display_name||m.profile!,target:{kind:'local',profile:m.profile!}}))})
+   })
+   this.refresh()
+   return left
+ }
  private async list(){
    const hosted=await this.hostedRooms()
    this.hosted=new Set(hosted.map(r=>r.room_id))
@@ -103,8 +129,8 @@ export class AppGroups{
    }
    return {rooms:[...hosted,...extra]}
  }
- private seats(input:unknown,old?:AppRoom){
-   if(!Array.isArray(input)||input.length<2||input.length>6||new Set(input).size!==input.length||
+ private seats(input:unknown,old?:AppRoom,least=2){
+   if(!Array.isArray(input)||input.length<least||input.length>6||new Set(input).size!==input.length||
      input.some(id=>typeof id!=='string'||!this.hermes.profiles.rows.has(id)))throw Error('Choose two to six available Bots on the same gateway.')
    if(old?.members.some(m=>!canDrive(m)))throw Error('This group also has members on another gateway. Change the members on the original device.')
    const handles=roomHandles(input,Object.fromEntries((old?.members??[]).map(m=>[m.name,handle(m)])))
@@ -117,20 +143,50 @@ export class AppGroups{
  async perform(q:LocalGroupRequest){
    if(!this.writable())throw Error('Allow changes to this gateway first.')
    if(q.action==='create'){
-     const members=this.seats(q.members)
+     // One Bot can start a group of its own from Add to Group Chat. The gateway hosts two or more.
+     const solo=q.solo===true
+     const members=this.seats(q.members,undefined,solo?1:2)
+     if(solo&&members.length!==1)throw Error('Choose one Bot.')
+     if(q.image!==undefined&&!sharedGroupPhoto(q.image))throw Error('Choose a smaller group photo.')
      const name=cleanName(q.name)
      if(!name||name!==q.name||!/^[a-f0-9-]{36}$/.test(q.id))throw Error('Choose a group name of up to 64 characters.')
      const id=roomId(name,q.id)
      if(!this.isApp(id))throw Error(roomChanged)
      const cap=await this.features()
-     if(cap.driver&&cap.methods?.includes('groups.create')&&members.every(s=>!cap.seatable_profiles||cap.seatable_profiles.includes(s.name)))
+     if(!solo&&cap.driver&&cap.methods?.includes('groups.create')&&members.every(s=>!cap.seatable_profiles||cap.seatable_profiles.includes(s.name)))
        throw Error('The gateway can now host these members. Reopen New group chat.')
-     const room=await this.repo.change({id,create:{name,members,roomId:q.id}})
+     const room=await this.repo.change({id,create:{name,members,roomId:q.id,image:q.image}})
      this.haveAppGroups=true
      this.refresh()
      return {room:roomDescriptor(room!)}
    }
    if(!this.isApp(q.id))throw Error(roomChanged)
+   if(q.action==='photo'){
+     if(q.image!==null&&!sharedGroupPhoto(q.image))throw Error('Choose a smaller group photo.')
+     const {room,shared}=await this.repo.photo(q.id,q.image)
+     this.refresh()
+     return {room:roomDescriptor(room),...(shared?{}:{photoHere:true})}
+   }
+   if(q.action==='membership'&&typeof q.member==='boolean'&&typeof q.profile==='string'){
+     // One Bot joins or leaves. Seats on other gateways and every other member stay as they are.
+     const {profile,member}=q
+     if(!this.hermes.profiles.rows.has(profile))throw Error('Choose an available Bot on this gateway.')
+     const before=await this.repo.fresh(q.id)
+     const seated=before.members.some(m=>canDrive(m)&&m.name===profile)
+     if(seated===member)return {room:roomDescriptor(before)}
+     if(member&&before.members.length>=6)throw Error('A group chat can have up to 6 bots.')
+     if(!member&&before.members.length<=2)throw Error('A group chat needs at least 2 bots, so none can be removed.')
+     const room=await this.repo.change({id:q.id,expected:roomRevision(before),modify:r=>{
+       if(!member)return {...r,members:r.members.filter(m=>!canDrive(m)||m.name!==profile)}
+       const used=Object.fromEntries(r.members.map(m=>[seatId(m),handle(m)]))
+       const row=this.hermes.profiles.rows.get(profile)!
+       const seat:Seat={name:profile,handle:roomHandles([profile],used)[profile],
+         title:string(record(row.ui_meta?.['hermes-bots']).title)||row.display_name||profile}
+       return {...r,members:[...r.members,seat]}
+     }})
+     this.refresh()
+     return {room:roomDescriptor(room!)}
+   }
    if(q.action==='holds'&&typeof q.enabled==='boolean'){
      const room=await this.repo.change({id:q.id,expected:q.revision,modify:r=>({...r,holdDetection:q.enabled})})
      this.refresh()

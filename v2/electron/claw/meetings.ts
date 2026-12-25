@@ -1,5 +1,5 @@
 import { record, string } from '../../src/shared/identity'
-import { date, label, parts, pick, rows, strings, text, textField, type Data, type Values } from './fields'
+import { chip, count, date, dayName, label, parts, pick, rows, strings, text, textField, type Data, type Values } from './fields'
 import { body, row, screen, type Page } from './page'
 import { configuration } from './configEditor'
 import { decoded, save } from './transfers'
@@ -35,7 +35,7 @@ function transcript(meeting: Data, query = '', cursor = '') {
         parts(
           date(meeting.startedAt),
           meeting.providerName ?? meeting.providerId,
-          ...strings(meeting.participants),
+          strings(meeting.participants).join(', '),
         ),
         p.link('Find speech', (v) => transcript(meeting, v.query), [
           textField('query', 'Search transcript', query, true, 'Leave blank to read the entire transcript.'),
@@ -135,10 +135,7 @@ async function list(p: Page, params: Data = {}, cursor = '') {
   const entries = rows(d.sessions).filter((d) => text(d.selector))
   const days = new Map<string, Data[]>()
   for (const entry of entries) {
-    const start = Date.parse(text(entry.startedAt))
-    const day = Number.isFinite(start)
-      ? new Date(start).toLocaleDateString(undefined, { dateStyle: 'long' })
-      : 'Undated'
+    const day = dayName(entry.startedAt)
     if (!days.has(day)) days.set(day, [])
     days.get(day)!.push(entry)
   }
@@ -147,19 +144,18 @@ async function list(p: Page, params: Data = {}, cursor = '') {
     p.group(
       day,
       meetings.map((d) =>
-        row(
+        ({ ...row(
           label(d, 'title', 'selector'),
           parts(
             label(d, 'providerName', 'providerId'),
             date(d.startedAt),
-            d.active ? 'Live capture' : date(d.stoppedAt ?? d.endedAt),
-            ...strings(d.participants),
-            d.utteranceCount ? text(d.utteranceCount) + ' utterances' : '',
+            strings(d.participants).join(', '),
+            d.utteranceCount ? count(d.utteranceCount, 'line') : '',
             d.hasSummary ? 'Summary available' : '',
             d.overview,
           ),
           p.can('transcripts.get') && p.link('Read transcript', transcript(d)),
-        ),
+        ), status: d.active ? { label: 'Live', tone: 'good' as const } : undefined }),
       ),
     )
   const next = text(d.nextCursor)
@@ -213,8 +209,8 @@ export async function meetings(p: Page) {
     await p.part('Capture', async () => {
       const data = await p.call('transcripts.status')
       p.group('Meeting capture', [
-        row(rows(data.active).length + ' live captures'),
-        ...rows(data.providers).map((d) => row(label(d, 'name', 'providerId'), text(d.availability))),
+        row(rows(data.active).length ? count(rows(data.active).length, 'live capture') : 'Nothing is being captured'),
+        ...rows(data.providers).map((d) => ({ ...row(label(d, 'name', 'providerId')), status: chip(d.availability) })),
       ])
     })
   if (p.can('transcripts.list')) await p.part('Meetings', () => list(p))

@@ -19,6 +19,23 @@ export async function openViewer(
   return viewer
 }
 
+// macOS reports a window as hidden while another app covers it, and a viewer then pauses its picture. Test runs share
+// this desktop, so another run's window can cover this one at any time. Minimizing and hiding are still reported.
+export async function ignoreCover(app: ElectronApplication, viewer: Page) {
+  const win = await app.browserWindow(viewer)
+  try {
+    await win.evaluate((w) => {
+      const emit = w.emit
+      w.emit = (name: string | symbol, ...args: unknown[]) =>
+        name === 'hide' && w.isVisible() && !w.isMinimized() ? false : emit.call(w, name, ...args)
+      // It may be covered already.
+      if (w.isVisible() && !w.isMinimized()) w.emit('show')
+    })
+  } finally {
+    await win.dispose()
+  }
+}
+
 export async function fitViewer(app: ElectronApplication, viewer: Page, width: number, height: number) {
   const win = await app.browserWindow(viewer)
   try {

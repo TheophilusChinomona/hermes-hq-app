@@ -26,6 +26,7 @@ typedef struct {
     napi_async_work work;
     napi_deferred deferred;
     bool ask;
+    bool local;
     const char *status;
 } PushPermission;
 
@@ -33,7 +34,7 @@ static void checkPushPermission(napi_env env, void *context) {
     @autoreleasepool {
         PushPermission *job = context;
         job->status = "unavailable";
-        if (!HQPushTopic()) return;
+        if (!job->local && !HQPushTopic()) return;
         UNUserNotificationCenter *center = UNUserNotificationCenter.currentNotificationCenter;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         __block const char *result = "unavailable";
@@ -82,6 +83,24 @@ static napi_value pushPermission(napi_env env, napi_callback_info info) {
     napi_create_async_work(env, NULL, name, checkPushPermission, finishPushPermission, job, &job->work);
     napi_queue_async_work(env, job->work);
     return promise;
+}
+
+// Local alerts need no push topic. This only reads the current answer.
+static napi_value alertPermission(napi_env env, napi_callback_info info) {
+    napi_value name, promise;
+    PushPermission *job = calloc(1, sizeof(PushPermission));
+    job->local = true;
+    napi_create_promise(env, &job->deferred, &promise);
+    napi_create_string_utf8(env, "HQ alert permission", NAPI_AUTO_LENGTH, &name);
+    napi_create_async_work(env, NULL, name, checkPushPermission, finishPushPermission, job, &job->work);
+    napi_queue_async_work(env, job->work);
+    return promise;
+}
+
+static napi_value alertApp(napi_env env, napi_callback_info info) {
+    napi_value value;
+    napi_create_string_utf8(env, (NSBundle.mainBundle.bundleIdentifier ?: @"").UTF8String, NAPI_AUTO_LENGTH, &value);
+    return value;
 }
 
 @interface HQPushDelegate : NSObject<UNUserNotificationCenterDelegate>

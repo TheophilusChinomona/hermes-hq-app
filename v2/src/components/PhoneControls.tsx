@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { Phone, PhoneOff } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -61,6 +62,7 @@ export function usePhone() {
           'reported',
           'forget',
           'remove',
+          'sharing',
         ].includes(q.action)
       )
         refreshPhone()
@@ -78,7 +80,7 @@ export function PhoneFeedback({
 }: Pick<ReturnType<typeof usePhone>, 'error' | 'busy' | 'notice'>) {
   return error ? (
     <p className="danger phone-feedback" role="alert">
-      {error}
+      {errorWords(error)}
     </p>
   ) : busy ? (
     <Spinner />

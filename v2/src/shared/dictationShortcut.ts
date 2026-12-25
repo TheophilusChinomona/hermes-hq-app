@@ -85,7 +85,12 @@ const standard = new Map<number, Record<string, string>>([
       g: 'Find Previous',
       k: 'Favorites',
       l: 'Show or Hide List',
+      m: 'Mute Talk',
       n: 'New Chat With',
+      p: 'Pin',
+      r: 'Record Voice Memo',
+      t: 'Talk',
+      u: 'Mark as Unread',
       w: 'Close Window',
       z: 'Redo',
       ',': 'Advanced Bot settings',
@@ -131,10 +136,13 @@ const standard = new Map<number, Record<string, string>>([
       s: 'Show or Hide Sidebar',
     },
   ],
+  // The New Chat key that works from any app, when it is on.
+  [control | option | command, { n: 'New Chat' }],
   [shift | option | command, { n: 'New Bot', v: 'Paste and Match Style' }],
 ])
 
-export function shortcutConflict({ flags, key }: Chord) {
+export function shortcutConflict({ flags, key, value }: Chord) {
+  if (value === 'KeyM') return 'Choose Model'
   if (flags === command && /^[1-9]$/.test(key)) return 'Go to a pinned destination'
   return standard.get(flags)?.[key]
 }
@@ -145,7 +153,8 @@ export function dictationShortcut(stored: string | undefined, mac: boolean) {
   if (!mac || (stored !== undefined && typeof stored !== 'string')) return
   const match = /^(\d{1,7}):(.+)$/u.exec(stored ?? defaultDictationKey)
   const value = match && chord(Number(match[1]), match[2], mac)
-  return value && !shortcutConflict(value) ? value : undefined
+  // An older choice of this key keeps working. Settings says what else it does.
+  return value && (value.value === 'KeyM' || !shortcutConflict(value)) ? value : undefined
 }
 
 export function recordDictationKey(e: Input) {

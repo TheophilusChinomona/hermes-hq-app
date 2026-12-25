@@ -44,6 +44,7 @@ export function snapshot(state:State):Shelf {
 }
 
 export async function readRecent(get:ReadState,set:WriteState,readDraft:ReadDraft) {
+  void window.hq.call('offlineCopies',{on:get().prefs.offlineChats}).catch(()=>{})
   if (!get().prefs.offlineChats || get().bots.length) return
   const data=await window.hq.call('recentChats',undefined)
   if(!data || get().bots.length || !get().prefs.offlineChats)return
@@ -184,9 +185,10 @@ export function watchContinuity(get:ReadState, subscribe:Subscribe,warn:(msg:unk
       last = undefined
       clearTimeout(pending)
       pending=undefined
-      void window.hq.call('clearChats',undefined).catch(warn)
+      void window.hq.call('clearChats',undefined).then(()=>window.hq.call('offlineCopies',{on:false})).catch(warn)
       return
     }
+    if(!old.prefs.offlineChats && state.prefs.offlineChats)void window.hq.call('offlineCopies',{on:true}).catch(warn)
     if(!state.prefs.offlineChats || !t || state.status!=='online')return
     const backgroundSettled = threadList(state) !== threadList(old) && Object.keys(state.threads).some(key => {
       if (key === state.key) return false

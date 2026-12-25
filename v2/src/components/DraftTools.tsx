@@ -4,10 +4,12 @@ import {Link2,X} from 'lucide-react'
 import {Button,Dialog} from './ui'
 import {addLink,canEditDraft,get,openWebLink,toast,useHQ} from '../store'
 import {draftURL,shortLink,splitLinks} from '../shared/draftLinks'
+import {UserMarkdown} from './UserMarkdown'
 
-export function AddLink({chatKey,close}:{chatKey:string;close:()=>void}){
+/** `add` keeps the link in a draft this window's chats do not own. It throws when the link can't be added. */
+export function AddLink({chatKey,close,add}:{chatKey:string;close:()=>void;add?:(url:string)=>void}){
  const [text,write]=useState('')
- const locked=useHQ(s=>!canEditDraft(s.host,s.threads[chatKey]))
+ const locked=useHQ(s=>!add&&!canEditDraft(s.host,s.threads[chatKey]))
  const url=draftURL(text)
  const invalid=text.trim()&&!url
  return <Dialog header label={uiText("Add link")} onClose={close}
@@ -15,6 +17,10 @@ export function AddLink({chatKey,close}:{chatKey:string;close:()=>void}){
    <button className="primary" form="draft-link" type="submit" disabled={!url||locked}>{uiText("Attach")}</button></>}>
   <form id="draft-link" className="dialog-body link-form" onSubmit={e=>{
      e.preventDefault()
+     if(add){
+       if(url)try{add(url);close()}catch(error){toast(error)}
+       return
+     }
      const state=get(), thread=state.threads[chatKey]
      if(!url||!thread)return
      if(!canEditDraft(state.host,thread))return toast(uiText("This chat is read-only."))
@@ -35,8 +41,8 @@ export function DraftLink({url,remove}:{url:string;remove:()=>void}){
 }
 export function UserText({text}:{text:string}){
  const lifted=splitLinks(text)
- return <>{lifted.links.map(url=><button className="sent-link" key={url} title={url} onClick={()=>openWebLink(url)}>
-   <Link2 size={14}/><span className="ellipsis">{shortLink(url)}</span></button>)}{lifted.text}</>
+ return <>{lifted.links.map(url=><button className="sent-link" data-link={url} key={url} title={url} onClick={()=>openWebLink(url)}>
+   <Link2 size={14}/><span className="ellipsis">{shortLink(url)}</span></button>)}<UserMarkdown text={lifted.text}/></>
 }
 
 const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(max,n))

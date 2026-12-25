@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {busyMode,typedSend,oppositeMode} from '../src/shared/busyMode'
+import {availableMode,busyMode,typedSend,oppositeMode} from '../src/shared/busyMode'
 import {requestText} from '../src/shared/conversationText'
 import {ConversationModes,correctReply,questionGuidance} from '../electron/conversationModes'
 import type {Thread} from '../src/shared/types'
@@ -16,6 +16,7 @@ test('busy settings prefer a synced choice and a shortcut changes one plain mess
  assert.equal(busyMode({},'steer'),'steer')
  assert.equal(busyMode({'hqn.sendWhileBusy':'queue'},'auto'),'queue')
  assert.equal(busyMode({'hqn.sendWhileBusy':'garbage'},'auto'),'auto')
+ assert.deepEqual([availableMode('auto',true),availableMode('queue',true),availableMode('auto',false)],['steer','queue','auto'])
  assert.equal(oppositeMode('queue'),'steer')
  assert.equal(oppositeMode('auto'),'queue')
  assert.equal(typedSend(base,'auto')?.steerGeneration,7)
@@ -82,6 +83,13 @@ test('Auto tags only this account and chat after a matching start in either orde
   assert.equal(text(second),undefined)
  }finally{rmSync(root,{recursive:true,force:true})}
 })
+test('a waiting receipt blocks later steering even before the pending-queue event arrives', () => {
+ for (const delivery of ['queued','unknown'] as const) for (const mode of ['auto','steer','queue'] as const) {
+   const rows = [{id:'first',role:'user' as const,time:1,text:'First waiting message',delivery}]
+   assert.equal(typedSend({...base,rows},mode),undefined)
+ }
+})
+
 const ack={execution_generation:7,text:'correction'}
 const refused={...ack,status:'rejected',delivered:false}
 async function attempt(...responses:unknown[]){

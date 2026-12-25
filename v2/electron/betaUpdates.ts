@@ -1,5 +1,7 @@
+import { say } from './dialogText'
 import type { AutoUpdater, Dialog, MenuItem } from 'electron'
 import type { HostInfo } from '../src/shared/types'
+import { updaterFailure, type UpdaterFailure } from './updaterFailures'
 
 const itemId = 'beta-updates'
 const idleLabel = 'Check for Updates…'
@@ -86,6 +88,7 @@ export function betaUpdates(
   item: (id: string) => Pick<MenuItem, 'label' | 'enabled'> | null | undefined,
   notify?: (phase: HostInfo['appUpdate']) => void,
   load: typeof fetch = fetch,
+  record?: (failure: UpdaterFailure) => void,
 ) {
   // Focus, pins and active gateways can all replace the native application menu.
   // Keep the state here so a new item starts in the same phase as the old one.
@@ -96,6 +99,7 @@ export function betaUpdates(
   let prompting = false
   let phase: HostInfo['appUpdate']
   let flight = 0
+  let step: UpdaterFailure['phase'] = 'checking'
 
   function status(label: string, working = false, next?: HostInfo['appUpdate']) {
     state = { label, enabled: !working }
@@ -114,23 +118,26 @@ export function betaUpdates(
       void dialog.showMessageBox({
         type: 'info',
         noLink: true,
-        message: 'You’re up to date',
-        detail: 'HQ 2 Preview ' + cleanCopy(version) + ' is the latest beta.',
+        message: say('You’re up to date'),
+        detail: say('HQ 2 Preview %@ is the latest beta.', cleanCopy(version)),
       })
     }
     manual = false
   }
 
-  function failed() {
+  // Electron emits (Error, message). On macOS the NSError code and domain are
+  // properties of the Error. The dialog stays generic, so keep the cause here.
+  function failed(error?: unknown, message?: string) {
+    try { record?.(updaterFailure(version, step, error, message)) } catch { /* Recovery must remain usable. */ }
     expectedVersion = ''
     status(idleLabel)
     if (manual) {
       void dialog.showMessageBox({
         type: 'warning',
         noLink: true,
-        message: 'Couldn’t update HQ 2 Preview',
+        message: say('Couldn’t update HQ 2 Preview'),
         detail:
-          'Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.',
+          say('Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.'),
       })
     }
     manual = false
@@ -143,10 +150,10 @@ export function betaUpdates(
       const { response } = await dialog.showMessageBox({
         type: 'info',
         noLink: true,
-        message: 'HQ 2 Preview ' + cleanCopy(ready) + ' is ready',
+        message: say('HQ 2 Preview %@ is ready', cleanCopy(ready)),
         detail:
-          'Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.',
-        buttons: ['Restart and Install', 'Later'],
+          say('Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.'),
+        buttons: [say('Restart and Install'), say('Later')],
         defaultId: 1,
         cancelId: 1,
       })
@@ -158,11 +165,14 @@ export function betaUpdates(
 
   updater.on('error', failed)
   updater.on('update-not-available', upToDate)
-  updater.on('update-available', () => status('Downloading Update…', true, 'downloading'))
+  updater.on('update-available', () => {
+    step = 'downloading'
+    status('Downloading Update…', true, 'downloading')
+  })
   updater.on('update-downloaded', (_event, _notes, name) => {
     const label = typeof name === 'string' ? name.trim() : ''
     if (!expectedVersion || !versionPattern.test(label) || !isNewerBetaVersion(label, version) || label !== expectedVersion) {
-      failed()
+      failed(Error('Downloaded update has an unexpected version.'))
       return
     }
     ready = label
@@ -180,8 +190,9 @@ export function betaUpdates(
       return
     }
     manual = interactive
+    step = 'checking'
     if (!parseBetaVersion(version)) {
-      failed()
+      failed(Error('This version cannot check for updates.'))
       return
     }
     const feedUrl = 'https://gethqapp.com/beta/mac/arm64/' + version
@@ -202,7 +213,7 @@ export function betaUpdates(
       }
       if (!response.ok || response.redirected) {
         void response.body?.cancel().catch(() => {})
-        failed()
+        failed(Error('Update feed returned HTTP ' + response.status + '.'))
         return
       }
       const text = await readBoundedText(response, maxManifestBytes)
@@ -214,8 +225,8 @@ export function betaUpdates(
         configured = true
       }
       updater.checkForUpdates()
-    } catch {
-      if (flight === current) failed()
+    } catch (error) {
+      if (flight === current) failed(error)
     }
   }
 

@@ -3,12 +3,15 @@ import type { ReactNode } from 'react'
 import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CircleUserRound, KeyRound, Server, Plus, RefreshCw, Search, X } from 'lucide-react'
 import type { Bot, Ops } from '../shared/types'
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { errorText } from '../shared/identity'
 import { modal, openAgent, set, settings, startDraft, useHQ } from '../store'
 import { Brand } from './Brand'
 import { Face } from './Face'
 import { NousAccounts, type AccountTask } from './NousAccounts'
+import { onReturn, useFirstMatch } from './useFirstMatch'
 import { PageActionField } from './PageActionField'
+import { ToolActions } from './ToolActions'
 import { useAction } from './agent/Workspace'
 import { Button, Dialog, Feedback, Row, Section, Select, Spinner, Toggle, useResource } from './ui'
 import { mergeApps, providerGroups, providerName, searchApps, sortApps, tryPrompts, via, type AppEntry, type AppSource } from './appDirectory'
@@ -106,6 +109,20 @@ function Waiting({ quiet }: { quiet?: boolean }) {
 }
 
 export function ConnectApps({ bot }: { bot: Bot }) {
+  const everyone = useHQ((s) => s.bots)
+  const [target, pick] = useState(bot.id)
+  // The Bot it was opened from stays in the list, even when it is hidden.
+  const bots = everyone.filter((b) => !b.members && b.id !== 'all' && (!b.hidden || b.id === bot.id))
+  const chosen = bots.find((b) => b.id === target) ?? bot
+  // A finished search and place belong to the app list, not the Bot, but accounts and sign-ins don't carry over.
+  return <Apps key={chosen.id} bot={chosen} picker={bots.length > 1 && (
+    <div className="connect-for">
+      <span>{uiText('Connect for')}</span>
+      <Select label={uiText('Connect for')} value={chosen.id} options={bots.map((b): [string, string] => [b.id, b.name])} change={pick} />
+    </div>
+  )} />
+}
+function Apps({ bot, picker }: { bot: Bot; picker: ReactNode }) {
   const id = bot.id
   const data = useApps(id)
   const { apps } = data
@@ -120,6 +137,7 @@ export function ConnectApps({ bot }: { bot: Bot }) {
   const [fresh, celebrate] = useState('')
   const list = useRef<HTMLDivElement>(null)
   const header = useRef<HTMLDivElement>(null)
+  const openFirst = useFirstMatch(list, place ? '' : query, '[data-app]')
   const previous = useRef<{ id: string; top: number } | undefined>(undefined)
   const selected = place && 'id' in place ? apps.find((app) => app.id === place.id) : undefined
   const open = !!place
@@ -269,6 +287,7 @@ export function ConnectApps({ bot }: { bot: Bot }) {
       <div className="apps-header" ref={header}>
         {place && <Button plain icon={ArrowLeft} label={uiText('Back to apps')} onClick={back} />}
         <div className="apps-title">{!place && <h2 className="ellipsis">{uiText('Connect Apps')}</h2>}</div>
+        {!place && picker}
         {!place && <Button plain icon={RefreshCw} data-page-refresh label={uiText('Refresh apps')} size={16} onClick={data.refresh} />}
       </div>
       {place?.page === 'key' || (place?.page === 'setup' && selected?.setup) ? (
@@ -295,6 +314,7 @@ export function ConnectApps({ bot }: { bot: Bot }) {
                   type="search"
                   value={query}
                   onChange={(e) => narrow(() => type(e.target.value))}
+                  onKeyDown={onReturn(openFirst)}
                   placeholder={uiText('Search all apps')}
                 />
                 {query && <Button icon={X} label={uiText('Clear search')} plain onClick={() => narrow(() => type(''))} />}
@@ -358,7 +378,7 @@ export function ConnectApps({ bot }: { bot: Bot }) {
               </>
             )}
           </div>
-          <PageActionField page="connect-apps" query={query} search={(value) => narrow(() => type(value))} />
+          <PageActionField page="connect-apps" query={query} search={(value) => narrow(() => type(value))} first={openFirst} />
         </>
       )}
     </Dialog>
@@ -404,7 +424,7 @@ function AppPage(props: PageProps) {
             {waiting ? <Waiting /> : action(app)}
           </>
         )}
-        {error && <p role="alert" className="danger">{error}</p>}
+        {error && <p role="alert" className="danger">{errorWords(error)}</p>}
       </div>
       {connected && (
         <Section title={uiText('Try it')}>
@@ -629,7 +649,7 @@ function ComposioDetails({ bot, app, data, fresh, locked, waiting, report }: Pag
           <Row action={() => add(true)} right={<Plus size={16} />}>{uiText('Add another account')}</Row>
         ))}
         {!!details?.tools?.length && <Row action={() => showTools(!tools)}>{uiText(tools ? 'Hide what Bots can do' : 'See what Bots can do')}</Row>}
-        {tools && details?.tools?.map((tool, i) => <Row key={i} detail={tool.description}>{tool.name}</Row>)}
+        {tools && details?.tools && <ToolActions tools={details.tools} />}
       </Section>
     </>
   )
@@ -722,7 +742,7 @@ function Setup({ bot, app, project, ready }: {
         )}
         <Step n={app ? (source ? 3 : 4) : 3} title={app ? fill('Sign in to %@', name) : uiText('Save it')}>
           {app && <p>{uiText('HQ opens the sign-in page as soon as your key checks out.')}</p>}
-          {error && <p role="alert" className="danger">{error}</p>}
+          {error && <p role="alert" className="danger">{errorWords(error)}</p>}
           <button className="primary" disabled={!!step || (!source && !filled)}>{app ? fill('Continue to %@', name) : uiText('Update key')}</button>
           {step && <small role="status" className="connect-status"><Spinner size={13} /> {step}</small>}
         </Step>

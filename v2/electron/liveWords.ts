@@ -31,7 +31,7 @@ const validLanguage = (v: string) =>
   typeof v === 'string' && /^(system|[a-zA-Z]{2,3}([-_][a-zA-Z0-9]{2,8}){0,3})$/.test(v)
 const clean = (v: unknown) => string(v).replaceAll('\0', '').slice(0, 40000)
 
-function nativeCommand(packaged: boolean, mode: 'listen' | 'status' | 'install', lang: string) {
+export function nativeCommand(packaged: boolean, mode: 'listen' | 'status' | 'install' | 'languages', lang: string) {
   if (process.platform !== 'darwin' || !validLanguage(lang))
     throw Error('Select a language supported on this Mac.')
   return packaged

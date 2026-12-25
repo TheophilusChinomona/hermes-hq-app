@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -9,7 +9,7 @@ import { Files } from '../electron/files'
 import { tileOperations } from '../electron/tiles'
 import { tileDesign, versionFiles, type VersionStore } from '../electron/tile-versions'
 import { dashboardFile, parseDashboard } from '../src/shared/dashboard'
-import { tileReference, type Tile, type TilePage } from '../src/shared/tiles'
+import { tileReference, tileSource, type Tile, type TilePage } from '../src/shared/tiles'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 
 const pinsKey = 'hermes-hq-sync.pins'
@@ -37,7 +37,7 @@ function gateway(pins: Tile[]) {
   let document: Document = { v: 1, at: 20, data: { pins, pages: structuredClone(pages) } }
   let revision = 1
   let hidden = false
-  const connect = (grants?: ArtifactGrants) => {
+  const connect = (grants?: ArtifactGrants, files = new Files(''), confirm?: () => Promise<boolean>) => {
     const client = {
       async request(method: string, params: Record<string, any>) {
         if (method === 'profiles.list')
@@ -59,7 +59,16 @@ function gateway(pins: Tile[]) {
         return { ok: true, applied: { ui_meta: true, ui_meta_revisions: { [pinsKey]: revision } } }
       },
     } as unknown as GatewayClient
-    return tileOperations({ client: () => client }, new Files(''), grants)
+    return tileOperations(
+      { client: () => client },
+      files,
+      grants,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      confirm,
+    )
   }
   return {
     connect,
@@ -158,6 +167,127 @@ test('a background board read cannot retarget an already mounted preview to anot
     desktop.tiles({ action: 'job', id: first.id, jobId: 'daily', at: board.at }),
     /available Bot/,
   )
+})
+
+test('versions kept together land in order and name the one that shows on the pin', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qa19-keep-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const pin = filePin(join(dir, 'visits.html'))
+  await writeFile(pin.value, '<h1>Visits</h1>')
+  const server = gateway([pin])
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => Buffer.from(text),
+    decryptString: (data: Buffer) => data.toString(),
+  }
+  const grants = new ArtifactGrants(dir, cipher, () => 'owner')
+  ;(await grants.prepare(pin, pin.value))!()
+  const desktop = server.connect(grants)
+  await desktop.tiles({ action: 'list' })
+  const ref = { ...tileReference(pin), action: 'keep' } as const
+  const [before, after] = await Promise.all([
+    desktop.tileVersions({ ...ref, kind: 'outside' }),
+    desktop.tileVersions({ ...ref, kind: 'changed', what: 'Nothing new' }),
+  ])
+  assert.deepEqual([before.current, after.current, after.versions.length], [1, 1, 1])
+  assert.equal(server.data().pins[0].version, 1)
+  await writeFile(pin.value, '<h1>Visits by day</h1>')
+  await desktop.tileVersions({ ...ref, kind: 'changed', what: 'By day' })
+  assert.equal(server.data().pins[0].version, 2)
+  await assert.rejects(
+    desktop.pageVersions({ profile: 'studio', id: pin.value, action: 'keep', kind: 'made' }),
+    /saved file tile/,
+  )
+})
+
+test('a version kept while its tile moves to a new chat is still named on the pin', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qa19-moved-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const pin = { ...filePin(join(dir, 'visits.html')), version: 4 }
+  await writeFile(pin.value, '<h1>Visits</h1>')
+  const server = gateway([pin])
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => Buffer.from(text),
+    decryptString: (data: Buffer) => data.toString(),
+  }
+  const grants = new ArtifactGrants(dir, cipher, () => 'owner')
+  const files = new Files(dir)
+  files.track(
+    [{ id: 'made', role: 'assistant', time: 1, text: '', files: [{ path: pin.value }] }] as never,
+    undefined,
+    pin.profile,
+    pin.sessionId!,
+  )
+  const desktop = server.connect(grants, files)
+  const board = await desktop.tiles({ action: 'list' })
+  // The first copy is held back until the move to the new chat is saved.
+  const validate = files.validate.bind(files)
+  let moved!: () => void
+  const move = new Promise<void>((done) => (moved = done))
+  files.validate = async (...args) => {
+    await move
+    return validate(...args)
+  }
+  const ref = { ...tileReference(pin), action: 'keep' } as const
+  const keeping = desktop.tileVersions({ ...ref, kind: 'changed', what: 'By day' })
+  await desktop.tiles({
+    action: 'chat',
+    id: pin.id,
+    expectedSource: tileSource(pin),
+    sessionId: 'studio-revision',
+    sessionTitle: 'Change',
+    at: board.at,
+    expectedRevision: board.revision,
+  })
+  moved()
+  assert.equal((await keeping).current, 1)
+  assert.equal(server.data().pins[0].version, 1)
+  assert.equal(server.data().pins[0].sessionId, 'studio-revision')
+  // A tile pinned again in its place is another tile.
+  server.data().pins[0].pinnedAt++
+  await desktop.tiles({ action: 'list' })
+  await assert.rejects(desktop.tileVersions({ ...ref, kind: 'outside' }), /This tile changed/)
+})
+
+test('a page its Bot rewrote keeps its version by itself, and its preview still needs a new choice', async (t) => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'qa19-rewrite-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const pin = filePin(join(dir, 'visits.html'))
+  await writeFile(pin.value, '<h1>Visits</h1>')
+  const cipher = {
+    isEncryptionAvailable: () => true,
+    encryptString: (text: string) => Buffer.from(text),
+    decryptString: (data: Buffer) => data.toString(),
+  }
+  const grants = new ArtifactGrants(dir, cipher, () => 'owner')
+  ;(await grants.prepare(pin, pin.value))!()
+  const files = new Files(dir)
+  let asked = 0
+  const desktop = gateway([pin]).connect(grants, files, async () => {
+    asked++
+    return false
+  })
+  await desktop.tiles({ action: 'list' })
+  const ref = { ...tileReference(pin), action: 'keep' } as const
+  await desktop.tileVersions({ ...ref, kind: 'outside' })
+  // Hermes writes a new file and moves it over the old one.
+  await writeFile(pin.value + '.new', '<h1>Visits by day</h1>')
+  await rename(pin.value + '.new', pin.value)
+  await assert.rejects(desktop.tileVersions({ ...ref, kind: 'changed' }), /This file changed/)
+  files.track(
+    [{ id: 'done', role: 'assistant', time: 1, text: '', files: [{ path: pin.value }] }] as never,
+    undefined,
+    pin.profile,
+    'other-chat',
+  )
+  const kept = await desktop.tileVersions({ ...ref, kind: 'changed', what: 'By day' })
+  assert.deepEqual(
+    kept.versions.map((v) => v.kind),
+    ['first', 'changed'],
+  )
+  await assert.rejects(desktop.tilePreview(tileReference(pin)), /This file changed/)
+  assert.equal(asked, 0)
 })
 
 test('native and desktop copies of generated HTML can be previewed and restored across a data refresh', async (t) => {

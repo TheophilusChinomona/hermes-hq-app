@@ -33,6 +33,7 @@ test('chat, writing and creation menus keep separate jobs and fit the compact wi
         'New chat',
         'Branch chat',
         'Threads',
+        'Read Replies Aloud',
         'Files',
         'Watch browser',
         'View screen',

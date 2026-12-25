@@ -6,6 +6,7 @@ import {
   parts,
   pick,
   rows,
+  sentence,
   strings,
   text,
   textField,
@@ -20,6 +21,7 @@ import { installedPlugin } from './plugins'
 import { memoryImport } from './migration'
 
 export const slot = (base: Config) => text(at(base.value, 'plugins', 'slots', 'memory')) || 'memory-core'
+const engineName = (id: string) => (id === 'none' ? 'Off' : id === 'memory-core' ? 'Built in' : id)
 const healthMethod = 'doctor.memory.status'
 const wrongAgent = (value: unknown, agentId: string) => value !== undefined && value !== agentId
 const agentChanged = 'This section changed. Refresh and try again.'
@@ -52,10 +54,11 @@ function showHealth(p: Page, d: Data, probe: boolean) {
           emb.cached === true ? 'Cached' : '',
           emb.error,
         )
+  const broken = !!d.error || emb.ok === false || /error|fail|unhealthy/i.test(text(h.status))
   p.group('Memory health', [
-    row(
-      label(d, 'provider', 'agentId') || p.profile,
-      parts(detail, d.error, runtime.engine, runtime.backend, runtime.modelId, runtime.buildInfo),
+    { ...row(
+      'Memory search',
+      parts(sentence(d.provider), detail, d.error, runtime.engine, runtime.backend, runtime.modelId, runtime.buildInfo),
       probe &&
         !d.health &&
         d.searchRuntimeRegistered !== false &&
@@ -77,7 +80,9 @@ function showHealth(p: Page, d: Data, probe: boolean) {
             },
           },
         ),
-    ),
+      ),
+      status: broken ? { label: 'Problem', tone: 'bad' } : emb.ok === true ? { label: 'Ready', tone: 'good' } : undefined,
+    },
   ])
 }
 function preview(p: Page, hit: Data, name: string, first: number, last: number, source: string) {
@@ -246,7 +251,7 @@ export async function memorySettings(p: Page) {
     p.group('Gateway preferences', [
       row(
         'Memory engine',
-        current === 'none' ? 'Off' : current,
+        engineName(current),
         patch(
           p,
           base,
@@ -256,7 +261,7 @@ export async function memorySettings(p: Page) {
             pick(
               'engine',
               'Engine',
-              ids.map((id) => [id, id === 'none' ? 'Off' : id]),
+              ids.map((id) => [id, engineName(id)]),
               current,
             ),
           ],
@@ -265,7 +270,7 @@ export async function memorySettings(p: Page) {
       ),
       row(
         'Citations',
-        parts(citations, active ? 'Active Memory · ' + (text(prefs.mode) || 'escalate') : ''),
+        parts(sentence(citations), active ? 'Active Memory: ' + (text(prefs.mode) || 'escalate') : ''),
         patch(
           p,
           base,

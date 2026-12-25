@@ -510,6 +510,18 @@ svg {
   animation: toast-enter var(--motion-fade) var(--ease-snap);
   overflow-wrap: anywhere;
 }
+/* Clear of what floats above the message field. */
+.toast.with-action {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-standard);
+  bottom: 136px;
+}
+.toast .link {
+  flex: none;
+  color: var(--accent-ink);
+  font-weight: 550;
+}
 .view-menu {
   min-width: 0;
   font-size: var(--type-title);
@@ -1045,6 +1057,12 @@ progress::-webkit-progress-value {
   to { outline-offset: 3px; outline-color: color-mix(in srgb, var(--blue) 64%, transparent); }
 }
 
+/* The result that Return opens from a page's search field. */
+[data-first-match]:not(:focus-visible) {
+  outline: 2px solid color-mix(in srgb, var(--accent-ink) 55%, transparent);
+  outline-offset: -2px;
+  border-radius: var(--radius-small);
+}
 .search-match {
   background: var(--accent-faint);
   color: var(--text);

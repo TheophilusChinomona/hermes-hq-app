@@ -1,4 +1,5 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import {useState,type ReactNode} from 'react'
 import {Pin,PinOff,Search} from 'lucide-react'
 import {noCriteria,detailJSON,type Analytics,type SessionCriteria,type ReportSession} from '../../shared/clawAnalytics'
@@ -18,7 +19,7 @@ export function UsageExport({build,name,children}:{build:()=>string;name:string;
   }
   return <>
     <button className="secondary" disabled={busy} onClick={save}>{children}</button>
-    {error&&<span role="alert">{error}</span>}
+    {error&&<span role="alert">{errorWords(error)}</span>}
   </>
 }
 

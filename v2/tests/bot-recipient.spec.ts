@@ -57,7 +57,11 @@ for (const scheme of ['light', 'dark'] as const) {
       await expect(group).toContainText('/opt/demo/allgw-{01-menu,02-bots,03-chat}.png')
       await expect(chat.locator('.file-chip')).toHaveCount(0)
       await group.locator(':scope > summary').click()
-      await expect(chat.locator('.message.user .user-content').last()).toHaveText(request)
+      // Inline code is drawn. Every other word stays as it was typed.
+      await expect(chat.locator('.message.user .user-content').last()).toHaveText(request.replaceAll('`', ''))
+      await expect(chat.locator('.message.user .user-content code').last()).toHaveText(
+        '/opt/demo/allgw-{01-menu,02-bots,03-chat}.png',
+      )
       await page.evaluate(() => {
         const settings = JSON.parse(localStorage.getItem('hq.settings') || '{}')
         localStorage.setItem(

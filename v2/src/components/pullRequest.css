@@ -1,0 +1,9 @@
+.pull-request-mark[data-state='open'] {
+  color: var(--syntax-string);
+}
+.pull-request-mark[data-state='merged'] {
+  color: var(--syntax-title);
+}
+.pull-request-mark[data-state='closed'] {
+  color: var(--danger);
+}

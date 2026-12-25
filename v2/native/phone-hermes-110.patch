@@ -12967,7 +12967,7 @@ diff --git a/HermesKit/Groups/GroupModels.swift b/HermesKit/Groups/GroupModels.s
 index c36209e..362b489 100644
 --- a/HermesKit/Groups/GroupModels.swift
 +++ b/HermesKit/Groups/GroupModels.swift
-@@ -258,6 +258,13 @@ nonisolated struct HostedPendingAction: Hashable, Sendable, Identifiable {
+@@ -258,6 +258,15 @@ nonisolated struct HostedPendingAction: Hashable, Sendable, Identifiable {
      var command: String?
      var description: String?
      var choices: [String] = []
@@ -12976,15 +12976,18 @@ index c36209e..362b489 100644
 +    var approvalKind: ApprovalKind = .command
 +    var details = ApprovalDetails()
 +    var expiresAt: Double?
++    // Preserve a list on the room row independently so changing it invalidates a pending tap.
++    var outerJobs: JSONValue?
 +    /// `groups.approve` can't name jobs, so an allow here would save every one: they are chosen in the bot's own chat.
-+    var choosesJobs: Bool { !details.jobs.isEmpty || details.jobsUnreadable }
++    var choosesJobs: Bool { outerJobs != nil || !details.jobs.isEmpty || details.jobsUnreadable }
  
      var id: String { "\(kind):\(taskId):\(executionGeneration):\(requestId ?? "")" }
      var isApproval: Bool { kind == "approval" }
-@@ -303,6 +310,11 @@ nonisolated struct HostedPendingAction: Hashable, Sendable, Identifiable {
+@@ -303,6 +312,12 @@ nonisolated struct HostedPendingAction: Hashable, Sendable, Identifiable {
              description: approval?["description"]?.string,
              choices: choices
          )
++        if isApproval, let jobs = json["jobs"], !jobs.isNull { outerJobs = jobs }
 +        if let approval {
 +            approvalKind = ApprovalDetails.kind(of: approval)
 +            details = ApprovalDetails(approval)

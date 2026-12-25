@@ -1,0 +1,113 @@
+.talk-place:not(:empty) {
+  margin-bottom: var(--gap-compact);
+}
+/* In its own chat the bar has the message field's edges. */
+.talk-place > .talk-bar {
+  border-radius: var(--radius-composer);
+  box-shadow: var(--composer-shadow);
+  min-width: 0;
+}
+.talk-bar > :is(.icon-button, svg, button) {
+  flex: none;
+}
+.talk-bar > .talk-words {
+  flex: 3;
+  color: var(--muted);
+}
+.talk-bar:not(.floating-call, .stopped) > [role='status'] {
+  flex: 0 1 auto;
+}
+.talk-time {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.talk-sign {
+  color: var(--accent-ink);
+  margin-inline-start: 6px;
+}
+.talk-bar > .talk-level {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  margin-inline-start: 6px;
+}
+.talk-level i {
+  width: 3px;
+  height: 18px;
+  border-radius: 2px;
+  background: var(--accent-ink);
+  transition: transform 90ms linear;
+}
+@media (prefers-reduced-motion: reduce) {
+  .talk-level i {
+    transition: none;
+  }
+}
+.talk-place > .talk-bar.stopped {
+  flex-wrap: wrap;
+}
+.talk-bar.stopped > [role='status'] {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 200px;
+  gap: 2px;
+  user-select: text;
+}
+.talk-bar.stopped > [role='status'] :is(span, small) {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.talk-bar.stopped > svg {
+  margin-inline-start: 6px;
+}
+.talk-bar.stopped > svg.paused {
+  color: var(--more-orange);
+}
+.talk-bar.stopped > svg.stopped {
+  color: var(--danger);
+}
+.voice-ended {
+  margin: 0 0 var(--gap-compact);
+  text-align: center;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.voice-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-compact);
+  margin-bottom: var(--gap-compact);
+  padding: var(--gap-compact) 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-composer);
+  background: var(--surface);
+  font-size: var(--type-control);
+  animation: enter var(--motion-menu) var(--ease-snap);
+}
+.voice-tip > svg {
+  flex: none;
+  margin-top: 6px;
+  color: var(--accent-ink);
+}
+.voice-tip > span {
+  flex: 1;
+  align-self: center;
+  color: var(--muted);
+}
+.composer-dock:has(.jump) .voice-tip {
+  display: none;
+}
+.talk-time.ending,
+.dictation-left {
+  color: var(--more-orange);
+}
+.dictation-left {
+  white-space: nowrap;
+}
+.voice-tip strong {
+  color: var(--text);
+  font-weight: 550;
+}

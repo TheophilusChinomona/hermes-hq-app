@@ -356,11 +356,202 @@ test('QA16 approvals and Needs You fence changed digests and competing taps agai
     buttons.forEach((b) => b.click())
   })
   await expect.poll(answers).toHaveLength(1)
-  await expect(first).toContainText('No pending requests')
+  await expect(first).toContainText('No Approvals Waiting')
   await expect(second).toContainText('No pending requests')
   expect(answers()).toMatchObject([
     { profile: 'jasper', params: { session_id: sid, prompt_id: 'proof', choice: 'once' } },
   ])
+  expect(sent(server)).toEqual([])
+})
+
+test('QA16 the approvals card answers every request, questions too, also in a chat not opened yet', async ({
+  hq: { page, server },
+}) => {
+  server.liveSessions.add('atlas-main')
+  server.pendingQuestions.set('atlas-main', {
+    kind: 'approval',
+    prompt_id: 'away',
+    description: 'Move notes?',
+    command: 'mv notes',
+    choices: ['once', 'deny'],
+    execution_generation: 1,
+  })
+  await jasper(page)
+  await seed(page, [item('approvals', 'Decisions')])
+  const decisions = card(page, 'Decisions')
+  await expect(decisions).toContainText('1 waiting')
+  // Its words are read in the background. Nothing is selected or answered.
+  await expect(decisions).toContainText('mv notes')
+  await expect(decisions).not.toContainText('Status unconfirmed. Open chat to review.')
+  await expect(favorites(page)).toBeVisible()
+  server.send('jasper', 'jasper-main', 'clarify.request', {
+    prompt_id: 'color',
+    reason: 'The proof needs a cover.',
+    question: 'Which color should the cover be?',
+    choices: ['Blue', 'Green'],
+  })
+  await expect(decisions).toContainText('2 waiting')
+  await decisions.getByText('Green', { exact: true }).click()
+  const submit = button(decisions, 'Submit')
+  if (await submit.isVisible()) await submit.click()
+  await expect
+    .poll(() => server.calls.filter((c) => c.method === 'clarify.respond'))
+    .toMatchObject([
+      { profile: 'jasper', params: { session_id: 'jasper-main', prompt_id: 'color', answer: 'Green' } },
+    ])
+  await expect(decisions).toContainText('1 waiting')
+  await decisions.getByRole('button', { name: /^Open Atlas/ }).click()
+  await expect(
+    page.getByRole('group', { name: 'Hermes request' }).getByText('mv notes').first(),
+  ).toBeVisible()
+  expect(server.calls.filter((c) => c.method === 'approval.respond')).toEqual([])
+})
+
+test('QA16 a chat not opened yet, and a second request in one chat, are answered from the card', async ({
+  hq: { page, server },
+}) => {
+  const approval = (id: string, command: string) => ({
+    prompt_id: id,
+    description: command,
+    command,
+    choices: ['once', 'deny'],
+  })
+  server.liveSessions.add('atlas-main')
+  server.pendingQuestions.set('atlas-main', { kind: 'approval', execution_generation: 1, ...approval('away', 'mv notes') })
+  await jasper(page)
+  await seed(page, [item('approvals', 'Decisions')])
+  const decisions = card(page, 'Decisions')
+  const away = decisions.getByRole('region', { name: 'Atlas' })
+  await expect(away).toContainText('mv notes')
+  server.send('jasper', 'jasper-main', 'approval.request', approval('first', 'cp proof'))
+  server.send('jasper', 'jasper-main', 'approval.request', approval('second', 'cp cover'))
+  await expect(decisions).toContainText('3 waiting')
+  const second = decisions.getByRole('region', { name: 'Jasper' }).filter({ hasText: 'cp cover' })
+  await expect(second.getByRole('button', { name: /^Next request/ })).toHaveCount(0)
+  await button(second, 'Deny').click()
+  const answers = () =>
+    server.calls
+      .filter((c) => c.method === 'approval.respond')
+      .map((c) => [c.profile, c.params.session_id, c.params.prompt_id, c.params.choice])
+  await expect.poll(answers).toEqual([['jasper', 'jasper-main', 'second', 'deny']])
+  await button(away, 'Allow once').click()
+  await expect.poll(answers).toEqual([
+    ['jasper', 'jasper-main', 'second', 'deny'],
+    ['atlas', 'atlas-main', 'away', 'once'],
+  ])
+  await expect(away).toHaveCount(0)
+  await expect(favorites(page)).toBeVisible()
+})
+
+test('QA16 Needs You lists failed and overdue jobs of every Bot and names a Bot it could not check', async ({
+  hq: { page, server },
+}) => {
+  const job = (job_id: string, name: string, extra = {}) => ({
+    job_id,
+    name,
+    schedule: '0 8 * * *',
+    state: 'scheduled',
+    enabled: true,
+    last_status: 'ok',
+    ...extra,
+  })
+  server.jobs.set('atlas', [
+    job('late', 'Water the plants', { next_run_at: new Date(Date.now() - 3_600_000).toISOString() }),
+    job('fine', 'Tidy notes'),
+  ])
+  const brief = job('brief', 'Morning briefing', { last_status: 'error' })
+  server.jobs.set('jasper', [brief])
+  await jasper(page)
+  await seed(page, [item('needs-you', 'Attention', { size: 'large' })])
+  const attention = card(page, 'Attention')
+  await expect(attention).toContainText('Water the plants')
+  await expect(attention).toContainText('Atlas · Overdue')
+  await expect(attention).toContainText('Jasper · Last run failed')
+  await expect(attention).not.toContainText('Tidy notes')
+  const late = attention.locator('.qa-job', { hasText: 'Water the plants' })
+  await button(late, 'Retry job').click()
+  await expect(button(late, 'Confirm run')).toBeVisible()
+  await button(late, 'Cancel').click()
+  server.jobs.set('atlas', [])
+  brief.last_status = 'ok'
+  await button(favorites(page), 'Refresh cards').click()
+  await expect(attention).toContainText('No failed or overdue jobs.')
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (profile === 'atlas' && method === 'cron.manage') throw Error('Scheduler unavailable')
+    return answer(profile, method, params)
+  }
+  await button(favorites(page), 'Refresh cards').click()
+  await expect(attention).toContainText('Could not load jobs for Atlas.')
+  await expect(attention).not.toContainText('No failed or overdue jobs.')
+  server.answer = answer
+  server.jobs.set('atlas', [job('late', 'Water the plants', { state: 'error' })])
+  await button(favorites(page), 'Refresh cards').click()
+  await button(attention, 'Water the plants').click()
+  await expect(page.locator('.jobs-workspace')).toContainText('Water the plants')
+})
+
+test('QA16 a right-click or Shift+F10 opens, resizes, duplicates, moves and removes one card', async ({
+  hq: { page, server },
+}) => {
+  await jasper(page)
+  await seed(page, [
+    item('send', 'Daily note', { message: 'Hello' }),
+    item('usage', 'Spend'),
+    item('section', 'Studio'),
+    item('tasks', 'List'),
+  ])
+  const menu = page.getByRole('menu')
+  const choose = (name: string, role: 'menuitem' | 'menuitemradio' = 'menuitem') =>
+    menu.getByRole(role, { name, exact: true }).click()
+  await card(page, 'Daily note').click({ button: 'right' })
+  await expect(menu.getByRole('menuitemradio', { name: 'Small' })).toHaveAttribute('aria-checked', 'true')
+  await expect(menu.getByRole('menuitem', { name: 'Open' })).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('card-menu.png') })
+  await choose('Wide', 'menuitemradio')
+  await expect(card(page, 'Daily note')).toHaveAttribute('data-size', 'wide')
+  await card(page, 'Daily note').click({ button: 'right' })
+  await choose('Short', 'menuitemradio')
+  await expect(card(page, 'Daily note')).toHaveAttribute('data-short', 'true')
+  await button(card(page, 'Daily note'), 'Daily note').press('Shift+F10')
+  await choose('Duplicate')
+  await expect(card(page, 'Daily note Copy')).toBeVisible()
+  expect((await stored(page)).map((t) => t.name)).toEqual([
+    'Daily note',
+    'Daily note Copy',
+    'Spend',
+    'Studio',
+    'List',
+  ])
+  await card(page, 'Daily note Copy').click({ button: 'right' })
+  await choose('Move to Page')
+  await choose('Home', 'menuitemradio')
+  await expect(card(page, 'Daily note Copy')).toHaveCount(0)
+  expect((await stored(page))[1].pageId).toBeUndefined()
+  await card(page, 'Studio').click({ button: 'right' })
+  await choose('Collapse Section')
+  await expect(card(page, 'List')).toHaveCount(0)
+  await card(page, 'Studio').click({ button: 'right' })
+  await choose('Expand Section')
+  await card(page, 'Daily note').click({ button: 'right' })
+  await choose('Edit…')
+  await dialog(page, 'Edit Send Message').getByRole('button', { name: 'Cancel' }).click()
+  await card(page, 'Daily note').click({ button: 'right' })
+  await choose('Remove')
+  await expect(card(page, 'Daily note')).toHaveCount(0)
+  await button(favorites(page), 'Undo').click()
+  await expect(card(page, 'Daily note')).toBeVisible()
+  await card(page, 'Spend').click({ button: 'right' })
+  await expect(menu.getByRole('menuitemradio', { name: 'Vertical' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await card(page, 'List').locator('h3').click({ button: 'right' })
+  await choose('Open')
+  await expect(page.getByRole('main', { name: 'Tasks' })).toBeVisible()
+  await pinned(page)
+  await seed(page, [item('gateway-status', 'Report')], {}, false)
+  await card(page, 'Report').locator('h3').click({ button: 'right' })
+  await choose('Open')
+  await expect(page.getByRole('button', { name: 'Review Restart gateway', exact: true })).toBeVisible()
   expect(sent(server)).toEqual([])
 })
 
@@ -447,8 +638,9 @@ test('QA16 voice memo, Talk, Bot Status and dictated Quick Ask use only the chos
   await expect(page.locator('.chat-title')).toContainText('Atlas')
   await pinned(page)
   await button(card(page, 'Speak'), 'Speak').click()
-  const talk = dialog(page, 'Voice chat')
-  await expect(talk).toContainText('Listening')
+  // A conversation opens above the message field, in the Bot's own chat.
+  const talk = page.locator('.composer-container').getByRole('group', { name: 'Voice chat', exact: true })
+  await expect(talk).toContainText('Atlas · Listening')
   await expect(page.locator('html')).toHaveAttribute('data-live', '1')
   await button(talk, 'End call').click()
   await expect(page.locator('html')).toHaveAttribute('data-live', '0')

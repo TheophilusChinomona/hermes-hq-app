@@ -4,6 +4,7 @@
 
 import { containsThreadHistory } from '../shared/userText'
 import { humanPreview, silentAnswer } from '../shared/conversationText'
+import { cutPhoneNote } from '../shared/phoneNote'
 import { assistantMedia } from '../shared/mediaText'
 import { aroundCode } from '../shared/inlineCode'
 
@@ -60,7 +61,7 @@ function plainProse(text: string) {
 
 /** Keep Markdown intact until the list or notification has applied its own formatting. */
 export function previewSource(raw: string | null | undefined): string {
-  const value = humanPreview(String(raw ?? ''))
+  const value = humanPreview(cutPhoneNote(String(raw ?? '')))
   if (!value || containsThreadHistory(value) || silentAnswer(value) || DELIVERY.test(value)) return ''
   if (MODEL_SWITCH.test(value)) return 'Model changed'
   return assistantMedia(value).text.replace(SCHEDULER, '').replace(NOTE, ' ').replace(SENTINEL, ' ').trim()

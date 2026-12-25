@@ -1,0 +1,119 @@
+import { onThisComputer } from './computer'
+import { uiText, language } from './localization'
+
+// Written for the Mac and also shown on Windows and Linux. Messages about a gateway’s own Mac stay out of this list.
+export const deviceMessages = [
+  'This feature needs the local Hermes Agent source installation and a matching profile on this Mac.',
+  'Connect the gateway’s project on this Mac first.',
+  'Forgot the key on this Mac. Bot access and connected apps are unchanged.',
+  'Give this project a short name on this Mac.',
+  'This Mac can no longer read that folder. Choose it again in Edit.',
+  'Choose two to six different Bots from this Mac.',
+  'Select a language supported on this Mac.',
+  'Cannot start the sign-in callback on this Mac.',
+  'This Mac couldn’t save the call update. Keep HQ open and check secure storage.',
+  'This Mac is read-only.',
+  'Could not read this account. Unlock secure storage on this Mac and try again.',
+  'Unlock secure storage on this Mac and try again.',
+  'Could not open this Mac’s SSH key.',
+  'A sync record exceeds 60 KB. Changes are saved on this Mac.',
+]
+const system = typeof navigator === 'undefined' || /Mac/.test(navigator.platform) ? 'darwin' : 'other'
+
+// Messages the main process builds around a name or a number. Each %@ is that value,
+// and it shows as it came. The more exact lines go first.
+export const valueMessages = [
+  'Finish pending replies and requests in %@ first.',
+  'Remove %@ bytes to save.',
+  'Enter a whole number from %@ to %@.',
+  'Choose a listed answer or enter your own for %@.',
+  'Answer %@ before submitting.',
+  'Check the name and value on line %@.',
+  'Close the quotes on line %@.',
+  '%@ occurs more than once. Keep the intended value.',
+  'The new key is saved, but could not be updated for %@. Review it in Vault & keys.',
+  'Some grants could not be confirmed for %@. Refresh before retrying.',
+  'Hermes took too long to respond for %@. Check that Hermes Agent is running.',
+  'Hermes didn’t start for %@. Run "hermes doctor" in Terminal and try again.',
+  'Hermes isn’t running for %@. Click Start Hermes to launch it.',
+  '%@ changed or is missing. Choose it again.',
+  '%@ has changed. Attach it again.',
+  '%@ changed. Choose it again.',
+  'Attach %@ again before sending.',
+  'Hermes could not confirm the upload of %@.',
+  'The gateway couldn’t confirm the upload of %@.',
+  'Hermes could not attach %@',
+  'Enter up to %@ characters without a leading dash.',
+  'Use a bot name between 1 and %@ characters.',
+  'Allow %@ access in System Settings, then try again.',
+  'Choose up to %@ more files.',
+  '%@ is too large for this OpenClaw gateway.',
+  'Wait %@ seconds before checking again.',
+  'This profile does not allow calls to %@.',
+  'Choose %@ again.',
+  'Saved for @%@',
+  'Removed for @%@',
+  'Signed in to %@.',
+  'Signed in as %@',
+  'Refresh %@ before continuing.',
+  '%@ doesn’t take arguments.',
+  'Approval mode updated for %@',
+  'Filled %@ field.',
+  'Filled %@ fields.',
+  'Sent to %@',
+  'Imported %@ setting.',
+  'Imported %@ settings.',
+  'Reset %@ setting.',
+  'Reset %@ settings.',
+  '%@ of %@ confirmed. Check the remaining records before retrying.',
+  '%@ of %@ confirmed · Check %@',
+  '%@ of %@ confirmed',
+  '%@ of %@ saved. Check %@ on the gateway before retrying.',
+]
+// These end with another error, which reads in the same language.
+export const chainedMessages = [
+  'Imported %@ of %@. Review the rest and try again. %@',
+  'Job created. Check the first run in Jobs. %@',
+  'Stopped at step %@ · %@',
+]
+// These name a field of one of HQ’s own forms, so the name reads as it does on the form.
+// A form’s names start with a capital, which keeps a server’s sentence such as “Check your key.” out.
+export const fieldMessages = [
+  'Check the value for %@.',
+  'Check the range for %@.',
+  'Enter valid JSON for %@.',
+  'Invalid value for %@.',
+  '%@ must be a whole number from %@ to %@.',
+  'Check %@.',
+  'Enter %@.',
+  'Choose %@.',
+]
+const plain = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const shape = (key: string, value: string) => ({
+  key,
+  shape: RegExp('^' + key.split('%@').map(plain).join(value) + '$', 'su'),
+})
+const shapes = [
+  ...chainedMessages.map((key) => shape(key, '(.+?)')),
+  ...valueMessages.map((key) => shape(key, '(.+)')),
+  ...fieldMessages.map((key) => shape(key, '([\\p{Lu}\\d](?:(?![.!?] ).){0,119})')),
+]
+
+/** An error or a status line from the main process, in the language of the interface.
+ *  Text that is not HQ’s own, such as a server’s answer, stays as it came. */
+export function errorWords(text: string | undefined, locale = language, platform = system): string {
+  if (text && deviceMessages.includes(text)) text = onThisComputer(text, platform)
+  if (!text || locale === 'en') return text ?? ''
+  const words = uiText(text, locale)
+  if (words !== text) return words
+  for (const { key, shape } of shapes) {
+    const values = shape.exec(text)?.slice(1)
+    if (values && chainedMessages.includes(key)) values.push(errorWords(values.pop(), locale, platform))
+    else if (values && fieldMessages.includes(key))
+      values.forEach((value, i) => {
+        values[i] = uiText(value, locale)
+      })
+    if (values) return uiText(key, locale).replace(/%@/g, () => values.shift() ?? '')
+  }
+  return text
+}

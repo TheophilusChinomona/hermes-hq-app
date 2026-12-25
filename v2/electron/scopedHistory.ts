@@ -43,7 +43,10 @@ export async function scopedHistory(service:GatewayHttp,{profile,query,scope,cur
      seen.add(id)
      sessions.push({session_id:id,id:root,resolved_id:id,title,preview,source:string(r.source)||null,
        started_at:Number(r.started_at)||null,last_active_at:Number.isFinite(active)?active:null,
+       ...(string(r.cwd)?{cwd:string(r.cwd)}:{}),...(string(r.git_branch)?{git_branch:string(r.git_branch)}:{}),
        ...(typeof r.last_read_at==='number'?{last_read_at:r.last_read_at}:{}),
+       ...(string(r.cwd)?{cwd:string(r.cwd)}:{}),...(string(r.git_branch)?{git_branch:string(r.git_branch)}:{}),
+       ...(string(r.handoff_platform)?{handoff_platform:string(r.handoff_platform),handoff_state:string(r.handoff_state)}:{}),
        pinned:!!r.pinned,unread:!!r.unread,message_count:Number(r.message_count)||0,running:r.running===true})
      if(sessions.length===50)return {scope:'stored',sessions,next_cursor:offset<total?String(offset):null}
    }

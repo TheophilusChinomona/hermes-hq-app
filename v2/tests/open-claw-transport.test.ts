@@ -11,6 +11,7 @@ import tls from 'node:tls'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { setNetworkProxy } from '../electron/networkProxy'
 import { observerUrl, socket as openLiveSocket } from '../electron/claw/liveSocket'
+import { unencryptedOpenClaw } from '../src/shared/openClaw'
 import type { Page as ClawPage } from '../electron/claw/page'
 import {
   classifyOpenClawConnectError,
@@ -53,14 +54,23 @@ async function fake(
   return 'ws://127.0.0.1:' + address.port
 }
 
-test('OpenClaw addresses preserve a secure reverse proxy path and confine plaintext to loopback', () => {
+test('OpenClaw addresses preserve a secure reverse proxy path and confine plaintext to loopback and private networks', () => {
   assert.equal(openClawAddress(' https://team.example:443/team/gateway '), 'wss://team.example/team/gateway')
   assert.equal(openClawAddress('http://localhost:18789'), 'ws://127.0.0.1:18789/')
   assert.equal(openClawAddress('ws://[::1]:18789'), 'ws://[::1]:18789/')
+  // A home network may carry plaintext, but it is not this computer, so sign-in warns.
+  for (const host of ['192.168.0.2', '10.0.0.4', '100.64.0.9', 'studio.local', '[fd00::2]']) {
+    assert.equal(openClawAddress('http://' + host + ':18789'), 'ws://' + host + ':18789/')
+    assert(unencryptedOpenClaw('ws://' + host + ':18789/'))
+  }
+  for (const address of ['ws://127.0.0.1:18789/', 'ws://[::1]:18789/', 'wss://studio.local/']) assert(!unencryptedOpenClaw(address))
   for (const raw of [
     'http://remote.example',
     'ws://localhost.example',
-    'ws://192.168.0.2:18789',
+    'ws://203.0.113.7:18789',
+    'ws://172.32.0.1:18789',
+    'ws://[2001:db8::1]:18789',
+    'ws://studio:18789',
     'wss://user:fictional-password@team.example',
     'wss://team.example?token=fictional-password',
     'wss://team.example/#fictional-password',

@@ -1,6 +1,6 @@
 import { record } from '../../src/shared/identity'
-import { date, label, longField, parts, rows, strings, text, type Data } from './fields'
-import { body, row, screen, type Page } from './page'
+import { chip, count, date, dayName, label, longField, parts, rows, sentence, some, strings, text, type Data } from './fields'
+import { body, row, screen, worded, type Page } from './page'
 import { decoded, picture } from './transfers'
 import { installedPlugin } from './plugins'
 
@@ -41,9 +41,15 @@ function card(p: Page, d: Data) {
       ),
   )
 }
+// The gateway names a day 2026-12-24. Noon keeps it that day in every time zone.
+const dayTitle = (day: string) => {
+  const at = /^\d{4}-\d\d-\d\d$/.test(day) ? Date.parse(day + 'T12:00:00') : NaN
+  return Number.isFinite(at) ? dayName(at) : day || 'Today'
+}
 function dayScreen(day: string) {
   const params = day ? { day } : {}
-  return screen(day || 'Logbook timeline', async (p) => {
+  const name = dayTitle(day)
+  return screen(day ? name : 'Logbook timeline', async (p) => {
     const standup = (label: string, reason: string, refresh: boolean, notice: string) =>
       p.operation(
         label,
@@ -57,14 +63,14 @@ function dayScreen(day: string) {
           done: (res) => ({
             notice,
             next: screen('Standup', (page) =>
-              page.group('Standup', [body(day || 'Today', text(res.text) || 'No standup yet.')]),
+              page.group('Standup', [body(name, text(res.text) || 'No standup yet.')]),
             ),
           }),
         },
       )
     p.group('Daily standup', [
       body(
-        day || 'Today',
+        name,
         '',
         // The gateway writes a missing standup with its model, so opening a day never asks for one.
         standup(
@@ -91,7 +97,7 @@ function dayScreen(day: string) {
             done: (res) => ({
               notice: '',
               next: screen('Logbook answer', (page) =>
-                page.group('Answer', [body(day || 'Today', text(res.answer) || 'No answer returned.')]),
+                page.group('Answer', [body(name, text(res.answer) || 'No answer returned.')]),
               ),
             }),
           },
@@ -103,12 +109,22 @@ function dayScreen(day: string) {
       const d = await p.call('logbook.timeline', params)
       const s = record(d.stats),
         cards = rows(d.cards)
+      const tracked = Number(s.trackedMs) || 0
       if (d.stats)
         p.group('Time', [
+          tracked > 0 && {
+            ...worded('Day at a glance', [
+              [
+                '%@% focus',
+                String(Math.round((Math.max(0, tracked - (Number(s.distractionMs) || 0)) / tracked) * 100)),
+              ],
+            ]),
+            ours: true,
+          },
           row('Tracked', minutes(s.trackedMs)),
           row('Distractions', minutes(s.distractionMs)),
           ...[...rows(s.categories), ...rows(s.apps)].map((item) =>
-            row(label(item, 'category', 'domain', 'app'), minutes(item.ms)),
+            row(sentence(label(item, 'category', 'domain', 'app')), minutes(item.ms)),
           ),
         ])
       p.group('Timeline', cards.length ? cards.map((d) => card(p, d)) : [row('No timeline entries yet')])
@@ -124,10 +140,10 @@ export async function logbook(p: Page) {
       const node = label(status, 'nodeName', 'nodeId')
       today = text(status.today)
       const capture = paused ? 'Resume screen capture' : 'Pause screen capture'
-      const pending = text(status.pendingFrames ?? 0) + ' frames pending'
+      const pending = some(status.pendingFrames, 'frame') && count(status.pendingFrames, 'frame') + ' waiting'
       p.group('Screen capture', [
-        row(
-          status.captureEnabled ? (paused ? 'Paused' : 'Enabled') : 'Disabled',
+        { ...row(
+          'Screen capture',
           parts(
             node || 'A paired Mac with screen capture access is required.',
             status.captureIntervalSeconds ? 'Every ' + text(status.captureIntervalSeconds) + ' seconds' : '',
@@ -156,10 +172,10 @@ export async function logbook(p: Page) {
               },
               { grant: 'write', sensitive: paused },
             ),
-        ),
+        ), status: status.captureEnabled && paused ? { label: 'Paused', tone: 'wait' as const } : chip(status.captureEnabled ? 'on' : 'off') },
         row(
           'Analysis',
-          parts(status.visionModel, pending, status.analysisRunning ? 'Running' : ''),
+          parts(status.visionModel, pending || 'Nothing waiting', status.analysisRunning ? 'Running' : ''),
           !status.analysisRunning &&
             p.operation(
               'Analyze now',
@@ -185,7 +201,7 @@ export async function logbook(p: Page) {
       ),
     ])
   const days = new Map<string, string>()
-  if (today) days.set(today, 'Today')
+  if (today) days.set(today, '')
   if (p.can('logbook.days'))
     await p.part('Available days', async () => {
       const result = await p.call('logbook.days')
@@ -196,9 +212,8 @@ export async function logbook(p: Page) {
           days.set(
             day,
             parts(
-              day === today ? 'Today' : '',
               d.cards !== undefined || d.cardCount !== undefined
-                ? text(d.cards ?? d.cardCount) + ' entries'
+                ? count(d.cards ?? d.cardCount, 'entry', 'entries')
                 : '',
               date(d.firstMs),
               date(d.lastMs),
@@ -210,7 +225,7 @@ export async function logbook(p: Page) {
     if (!days.size) days.set('', '')
     p.group(
       'Timeline',
-      Array.from(days, ([day, detail]) => row(day || 'Today', detail, p.link('Read day', dayScreen(day)))),
+      Array.from(days, ([day, detail]) => row(dayTitle(day), detail, p.link('Read day', dayScreen(day)))),
     )
   }
 }

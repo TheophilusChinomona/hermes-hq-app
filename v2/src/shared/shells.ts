@@ -17,12 +17,15 @@ export type ShellView={
  size:number
  face:Face
  tabs:ShellTab[]
+ fresh?:boolean
  selected?:string
 }
 export type ShellRequest=
  |{action:'inspect'|'allow'|'forget'}
  |{action:'lock';enabled:boolean}
- |{action:'open'|'close'|'add';page:string}
+ |{action:'close'|'add';page:string}
+ // fresh: start in a new tab, so a reviewed command never lands in a busy shell.
+ |{action:'open';page:string;fresh?:true}
  |{action:'font';page:string;face:Face;size:number}
  |{action:'attach'|'resize';page:string;key:string;size:ShellSize}
  |{action:'consumed';page:string;key:string;bytes:number}
@@ -38,6 +41,13 @@ export type ShellEvent={kind:'shells';page:string}&(
  |{type:'output';key:string;data:Uint8Array}
 )
 
+// The two sides agree on this sentence, so the page can offer the update instead of only naming it.
+export const shellAddOn='To use Terminal, update the HQ add-on to version 0.9.25 or later.'
+/** The open tab a command for the computer running Hermes may go to. A shell on another gateway never gets it. */
+export const tabForCommand=({tabs,selected}:Pick<ShellView,'tabs'|'selected'>)=>{
+ const own=tabs.filter(t=>!t.machine)
+ return own.find(t=>t.key===selected)??own[0]
+}
 export function validSize(size:ShellSize){
  return size && Number.isInteger(size.cols) && size.cols>0 && size.cols<=2000 &&
  Number.isInteger(size.rows) && size.rows>0 && size.rows<=1000

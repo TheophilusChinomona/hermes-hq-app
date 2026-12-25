@@ -47,6 +47,7 @@ with contextlib.redirect_stdout(sys.stderr):
                                  title=s.title or "", preview=(entry.preview or "")[:180], source=s.source,
                                  started_at=s.started_at, last_active_at=entry.last_active, running=False,
                                  message_count=s.message_count, pinned=bool(s.pinned), unread=bool(entry.unread),
+                                 cwd=getattr(s, "cwd", None), git_branch=getattr(s, "git_branch", None),
                                  last_read_at=getattr(s, "last_read_at", None)))
                 if len(rows) == 50:
                     break
@@ -181,7 +182,7 @@ export function actionPayload(
     if (snapshot.info.archived !== true) throw new Error('This chat is no longer archived. Refresh the list.')
     return { operation: 'archive', payload: { archived: false } }
   }
-  if (snapshot.info.archived) throw new Error('Restore this chat before changing it.')
+  if (snapshot.info.archived && (action === 'archive' || q.archived !== true)) throw new Error('Restore this chat before changing it.')
   if (action === 'archive') return { operation: 'archive', payload: { archived: true } }
   if (action === 'read' || action === 'unread')
     return { operation: 'sidebar', payload: { unread: action === 'unread' } }

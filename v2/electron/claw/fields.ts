@@ -1,5 +1,5 @@
 import { record, string } from '../../src/shared/identity'
-import type { ClawField } from '../../src/shared/clawTools'
+import { fieldShown, type ClawField, type ClawRow } from '../../src/shared/clawTools'
 import { maskSecrets } from '../../src/shared/maskSecrets'
 
 export type Data = Record<string, unknown>
@@ -10,18 +10,110 @@ export const strings = (value: unknown) =>
 export const scalar = (value: unknown) =>
   typeof value === 'number' || typeof value === 'boolean' ? String(value) : string(value)
 export const text = (value: unknown) => scalar(value).trim()
-export const parts = (...values: unknown[]) => values.map(text).filter(Boolean).join(' · ')
+// A bare true or false says nothing without its question, so it never joins a list.
+export const parts = (...values: unknown[]) =>
+  values.map((v) => (typeof v === 'boolean' ? '' : text(v))).filter(Boolean).join(' · ')
 export const at = (value: unknown, ...keys: string[]) =>
   keys.reduce<unknown>((prev, k) => record(prev)[k], value)
 export const label = (row: Data, ...keys: string[]) => keys.map((key) => text(row[key])).find(Boolean) || ''
+export const count = (n: unknown, one: string, many = one + 's') => {
+  const total = Math.max(0, Number(n) || 0)
+  return total.toLocaleString() + ' ' + (total === 1 ? one : many)
+}
+// For a list where nothing is not worth saying.
+export const some = (n: unknown, one: string, many?: string) => (Number(n) > 0 ? count(n, one, many) : '')
+// The gateway’s own word for a state, read as words: not_ready becomes Not ready.
+export const sentence = (value: unknown) => {
+  const words = text(value).replace(/[_-]+/g, ' ').trim()
+  return words && words[0].toUpperCase() + words.slice(1)
+}
+type Chip = NonNullable<ClawRow['status']>
+const states: [string, Chip['tone'], string[]][] = [
+  ['Ready', 'good', ['ready', 'available', 'healthy', 'loaded', 'valid']],
+  ['Connected', 'good', ['connected', 'online']],
+  ['Succeeded', 'good', ['ok', 'success', 'succeeded', 'passed']],
+  ['Complete', 'good', ['completed', 'complete', 'done']],
+  ['Approved', 'good', ['approved', 'applied', 'allowed']],
+  ['Active', 'good', ['active']],
+  ['Running', 'good', ['running', 'in-progress', 'started', 'updating']],
+  ['Failed', 'bad', ['failed', 'error', 'failure', 'unhealthy', 'crashed']],
+  ['Timed out', 'bad', ['timeout', 'timed-out']],
+  ['Expired', 'bad', ['expired']],
+  ['Missing', 'bad', ['missing']],
+  ['Pending', 'wait', ['pending', 'queued', 'waiting']],
+  ['Expires soon', 'wait', ['expiring', 'expiring-soon']],
+  ['Degraded', 'wait', ['degraded', 'warning']],
+  ['Not started', undefined, ['todo', 'not-started']],
+  ['Skipped', undefined, ['skipped']],
+  ['Off', undefined, ['off', 'disabled']],
+  ['On', 'good', ['on', 'enabled']],
+  ['Offline', undefined, ['offline', 'disconnected']],
+]
+const chips = new Map(states.flatMap(([label, tone, words]) => words.map((w) => [w, { label, tone }] as const)))
+/** A state as the label at the end of a row. A word HQ does not know is shown as the gateway wrote it. */
+export function chip(value: unknown): Chip | undefined {
+  const word = text(value)
+  if (!word) return
+  return chips.get(word.toLowerCase().replace(/[\s_]+/g, '-')) ?? { label: sentence(safe(word, 40)) }
+}
+export const setupChip = (d: Data): Chip =>
+  d.available === true || d.configured === true
+    ? { label: 'Ready', tone: 'good' }
+    : { label: d.installed === false ? 'Not installed' : 'Needs setup' }
 export const lines = (value: string) =>
   value
     .split(/[\n,]/)
     .map((s) => s.trim())
     .filter(Boolean)
-export const date = (v: unknown) => {
+const nearby = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
+const midnight = (n: number) => new Date(n).setHours(0, 0, 0, 0)
+// Today, yesterday and tomorrow by name. The year only when it is another one.
+// Inside a sentence the day keeps a small letter: Next tomorrow, 9:00 AM.
+export function when(n: number, now = Date.now(), inside = false) {
+  const day = new Date(n)
+  const away = Math.round((midnight(n) - midnight(now)) / 86400000)
+  const time = day.toLocaleTimeString(undefined, { timeStyle: 'short' })
+  if (Math.abs(away) > 1)
+    return day.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      ...(day.getFullYear() !== new Date(now).getFullYear() && { year: 'numeric' }),
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+  const name = nearby.format(away, 'day')
+  return (inside ? name : name.charAt(0).toLocaleUpperCase() + name.slice(1)) + ', ' + time
+}
+const moment = (v: unknown) => {
   const n = typeof v === 'number' ? (v < 1e11 ? v * 1000 : v) : Date.parse(string(v))
-  return Number.isFinite(n) && n > 0 ? new Date(n).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : ''
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+/** A day as a heading: Today, Yesterday, then the date. */
+export function dayName(v: unknown, now = Date.now()) {
+  const n = moment(v)
+  if (!n) return 'Undated'
+  const away = Math.round((midnight(n) - midnight(now)) / 86400000)
+  if (Math.abs(away) <= 1) return when(n, now).replace(/, [^,]*$/, '')
+  return new Date(n).toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    ...(new Date(n).getFullYear() !== new Date(now).getFullYear() && { year: 'numeric' }),
+  })
+}
+export const size = (n: unknown) => {
+  if (typeof n !== 'number' || n < 0 || !Number.isFinite(n)) return ''
+  const order = Math.min(4, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024)))
+  return Number((n / 1024 ** order).toFixed(1)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][order]
+}
+export const date = (v: unknown) => {
+  const n = moment(v)
+  return n ? when(n) : ''
+}
+/** The same after a word, such as Next or Expires. Empty when there is no date. */
+export const dated = (word: string, v: unknown) => {
+  const n = moment(v)
+  return n ? word + ' ' + when(n, Date.now(), true) : ''
 }
 // OpenClaw selectors must identify an agent without truncation or Unicode folding.
 export const validAgentId = (id: unknown): id is string =>
@@ -62,15 +154,16 @@ export const safe = (raw: unknown, limit = 4000) =>
     )
     .replace(/\x00/g, '')
     .slice(0, limit)
-export function scrub(value: unknown, depth = 0): unknown {
-  if (depth > 18) return '[more]'
-  if (typeof value === 'string') return safe(value, 64000)
-  if (Array.isArray(value)) return value.slice(0, 500).map((v) => scrub(v, depth + 1))
+// `all` keeps every entry, for an answer the person asked to see whole.
+export function scrub(value: unknown, depth = 0, all = false): unknown {
+  if (depth > (all ? 100 : 18)) return '[more]'
+  if (typeof value === 'string') return safe(value, all ? Infinity : 64000)
+  if (Array.isArray(value)) return (all ? value : value.slice(0, 500)).map((v) => scrub(v, depth + 1, all))
   if (!value || typeof value !== 'object') return value
   return Object.fromEntries(
     Object.entries(value)
-      .slice(0, 500)
-      .map(([k, v]) => [k, sensitive(k) ? '[redacted]' : scrub(v, depth + 1)]),
+      .slice(0, all ? undefined : 500)
+      .map(([k, v]) => [k, sensitive(k) ? '[redacted]' : scrub(v, depth + 1, all)]),
   )
 }
 export const pretty = (v: unknown) => JSON.stringify(scrub(v) ?? null, null, 2).slice(0, 128000)
@@ -121,6 +214,7 @@ export const pick = (
     help,
   }
 }
+export const ours = <T extends object>(item: T): T & { ours: true } => ({ ...item, ours: true })
 export const numberField = (key: string, label: string, value: unknown, optional = false): ClawField => ({
   ...textField(key, label, value, optional),
   kind: 'number',
@@ -146,7 +240,22 @@ export const checklist = (
   limit: 128000,
   optional,
 })
-export function selected(field: ClawField, value: string): number[] {
+// Every choice once, in the sequence the person chose.
+export const orderField = (
+  key: string,
+  label: string,
+  choices: NonNullable<ClawField['choices']>,
+  help?: string,
+): ClawField => ({
+  key,
+  label,
+  choices,
+  kind: 'order',
+  initial: JSON.stringify(choices.map((_, i) => i)),
+  limit: 128000,
+  help,
+})
+export function selected(field: ClawField, value: string, ordered = false): number[] {
   let a: unknown
   try {
     a = JSON.parse(value)
@@ -161,7 +270,9 @@ export function selected(field: ClawField, value: string): number[] {
     new Set(a).size !== a.length
   )
     throw Error('The available items changed. Refresh the list.')
+  if (ordered && a.length !== n) throw Error('The available items changed. Refresh the list.')
   if (!field.optional && !a.length) throw Error('Select at least one item.')
+  if (ordered) return a
   return a.sort((i, j) => i - j)
 }
 export function cleanField(field: ClawField): ClawField {
@@ -175,6 +286,9 @@ export function cleanField(field: ClawField): ClawField {
     label: safe(field.label),
     help: safe(field.help),
     initial,
+    placeholder: field.placeholder && safe(field.placeholder),
+    suggest: field.suggest?.filter((s) => safe(s, 200) === s).slice(0, 200),
+    complete: field.complete?.filter((s) => safe(s, 200) === s).slice(0, 2000),
     choices: field.choices?.map((item) => ({
       label: safe(item.label, 512),
       group: safe(item.group),
@@ -191,8 +305,15 @@ export function readFields(fields: ClawField[], raw: unknown) {
     result: Values = Object.create(null)
   if (Object.keys(obj).some((k) => !fields.some((f) => f.key === k)))
     throw Error('This form changed. Refresh and try again.')
+  const entered: Values = Object.create(null)
+  for (const [key, value] of Object.entries(obj)) if (typeof value === 'string') entered[key] = value
   for (const field of fields) {
     if (!validKey(field.key)) throw Error('This form is unavailable.')
+    // A question that was not asked has no answer, whatever the form kept.
+    if (!fieldShown(field, fields, entered)) {
+      result[field.key] = field.kind === 'toggle' ? 'false' : field.kind === 'checklist' ? '[]' : ''
+      continue
+    }
     const raw = Object.hasOwn(obj, field.key) ? obj[field.key] : (field.initial ?? '')
     if (
       typeof raw !== 'string' ||
@@ -209,7 +330,10 @@ export function readFields(fields: ClawField[], raw: unknown) {
       throw Error('Check ' + field.label + '.')
     if (field.kind === 'number' && value && !Number.isFinite(Number(value)))
       throw Error('Enter a valid number.')
-    result[field.key] = field.kind === 'checklist' ? JSON.stringify(selected(field, value)) : value
+    result[field.key] =
+      field.kind === 'checklist' || field.kind === 'order'
+        ? JSON.stringify(selected(field, value, field.kind === 'order'))
+        : value
   }
   return result
 }

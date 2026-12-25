@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { Clipboard, ExternalLink, Paperclip, Share, X } from 'lucide-react'
 import { attachmentOf } from '../shared/messages'
 import { taskLink, type HQTask, type TaskDocumentInput } from '../shared/tasks'
-import { showFile, shareText, toast, useHQ } from '../store'
+import { showFile, shareText, toast, useHQ, openOutside } from '../store'
 import { Button, copy } from './ui'
 
 type Props = {
@@ -59,7 +59,6 @@ export function TaskAttachments({
                 <button
                   type="button"
                   className="secondary"
-                  disabled={disabled}
                   onClick={() =>
                     showFile({
                       ...attachmentOf(ref),
@@ -77,7 +76,7 @@ export function TaskAttachments({
                   type="button"
                   label={uiText("Open in browser")}
                   icon={ExternalLink}
-                  onClick={() => void window.hq.call('external', { url }).catch(toast)}
+                  onClick={() => openOutside(url)}
                 />
               )}
               {ref && (

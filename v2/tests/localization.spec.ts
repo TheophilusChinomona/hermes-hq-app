@@ -41,6 +41,13 @@ for (const [locale, script, settings, appearance, files, search] of [
     await palette.fill(files)
     await palette.press('Enter')
     await expect(page.getByRole('main', { name: files })).toBeVisible()
+    // The chat's own menu reads like the Bot's row.
+    await rail.getByRole('button', { name: '聊天', exact: true }).click()
+    await page.locator('.head-right button[aria-haspopup="menu"]').last().click()
+    const items = page.getByRole('menuitem')
+    const [watch, unread] = script === 'zh-Hans' ? ['查看浏览器', '将机器人标为未读'] : ['查看瀏覽器', '將機器人標示為未讀']
+    await expect(items.filter({ hasText: watch })).toBeVisible()
+    await expect(items.filter({ hasText: unread })).toBeVisible()
   })
 }
 

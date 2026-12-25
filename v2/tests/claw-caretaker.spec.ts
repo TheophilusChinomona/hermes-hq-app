@@ -88,7 +88,7 @@ test('Questions, private caretaker replies and transcript exports stay in the ac
     await expect(page.getByText('File saved.')).toBeVisible()
     expect(await readFile(saved, 'utf8')).toBe('## Studio review')
     await view('logbook')
-    await item('2026-12-10').click()
+    await item('Thursday, December 10').click()
     await expect(item('Preparing a proof')).toBeVisible()
     await view('custodian')
     await expect(item('Connect printer')).toBeVisible()

@@ -1,12 +1,26 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { record, string } from '../../src/shared/identity'
-import { label, parts, pick, rows, strings, text, textField, type Data, type Values } from './fields'
+import { chip, date, label, parts, pick, rows, sentence, strings, text, textField, type Data, type Values } from './fields'
 import { body, row, screen, type Page } from './page'
 import { memorySettings } from './memory'
 
-const count = (obj: Data, key: string, noun: string) => text(obj[key] ?? 0) + ' ' + noun
+const count = (obj: Data, key: string, noun: string) => {
+  const n = Number(obj[key] ?? 0)
+  return n.toLocaleString() + ' ' + (n === 1 ? noun.replace(/ies$/, 'y').replace(/s$/, '') : noun)
+}
+// The same, unless there are none.
+const any = (obj: Data, key: string, noun: string) => (Number(obj[key]) > 0 ? count(obj, key, noun) : '')
+const day = (v: unknown) => date(v) || text(v)
+const noteNames: Record<string, string> = {
+  claims: 'Claim',
+  questions: 'Question',
+  contradictions: 'Contradiction',
+  candidateSignals: 'Candidate',
+  correctionSignals: 'Correction',
+  preferenceSignals: 'Preference',
+}
 const notes = (obj: Data, ...keys: string[]) =>
-  keys.flatMap((k) => strings(obj[k]).map((s) => k.replace('Signals', '') + ' · ' + s))
+  keys.flatMap((k) => strings(obj[k]).map((s) => noteNames[k] + ': ' + s))
 function document(lookup: string, title: string, fromLine = 1) {
   return screen(title, async (p) => {
     const data = await p.call(
@@ -22,7 +36,7 @@ function document(lookup: string, title: string, fromLine = 1) {
     p.group('Wiki page', [
       row(
         text(data.title) || title,
-        parts(data.path ?? lookup, data.kind, data.updatedAt, data.provenanceLabel),
+        parts(data.path ?? lookup, sentence(data.kind), day(data.updatedAt), data.provenanceLabel),
       ),
       body(
         'Lines ' + first + '–' + last + (data.totalLines ? ' of ' + text(data.totalLines) : ''),
@@ -38,9 +52,9 @@ function item(p: Page, d: Data) {
   const title = text(d.title) || lookup
   const detail = [
     parts(
-      d.corpus,
-      d.kind,
-      d.updatedAt,
+      sentence(d.corpus),
+      sentence(d.kind),
+      day(d.updatedAt),
       d.provenanceLabel,
       d.matchedClaimId,
       d.score !== undefined ? 'Score ' + text(d.score) : '',
@@ -49,9 +63,9 @@ function item(p: Page, d: Data) {
     ),
     d.claimCount !== undefined
       ? parts(
-          count(d, 'claimCount', 'claims'),
-          count(d, 'questionCount', 'questions'),
-          count(d, 'contradictionCount', 'contradictions'),
+          any(d, 'claimCount', 'claims'),
+          any(d, 'questionCount', 'questions'),
+          any(d, 'contradictionCount', 'contradictions'),
         )
       : '',
     d.userMessageCount !== undefined
@@ -108,9 +122,9 @@ async function clusters(p: Page, insights = false) {
       row(
         parts(
           count(d, 'totalPages', 'pages'),
-          count(d, 'totalClaims', 'claims'),
-          count(d, 'totalQuestions', 'questions'),
-          count(d, 'totalContradictions', 'contradictions'),
+          any(d, 'totalClaims', 'claims'),
+          any(d, 'totalQuestions', 'questions'),
+          any(d, 'totalContradictions', 'contradictions'),
         ),
         parts(
           ...Object.entries(record(d.pageCounts))
@@ -190,7 +204,7 @@ function maintenance(p: Page) {
     action('Compile wiki', 'compile', 'Rebuild the wiki and update generated files'),
     action('Import from memory', 'bridge.import', 'Sync memory artifacts into the wiki'),
   ]
-  if (options.some(Boolean)) p.group('Maintenance', [row('Wiki tools', p.profile, ...options)])
+  if (options.some(Boolean)) p.group('Maintenance', [row('Wiki tools', 'Set up, check and rebuild this agent’s wiki.', ...options)])
 }
 async function tools(p: Page) {
   const params = { agentId: p.profile }
@@ -200,7 +214,7 @@ async function tools(p: Page) {
       p.group('Vault', [
         row(
           text(d.vaultPath) || 'Wiki',
-          parts(d.vaultExists === false ? 'Not initialized' : '', d.vaultMode, d.vaultScope, d.renderMode),
+          parts(d.vaultExists === false ? 'Not initialized' : '', sentence(d.vaultMode), sentence(d.vaultScope), sentence(d.renderMode)),
         ),
         ...rows(d.warnings).map((w) => row('Warning', label(w, 'message', 'code'))),
       ])
@@ -213,16 +227,16 @@ async function tools(p: Page) {
         'Import history',
         list.length
           ? list.map((d) =>
-              row(
-                parts(d.importType, d.status, d.appliedAt),
+              ({ ...row(
+                sentence(d.importType) || 'Import',
                 parts(
-                  d.runId,
+                  day(d.appliedAt),
                   count(d, 'conversationCount', 'conversations'),
                   count(d, 'createdCount', 'created'),
                   count(d, 'updatedCount', 'updated'),
                   count(d, 'skippedCount', 'skipped'),
                 ),
-              ),
+              ), status: chip(d.status) }),
             )
           : [row('No imports yet')],
       )

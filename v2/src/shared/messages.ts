@@ -1,26 +1,50 @@
 import { trackSuggestion } from './promptSuggestion'
 import type { UserContext } from './userText'
+import { mixedQueue } from './mixedQueue'
 import type {
   CanonicalPendingPrompt,
   StoredTranscriptRow,
   TranscriptMessage,
 } from '../../vendor/hermes/gateway-contract.generated'
 import { connectorOutcomeUnknown } from './connectorOutcome'
-import {parseMemo} from './voiceMemo'
+import { parseMemo } from './voiceMemo'
 import type { Attachment, DesktopEvent, Message, Question, Thread } from './types'
-import {displayMetadata,rowReactions} from './reactions'
+import { displayMetadata, rowReactions } from './reactions'
 import { commentary, displayText, hiddenBody, hiddenMessage, publicCommentary } from './displayContent'
 import { assistantMedia, placedMedia } from './mediaText'
-import {displayExtras} from './changedFiles'
+import { displayExtras } from './changedFiles'
 import { cardTool, conflictingOrderResult, deferredCard, jsonRecord } from './chatCards'
 import { hash, millis, record, string } from './identity'
-import { withToolExplanation, presentQuestion, promptDeadline, promptReceiptId,restoreQuestion } from './questions'
-import {networkState,networkWait,providerWait,fallbackText,endsWait,endsThinking,outputRisk} from './providerActivity'
+import {
+  withToolExplanation,
+  presentQuestion,
+  promptDeadline,
+  promptReceiptId,
+  restoreQuestion,
+} from './questions'
+import {
+  networkState,
+  networkWait,
+  providerWait,
+  fallbackText,
+  endsWait,
+  endsThinking,
+  outputRisk,
+} from './providerActivity'
 import { helperEvent, liveHelper } from './helpers'
 import { botAuthor } from './botExchanges'
 import { publicAnswer, requestLines, responseText, silentRun } from './conversationText'
+import { commandExit } from './stepOutput'
 import { liftClips } from './clips'
-import { contentText, reactionList, toolError, visibleRow, fallbackNotice, readableThought, recoveryKind } from './timeline'
+import {
+  contentText,
+  reactionList,
+  toolError,
+  visibleRow,
+  fallbackNotice,
+  readableThought,
+  recoveryKind,
+} from './timeline'
 
 const spaces = /\s+/g
 export function plain(v: unknown): string {
@@ -42,9 +66,38 @@ export function toolTitle(name?: string) {
     image_generate: 'Created an image',
     video_generate: 'Created a video',
     text_to_speech: 'Generated speech',
+    // OpenClaw's own tools.
+    exec: 'Ran a command',
+    process: 'Checked a background task',
+    read: 'Read a file',
+    write: 'Wrote a file',
+    edit: 'Edited a file',
+    apply_patch: 'Edited files',
+    web_fetch: 'Read a page',
+    browser: 'Used the browser',
+    canvas: 'Updated the canvas',
+    nodes: 'Used a connected device',
+    message: 'Sent a message',
+    cron: 'Updated scheduled jobs',
+    gateway: 'Checked the gateway',
+    image: 'Looked at an image',
+    pdf: 'Read a PDF',
+    tts: 'Generated speech',
+    music_generate: 'Created music',
+    memory_search: 'Searched memory',
+    memory_get: 'Read memory',
+    agents_list: 'Listed agents',
+    sessions_list: 'Listed chats',
+    sessions_history: 'Read a past chat',
+    sessions_send: 'Messaged another chat',
+    sessions_spawn: 'Started a helper',
+    sessions_yield: 'Waited for a helper',
+    session_status: 'Checked this chat',
+    subagents: 'Checked on helpers',
+    update_plan: 'Updated the plan',
   }
   if (!name) return 'Used a tool'
-  return known[name] ?? name.replace(/[_-]/g, ' ').replace(/^\w/, (x) => x.toUpperCase())
+  return Object.hasOwn(known, name) ? known[name] : name.replace(/[_-]/g, ' ').replace(/^\w/, (x) => x.toUpperCase())
 }
 export function short(text: string, max = 120) {
   const value = text.replace(spaces, ' ').trim()
@@ -67,8 +120,8 @@ export function attachmentOf(path: string): Attachment {
         html: 'text/html',
         htm: 'text/html',
         pdf: 'application/pdf',
-        xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        xls:'application/vnd.ms-excel',
+        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        xls: 'application/vnd.ms-excel',
         txt: 'text/plain',
         csv: 'text/csv',
         tsv: 'text/tab-separated-values',
@@ -110,7 +163,7 @@ export function extractFiles(text: string, fromUser = false) {
     const media = placedMedia(text)
     const body = media.text.trim()
     const lead = media.text.length - media.text.trimStart().length
-    const files = media.paths.map(path => {
+    const files = media.paths.map((path) => {
       const file = attachmentOf(path)
       if (media.folders?.has(path)) file.mime = 'inode/directory'
       file.at = Math.min(body.length, Math.max(0, media.places.get(path)! - lead))
@@ -152,7 +205,9 @@ export function extractFiles(text: string, fromUser = false) {
       // Direct legacy callers can supply an expanded reference instead of
       // a separate file line. A bare heading alone can be ordinary prose.
       if (!hasReference) {
-        const first = /^\s*(@(?:file|image|folder):(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+))/.exec(text.slice(end))
+        const first = /^\s*(@(?:file|image|folder):(?:`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|\S+))/.exec(
+          text.slice(end),
+        )
         if (!first) continue
         const file = reference(first[1])
         if (file) files.push(file)
@@ -171,7 +226,8 @@ export function extractFiles(text: string, fromUser = false) {
     omit.push({ start, end, placeholder })
   }
   const hasPhoto = files.some((file) => file.mime.startsWith('image/'))
-  let cleaned = '', previous = 0
+  let cleaned = '',
+    previous = 0
   for (const { start, end, placeholder } of omit) {
     if (placeholder && !hasPhoto) continue
     cleaned += text.slice(previous, start)
@@ -196,9 +252,13 @@ export function userReaction(value: unknown) {
   const selected = reactionList(value)?.find((r) => r.author === 'user')
   return string(selected?.emoji) || undefined
 }
-const structuredLimit=512000
+const structuredLimit = 512000
 function toolInput(args: unknown, fallback: string) {
-  const full=Object.keys(record(args)).length ? plain(args) : typeof args==='string' && Object.keys(jsonRecord(args)).length ? args : fallback || plain(args)
+  const full = Object.keys(record(args)).length
+    ? plain(args)
+    : typeof args === 'string' && Object.keys(jsonRecord(args)).length
+      ? args
+      : fallback || plain(args)
   if (full.length <= structuredLimit) return full
   // Formatting a large object for the inspector must not clip an otherwise
   // complete invocation that fits in the structured payload budget.
@@ -211,24 +271,39 @@ export function resultMetadata(row: Record<string, unknown>) {
 
 function incomplete(row: Record<string, unknown>, result: string) {
   const data = jsonRecord(result)
-  return !!(row.truncated || row.content_truncated || data.truncated || data.content_truncated ||
-    result.endsWith('… (truncated)'))
+  return !!(
+    row.truncated ||
+    row.content_truncated ||
+    data.truncated ||
+    data.content_truncated ||
+    result.endsWith('… (truncated)')
+  )
 }
-function toolResult(name:string|undefined,text:unknown,raw:unknown,summary?:unknown) {
+function toolResult(name: string | undefined, text: unknown, raw: unknown, summary?: unknown) {
   // A short display caption can accompany the actual structured result.
   // Keep a complete object or none. Never accept the prefix of an order.
-  if(cardTool(name)||name==='cronjob'||name==='cronjob_manage'){
-    for(const value of [text,raw]) {
-      if(!Object.keys(jsonRecord(value)).length)continue
-      const wire=typeof value==='string'?value:JSON.stringify(value)
-      if(wire.length<=structuredLimit)return wire
+  if (cardTool(name) || name === 'cronjob' || name === 'cronjob_manage') {
+    for (const value of [text, raw]) {
+      if (!Object.keys(jsonRecord(value)).length) continue
+      const wire = typeof value === 'string' ? value : JSON.stringify(value)
+      if (wire.length <= structuredLimit) return wire
     }
   }
   return shortResult(text || raw || summary)
 }
+function exitOf(name: string | undefined, row: Record<string, unknown>, raw: unknown) {
+  // A public replacement stands for the whole result, so nothing else is read from it.
+  const exit = Object.hasOwn(row, 'display_content')
+    ? undefined
+    : commandExit(name, typeof raw === 'object' && plain(raw).length <= 20_000 ? undefined : raw)
+  return exit ? { exit } : {}
+}
 // Both the compact display page and its supplemental transcript can carry
 // the assistant's physical call position. Consume each position only once.
-export function storedQuestionSource(row: StoredTranscriptRow | TranscriptMessage, sources: Map<string, string>) {
+export function storedQuestionSource(
+  row: StoredTranscriptRow | TranscriptMessage,
+  sources: Map<string, string>,
+) {
   if (row.role === 'user') sources.clear()
   const physical = row.row_id ?? row._row_id
   if (row.role === 'assistant' && physical && Array.isArray(row.tool_calls)) {
@@ -244,13 +319,25 @@ export function storedQuestionSource(row: StoredTranscriptRow | TranscriptMessag
   return source ?? (physical ? 'row:' + physical : undefined)
 }
 
-export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],output?: (row:StoredTranscriptRow|TranscriptMessage,value:string)=>string|undefined,
-    capture?:(row:StoredTranscriptRow|TranscriptMessage)=>string|undefined,
-    context?: UserContext): Message[] {
-  const firstUser = context?.firstThreadPage ? input.find(row => row.role === 'user') : undefined
+export function toMessages(
+  input: (StoredTranscriptRow | TranscriptMessage)[],
+  output?: (row: StoredTranscriptRow | TranscriptMessage, value: string) => string | undefined,
+  capture?: (row: StoredTranscriptRow | TranscriptMessage) => string | undefined,
+  context?: UserContext,
+): Message[] {
+  const firstUser = context?.firstThreadPage ? input.find((row) => row.role === 'user') : undefined
   const out: Message[] = []
-  const questionSources = new Map<string,string>()
+  const questionSources = new Map<string, string>()
   let triggered: Message['update']
+  // Turns whose answer the gateway kept for another Bot.
+  const toBot = new Set(
+    input.flatMap((row) => {
+      const meta = displayMetadata(row.display_metadata)
+      return meta.bot_reply_withheld === true && typeof meta.silence_admission_id === 'string'
+        ? [meta.silence_admission_id]
+        : []
+    }),
+  )
   for (const row of input) {
     const questionSource = storedQuestionSource(row, questionSources)
     if (hiddenMessage(row)) continue
@@ -272,16 +359,19 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
       const input = toolInput(row.args, string(row.context))
       const inner = deferredCard(outer, input)
       const name = inner?.name ?? outer
-      const rawResult = Object.hasOwn(row, 'display_content') ? text : row.result ?? row.content
-      const result=toolResult(name,text,rawResult)
+      const rawResult = Object.hasOwn(row, 'display_content') ? text : (row.result ?? row.content)
+      const result = toolResult(name, text, rawResult)
       const args = inner ? toolInput(inner.args, '') : input
       const meta = resultMetadata(row)
       const clipped = incomplete(row, result)
       const unknown = connectorOutcomeUnknown({ name, args }, row, result, row.result ?? row.content)
-      const unverifiedOrder = name === 'order_card' && (
-        row.display_payload_ref || row.compacted || row.active === 0 || row.active === false ||
-        conflictingOrderResult(result, row.content, row.result)
-      )
+      const unverifiedOrder =
+        name === 'order_card' &&
+        (row.display_payload_ref ||
+          row.compacted ||
+          row.active === 0 ||
+          row.active === false ||
+          conflictingOrderResult(result, row.content, row.result))
       out.push({
         id,
         role: 'tool',
@@ -291,40 +381,98 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
         text: row.labels?.[0]?.text || toolTitle(name),
         args,
         result,
-        ...displayExtras(name,{...row,inline_diff:row.inline_diff ?? meta.inline_diff}),
-        ...(capture?{screenCapture:capture(row)}:{}),
-        ...(output?{outputToken:output(row,plain(text||rawResult))}:{}),
-        ...(clipped ? {partialOutput:true} : {}),
-        ...(string(row.admission_id)?{run:string(row.admission_id)}:{}),
-        ...(questionSource && (name==='clarify'||name==='ask_to_act') ? {questionSource} : {}),
+        ...displayExtras(name, { ...row, inline_diff: row.inline_diff ?? meta.inline_diff }),
+        ...(capture ? { screenCapture: capture(row) } : {}),
+        ...(output ? { outputToken: output(row, plain(text || rawResult)) } : {}),
+        ...(clipped ? { partialOutput: true } : {}),
+        ...exitOf(name, row, rawResult),
+        ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
+        ...(questionSource && (name === 'clarify' || name === 'ask_to_act') ? { questionSource } : {}),
         callId: string(row.tool_call_id) || undefined,
-        toolFailed: unknown || toolError(row.is_error,result) || toolError(false,row.result??row.content) || !!meta.error || meta.is_error === true,
-        ...(unknown ? {outcomeUnknown:true} : {}),
+        toolFailed:
+          unknown ||
+          toolError(row.is_error, result) ||
+          toolError(false, row.result ?? row.content) ||
+          !!meta.error ||
+          meta.is_error === true,
+        ...(unknown ? { outcomeUnknown: true } : {}),
         // A projected call can have input but no result or success bit. Do
         // not turn that into a successful operation while restoring history.
-        ...(!result && row.tool_call_id && !clipped && !row.display_payload_ref &&
-          (row.is_error == null || (name === 'order_card' && row.is_error === false))
-          ? {outcomeUnavailable:true} : {}),
-        protectedTurn: !!(Object.hasOwn(row, 'display_content') || row.archived || row.compacted ||
-          row.active === 0 || row.active === false || row.display_payload_ref ||
-          unverifiedOrder || clipped || args.endsWith('… (truncated)')),
-        durationSeconds:typeof row.duration_s==='number' ? row.duration_s : undefined,
+        ...(!result &&
+        row.tool_call_id &&
+        !clipped &&
+        !row.display_payload_ref &&
+        (row.is_error == null || (name === 'order_card' && row.is_error === false))
+          ? { outcomeUnavailable: true }
+          : {}),
+        protectedTurn: !!(
+          Object.hasOwn(row, 'display_content') ||
+          row.archived ||
+          row.compacted ||
+          row.active === 0 ||
+          row.active === false ||
+          row.display_payload_ref ||
+          unverifiedOrder ||
+          clipped ||
+          args.endsWith('… (truncated)')
+        ),
+        durationSeconds: typeof row.duration_s === 'number' ? row.duration_s : undefined,
       })
       continue
     }
-    const visible = visibleRow(row, text, row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined)
+    const projectionContext =
+      row === firstUser ? context : context?.submitted ? { submitted: context.submitted } : undefined
+    const mixed = mixedQueue(row, text, projectionContext)
+    if (mixed) {
+      // Keep one physical user identity and its attachments. Synthetic notices
+      // have stable child identities, never a storage-row span of their own.
+      const person = visibleRow(row, text, projectionContext)!
+      out.push({
+        ...person,
+        ...extractFiles(mixed.words, true),
+        id,
+        time,
+        protectedTurn: true,
+        ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
+        ...rowReactions(row),
+      })
+      mixed.notes.forEach((text, index) => {
+        const notice = visibleRow({ role: 'user', display_kind: 'internal_notification' }, text)
+        if (notice)
+          out.push({
+            ...notice,
+            id: id + ':mixed:' + index,
+            time,
+            ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
+          })
+      })
+      triggered = undefined
+      continue
+    }
+    const visible = visibleRow(row, text, projectionContext)
     // A job posted as a request can wake the Bot without delivering a report.
     // Tool steps between the trigger and its answer do not end that turn.
     if (row.role === 'user') triggered = visible?.update?.kind === 'job' ? visible.update : undefined
-    else if (triggered && row.role === 'assistant' && !(Array.isArray(row.tool_calls) && row.tool_calls.length)) {
+    else if (
+      triggered &&
+      row.role === 'assistant' &&
+      !(Array.isArray(row.tool_calls) && row.tool_calls.length)
+    ) {
       if (!text.trim() || silentRun(text)) triggered.silent = true
       triggered = undefined
     }
     const commentary = publicCommentary(row)
     if (commentary && commentary.replace(spaces, ' ') !== visible?.text.trim().replace(spaces, ' ')) {
       const words = assistantMedia(commentary).text.trim()
-      if (words) out.push({ id: id + ':commentary', role: 'assistant', time, text: words, commentary: true,
-        run: string(row.admission_id) || undefined })
+      if (words)
+        out.push({
+          id: id + ':commentary',
+          role: 'assistant',
+          time,
+          text: words,
+          commentary: true,
+          run: string(row.admission_id) || undefined,
+        })
     }
     if (!visible) continue
     const parts =
@@ -333,11 +481,13 @@ export function toMessages(input: (StoredTranscriptRow | TranscriptMessage)[],ou
         : extractFiles(visible.text, visible.role === 'user')
     if (!parts.text && !parts.files.length) continue
     out.push({
+      ...(row.role === 'assistant' &&
+        toBot.has(String(displayMetadata(row.display_metadata).silence_admission_id)) && { forBot: true }),
       id,
       time,
       ...visible,
       ...parts,
-      ...(string(row.admission_id)?{run:string(row.admission_id)}:{}),
+      ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
       ...(row.archived || row.truncated ? { protectedTurn: true } : {}),
       ...rowReactions(row),
     })
@@ -355,23 +505,27 @@ export function interruptedReply(pending: unknown[]): Thread['interruptedReply']
     if (row.status !== 'unknown') continue
     const generation = row.execution_generation
     const admission = string(row.admission_id)
-    if (!admission || typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) return
+    if (!admission || typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0)
+      return
     return { admission, generation, detached: row.detached_hold != null }
   }
 }
 export function questionOf(p: CanonicalPendingPrompt): Question {
-  return presentQuestion({
-    id: p.prompt_id,
-    restored: p.restored || undefined,
-    generation: p.execution_generation,
-    type: p.kind,
-    title: p.question || p.description || (p.kind === 'clarify' ? 'Question' : 'Allow this action?'),
-    detail: [p.command, p.edit ? plain(p.edit) : undefined].filter(Boolean).join('\n') || undefined,
-    expiresAt: promptDeadline(record(p)),
-    choices: p.choices,
-    multi: p.kind === 'clarify' && p.multi_select === true,
-    recommended:string(record(p).recommended ?? record(p).recommended_choice)||undefined,
-  }, record(p))
+  return presentQuestion(
+    {
+      id: p.prompt_id,
+      restored: p.restored || undefined,
+      generation: p.execution_generation,
+      type: p.kind,
+      title: p.question || p.description || (p.kind === 'clarify' ? 'Question' : 'Allow this action?'),
+      detail: [p.command, p.edit ? plain(p.edit) : undefined].filter(Boolean).join('\n') || undefined,
+      expiresAt: promptDeadline(record(p)),
+      choices: p.choices,
+      multi: p.kind === 'clarify' && p.multi_select === true,
+      recommended: string(record(p).recommended ?? record(p).recommended_choice) || undefined,
+    },
+    record(p),
+  )
 }
 export function mergeMessages(older: Message[], newer: Message[]) {
   const ids = new Set(newer.map((r) => r.id))
@@ -390,8 +544,11 @@ export const emptyThread = (profile: string, requested?: string): Thread => ({
 })
 export function updateQuestion(chat: Thread, request: Question) {
   const q = withToolExplanation(request, chat.rows, chat.turn?.id)
-  const index = chat.prompts.findIndex(p => (p.id === q.id && p.rpc === q.rpc) ||
-    (q.approvalId && p.approvalId === q.approvalId && p.generation === q.generation))
+  const index = chat.prompts.findIndex(
+    (p) =>
+      (p.id === q.id && p.rpc === q.rpc) ||
+      (q.approvalId && p.approvalId === q.approvalId && p.generation === q.generation),
+  )
   return {
     ...chat,
     prompts:
@@ -406,8 +563,12 @@ export function queueCancellation(chat: Thread, event: Extract<DesktopEvent, { k
     return undefined
   const id = event.run || string(event.payload.admission_id)
   if (!id || id === chat.turn?.id) return undefined
-  if (event.generation == null || chat.queued.some((q) => q.admission_id === id) ||
-      chat.rows.some((m) => m.run === id && m.delivery === 'queued')) return id
+  if (
+    event.generation == null ||
+    chat.queued.some((q) => q.admission_id === id) ||
+    chat.rows.some((m) => m.run === id && m.delivery === 'queued')
+  )
+    return id
 }
 
 export function canCancelQueuedMessage(
@@ -415,7 +576,15 @@ export function canCancelQueuedMessage(
   admissionId: string | undefined,
   readOnly?: boolean,
 ) {
-  if (!chat || readOnly || chat.readonly || chat.cachedAt || !chat.sid || !admissionId || admissionId === chat.turn?.id)
+  if (
+    !chat ||
+    readOnly ||
+    chat.readonly ||
+    chat.cachedAt ||
+    !chat.sid ||
+    !admissionId ||
+    admissionId === chat.turn?.id
+  )
     return false
   const row = chat.queued.find((q) => q.admission_id === admissionId)
   return !!row && row.status === 'queued' && row.steering !== true
@@ -432,21 +601,29 @@ export function withoutQueuedMessage(chat: Thread, id: string): Thread {
 type ChatEvent = Extract<DesktopEvent, { kind: 'chat' }>
 
 export const isStreamDelta = (ev: DesktopEvent): ev is ChatEvent =>
-  ev.kind === 'chat' && (ev.type === 'message.delta' || ev.type === 'thinking.delta' || ev.type === 'reasoning.delta')
+  ev.kind === 'chat' &&
+  (ev.type === 'message.delta' || ev.type === 'thinking.delta' || ev.type === 'reasoning.delta')
 
 // Hold only the fields used by eventIn. A small public delta can accompany
 // an arbitrarily large private provider payload or reasoning trace.
 export function streamDelta(event: ChatEvent): ChatEvent {
   const p = event.payload
-  const payload = hiddenBody(p) ? { display_kind: 'hidden' } :
-    event.type === 'message.delta' ? {
-      text: displayText(p),
-      replace: p.replace === true,
-      offset: typeof p.offset === 'number' ? p.offset : undefined,
-      segment: typeof p.segment === 'number' ? p.segment : undefined,
-      phase: commentary(p) ? 'commentary' : undefined,
-      ...(p.risk || p.redacted || p.protectedTurn || p.author || p.display_metadata ? { deferSpeech: true } : {}),
-    } : event.type === 'thinking.delta' ? { text: typeof p.text === 'string' ? p.text : '' } : {}
+  const payload = hiddenBody(p)
+    ? { display_kind: 'hidden' }
+    : event.type === 'message.delta'
+      ? {
+          text: displayText(p),
+          replace: p.replace === true,
+          offset: typeof p.offset === 'number' ? p.offset : undefined,
+          segment: typeof p.segment === 'number' ? p.segment : undefined,
+          phase: commentary(p) ? 'commentary' : undefined,
+          ...(p.risk || p.redacted || p.protectedTurn || p.author || p.display_metadata
+            ? { deferSpeech: true }
+            : {}),
+        }
+      : event.type === 'thinking.delta'
+        ? { text: typeof p.text === 'string' ? p.text : '' }
+        : {}
   return { ...event, payload }
 }
 
@@ -459,7 +636,7 @@ export class DeferredChat {
     if (event.kind === 'chat' && event.type === 'session.replay_gap') {
       this.overflow = true
       this.destination = { profile: event.profile, sid: event.sid }
-      this.events = this.events.filter(e => !isStreamDelta(e))
+      this.events = this.events.filter((e) => !isStreamDelta(e))
       return
     }
     if (isStreamDelta(event)) {
@@ -472,7 +649,7 @@ export class DeferredChat {
         // events and receipts in order, then ask for the authoritative page.
         this.overflow = true
         this.destination = { profile: event.profile, sid: event.sid }
-        this.events = this.events.filter(e => !isStreamDelta(e))
+        this.events = this.events.filter((e) => !isStreamDelta(e))
         return
       }
     }
@@ -487,9 +664,12 @@ export function streamEvents(chat: Thread, events: ChatEvent[], now = Date.now()
   for (let i = 0; i < events.length; i++) {
     const first = events[i]
     const p = first.payload
-    if (first.type !== 'message.delta' || hiddenBody(p) ||
-        (chat.streamId && chat.rows.at(-1)?.id !== chat.streamId) ||
-        (first.seq != null && chat.seq != null && first.epoch === chat.epoch && first.seq <= chat.seq)) {
+    if (
+      first.type !== 'message.delta' ||
+      hiddenBody(p) ||
+      (chat.streamId && chat.rows.at(-1)?.id !== chat.streamId) ||
+      (first.seq != null && chat.seq != null && first.epoch === chat.epoch && first.seq <= chat.seq)
+    ) {
       chat = eventIn(chat, first, now)
       continue
     }
@@ -499,21 +679,40 @@ export function streamEvents(chat: Thread, events: ChatEvent[], now = Date.now()
       const next = events[end + 1]
       const q = next.payload
       const seq = events[end].seq
-      if (next.type !== first.type || next.profile !== first.profile || next.sid !== first.sid ||
-          next.epoch !== first.epoch || next.run !== first.run || next.generation !== first.generation ||
-          next.seq !== (seq == null ? undefined : seq + 1) || q.replace || q.segment !== p.segment ||
-          q.phase !== p.phase || q.deferSpeech !== p.deferSpeech || hiddenBody(q)) break
+      if (
+        next.type !== first.type ||
+        next.profile !== first.profile ||
+        next.sid !== first.sid ||
+        next.epoch !== first.epoch ||
+        next.run !== first.run ||
+        next.generation !== first.generation ||
+        next.seq !== (seq == null ? undefined : seq + 1) ||
+        q.replace ||
+        q.segment !== p.segment ||
+        q.phase !== p.phase ||
+        q.deferSpeech !== p.deferSpeech ||
+        hiddenBody(q)
+      )
+        break
       if (p.offset != null || q.offset != null) {
-        if (typeof p.offset !== 'number' || !Number.isSafeInteger(p.offset) || p.offset < 0 ||
-            q.offset !== p.offset + text.length) break
+        if (
+          typeof p.offset !== 'number' ||
+          !Number.isSafeInteger(p.offset) ||
+          p.offset < 0 ||
+          q.offset !== p.offset + text.length
+        )
+          break
       }
       const append = displayText(q)
       if (!append) break
       text += append
       end++
     }
-    const next = eventIn(chat, end === i ? first :
-      { ...first, payload: { ...p, display_content: text } }, now)
+    const next = eventIn(
+      chat,
+      end === i ? first : { ...first, payload: { ...p, display_content: text } },
+      now,
+    )
     chat = next !== chat && end > i && events[end].seq != null ? { ...next, seq: events[end].seq } : next
     i = end
   }
@@ -548,8 +747,30 @@ export function eventIn(
   if (type === 'message.complete') {
     const active = chat.segmentBuffer?.run ?? chat.turn?.id
     const saved = record(p.persisted_turn).final_assistant_row_id
-    if (active && active !== run && typeof saved === 'number' &&
-        chat.rows.some(m => m.role === 'assistant' && !m.pending && m.id === 'row:' + saved && m.run !== active)) return chat
+    if (
+      active &&
+      active !== run &&
+      typeof saved === 'number' &&
+      chat.rows.some(
+        (m) => m.role === 'assistant' && !m.pending && m.id === 'row:' + saved && m.run !== active,
+      )
+    )
+      return chat
+  }
+  if (type === 'reply.checked') {
+    next.rows = next.rows.flatMap((m) =>
+      m.replyCheck !== run
+        ? [m]
+        : p.withheld === true
+          ? []
+          : toMessages([{ ...p, role: 'assistant' }]).map((checked) => ({
+              ...checked,
+              id: m.id,
+              time: m.time,
+              run,
+            })),
+    )
+    return next
   }
   if (type.startsWith('subagent.')) {
     next.helpers = helperEvent(chat.helpers ?? [], type, p, now)
@@ -558,8 +779,12 @@ export function eventIn(
   if (type === 'openclaw.progress') {
     if (p.cleared === true) next.todos = undefined
     else if (Array.isArray(p.todos) && typeof p.revision === 'number') {
-      const progress = { revision: p.revision, todos: p.todos.map(record),
-        markdown: string(p.markdown), updatedAt: millis(p.updatedAt) }
+      const progress = {
+        revision: p.revision,
+        todos: p.todos.map(record),
+        markdown: string(p.markdown),
+        updatedAt: millis(p.updatedAt),
+      }
       next.todos = progress
     }
     next.todoRun = undefined
@@ -578,73 +803,99 @@ export function eventIn(
     p.revision >= (chat.todos?.revision ?? 0)
   ) {
     next.todos = { revision: p.revision, todos: p.todos.map(record) }
-    next.todoRun=run??next.turn?.id
+    next.todoRun = run ?? next.turn?.id
   }
-  if(endsWait.has(type))next.waitingReason=undefined
-  if(endsThinking.has(type)&&next.thinkingSince!=null){
-    next.thinkingMs=(next.thinkingMs??0)+Math.max(0,now-next.thinkingSince)
-    next.thinkingSince=undefined
+  if (endsWait.has(type)) next.waitingReason = undefined
+  if (endsThinking.has(type) && next.thinkingSince != null) {
+    next.thinkingMs = (next.thinkingMs ?? 0) + Math.max(0, now - next.thinkingSince)
+    next.thinkingSince = undefined
   }
   switch (type) {
     case 'thinking.delta':
-      if(next.running)next.waitingReason=providerWait(p.text)
+      if (next.running) next.waitingReason = providerWait(p.text)
       break
     case 'reasoning.delta':
-      if(next.running)next.thinkingSince??=now
+      if (next.running) next.thinkingSince ??= now
       break
     case 'tool.generating':
-      if(next.running)next.waitingReason='Preparing a tool…'
+      if (next.running) next.waitingReason = 'Preparing a tool…'
       break
-    case 'tool.output_risk':{
-      const warning=outputRisk(p)
-      const tool=string(p.tool_id)
-      const old=tool&&next.rows.findLast(m=>m.role==='tool'&&m.callId===tool&&(!run||run===m.run))
-      if(old&&warning)replace({...old,outputWarning:warning})
+    case 'tool.output_risk': {
+      const warning = outputRisk(p)
+      const tool = string(p.tool_id)
+      const old =
+        tool && next.rows.findLast((m) => m.role === 'tool' && m.callId === tool && (!run || run === m.run))
+      if (old && warning) replace({ ...old, outputWarning: warning })
       break
     }
-    case 'status.update':{
-      if(p.kind==='compacting'||p.kind==='compressing')next.compacting=true
-      if(p.kind==='compacted'||p.kind==='ready')next.compacting=false
-      const network=hiddenBody(p)?undefined:networkState(p.text)
-      if(network==='waiting'&&next.running)next.waitingReason=networkWait
-      if(network==='over'&&next.waitingReason===networkWait)next.waitingReason=undefined
-      const text=hiddenBody(p)||network ? '' : fallbackText(p)
-      if(text&&!next.rows.slice(-12).some(m=>m.role==='note'&&m.text===text&&Math.floor(m.time/1000)===Math.floor(now/1000)))
-        replace({id,role:'note',run,text,time:now,protectedTurn:true})
+    case 'status.update': {
+      if (p.kind === 'compacting' || p.kind === 'compressing') next.compacting = true
+      if (p.kind === 'compacted' || p.kind === 'ready') next.compacting = false
+      const network = hiddenBody(p) ? undefined : networkState(p.text)
+      if (network === 'waiting' && next.running) next.waitingReason = networkWait
+      if (network === 'over' && next.waitingReason === networkWait) next.waitingReason = undefined
+      const text = hiddenBody(p) || network ? '' : fallbackText(p)
+      if (
+        text &&
+        !next.rows
+          .slice(-12)
+          .some(
+            (m) =>
+              m.role === 'note' && m.text === text && Math.floor(m.time / 1000) === Math.floor(now / 1000),
+          )
+      )
+        replace({ id, role: 'note', run, text, time: now, protectedTurn: true })
       break
     }
     case 'plugin.card': {
       if (hiddenBody(p)) break
-      const text=responseText(displayText(p))
-      if(!text && Object.hasOwn(p,'display_content'))break
-      const projected=visibleRow({role:'system',display_kind:'plugin_card',display_metadata:{...p,display_text:text}},'')
-      if(projected) replace({...projected,id:string(p.card_id)?'plugin:'+JSON.stringify([p.plugin_id,p.card_id]):id,run,time:now})
+      const text = responseText(displayText(p))
+      if (!text && Object.hasOwn(p, 'display_content')) break
+      const projected = visibleRow(
+        { role: 'system', display_kind: 'plugin_card', display_metadata: { ...p, display_text: text } },
+        '',
+      )
+      if (projected)
+        replace({
+          ...projected,
+          id: string(p.card_id) ? 'plugin:' + JSON.stringify([p.plugin_id, p.card_id]) : id,
+          run,
+          time: now,
+        })
       break
     }
-    case 'notice':{
+    case 'notice': {
       if (hiddenBody(p)) break
-      const text=responseText(displayText(p, string(p.message))).trim()
-      if(text)replace({role:'note',text,id,time:now,run,protectedTurn:true})
+      const text = responseText(displayText(p, string(p.message))).trim()
+      if (text) replace({ role: 'note', text, id, time: now, run, protectedTurn: true })
       break
     }
     case 'notification.show':
-    case 'notification.clear':{
-      const key=string(p.key||p.id)||id
-      const notices=(next.attention??[]).filter(n=>n.key!==key && (!n.until||n.until>now))
-      const text=hiddenBody(p) ? '' : responseText(displayText(p)).trim().slice(0,500)
-      if(type==='notification.show'&&text){
-        const ttl=typeof p.ttl_ms==='number'?p.ttl_ms:p.kind==='ttl'?6000:0
-        notices.push({key,text,level:string(p.level),detail:Object.hasOwn(p,'display_content') ? '' : responseText(string(p.detail)).slice(0,6000), until:ttl>0?now+Math.min(ttl,86400000):undefined})
+    case 'notification.clear': {
+      const key = string(p.key || p.id) || id
+      const notices = (next.attention ?? []).filter((n) => n.key !== key && (!n.until || n.until > now))
+      const text = hiddenBody(p) ? '' : responseText(displayText(p)).trim().slice(0, 500)
+      if (type === 'notification.show' && text) {
+        const ttl = typeof p.ttl_ms === 'number' ? p.ttl_ms : p.kind === 'ttl' ? 6000 : 0
+        notices.push({
+          key,
+          text,
+          level: string(p.level),
+          detail: Object.hasOwn(p, 'display_content') ? '' : responseText(string(p.detail)).slice(0, 6000),
+          until: ttl > 0 ? now + Math.min(ttl, 86400000) : undefined,
+        })
       }
-      next.attention=notices.slice(-8)
+      next.attention = notices.slice(-8)
       break
     }
-    case 'reasoning.available':{
-      if (next.running) next.pendingThought=hiddenBody(p) ? undefined : readableThought(displayText(p))
+    case 'reasoning.available': {
+      if (next.running) next.pendingThought = hiddenBody(p) ? undefined : readableThought(displayText(p))
       break
     }
     case 'message.reaction': {
-      const target = next.rows.find((m) => m.id === 'row:' + p.row_id || (!!m.reactionRow&&m.reactionRow===p.row_id))
+      const target = next.rows.find(
+        (m) => m.id === 'row:' + p.row_id || (!!m.reactionRow && m.reactionRow === p.row_id),
+      )
       if (target)
         replace({ ...target, reaction: userReaction(p.reactions), reactions: reactionList(p.reactions) })
       break
@@ -654,21 +905,48 @@ export function eventIn(
       break
     }
     case 'message.start': {
-      next.faceResult=undefined
-      next.thinkingSince=undefined
-      next.thinkingMs=undefined
-      next.compacting=false
-      next.waitingReason=undefined
-      next.pendingThought=undefined
-      if ((p.display_kind && !['user','normal','message'].includes(string(p.display_kind))) || botAuthor(p)) {
+      next.faceResult = undefined
+      next.thinkingSince = undefined
+      next.thinkingMs = undefined
+      next.compacting = false
+      next.waitingReason = undefined
+      next.pendingThought = undefined
+      const mixed = mixedQueue({ ...p, role: 'user' }, displayText(p))
+      if (mixed) {
+        const projected = toMessages([{ ...p, role: 'user', row_id: undefined }])
+        projected.forEach((row, index) =>
+          replace({
+            ...row,
+            id: index ? id + ':mixed:' + (index - 1) : id,
+            run,
+            time: now,
+            protectedTurn: true,
+          }),
+        )
+      } else if (
+        (p.display_kind && !['user', 'normal', 'message'].includes(string(p.display_kind))) ||
+        botAuthor(p)
+      ) {
         const meta = displayMetadata(p.display_metadata)
-        const projected=visibleRow({...p,role:'user',display_metadata:{...meta,display_text:p.display_text ?? meta.display_text}},displayText(p))
-        const said = projected?.role === 'user' && p.display_kind === 'internal_notification' && !next.rows.some(m => m.role === 'user' && !!run && m.run === run)
-        if (projected && (said||projected.update||projected.author||projected.role==='note')) replace({...projected,id,run,time:now,protectedTurn:true})
+        const projected = visibleRow(
+          {
+            ...p,
+            role: 'user',
+            display_metadata: { ...meta, display_text: p.display_text ?? meta.display_text },
+          },
+          displayText(p),
+        )
+        const said =
+          projected?.role === 'user' &&
+          p.display_kind === 'internal_notification' &&
+          !next.rows.some((m) => m.role === 'user' && !!run && m.run === run)
+        if (projected && (said || projected.update || projected.author || projected.role === 'note'))
+          replace({ ...projected, id, run, time: now, protectedTurn: true })
       }
       if (chat.helpers) next.helpers = chat.helpers.filter((h) => liveHelper(h) || h.draft)
       next.running = true
       next.turn = { id: run || id, since: now }
+      next.turnStartedAt = undefined
       next.activity = 'Thinking…'
       next.streamId = undefined
       next.segmentBuffer = undefined
@@ -693,7 +971,7 @@ export function eventIn(
           : undefined
       if (stream && !old) replace({ ...stream, pending: false })
       // A gateway may revise an already streamed snapshot, including clearing it.
-      let source = p.replace === true ? '' : old?.source ?? ''
+      let source = p.replace === true ? '' : (old?.source ?? '')
       const offset = typeof p.offset === 'number' ? p.offset : source.length
       // A missing span can reverse the meaning of an answer. Only a replacement
       // or an authoritative final body can make this segment trustworthy again.
@@ -705,7 +983,9 @@ export function eventIn(
         source,
         ...(incomplete && { incomplete: true }),
         // A correction or a non-answer segment needs the authoritative final text.
-        ...((old?.deferSpeech || p.replace === true || p.deferSpeech === true || commentary(p)) && { deferSpeech: true }),
+        ...((old?.deferSpeech || p.replace === true || p.deferSpeech === true || commentary(p)) && {
+          deferSpeech: true,
+        }),
         segment: segment ?? old?.segment,
         run: run ?? old?.run,
         since: old?.since ?? now,
@@ -753,8 +1033,12 @@ export function eventIn(
       const active = type === 'tool.start'
       // An admission ID can be missing on a tool event. Keep all calls in
       // this turn together even if a queued message appears between them.
-      const turn = next.turn ?? { id: run || id, since: now }
-      const call=string(p.tool_id)||string(p.tool_call_id)
+      const turn = next.turn ?? {
+        id: run || id,
+        since: next.turnStartedAt ?? now,
+        ...(!next.turnStartedAt && { joined: true }),
+      }
+      const call = string(p.tool_id) || string(p.tool_call_id)
       const tid = 'tool:' + turn.id + ':' + (call || id)
       const old = next.rows.find((m) => m.id === tid)
       if (type === 'tool.progress') {
@@ -766,13 +1050,23 @@ export function eventIn(
         break
       }
       const outer = string(p.name) || string(p.tool_name)
-      const input = toolInput(p.args, string(p.args_text) || (active ? string(p.preview) || string(p.context) : ''))
+      const input = toolInput(
+        p.args,
+        string(p.args_text) || (active ? string(p.preview) || string(p.context) : ''),
+      )
       const inner = deferredCard(outer || (old?.deferredTool ? 'tool_call' : ''), input)
-      const resume = !active && old?.deferredTool && (!outer || outer === 'tool_call') &&
-        (!input || input === '{}') && !p.args_text
+      const resume =
+        !active &&
+        old?.deferredTool &&
+        (!outer || outer === 'tool_call') &&
+        (!input || input === '{}') &&
+        !p.args_text
       const name = inner?.name || (resume ? old?.name : outer) || old?.name || ''
-      const args = inner ? toolInput(inner.args, '') : resume ? old?.args || '' :
-        toolInput(p.args, string(p.args_text) || old?.args || string(p.preview) || string(p.context))
+      const args = inner
+        ? toolInput(inner.args, '')
+        : resume
+          ? old?.args || ''
+          : toolInput(p.args, string(p.args_text) || old?.args || string(p.preview) || string(p.context))
       const result = Object.hasOwn(p, 'display_content')
         ? toolResult(name, displayText(p), undefined)
         : toolResult(name, p.result_text, p.result, p.summary)
@@ -788,20 +1082,32 @@ export function eventIn(
         text: label || old?.text || toolTitle(name),
         name,
         ...(inner || resume ? { deferredTool: true } : {}),
-        args,result,
-        ...displayExtras(name,{...p,inline_diff:p.inline_diff ?? meta.inline_diff}),
-        ...(old?.outputWarning?{outputWarning:old.outputWarning}:{}),
-        ...(string(p.screen_capture)?{screenCapture:string(p.screen_capture)}:{}),
-        ...(string(p.output_token)?{outputToken:string(p.output_token)}:{}),
-        ...(clipped?{partialOutput:true}:{}),
-        protectedTurn:!!(old?.protectedTurn || clipped || Object.hasOwn(p,'display_content') ||
-          p.display_payload_ref || args.endsWith('… (truncated)') ||
+        args,
+        result,
+        ...displayExtras(name, { ...p, inline_diff: p.inline_diff ?? meta.inline_diff }),
+        ...(old?.outputWarning ? { outputWarning: old.outputWarning } : {}),
+        ...(string(p.screen_capture) ? { screenCapture: string(p.screen_capture) } : {}),
+        ...(string(p.output_token) ? { outputToken: string(p.output_token) } : {}),
+        ...(clipped ? { partialOutput: true } : {}),
+        ...exitOf(name, p, p.result ?? p.result_text),
+        protectedTurn: !!(
+          old?.protectedTurn ||
+          clipped ||
+          Object.hasOwn(p, 'display_content') ||
+          p.display_payload_ref ||
+          args.endsWith('… (truncated)') ||
           (old?.name && cardTool(old.name) && old.name !== name) ||
-          (name === 'order_card' && conflictingOrderResult(result, p.result))),
+          (name === 'order_card' && conflictingOrderResult(result, p.result))
+        ),
         durationSeconds: typeof p.duration_s === 'number' ? p.duration_s : undefined,
         callId: call || old?.callId,
-        ...(unknown ? {outcomeUnknown:true} : {}),
-        toolFailed: unknown || toolError(p.is_error, result) || toolError(false,p.result) || !!meta.error || meta.is_error === true,
+        ...(unknown ? { outcomeUnknown: true } : {}),
+        toolFailed:
+          unknown ||
+          toolError(p.is_error, result) ||
+          toolError(false, p.result) ||
+          !!meta.error ||
+          meta.is_error === true,
         pending: active,
       })
       // A parallel call can finish after text has begun. Preserve the
@@ -819,10 +1125,13 @@ export function eventIn(
     case 'message.complete':
     case 'error': {
       const raw = displayText(p, p.text == null ? next.segmentBuffer?.source : '')
-      const visible=visibleRow({...p,role:'assistant'},raw)
+      const visible = visibleRow({ ...p, role: 'assistant' }, raw)
       const body = visible?.text ?? ''
       // OpenClaw text cannot grant access to a path on this Mac or in Hermes.
-      const parts = p.openclaw === true ? {text: assistantMedia(body).text.trim(), files: []} : deliveredFiles(body, p.resolved_files)
+      const parts =
+        p.openclaw === true
+          ? { text: assistantMedia(body).text.trim(), files: [] }
+          : deliveredFiles(body, p.resolved_files)
       next.segmentBuffer = undefined
       const tail = next.rows.at(-1)
       const last = tail?.role === 'note' && tail.id.endsWith('-unsaved') ? next.rows.at(-2) : tail
@@ -840,40 +1149,107 @@ export function eventIn(
           !last.files?.length &&
           (!durableId || !last.id.startsWith('row:')))
       if ((parts.text || parts.files.length) && !duplicate) {
-        const routing=fallbackNotice({...record(p.usage),...p},next.model)
-        const thought = visible?.role === 'assistant' ? visible.thought ?? (Object.hasOwn(p, 'display_reasoning') ? undefined : next.pendingThought) : undefined
-        replace({role:'assistant',...visible, ...parts, id: stream?.id ?? id, time: stream?.time ?? now, run,
+        const routing = fallbackNotice({ ...record(p.usage), ...p }, next.model)
+        const thought =
+          visible?.role === 'assistant'
+            ? (visible.thought ?? (Object.hasOwn(p, 'display_reasoning') ? undefined : next.pendingThought))
+            : undefined
+        replace({
+          role: 'assistant',
+          ...visible,
+          ...parts,
+          id: stream?.id ?? id,
+          time: stream?.time ?? now,
+          run,
           thought,
           ...(string(p.unsaved) ? { protectedTurn: true } : {}),
-          ...(next.thinkingMs && thought?{thoughtSeconds:Math.max(1,Math.round(next.thinkingMs/1000))}:{}),
-          fallback:routing??visible?.fallback,
-          revealAt:!stream && !next.segmentBuffer && !visible?.update && visible?.role==='assistant' && !parts.files.length ? now : undefined})
+          ...(next.thinkingMs && thought
+            ? { thoughtSeconds: Math.max(1, Math.round(next.thinkingMs / 1000)) }
+            : {}),
+          fallback: routing ?? visible?.fallback,
+          revealAt:
+            !stream &&
+            !next.segmentBuffer &&
+            !visible?.update &&
+            visible?.role === 'assistant' &&
+            !parts.files.length
+              ? now
+              : undefined,
+        })
         if (string(p.unsaved) && visible?.role === 'assistant')
-          replace({ role: 'note', id: id + '-unsaved', time: now, run, protectedTurn: true,
-            text: 'Hermes couldn’t save this reply. Copy it before leaving this chat.' })
+          replace({
+            role: 'note',
+            id: id + '-unsaved',
+            time: now,
+            run,
+            protectedTurn: true,
+            text: 'Hermes couldn’t save this reply. Copy it before leaving this chat.',
+          })
       } else if (stream) next.rows = next.rows.filter((m) => m.id !== stream.id)
-      next.pendingThought=undefined
-      next.thinkingMs=undefined
-      next.thinkingSince=undefined
-      next.compacting=false
-      next.waitingReason=undefined
-      if ((type === 'error' || p.status === 'error' || p.error) && visible?.role!=='error') {
-        const why=publicAnswer(hiddenBody(p) ? '' : string(p.error) || string(p.message) || string(p.failure_reason)).trim() || 'Hermes could not finish this reply.'
-        if(why!==parts.text)replace({role:'error',id:id+'-error',text:why,time:now,run,protectedTurn:true,recovery:recoveryKind(why)})
-        else if (parts.text) replace({role:'error',id:stream?.id??id,text:why,time:now,run,protectedTurn:true,recovery:recoveryKind(why)})
+      next.pendingThought = undefined
+      next.thinkingMs = undefined
+      next.thinkingSince = undefined
+      next.compacting = false
+      next.waitingReason = undefined
+      if (p.reply_check === 'failed' && run)
+        replace({
+          role: 'note',
+          id: id + '-check',
+          time: now,
+          run,
+          replyCheck: run,
+          text: 'Couldn’t check this reply.',
+        })
+      if ((type === 'error' || p.status === 'error' || p.error) && visible?.role !== 'error') {
+        const why =
+          publicAnswer(
+            hiddenBody(p) ? '' : string(p.error) || string(p.message) || string(p.failure_reason),
+          ).trim() || 'Hermes could not finish this reply.'
+        if (why !== parts.text)
+          replace({
+            role: 'error',
+            id: id + '-error',
+            text: why,
+            time: now,
+            run,
+            protectedTurn: true,
+            recovery: recoveryKind(why),
+          })
+        else if (parts.text)
+          replace({
+            role: 'error',
+            id: stream?.id ?? id,
+            text: why,
+            time: now,
+            run,
+            protectedTurn: true,
+            recovery: recoveryKind(why),
+          })
       }
-      const failed=type==='error'||p.status==='error'||!!p.error||visible?.role==='error'
-      if(!duplicate&&p.status!=='interrupted'&&!visible?.update&&
-        (failed||(chat.running&&visible?.role==='assistant'&&(parts.text||parts.files.length)))){
-        next.faceResult={state:failed?'failure':'success',until:now+2200}
+      const failed = type === 'error' || p.status === 'error' || !!p.error || visible?.role === 'error'
+      if (
+        !duplicate &&
+        p.status !== 'interrupted' &&
+        !visible?.update &&
+        (failed || (chat.running && visible?.role === 'assistant' && (parts.text || parts.files.length)))
+      ) {
+        next.faceResult = { state: failed ? 'failure' : 'success', until: now + 2200 }
       }
       if (p.status === 'interrupted')
         replace({ role: 'note', id: id + '-stopped', text: 'Stopped', time: now })
       const turn = next.turn
-      const first = turn && next.rows.find((r) => r.role === 'tool' && r.run === turn.id && (r.toolFailed || !['todo','todo_list','react_to_message'].includes(r.name||'')))
+      const first =
+        turn &&
+        next.rows.find(
+          (r) =>
+            r.role === 'tool' &&
+            r.run === turn.id &&
+            (r.toolFailed || !['todo', 'todo_list', 'react_to_message'].includes(r.name || '')),
+        )
       if (turn && first)
         replace({ ...first, workSeconds: Math.max(0, Math.floor((now - turn.since) / 1000)) })
       next.turn = undefined
+      next.turnStartedAt = undefined
       next.rows = next.rows.map((r) => {
         if (!r.pending) return r
         if (r.role === 'tool')
@@ -910,7 +1286,15 @@ export function eventIn(
       next.running = false
       next.activity = undefined
       next.prompts = []
-      if (p.usage) next.usage = record(p.usage)
+      // A complete report replaces the last one. A clock sent beside it still counts.
+      const warm = [record(p.usage).cache_warm_until, p.cache_warm_until, p.prompt_cache_warm_until].find(
+        (at) => typeof at === 'number' && Number.isFinite(at),
+      )
+      if (p.usage || warm !== undefined)
+        next.usage = {
+          ...(p.usage ? record(p.usage) : next.usage),
+          ...(warm !== undefined && { cache_warm_until: warm as number }),
+        }
       break
     }
     case 'approval.request':
@@ -919,9 +1303,16 @@ export function eventIn(
         ...p,
         prompt_id: string(p.prompt_id) || string(p.request_id),
         kind: type === 'approval.request' ? 'approval' : 'clarify',
-        ...(type === 'approval.request' && !p.approval_kind && p.kind !== 'approval' ? { approval_kind: p.kind as CanonicalPendingPrompt['approval_kind'] } : {}),
+        ...(type === 'approval.request' && !p.approval_kind && p.kind !== 'approval'
+          ? { approval_kind: p.kind as CanonicalPendingPrompt['approval_kind'] }
+          : {}),
         execution_generation: next.generation,
-        choices: p.choices === undefined && type === 'approval.request' ? ['once', 'deny'] : Array.isArray(p.choices) ? p.choices : [],
+        choices:
+          p.choices === undefined && type === 'approval.request'
+            ? ['once', 'deny']
+            : Array.isArray(p.choices)
+              ? p.choices
+              : [],
       })
       if (q.type === 'approval' && typeof p.approvalFrame === 'string') {
         q.frame = p.approvalFrame
@@ -933,27 +1324,56 @@ export function eventIn(
     case 'clarify.settled':
     case 'request.cancel':
       {
-        const id=string(p.prompt_id ?? p.request_id ?? p.id)
-        const old=next.prompts.find(q=>q.id===id || (type==='approval.settled' && q.approvalId===id))
-        next.prompts=next.prompts.filter(q=>q!==old)
-        const linked=Array.isArray(p.connected)?p.connected.filter(name=>typeof name==='string'):[]
-        if(old?.type==='connection'&&linked.length)replace({id:promptReceiptId(old),role:'note',time:now,protectedTurn:true,
-          text:linked.join(', ')+' connected'})
-        if(old && (old.type==='approval'||old.type==='clarify')) {
-          const expired=!!(old.expiresAt && old.expiresAt<=now) || p.status==='expired' || p.status==='timed_out'
-          const closed=type==='request.cancel'||p.status==='cancelled'
-          const timedOut=type==='request.cancel'&&p.reason==='timeout'
-          replace({id:promptReceiptId(old),role:'note',time:now,protectedTurn:true,
-            ...(timedOut&&old.rpc&&old.approvalId&&old.approval?.rule?{expiredRule:{request:old.approvalId,keys:old.approval.rule}}:{}),
-            text:expired||timedOut?'Request expired':closed?'Request closed':old.type==='approval'?'Approval resolved':'Answered on another device'})
+        const id = string(p.prompt_id ?? p.request_id ?? p.id)
+        const old = next.prompts.find(
+          (q) => q.id === id || (type === 'approval.settled' && q.approvalId === id),
+        )
+        next.prompts = next.prompts.filter((q) => q !== old)
+        const linked = Array.isArray(p.connected)
+          ? p.connected.filter((name) => typeof name === 'string')
+          : []
+        if (old?.type === 'connection' && linked.length)
+          replace({
+            id: promptReceiptId(old),
+            role: 'note',
+            time: now,
+            protectedTurn: true,
+            text: linked.join(', ') + ' connected',
+          })
+        if (old && (old.type === 'approval' || old.type === 'clarify')) {
+          const expired =
+            !!(old.expiresAt && old.expiresAt <= now) || p.status === 'expired' || p.status === 'timed_out'
+          const closed = type === 'request.cancel' || p.status === 'cancelled'
+          const timedOut = type === 'request.cancel' && p.reason === 'timeout'
+          replace({
+            id: promptReceiptId(old),
+            role: 'note',
+            time: now,
+            protectedTurn: true,
+            ...(timedOut && old.rpc && old.approvalId && old.approval?.rule
+              ? { expiredRule: { request: old.approvalId, keys: old.approval.rule } }
+              : {}),
+            text:
+              expired || timedOut
+                ? 'Request expired'
+                : closed
+                  ? 'Request closed'
+                  : old.type === 'approval'
+                    ? 'Approval resolved'
+                    : 'Answered on another device',
+          })
         }
       }
       break
     case 'session.info': {
       // The first chat has no previous resume snapshot. Only a session
       // revision can authorize a reviewed change, never a todo revision.
-      if (typeof p.revision === 'number' && Number.isSafeInteger(p.revision) && p.revision >= 0 &&
-          (chat.epoch !== event.epoch || p.revision >= (chat.revision ?? 0)))
+      if (
+        typeof p.revision === 'number' &&
+        Number.isSafeInteger(p.revision) &&
+        p.revision >= 0 &&
+        (chat.epoch !== event.epoch || p.revision >= (chat.revision ?? 0))
+      )
         next.revision = p.revision
       const pending = p.pending_submissions ?? p.pending
       if (Array.isArray(pending)) {
@@ -963,12 +1383,12 @@ export function eventIn(
       if (typeof p.queue_held === 'boolean') next.held = p.queue_held
       if (typeof p.running === 'boolean') {
         next.running = p.running
-        if(!p.running){
-           next.waitingReason=undefined
-           next.thinkingSince=undefined
-           next.thinkingMs=undefined
-           next.pendingThought=undefined
-           next.compacting=false
+        if (!p.running) {
+          next.waitingReason = undefined
+          next.thinkingSince = undefined
+          next.thinkingMs = undefined
+          next.pendingThought = undefined
+          next.compacting = false
         }
         if (!p.running && next.turn) {
           next.rows = next.rows.map((m) =>
@@ -986,11 +1406,11 @@ export function eventIn(
       }
       if (p.model) next.model = string(p.model)
       if (p.provider) next.provider = string(p.provider)
-      if (typeof p.reasoning_effort==='string') next.reasoning=p.reasoning_effort
-      if (typeof p.service_tier==='string') next.tier=p.service_tier
-      if (typeof p.approval_mode==='string') next.approvalMode=p.approval_mode
-      if (typeof p.yolo==='boolean') next.fullAccess=p.yolo
-      if(typeof p.context_length==='number'&&p.context_length>0) next.contextLength=p.context_length
+      if (typeof p.reasoning_effort === 'string') next.reasoning = p.reasoning_effort
+      if (typeof p.service_tier === 'string') next.tier = p.service_tier
+      if (typeof p.approval_mode === 'string') next.approvalMode = p.approval_mode
+      if (typeof p.yolo === 'boolean') next.fullAccess = p.yolo
+      if (typeof p.context_length === 'number' && p.context_length > 0) next.contextLength = p.context_length
       break
     }
   }

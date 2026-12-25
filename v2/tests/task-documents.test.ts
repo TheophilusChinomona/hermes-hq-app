@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { agentOperations, documentStore } from '../electron/agent'
 import { Profiles } from '../electron/profiles'
-import { taskDocuments } from '../electron/taskDocuments'
+import { taskDocuments, type StoreDocument } from '../electron/taskDocuments'
 import { taskLink } from '../src/shared/tasks'
 import { allowsRead } from '../src/shared/readOnly'
 import { hasTasks, prepareTasks } from './support/tasks'
@@ -108,3 +108,35 @@ test(
     await assert.rejects(run({ ...before, action: 'file' }), /original gateway/)
   },
 )
+
+test('a shared photo is attached by the id this window was given, never by a path', async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'hq-task-shared-')))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const file = join(home, 'Study.jpg')
+  await writeFile(file, 'picture')
+  const stored: StoreDocument[] = []
+  const run = taskDocuments({
+    available: () => true,
+    pick: async () => assert.fail('Opened the picker'),
+    shared: (id) => (id === 'given' ? file : undefined),
+    store: async (change) => {
+      stored.push(change)
+      return { list: { rev: 2, tasks: [] } }
+    },
+    files: { inspect: async () => assert.fail(), inspectTile: async () => assert.fail() },
+  })
+  const target = { profile: 'default', id: 't1', rev: 1, action: 'shared' as const }
+  await assert.rejects(run({ ...target, file }), /Choose a task attachment/)
+  assert.ok((await run({ ...target, file: 'given' })).list)
+  assert.deepEqual(stored, [
+    {
+      profile: 'default',
+      id: 't1',
+      rev: 1,
+      action: 'file',
+      name: 'Study.jpg',
+      data: Buffer.from('picture').toString('base64'),
+    },
+  ])
+  assert.equal(allowsRead('taskDocument', target), false)
+})

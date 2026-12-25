@@ -34,7 +34,7 @@ type Hello = {
   controlUi?: string
   features: Record<string, unknown>
   policy: Record<string, unknown>
-  auth: { role: 'operator'; scopes?: string[] }
+  auth: { role: 'operator'; method?: string; scopes?: string[] }
 }
 type Callbacks = {
   onCredentials?(credentials: OpenClawCredentials): void
@@ -302,6 +302,13 @@ function gatewayError(rawError: unknown, connecting: boolean) {
     return new OpenClawError('INVALID_REQUEST', 'OpenClaw couldn’t accept this request.')
   return new OpenClawError('REQUEST_FAILED', 'OpenClaw couldn’t complete this request.')
 }
+// A configuration can be saved even though the gateway could not load it.
+function requestError(rawError: unknown) {
+  const error = gatewayError(rawError, false)
+  const { details, data } = record(rawError)
+  return [details, data].some((part) => record(part).persistedConfig === true)
+    ? Object.assign(error, { persistedConfig: true }) : error
+}
 
 function protocolError() {
   return terminalError('PROTOCOL_MISMATCH', 'HQ needs an OpenClaw gateway that supports protocol 4.')
@@ -388,6 +395,11 @@ export function classifyOpenClawConnectError(err: unknown, address: string): Ope
   const statusMatch = /Unexpected server response:\s*(\d{3})/i.exec(message)
   if (statusMatch) {
     const status = Number(statusMatch[1])
+    if (status >= 300 && status < 400)
+      return new OpenClawError(
+        'CONNECT_FAILED',
+        'A sign-in page is in front of this OpenClaw gateway. If it uses Cloudflare Access, enter its service token.',
+      )
     if (status === 401 || status === 403)
       return new OpenClawError(
         'CONNECT_FAILED',
@@ -441,8 +453,11 @@ export class OpenClawTransport {
     address: string,
     credentials: OpenClawCredentials,
     private readonly callbacks: Callbacks = {},
+    /** Sent with the handshake only, for a proxy in front of the gateway. */
+    private readonly headers: Record<string, string> = {},
   ) {
     this.address = openClawAddress(address)
+    if (Object.keys(headers).length && !this.address.startsWith('wss://')) throw invalidCredentials()
     if (!isOpenClawCredentials(credentials)) throw invalidCredentials()
     const { privateKey, token, password, bootstrapToken, deviceToken, scopes } = credentials
     if (credentials.tlsFingerprint && !this.address.startsWith('wss://')) throw invalidCredentials()
@@ -478,6 +493,7 @@ export class OpenClawTransport {
         : proxiedTlsConnection(this.address, this.verification.signal)
       socket = new WebSocket(this.address, {
         ...(createConnection ? { createConnection } : {}),
+        headers: this.headers,
         followRedirects: false,
         perMessageDeflate: false,
         handshakeTimeout: 30000,
@@ -543,7 +559,7 @@ export class OpenClawTransport {
             this.pending.delete(frame.id)
             clearTimeout(call.timer)
             if (frame.ok === true) call.resolve(frame.payload)
-            else call.reject(pluginChallenge(call.method,frame.error) ?? gatewayError(frame.error, false))
+            else call.reject(pluginChallenge(call.method,frame.error) ?? requestError(frame.error))
           } else if (
             frame?.type === 'event' &&
             typeof frame.event === 'string' &&
@@ -645,7 +661,7 @@ export class OpenClawTransport {
       controlUi: string(payload.controlUiUrl) || string(record(payload.server).controlUiUrl) || undefined,
       features: record(payload.features),
       policy: record(payload.policy),
-      auth: { role: 'operator', scopes },
+      auth: { role: 'operator', ...(string(auth.method) ? { method: string(auth.method).slice(0, 60) } : {}), scopes },
       type: 'hello-ok',
       protocol: 4,
     }

@@ -47,6 +47,8 @@ export function hasUnreadSideChat(
 export function mergeSession<T extends SessionOrigin>(previous: T | undefined, live: T): T {
   if (!previous) return live
   const merged = { ...previous, ...live }
+  // A live chat often leaves out where it started.
+  if (!live.source && previous.source) merged.source = previous.source
   const kind = runKind(previous)
   if (kind === 'scheduled' && runKind(merged) !== 'scheduled') merged.source = 'cron'
   else if (kind && !runKind(merged)) merged.source = previous.source

@@ -20,6 +20,7 @@
 .qa-launch {min-height:32px;justify-content:flex-start}
 .qa-card:has(.qa-launch):not([data-size=section]) {background:color-mix(in srgb,var(--icon) 7%,var(--pane));align-self:start}
 .qa-card:has(.qa-launch):not([data-size=mini],[data-size=section]) .qa-launch {flex-direction:column;align-items:flex-start;gap:14px}
+.qa-card[data-short]:not([data-size=mini]) .qa-launch.qa-launch {flex-direction:row;align-items:center;gap:var(--gap-compact)}
 .qa-card:has(.qa-launch) .qa-card-head {align-items:flex-start}
 .qa-card:has(.qa-launch) .qa-card-head .icon-button {color:var(--muted)}
 .qa-card:has(.qa-launch):hover {box-shadow:inset 0 0 0 1px var(--line)}
@@ -38,7 +39,11 @@
 .qa-card .tile-face {height:110px;position:relative;border-radius:var(--radius-field)}
 .qa-card progress {width:100%;accent-color:var(--accent-ink)}
 .qa-card .prompt {margin:0;max-width:100%}
+.qa-request {display:grid;gap:6px;min-width:0}
+.qa-request>.link {justify-self:start}
+.qa-request+.qa-request {border-top:1px solid var(--line);padding-top:10px}
 .qa-ask,.qa-answer,.qa-job,.qa-step {display:grid;min-width:0;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.qa-job>.link {justify-self:start;text-align:left}
 .qa-answer>div[role=status] {max-height:220px;overflow:auto;user-select:text;line-height:1.5}
 .qa-buttons :is(input,textarea) {min-width:70px;flex:1}
 .qa-task {align-items:baseline;flex-wrap:nowrap}
@@ -108,3 +113,65 @@
 .qa-limits progress::-webkit-progress-value { background: var(--positive); border-radius: var(--radius-pill) }
 .qa-limits [data-tone=warning] progress::-webkit-progress-value { background: var(--usage-warning) }
 .qa-limits [data-tone=low] progress::-webkit-progress-value { background: var(--danger) }
+
+.qa-card { position: relative }
+.qa-corner {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 24px;
+  height: 24px;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+.qa-corner::after {
+  content: '';
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  border-bottom-right-radius: 4px;
+}
+.qa-checkin { display: flex; align-items: center; gap: var(--gap-compact); min-width: 0 }
+.qa-checkin > svg { flex: none; color: var(--muted) }
+.qa-checkin[data-tone=waiting] > svg { color: var(--usage-warning) }
+.qa-checkin[data-tone=info] > svg { color: var(--accent-ink) }
+.qa-checkin[data-tone=overdue] :is(svg, small) { color: var(--danger) }
+.qa-checkin[data-tone=overdue] .icon-button svg { color: inherit }
+.qa-checkin > button:not(.icon-button) { flex: none; white-space: nowrap }
+.qa-card .qa-checkin > button:not(.icon-button, .primary, .secondary) { display: block; flex: 1; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere }
+.qa-checkin[aria-busy=true] > button:first-of-type { text-decoration: line-through; color: var(--muted) }
+
+.dialog.qa-gallery { width: min(760px, calc(100vw - 32px)) }
+.qa-gallery section { display: flex; flex-direction: column; gap: 8px; min-width: 0 }
+.qa-gallery small { display: block; color: var(--muted); font-size: var(--type-caption); font-weight: 400; white-space: normal }
+.qa-custom { display: flex; gap: 12px; align-items: center; justify-content: flex-start; text-align: left; white-space: normal; padding: 12px; border-radius: var(--radius-group) }
+.qa-custom svg { flex: none; color: var(--accent-ink) }
+.qa-samples { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 14px }
+.qa-sample { position: relative; display: flex; flex-direction: column; gap: 6px; min-width: 0 }
+.qa-sample > div:last-child { display: flex; align-items: center; gap: var(--gap-compact) }
+.qa-sample-open { display: block; flex: 1; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere }
+/* The whole preview opens the card's settings. + stays above it. */
+.qa-sample-open::before { content: ''; position: absolute; inset: 0 }
+.qa-sample .icon-button { position: relative }
+.qa-preview { height: 150px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-group) }
+.qa-preview .qa-card { min-height: 100%; background: var(--soft) }
+.qa-preview .feedback { padding: 0; text-align: left; color: var(--muted) }
+.qa-preview .feedback button { display: none }
+.qa-preview .tile-face { height: 100%; position: relative }
+.qa-layouts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 10px }
+.qa-layouts button { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; border-radius: var(--radius-group); gap: 6px; text-align: left; white-space: normal; padding: 10px; height: auto }
+.qa-sketch { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 12px; gap: 4px; height: 108px; overflow: hidden; align-content: start }
+.qa-sketch span { grid-column: span 2; border-radius: var(--radius-small); background: color-mix(in srgb, var(--icon, var(--accent-ink)) 45%, var(--soft)) }
+.qa-sketch [data-size=mini] { grid-column: span 1 }
+.qa-sketch :is([data-size=wide], [data-size=large]) { grid-column: 1 / -1 }
+.qa-sketch [data-size=large] { grid-row: span 2 }
+.qa-sketch :is([data-color=red]) { --icon: var(--danger) }
+.qa-sketch :is([data-color=yellow], [data-color=orange]) { --icon: var(--usage-warning) }
+.qa-sketch :is([data-color=teal], [data-color=green]) { --icon: var(--positive) }
+.qa-sketch [data-color=gray] { --icon: var(--muted) }
+.qa-gallery .qa-options button { border-radius: var(--radius-field); display: flex; align-items: center; gap: 10px; text-align: left; height: auto; padding: 8px 10px }
+.qa-gallery .qa-options svg { flex: none }

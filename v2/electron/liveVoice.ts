@@ -38,6 +38,13 @@ type Active = {
   calls: Set<string>
   answered: Set<string>
   playing?: boolean
+  /** The chat a renewed session starts from. */
+  seed?: ReturnType<typeof wireHistory>
+  began?: number
+  /** Requests of the session before this one. Their results can only be spoken. */
+  carried: Set<string>
+  /** Words that came while the next session was opening. */
+  waiting: Extract<VoiceControl, { action: 'answer' | 'say' }>[]
   result: SpokenResult
 }
 type Start = Extract<VoiceControl, { action: 'start' }>
@@ -50,6 +57,9 @@ const dial: Dial = (url, protocol) =>
     handshakeTimeout: 15000,
   })
 const changed = 'This voice session has ended. Start a new call.'
+// ElevenLabs ends a session after ten minutes. Its close can land a little early.
+const sessionLimit = 595000
+const longestCall = 60 * 60 * 1000
 export function grokEndpoint(raw: unknown) {
   const url = URL.parse(string(raw))
   if (
@@ -67,8 +77,15 @@ export function grokEndpoint(raw: unknown) {
 
 export function elevenEndpoint(raw: unknown) {
   const url = URL.parse(string(raw))
-  if (!url || url.protocol !== 'wss:' || url.username || url.password || url.hash ||
-      url.host !== 'api.elevenlabs.io' || !/^\/v1\/convai\/realtime\/?$/.test(url.pathname))
+  if (
+    !url ||
+    url.protocol !== 'wss:' ||
+    url.username ||
+    url.password ||
+    url.hash ||
+    url.host !== 'api.elevenlabs.io' ||
+    !/^\/v1\/convai\/realtime\/?$/.test(url.pathname)
+  )
     throw Error('The gateway returned an invalid ElevenLabs Live address.')
   return url.href
 }
@@ -131,16 +148,49 @@ export class LiveVoice {
   private speak(s: Active, text: string) {
     const words = maskSecrets(text).slice(0, 4000)
     if (s.engine === 'elevenlabs-live') {
-      const safe = words.replace(/<\/?system>/gi, tag => tag.slice(0, -1) + '\u200b>')
-      this.post(s, { type: 'conversation.item.create', item: { type: 'message', role: 'user',
-        content: [{ type: 'input_text', text: '<system>Say this verbatim, then stop: ' + safe + '</system>' }] } })
+      const safe = words.replace(/<\/?system>/gi, (tag) => tag.slice(0, -1) + '\u200b>')
+      this.post(s, {
+        type: 'conversation.item.create',
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [
+            { type: 'input_text', text: '<system>Say this verbatim, then stop: ' + safe + '</system>' },
+          ],
+        },
+      })
       this.post(s, { type: 'response.create', response: { tool_choice: 'none' } })
     } else {
-      this.post(s, { type: 'conversation.item.create', item: { type: 'force_message', role: 'assistant',
-        interruptible: true, content: [{ type: 'output_text', text: words }] } })
+      this.post(s, {
+        type: 'conversation.item.create',
+        item: {
+          type: 'force_message',
+          role: 'assistant',
+          interruptible: true,
+          content: [{ type: 'output_text', text: words }],
+        },
+      })
     }
   }
-  private answer(s: Active, call: string, text: string, status?: Extract<VoiceControl, { action: 'answer' }>['status']) {
+  private say(s: Active, q: Extract<VoiceControl, { action: 'say' }>) {
+    this.speak(s, q.text)
+    if (q.result === true) s.result.say(q.text)
+  }
+  private answer(
+    s: Active,
+    call: string,
+    text: string,
+    status?: Extract<VoiceControl, { action: 'answer' }>['status'],
+  ) {
+    if (s.carried.has(call)) {
+      if (status) return
+      s.carried.delete(call)
+      if (typeof text === 'string' && text.trim()) {
+        this.speak(s, text)
+        s.result.say(text)
+      }
+      return
+    }
     if (s.delegated.delete(call)) {
       if (status || typeof text !== 'string') throw Error(changed)
       this.speak(s, text)
@@ -215,7 +265,19 @@ export class LiveVoice {
     )
       throw Error('Create a microphone-only voice connection.')
     const history = wireHistory(q.history)
-    const s: Active = { profile, owner, id, engine, delegated: new Set(), calls: new Set(), answered: new Set(), result: new SpokenResult() }
+    const s: Active = {
+      profile,
+      owner,
+      id,
+      engine,
+      delegated: new Set(),
+      calls: new Set(),
+      answered: new Set(),
+      carried: new Set(),
+      waiting: [],
+      result: new SpokenResult(),
+      ...(history.length ? { seed: history } : {}),
+    }
     this.active = s
     try {
       const request = { profile, includeDefaultProfile: true, timeout: 35000 }
@@ -227,9 +289,13 @@ export class LiveVoice {
       if (!this.current(s)) throw Error(changed)
       const row = record(record(record(status).engines)[engine])
       const modern = !!record(status).engines
-      if (row.available !== true && !(engine === 'gpt-live' && !modern && record(status).available === true)) {
+      if (
+        row.available !== true &&
+        !(engine === 'gpt-live' && !modern && record(status).available === true)
+      ) {
         if (engine !== 'grok-live' || row.available === false) {
-          const message = engine === 'gemini-live' && row.available !== false ? noGemini : reasonText(row.reason)
+          const message =
+            engine === 'gemini-live' && row.available !== false ? noGemini : reasonText(row.reason)
           throw Object.assign(new GatewayHttpError(409, message), { reason: { message } })
         }
         const extra = await this.http({ ...request, path: grok + 'status' })
@@ -257,8 +323,7 @@ export class LiveVoice {
       }
       if (response.ok === false || (response.engine && response.engine !== engine)) throw Error('Unavailable')
       const greeting = string(response.greeting).slice(0, 1000)
-      s.watch = setTimeout(() => this.fire(s, { kind: 'closed' }), 60 * 60 * 1000)
-      s.watch.unref()
+      this.watchLength(s)
       if (engine === 'gpt-live') {
         const transport = record(response.transport),
           sdp = string(transport.sdp)
@@ -279,17 +344,35 @@ export class LiveVoice {
     } catch (error) {
       const open = this.current(s)
       if (this.active === s) await this.close()
-      const refused = open && (error instanceof GeminiClosed ? { message: error.message } : liveRefusal(error))
+      const refused =
+        open && (error instanceof GeminiClosed ? { message: error.message } : liveRefusal(error))
       if (refused) return { refused }
       throw Error('Could not start live voice. Check the Bot’s voice engine and provider sign-in.')
     }
   }
-  private async openGemini(s: Active, response: Record<string, unknown>, history: ReturnType<typeof wireHistory>, greeting: string) {
+  private watchLength(s: Active) {
+    clearTimeout(s.watch)
+    s.watch = setTimeout(() => this.fire(s, { kind: 'closed' }), longestCall)
+    s.watch.unref()
+  }
+  private async openGemini(
+    s: Active,
+    response: Record<string, unknown>,
+    history: ReturnType<typeof wireHistory>,
+    greeting: string,
+  ) {
     const gemini = new GeminiLive({
       mint: async (body) => {
         if (!this.current(s)) throw Error(changed)
-        return this.http({ profile: s.profile, includeDefaultProfile: true, path: root + 'session', method: 'POST',
-          explain: true, timeout: 35000, body: { engine: s.engine, ...body } })
+        return this.http({
+          profile: s.profile,
+          includeDefaultProfile: true,
+          path: root + 'session',
+          method: 'POST',
+          explain: true,
+          timeout: 35000,
+          body: { engine: s.engine, ...body },
+        })
       },
       connect: (url) => this.connect(url, []),
       emit: (event) => this.fire(s, event),
@@ -301,11 +384,15 @@ export class LiveVoice {
     this.fire(s, { kind: 'ready' })
     return { rate: 16000, greeting }
   }
-  private openSocket(s: Active, response: Record<string, unknown>, history: ReturnType<typeof wireHistory>, legacy: boolean, greeting: string) {
+  private openSocket(
+    s: Active,
+    response: Record<string, unknown>,
+    history: ReturnType<typeof wireHistory>,
+    legacy: boolean,
+    greeting: string,
+  ) {
     const secret =
-      string(response.token) ||
-      string(response.client_secret) ||
-      string(record(response.client_secret).value)
+      string(response.token) || string(response.client_secret) || string(record(response.client_secret).value)
     const expires = response.expires_at ?? record(response.client_secret).expires_at
     if (typeof expires === 'number' && expires <= Date.now() / 1000) throw Error('Unavailable')
     if (!/^[a-zA-Z0-9_.-]{1,8192}$/.test(secret)) throw Error('Unavailable')
@@ -317,8 +404,16 @@ export class LiveVoice {
       : this.connect(grokEndpoint(response.url), 'xai-client-secret.' + secret)
     const audioIds = new Set<string>()
     s.socket = socket
-    socket.on('error', () => { if (s.socket === socket) this.fire(s, { kind: 'error' }) })
-    socket.on('close', () => { if (s.socket === socket) this.fire(s, { kind: 'closed' }) })
+    socket.on('error', () => {
+      if (s.socket === socket) this.fire(s, { kind: 'error' })
+    })
+    socket.on('close', () => {
+      if (s.socket !== socket) return
+      // The service's own limit is no failure. The call goes on in a new session.
+      if (eleven && s.ready && s.began !== undefined && Date.now() - s.began >= sessionLimit)
+        return void this.renewEleven(s)
+      this.fire(s, { kind: 'closed' })
+    })
     socket.once('open', () => {
       if (s.socket !== socket) return
       try {
@@ -358,17 +453,32 @@ export class LiveVoice {
         s.ready = true
         if (s.renewing) this.fire(s, { kind: 'speech', is: 'lost' })
         s.renewing = false
+        s.began = Date.now()
+        const waiting = s.waiting.splice(0)
+        if (waiting.length)
+          try {
+            for (const q of waiting)
+              q.action === 'say' ? this.say(s, q) : this.answer(s, q.call, q.text, q.status)
+          } catch {
+            return this.fire(s, { kind: 'error' })
+          }
         if (greeting && !legacy) {
-          try { this.speak(s, greeting) }
-          catch { return this.fire(s, { kind: 'error' }) }
+          try {
+            this.speak(s, greeting)
+          } catch {
+            return this.fire(s, { kind: 'error' })
+          }
         }
         if (eleven) {
           clearTimeout(s.renew)
-          s.renew = setTimeout(() => void this.renewEleven(s), 595000)
+          s.renew = setTimeout(() => void this.renewEleven(s), sessionLimit)
           s.renew.unref()
           s.keepAlive = setInterval(() => {
-            try { this.post(s, { type: 'input_audio_buffer.append', audio: '' }) }
-            catch { this.fire(s, { kind: 'error' }) }
+            try {
+              this.post(s, { type: 'input_audio_buffer.append', audio: '' })
+            } catch {
+              this.fire(s, { kind: 'error' })
+            }
           }, 45000)
           s.keepAlive.unref()
         }
@@ -380,8 +490,11 @@ export class LiveVoice {
       if (event.kind === 'ended') s.playing = false
       const again = s.result.accept(event)
       if (again) {
-        try { this.speak(s, again) }
-        catch { return this.fire(s, { kind: 'error' }) }
+        try {
+          this.speak(s, again)
+        } catch {
+          return this.fire(s, { kind: 'error' })
+        }
       }
       if (event.kind === 'interrupt' && s.playing) {
         s.playing = false
@@ -402,15 +515,28 @@ export class LiveVoice {
     s.socket = undefined
     s.ready = false
     s.renewing = true
+    s.playing = false
+    // The next session does not know these requests.
+    for (const call of [...s.calls, ...s.delegated]) s.carried.add(call)
+    s.calls.clear()
+    s.delegated.clear()
     // The microphone's sound goes nowhere until the next session is ready.
     this.fire(s, { kind: 'speech', is: 'lost' })
     clearInterval(s.keepAlive)
+    clearTimeout(s.renew)
     old?.terminate()
+    this.watchLength(s)
     s.renew = setTimeout(() => this.fire(s, { kind: 'error' }), 45000)
     s.renew.unref()
     try {
-      const response = await this.http({ profile: s.profile, includeDefaultProfile: true,
-        path: root + 'session', method: 'POST', timeout: 35000, body: { engine: s.engine } })
+      const response = await this.http({
+        profile: s.profile,
+        includeDefaultProfile: true,
+        path: root + 'session',
+        method: 'POST',
+        timeout: 35000,
+        body: { engine: s.engine, ...(s.seed?.length ? { history: s.seed } : {}) },
+      })
       if (!this.current(s)) return
       if (response.ok === false || (response.engine && response.engine !== s.engine)) throw Error(changed)
       this.openSocket(s, response, [], false, '')
@@ -433,7 +559,23 @@ export class LiveVoice {
       await this.close()
       throw Error(changed)
     }
-    if (s.renewing && q.action === 'audio') return {}
+    if (q.action === 'seed') {
+      s.seed = wireHistory(q.history)
+      return {}
+    }
+    if (s.renewing) {
+      if (q.action === 'answer' || q.action === 'say') {
+        if (
+          typeof q.text !== 'string' ||
+          q.text.length > 40000 ||
+          s.waiting.length >= 20 ||
+          (q.action === 'answer' && !callId(q.call))
+        )
+          throw Error('Check the words to speak.')
+        if (q.action === 'answer' || q.text.trim()) s.waiting.push(q)
+      }
+      return {}
+    }
     if (!s.ready || !(s.socket || s.gemini)) throw Error(changed)
     switch (q.action) {
       case 'audio':
@@ -445,16 +587,18 @@ export class LiveVoice {
         )
           throw Error('Invalid microphone audio.')
         if (s.gemini) s.gemini.mic(q.data)
-        else this.post(s, { type: 'input_audio_buffer.append', audio: Buffer.from(q.data).toString('base64') })
+        else
+          this.post(s, { type: 'input_audio_buffer.append', audio: Buffer.from(q.data).toString('base64') })
         break
       case 'answer':
         if (s.gemini) s.gemini.answer(q.call, q.text, q.status)
         else this.answer(s, q.call, q.text, q.status)
         break
       case 'say':
-        if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 40000) throw Error('Check the words to speak.')
-        if (s.gemini) s.gemini.say(q.text)
-        else this.speak(s, q.text)
+        if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 40000)
+          throw Error('Check the words to speak.')
+        if (s.gemini) s.gemini.say(q.text, q.result === true)
+        else this.say(s, q)
         break
       case 'clear':
         if (s.gemini) s.gemini.pauseInput()

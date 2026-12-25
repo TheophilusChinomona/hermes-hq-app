@@ -2,7 +2,10 @@ import { record, string } from '../../src/shared/identity'
 import { optionalConfig, patch, type Config } from './config'
 import {
   at,
+  chip,
+  count,
   date,
+  dated,
   integer,
   label,
   numberField,
@@ -17,6 +20,8 @@ import {
   type Data,
   type Values,
 } from './fields'
+import { cronWords } from '../../src/shared/schedule'
+import { dreamScene } from './dreamScene'
 import { memoryHealth, slot } from './memory'
 import { body, row, screen, type Page } from './page'
 
@@ -91,7 +96,7 @@ async function preferences(p: Page, base: Config, d: Data) {
   p.group('All agents', [
     row(
       enabled ? 'Dreaming is on' : 'Dreaming is off',
-      parts(plugin, frequency, cfg.timezone ?? d.timezone),
+      parts(plugin, cronWords(text(frequency)) ?? frequency, cfg.timezone ?? d.timezone),
       patch(
         p,
         base,
@@ -200,16 +205,15 @@ function stats(p: Page, d: Data) {
     phases.map(([key, name, fields]) => {
       const phase = record(at(d, 'phases', key))
       if (!Object.keys(phase).length) return
-      return row(
+      return { ...row(
         name,
         parts(
-          (phase.enabled ?? d.enabled) ? 'On' : 'Off',
-          phase.cron,
+          cronWords(text(phase.cron)) ?? phase.cron,
           phase.managedCronPresent ? 'Managed schedule' : '',
-          date(phase.nextRunAtMs),
+          dated('Next', phase.nextRunAtMs),
           ...fields.filter((k) => phase[k] !== undefined).map((k) => labels[k] + ' ' + text(phase[k])),
         ),
-      )
+      ), status: chip((phase.enabled ?? d.enabled) ? 'on' : 'off') }
     }),
   )
 }
@@ -228,7 +232,7 @@ async function diary(p: Page) {
   p.group('Diary', [
     row(
       text(data.path) || 'DREAMS.md',
-      parts(blocks.length + ' entries', date(data.updatedAtMs)),
+      parts(count(blocks.length, 'entry', 'entries'), date(data.updatedAtMs)),
       !!content &&
         p.link(
           'Read full diary',
@@ -310,6 +314,11 @@ export async function dreaming(p: Page) {
   const d = wrongAgent(rawDreaming.agentId, p.profile) ? {} : rawDreaming
   const hasDreaming = !!status.dreaming && !wrongAgent(rawDreaming.agentId, p.profile)
   const base = await optionalConfig(p)
+  const engine = base ? slot(base) : ''
+  if (base || Object.keys(status).length) {
+    const saved = at(base?.value, 'plugins', 'entries', engine, 'config', 'dreaming', 'enabled')
+    p.scene = dreamScene(hasDreaming ? d : undefined, (d.enabled ?? saved) === true, engine)
+  }
   if (base) await p.part('Dreaming preferences', () => preferences(p, base, d))
   else if (hasDreaming)
     p.group('All agents', [

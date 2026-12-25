@@ -3,6 +3,7 @@ import { sessionDirectoryRevision, sessionDirectoryScope } from '../store'
 import { useSessionChanges } from '../sessionChanges'
 import { storedId } from '../shared/identity'
 import { carryRows } from '../shared/chatTabs'
+import { snoozedUntil } from '../shared/clawSessionList'
 import { sessionListMarks } from '../sessionMetadata'
 import type { SessionRow } from '../sessionActions'
 import { fetchSessionsPage, useGatewayScope } from './sessionDirectory'
@@ -54,10 +55,12 @@ async function read(profile: string, gateway: string, entry: Entry, kind: 'store
   try {
     const page = await fetchSessionsPage(gateway, profile, kind, { force: !!list.value })
     if (entries.get(profile) !== entry) return
-    const next = { rows: page.sessions, more: !!page.next_cursor, cursor: page.next_cursor }
+    // Snoozed OpenClaw chats wait in Sessions.
+    const asleep = new Set(page.sessions.filter(row => snoozedUntil(row)).map(storedId))
+    const next = { rows: page.sessions.filter(row => !snoozedUntil(row)), more: !!page.next_cursor, cursor: page.next_cursor }
     if (kind === 'stored' && list.value && next.more) {
       const marks = sessionListMarks(profile)
-      const before = list.value.rows.filter(row => !marks[storedId(row)!]?.archived)
+      const before = list.value.rows.filter(row => !marks[storedId(row)!]?.archived && !asleep.has(storedId(row)))
       next.rows = carryRows(before, next)
     }
     list.value = next

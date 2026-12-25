@@ -139,7 +139,7 @@ test('provider rings preview without taking focus and stay open on click for the
 
 test('Meters keeps all windows visible, labels model caps and retains exact times across a refresh', async ({
   hq: { page, server, resize },
-}) => {
+}, info) => {
   const answer = server.answer.bind(server)
   const resets_at = new Date(Date.now() + 3 * 3_600_000).toISOString()
   const windows = [
@@ -166,7 +166,10 @@ test('Meters keeps all windows visible, labels model caps and retains exact time
   const readings = panel.locator('.limit-reading')
   const current = readings.filter({ hasText: 'Current session' })
   await expect(current).toContainText('80% left')
-  await expect(session).toContainText('20% used')
+  await page.screenshot({ path: info.outputPath('expanded-default.png'), scale: 'css' })
+  await expect(session).toContainText('80% left')
+  await expect(session).toHaveAccessibleName(/Current session.*80% left/)
+  await expect(session).not.toContainText('used')
   await expect(session.locator('time')).toHaveAttribute('datetime', resets_at)
   await expect(current.locator('.limit-fill')).toHaveAttribute('width', '80%')
   await expect(readings.filter({ hasText: 'Weekly' })).toContainText('8% left')
@@ -177,7 +180,20 @@ test('Meters keeps all windows visible, labels model caps and retains exact time
   await expect(cap).toContainText('0% left')
   await expect(cap.locator('.limit-fill')).toHaveAttribute('width', '0%')
   await expect(cap.locator('time')).toHaveCount(0)
-  await expect(rows.getByRole('button')).toHaveCount(2)
+  // Only a timed allowance opens, and only it can remind.
+  await expect(rows.locator('button.limit-allowance')).toHaveCount(2)
+  const bells = rows.getByRole('button', { name: 'Remind Me When It Resets' })
+  await expect(bells).toHaveCount(2)
+  await expect(bells.nth(0)).not.toHaveAttribute('data-shown')
+  await expect(bells.nth(1)).toHaveAttribute('data-shown', 'true')
+  await bells.nth(1).click()
+  const cancel = rows.getByRole('button', { name: 'Cancel Reset Reminder' })
+  await expect(cancel).toHaveAttribute('aria-pressed', 'true')
+  await page.screenshot({ path: 'test-results/usage-reminder.png', scale: 'css' })
+  await cancel.click()
+  await expect(bells).toHaveCount(2)
+  await meter.focus()
+  await panel.getByRole('button', { name: /Codex/ }).focus()
   await page.keyboard.press('Tab')
   await expect(session).toBeFocused()
   await page.keyboard.press('Space')
@@ -203,7 +219,7 @@ test('Meters keeps all windows visible, labels model caps and retains exact time
   await expect(session).toHaveCount(0)
   await expect(panel.getByRole('button', { name: 'Refresh usage limits' })).toBeFocused()
   await expect(readings.filter({ hasText: 'Weekly' })).toContainText('8% left')
-  await expect(weekly).toContainText('92% used')
+  await expect(weekly).toContainText('8% left')
   await page.keyboard.press('Escape')
   await expect(meter).toBeFocused()
   await expect(draft).toHaveValue('Keep this draft')
@@ -259,7 +275,7 @@ test('Meters shows every provider and allowance from any ring or overflow, sorte
     await expect(labels).toHaveText(['DeepSeek', 'Anthropic', 'xAI', 'OpenAI', 'Google', 'Kimi'])
     await expect(triggers.first()).toHaveAccessibleName(/OpenAI/)
     await rows.first().click()
-    await expect(panel.getByRole('region', { name: 'DeepSeek' })).toContainText('92% used')
+    await expect(panel.getByRole('region', { name: 'DeepSeek' })).toContainText('8% left')
     await expect(rows).toHaveCount(6)
     await sort.click()
     await expect(labels).toHaveText(providers.map(p => p.name))
@@ -333,7 +349,7 @@ test('Meters keeps all accounts visible across selection and refresh, then resto
   await openAI.press('ArrowDown')
   await expect(claude).toBeFocused()
   await expect(claude).toHaveAttribute('aria-expanded', 'true')
-  await expect(panel.getByRole('region', { name: 'Claude' })).toContainText('81% used')
+  await expect(panel.getByRole('region', { name: 'Claude' })).toContainText('19% left')
   await expect(panel.locator('.limit-providers')).toContainText('19% left')
   await expect(panel.locator('time')).toHaveCount(0)
   providers.reverse()
@@ -446,7 +462,7 @@ test('usage details show shared model usage and Escape returns to the meter befo
     }
     await expect(details).toContainText('Monthly allowance')
     await details.getByRole('button', { name: /Google AI Ultra/ }).click()
-    await expect(details).toContainText('25.4% used')
+    await expect(details).not.toContainText('25.4% used')
     await expect(details).toContainText('74.6% left')
     await expect(details).toContainText(/Resets.*\d/i)
     await expect(details).toContainText(/gemini-4-carbon.*60(?:\.0)?%/i)
@@ -538,7 +554,7 @@ test('the rail stack keeps overflow accessible with every shortcut pinned', asyn
   await expect(details.locator('.limit-reading').filter({ hasText: '8% left' })).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: 'test-results/usage-overflow.png', scale: 'css' })
   await details.getByRole('button', { name: /Google AI Ultra/ }).press('Enter')
-  await expect(details).toContainText('25.4% used')
+  await expect(details).not.toContainText('25.4% used')
   await expect(details).toContainText('gemini-4-carbon')
   await page.keyboard.press('Escape')
   await expect(details).toBeHidden()
@@ -714,7 +730,8 @@ test('QA22 OpenClaw usage refreshes only advertised limits and keeps the draft t
     await expect(hq.page.getByRole('button', { name: /Studio quota/ })).toHaveCount(0)
     await meter.press('Enter')
     const panel = page.getByRole('dialog', { name: 'Usage remaining' })
-    await expect(panel).toContainText('25.4% used')
+    await expect(panel).toContainText('74.6% left')
+    await expect(panel).not.toContainText('25.4% used')
     await expect(panel).toContainText(/Resets.*\d/i)
     await expect(panel).not.toContainText('private account info')
     for (const colorScheme of ['light', 'dark'] as const) {
@@ -875,6 +892,99 @@ test('missing Claude usage keeps a readable meter without a percentage or an unl
   await page.keyboard.press('Escape')
 })
 
+test('a provider without a number says why, after the ones that have one', async ({ hq: { page, server } }) => {
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    if (method !== 'model.options' || profile !== 'jasper') return answer(profile, method, params)
+    return { provider: 'openai-codex', providers: [
+      { slug: 'openrouter', name: 'OpenRouter', authenticated: true, models: ['example'], usage_note: 'rejected' },
+      { slug: 'openai-codex', name: 'Codex', authenticated: true, models: ['example'], usage: {
+        windows: [{ label: 'Current week', used_percent: 20 }] } },
+      { slug: 'zai', name: 'Z.AI', authenticated: true, models: ['example'], usage_note: 'unsupported' },
+    ] }
+  }
+  await jasper(page)
+  const meters = page.locator('.limit-stack').getByRole('button')
+  await expect(meters).toHaveCount(2)
+  await expect(meters.nth(0)).toHaveAccessibleName(/Codex.*80% left/)
+  await expect(meters.nth(1)).toHaveAccessibleName(/OpenRouter.*Key or sign-in rejected/)
+  await meters.nth(1).press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Usage remaining' })).toContainText('Key or sign-in rejected')
+  await page.keyboard.press('Escape')
+})
+
+test('expanded allowances change direction live and preserve the choice after restart', async ({
+  hq: { app, page, server, resize, relaunch },
+}, info) => {
+  usageCatalog(server)
+  const quiet = await app.evaluate(({ BrowserWindow }) => ({
+    loaded: process.env.Q_ELECTRON_QUIET_LOADED,
+    opacity: BrowserWindow.getAllWindows()[0].getOpacity(),
+    focusable: BrowserWindow.getAllWindows()[0].isFocusable(),
+    focused: BrowserWindow.getAllWindows()[0].isFocused(),
+  }))
+  if (quiet.loaded) expect(quiet).toMatchObject({ opacity: 0, focusable: false, focused: false })
+  await jasper(page)
+  await resize(520, 500)
+  await page.locator('.limit-stack').getByRole('button', { name: /Codex/ }).click()
+  const panel = page.getByRole('dialog')
+  const account = panel.getByRole('button', { name: /Codex/ })
+  await account.click()
+  const rows = panel.getByRole('group', { name: 'Allowance windows' })
+  const session = rows.locator('.limit-allowance').filter({ hasText: 'Current session' })
+  const weekly = rows.locator('.limit-allowance').filter({ hasText: 'Weekly' })
+  for (const direction of ['left', 'used', 'left', 'used'] as const) {
+    // The same owner event used by detached Settings: leave the account expanded.
+    await app.evaluate(({ BrowserWindow }, direction) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('hq:event', {
+        kind: 'utilityOwner', intent: { type: 'preferences', changes: {
+          appearance: { 'hqn.usageBars': direction },
+        } },
+      })
+    }, direction)
+    const amount = direction === 'left' ? '80%' : '20%'
+    const warning = direction === 'left' ? '8%' : '92%'
+    await expect(account).toHaveAttribute('aria-expanded', 'true')
+    await expect(session).toHaveAccessibleName('Current session ' + amount + ' ' + direction)
+    await expect(session).toContainText(amount + ' ' + direction)
+    await expect(weekly).toContainText(warning + ' ' + direction)
+    await expect(weekly).toHaveAttribute('data-tone', 'low')
+    const bar = account.locator('.limit-reading').filter({ hasText: 'Current session' }).locator('.limit-fill')
+    await expect(bar).toHaveAttribute('width', amount)
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
+      await expect(page.locator('html')).toHaveAttribute('data-theme', colorScheme)
+      await page.mouse.move(4, 220)
+      await page.screenshot({ path: info.outputPath(`expanded-${direction}-${colorScheme}.png`), scale: 'css' })
+    }
+  }
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0].webContents.send('hq:event', {
+      kind: 'utilityOwner', intent: { type: 'preferences', changes: { interfaceStyle: { scale: 'largest' } } },
+    })
+  })
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce', contrast: 'more' })
+  await expect(page.locator('html')).toHaveAttribute('data-ui-scale', 'largest')
+  await expect(account).toHaveAttribute('aria-expanded', 'true')
+  await expect(session).toHaveAccessibleName('Current session 20% used')
+  await expect(panel).toBeInViewport({ ratio: 1 })
+  expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+  await page.screenshot({ path: info.outputPath('expanded-used-dark-largest.png'), scale: 'css' })
+  await page.keyboard.press('Escape')
+  await resize(1440, 900)
+  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
+  await expect(settings.getByLabel('Usage Bars', { exact: true })).toHaveValue('used')
+  await page.keyboard.press('Escape')
+  const { page: restored } = await relaunch()
+  await jasper(restored)
+  await restored.locator('.limit-stack').getByRole('button', { name: /Codex.*92% used/ }).click()
+  const restoredPanel = restored.getByRole('dialog', { name: 'Allowance used' })
+  await restoredPanel.getByRole('button', { name: /Codex/ }).click()
+  await expect(restoredPanel.locator('.limit-allowance').filter({ hasText: 'Current session' })).toContainText('20% used')
+})
+
 test('Usage Bars changes the ring and spoken value together while preserving warnings and the draft', async ({
   hq: {page, server, resize},
 }) => {
@@ -900,6 +1010,11 @@ test('Usage Bars changes the ring and spoken value together while preserving war
   await panel.getByRole('button',{name:'Most used first'}).click()
   await expect(panel.locator('.limit-reading').filter({hasText:'Weekly'}).first()).toContainText('92% used')
   await expect(panel).toContainText('25.4% used')
+  await panel.getByRole('button', { name: /Google AI Ultra/ }).click()
+  const detail = panel.getByRole('region', { name: 'Google AI Ultra plan' })
+  await expect(detail).toContainText('25.4% used')
+  await expect(detail).toContainText(/gemini-4-carbon.*60%/)
+  await expect(detail).toContainText(/gemini-4-neon.*40%/)
   await page.screenshot({path:'test-results/allowance-used.png',scale:'css'})
   await page.keyboard.press('Escape')
   await expect(composer).toHaveValue('Keep this draft')

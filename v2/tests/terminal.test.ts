@@ -161,3 +161,23 @@ test('Special key and multiline paste rules keep hidden escape sequences out of 
  for(const action of ['close','inspect','forget'])assert.equal(allowsRead('shells',{action}),true)
 })
 
+
+test('a command from a chat opens in its own shell, until all eight are in use',async t=>{
+ const dir=await mkdtemp(join(tmpdir(),'hq-terminal-fresh-'))
+ t.after(()=>rm(dir,{recursive:true,force:true}))
+ const client=new Shells(dir,cipher,async()=>({terminal:true}),async()=>new Socket() as unknown as WS,()=>{},
+   {owner:'Studio',computer:()=>'Studio',foreground:()=>true,confirm:()=>true,unlock:async()=>{}})
+ const page=randomUUID()
+ await client.command({action:'allow'})
+ const first=(await client.command({action:'open',page,fresh:true}))!
+ assert.equal(first.fresh,true)
+ assert.equal(first.tabs.length,1)
+ const second=(await client.command({action:'open',page,fresh:true}))!
+ assert.equal(second.tabs.length,2)
+ assert.equal(second.selected,second.tabs[1].key)
+ assert.equal((await client.command({action:'open',page}))!.tabs.length,2)
+ for(let i=2;i<8;i++)await client.command({action:'add',page})
+ const full=(await client.command({action:'open',page,fresh:true}))!
+ assert.equal(full.tabs.length,8)
+ assert.equal(full.fresh,undefined)
+})

@@ -114,9 +114,9 @@ export function loadPage(scope:string,id:string,url:string){
 
 export function browserEvent(event:BrowserEvent,active:string|undefined,close:()=>void){
   const pages=usePages.getState()
-  if('state' in event||'detached' in event||'sharing'in event){
+  if('state' in event||'detached' in event||'sharing'in event||'marks'in event){
     const scope=Object.keys(pages).find(key=>pages[key].tabs.some(t=>t.id===event.id))
-    if(scope)update(scope,event.id,'state' in event?event.state:'sharing'in event?{sharing:event.sharing}:{detached:event.detached})
+    if(scope)update(scope,event.id,'state' in event?event.state:'sharing'in event?{sharing:event.sharing}:'marks'in event?{marks:event.marks}:{detached:event.detached})
     return
   }
   if(!active||pages[active]?.selected!==event.id)return

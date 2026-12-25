@@ -19,6 +19,7 @@ import { tileSchedules } from '../tileSchedules'
 import { Button, useResource } from './ui'
 import { TileFace, type TileReading } from './TilePreview'
 import { Face } from './Face'
+import { useTileWork } from './TileMaking'
 
 type Props = {
   view: 'grid' | 'cards' | 'list'
@@ -88,6 +89,7 @@ function GridItem({
   now,
 }: GridItemProps) {
   const [reading, report] = useState<TileReading>({})
+  const work = useTileWork(pin.id)
   const bot = owner(pin)
   const approved = !!bot && show(pin)
   const title = tileName(pin)
@@ -110,6 +112,8 @@ function GridItem({
   const status =
     !bot
       ? 'Bot unavailable'
+      : work.working
+      ? uiText('%@ is changing it…').replace('%@', () => bot.name)
       : approved && reading.error
         ? 'Refresh failed'
         : state ||
@@ -139,6 +143,9 @@ function GridItem({
       data-editing={editing || undefined}
       data-tile-index={index}
       data-size={(resizing && drag.size) || pin.size || 'small'}
+      data-working={work.working || undefined}
+      data-changed={work.changed || undefined}
+      aria-busy={work.working || undefined}
       data-moving={drag?.pin.id === pin.id || undefined}
       data-target={drag?.target === pin || undefined}
     >
@@ -157,10 +164,10 @@ function GridItem({
             {title}
           </span>
           <small className="ellipsis" data-failed={failed || undefined}>
-            {bot?.name || pin.profile}
+            {!work.working && (bot?.name || pin.profile)}
             {view!=='grid'&&pin.sessionTitle?' · '+pin.sessionTitle:''}
             {filter ? ' · ' + pages.find((p) => p.id === tilePage(pages, pin))?.name : ''}
-            {status ? ' · ' + status : ''}
+            {status ? (work.working ? '' : ' · ') + status : ''}
           </small>
         </span>
       </button>

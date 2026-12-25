@@ -2,7 +2,7 @@ import test from 'node:test'
 import cases from './support/notification-preview.json'
 import {notificationPreview,redactPrivate} from '../src/shared/notificationPreview'
 import assert from 'node:assert/strict'
-import {CreditClaims,fingerprint,alertsOn,changeMute,chatLayout,cleanMutes,eventNotice,isForeground,isMuted,matchesNotice,noticeKey,type NotificationPrefs} from '../src/shared/notifications'
+import {CreditClaims,fingerprint,alertsOn,changeMute,chatLayout,cleanMutes,eventNotice,isForeground,isMuted,matchesNotice,noticeKey,quietable,type NotificationPrefs} from '../src/shared/notifications'
 import {emptyThread} from '../src/shared/messages'
 import type {DesktopEvent,Question} from '../src/shared/types'
 const prefs:NotificationPrefs={notifications:true,muted:[],muteUntil:{},showBody:false,approvalActions:true,disabledAlerts:[]}
@@ -123,4 +123,29 @@ test('credit alerts use the event key and occurrence, with independent mutes and
   assert.equal(claims.show('jasper','b',key,'4').fresh,true)
   assert.equal(claims.clear('atlas','a',key,'account'),true)
   assert.equal(claims.show('jasper','b',key,'4').fresh,false)
+})
+
+test('a muted Bot still asks for approvals and answers and reports a failed turn', () => {
+  for (const quiet of [{ ...prefs, muted: ['atlas'] }, { ...prefs, muteUntil: { atlas: Date.now() + 3600000 } }]) {
+    const request = (type: Question['type']): DesktopEvent => ({ kind: 'request', profile: 'atlas', sid: 'chat-42',
+      request: { type, id: type, rpc: true, title: 'Fictional', generation: 7, choices: ['deny', 'once'] } })
+    const ask = (type: Question['type'], p = quiet) =>
+      eventNotice(request(type) as Extract<DesktopEvent, { kind: 'request' }>, t, p, 'Atlas', '')?.category
+    assert.equal(ask('approval'), 'approvals')
+    assert.equal(ask('clarify'), 'questions')
+    assert.equal(ask('secret'), 'questions')
+    assert.equal(ask('approval', { ...quiet, disabledAlerts: ['approvals'] }), undefined)
+    assert.equal(eventNotice(event('error'), t, quiet, 'Atlas', '')?.category, 'errors')
+    const billing = { ...t, rows: [{ id: 'e', role: 'error' as const, text: 'Out of credits', time: 1, recovery: 'billing' as const }] }
+    assert.equal(eventNotice(event('error'), billing, quiet, 'Atlas', '')?.category, 'billing')
+    // Finished replies and background work stay quiet, whatever they ended with.
+    assert.equal(eventNotice(event('message.complete'), t, quiet, 'Atlas', 'Done'), undefined)
+    for (const failed of [true, false])
+      assert.equal(eventNotice(event('process.finished', { process_id: 'p', failed }), t, quiet, 'Atlas', ''), undefined)
+    // A deadline is the person's own, not one of the Bot's replies.
+    assert.equal(alertsOn(quiet, 'atlas', 'tasks'), true)
+    assert.equal(alertsOn(quiet, 'atlas', 'inbox'), false)
+    assert.equal(alertsOn({ ...quiet, notifications: false }, 'atlas', 'approvals'), false)
+  }
+  assert.ok(!quietable.some(c => ['approvals', 'questions', 'errors'].includes(c)))
 })

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, ExternalLink, Search } from 'lucide-react'
+import { Check, Search } from 'lucide-react'
 import { matchWords } from '../../shared/agent'
 import { uiText } from '../../shared/localization'
 import type { Ops } from '../../shared/types'
@@ -7,7 +7,7 @@ import { Feedback, Row, Section, Spinner, useResource } from '../ui'
 import { useAction } from './Workspace'
 
 type Models = Ops['toolModels'][1]
-type Job = Ops['installTool'][1]
+type Job = Ops['grantComputerUse'][1]
 
 /** A step running on the gateway's computer, followed until it ends. */
 export function useToolJob(profile: string, done: () => void) {
@@ -46,26 +46,6 @@ export function useToolJob(profile: string, done: () => void) {
   }
 }
 
-export function InstallTool({ profile, name, provider, disabled, done }: {
-  profile: string; name: string; provider: string; disabled: boolean; done: () => void
-}) {
-  const action = useAction()
-  const job = useToolJob(profile, done)
-  return (
-    <>
-      <button
-        className="primary"
-        disabled={disabled || action.busy || job.running}
-        onClick={() => void action.run(async () => job.start(await window.hq.call('installTool', { profile, name, provider })))}
-      >
-        {uiText('Install')}
-      </button>
-      {job.feedback}
-      {action.feedback}
-    </>
-  )
-}
-
 export function ModelChoices({ models, value, disabled, change }: {
   models: Models; value: string; disabled: boolean; change: (id: string) => void
 }) {
@@ -95,22 +75,18 @@ export function ModelChoices({ models, value, disabled, change }: {
   )
 }
 
-export function KeyPage({ url }: { url: string }) {
-  return (
-    <button className="link" onClick={() => void window.hq.call('external', { url })}>
-      {uiText('Get a key')} <ExternalLink size={12} aria-hidden />
-    </button>
-  )
-}
-
 const state = (value?: boolean) => uiText(value === true ? 'Allowed' : value === false ? 'Not allowed' : 'Unknown')
 /** Whether the computer that runs Hermes is ready to be controlled. */
-export function ComputerUseReadiness({ profile, locked }: { profile: string; locked: boolean }) {
+export function ComputerUseReadiness({ profile, locked, otherwise }: {
+  profile: string; locked: boolean
+  /** Said instead by a gateway that cannot report its computer. */
+  otherwise?: string
+}) {
   const data = useResource(() => window.hq.call('computerUse', { profile }), [profile])
   const action = useAction()
   const job = useToolJob(profile, data.reload)
   const v = data.value
-  if (!v && !data.loading && !data.error) return null
+  if (!v && !data.loading && !data.error) return otherwise ? <p className="settings-note tool-note">{otherwise}</p> : null
   return (
     <Section className="inset-copy" title={uiText('This gateway’s computer')}>
       <Feedback {...data} />

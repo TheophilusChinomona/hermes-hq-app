@@ -2,12 +2,16 @@ import { uiText } from '../../shared/localization'
 import { useCallback, useState, useEffect } from 'react'
 import { Settings2 } from 'lucide-react'
 import { modal, openAgent, useHQ } from '../../store'
+import { fill } from '../../shared/modelFallback'
 import type { Endpoint, EndpointDraft } from '../../../electron/serviceSettings'
 import type { Ops } from '../../shared/types'
+import type { AgentNavigate } from '../../shared/agent'
 import type { FeatureProps } from './AgentHub'
 import { Button, Dialog, Feedback, Row, Section, Select, Toggle, useResource } from '../ui'
 import { useAction } from './Workspace'
-import { ComputerUseReadiness, InstallTool, KeyPage, ModelChoices } from './ToolSetup'
+import { NousNotice, TerminalBackends, ToolsetNotes } from './ToolsetNotes'
+import { OneTimeInstall, statusWord, ToolKey, WebBackends } from './ToolsetProvider'
+import { ComputerUseReadiness, ModelChoices } from './ToolSetup'
 type Named = { profile: string; name: string }
 export function SkillProtection({ profile, name }: Named) {
   const data = useResource(() => window.hq.call('skillInfo', { profile, name }), [profile, name])
@@ -28,7 +32,7 @@ export function SkillProtection({ profile, name }: Named) {
             .join(' · ')}
           right={
             <Toggle
-              label={uiText("Protect skill")}
+              label={uiText('Protect skill')}
               disabled={locked || action.busy}
               on={v.locked}
               change={(next) =>
@@ -40,7 +44,7 @@ export function SkillProtection({ profile, name }: Named) {
             />
           }
         >
-          {uiText("Protect skill")}
+          {uiText('Protect skill')}
         </Row>
       )}
       {action.feedback}
@@ -52,7 +56,7 @@ export function ServerFilters({ profile, name }: Named) {
   return (
     <>
       <button className="secondary" onClick={() => show(true)}>
-        {uiText("Tool access")}
+        {uiText('Tool access')}
       </button>
       {open && <Filters key={profile + ':' + name} profile={profile} name={name} close={() => show(false)} />}
     </>
@@ -79,7 +83,7 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
   }
   return (
     <Dialog
-      label={uiText("Tool access")}
+      label={uiText('Tool access')}
       header
       onClose={() => {
         if (!action.busy) close()
@@ -97,7 +101,7 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
               <Row
                 right={
                   <Toggle
-                    label={uiText("Block all tools")}
+                    label={uiText('Block all tools')}
                     on={denyAll}
                     disabled={locked || action.busy}
                     change={(value) => {
@@ -107,11 +111,11 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
                   />
                 }
               >
-                {uiText("Block all tools")}
+                {uiText('Block all tools')}
               </Row>
               {(['include', 'exclude'] as const).map((key) => (
                 <label key={key}>
-                  {key === 'include' ? uiText("Allow only") : uiText("Exclude")}
+                  {key === 'include' ? uiText('Allow only') : uiText('Exclude')}
                   <textarea
                     className="field"
                     value={text(key)}
@@ -145,7 +149,7 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
                       })
                     }}
                   >
-                    {review ? uiText("Save tool access") : uiText("Review tool access")}
+                    {review ? uiText('Save tool access') : uiText('Review tool access')}
                   </button>
                 </>
               )}
@@ -157,49 +161,80 @@ function Filters({ profile, name, close }: Named & { close: () => void }) {
     </Dialog>
   )
 }
-export function ToolOptions({ profile, name, label = name }: Named & { label?: string }) {
+export function ToolOptions({
+  profile,
+  name,
+  label = name,
+  go,
+}: Named & { label?: string; go?: AgentNavigate }) {
   const [open, show] = useState(false)
   return (
     <>
       <Button icon={Settings2} plain label={'Configure ' + label} onClick={() => show(true)} />
       {open && (
-        <ToolEditor key={profile + ':' + name} profile={profile} name={name} label={label} close={() => show(false)} />
+        <ToolEditor
+          key={profile + ':' + name}
+          profile={profile}
+          name={name}
+          label={label}
+          go={go}
+          close={() => show(false)}
+        />
       )}
     </>
   )
 }
-const readiness: Record<string, string> = {
-  ready: 'Ready',
-  needs_keys: 'Needs a key',
-  needs_auth: 'Needs sign-in',
-  needs_setup: 'Needs setup',
-}
-export function ToolEditor({ profile, name, label, close }: Named & { label: string; close: () => void }) {
-  const data = useResource(() => window.hq.call('toolOptions', { profile, name }), [profile, name])
+export function ToolEditor({
+  profile,
+  name,
+  label,
+  go: open,
+  close,
+}: Named & {
+  label: string
+  /** Opens another page of this Bot. Without one, the Bot's settings open. */
+  go?: AgentNavigate
+  close: () => void
+}) {
+  const go: AgentNavigate =
+    open ??
+    ((area, query) => {
+      close()
+      modal()
+      openAgent(area, query, profile)
+    })
+  // Keep the page while a save re-reads it, so an open key or install doesn't jump.
+  const data = useResource(() => window.hq.call('toolOptions', { profile, name }), [profile, name], true)
+  const bot = useHQ((s) => s.bots.find((b) => b.id === profile)?.name ?? '@' + profile)
   const locked = useHQ((s) => s.host?.readOnly)
   const action = useAction()
   const [pick, choose] = useState('')
-  const [key, field] = useState('')
-  const [secret, type] = useState('')
   const [notice, show] = useState('')
+  const [nous, signIn] = useState('')
   const [model, select] = useState('')
-  const active = data.value?.find((p) => p.active)?.name || ''
-  const provider = pick || active || data.value?.[0]?.name || ''
-  const item = data.value?.find((p) => p.name === provider)
+  const providers = data.value?.providers
+  const active = providers?.find((p) => p.active)?.name || ''
+  const provider = pick || active || providers?.[0]?.name || ''
+  const item = providers?.find((p) => p.name === provider)
   const models = useResource(
     async () => (item?.active ? window.hq.call('toolModels', { profile, name, provider }) : undefined),
     [profile, name, provider, item?.active],
   )
-  const save = (change: Ops['changeTool'][0]) =>
-    void action.run(async () => {
+  const save = async (change: Ops['changeTool'][0]) => {
+    let saved = false
+    await action.run(async () => {
       const result = await window.hq.call('changeTool', change)
-      type('')
-      field('')
       select('')
-      show(result)
+      show(
+        change.kind === 'unset' ? fill('Removed for @%@', profile) : result.needsNous ? '' : result.message,
+      )
+      if (change.kind === 'provider') signIn(result.needsNous ? change.provider : '')
+      saved = true
       data.reload()
       models.reload()
     })
+    return saved
+  }
   const base = { profile, name, provider, active }
   const chosen = model || models.value?.current || ''
   return (
@@ -211,23 +246,42 @@ export function ToolEditor({ profile, name, label, close }: Named & { label: str
       }}
     >
       <div className="dialog-body">
-        {name === 'computer_use' && <ComputerUseReadiness profile={profile} locked={!!locked} />}
+        {name === 'computer_use' && (
+          <ComputerUseReadiness
+            profile={profile}
+            locked={!!locked}
+            otherwise={uiText(
+              'Computer Use needs permissions granted on the screen of the computer running Hermes. Set it up in Hermes there.',
+            )}
+          />
+        )}
         <Section title={'Backend for @' + profile}>
           <Feedback {...data} />
-          {data.value && !data.value.length && <Row>{uiText("No backend choices on this gateway.")}</Row>}
+          {providers &&
+            !providers.length &&
+            (data.value!.options ? (
+              name !== 'terminal' && <Row>{uiText('No backend choices on this gateway.')}</Row>
+            ) : (
+              <Row>
+                {uiText(
+                  'This toolset has no provider options — enable it and it works with your current setup.',
+                )}
+              </Row>
+            ))}
+          {nous && <NousNotice provider={nous} go={go} />}
           {item && (
             <>
               <Row
-                detail={[readiness[item.status] ? uiText(readiness[item.status]) : item.status, item.badge, item.about].filter(Boolean).join(' · ')}
+                detail={[item.badge, statusWord(item.status) || item.status, item.tag]
+                  .filter(Boolean)
+                  .join(' · ')}
                 right={
                   <Select
-                    label={uiText("Toolset provider")}
+                    label={uiText('Toolset provider')}
                     value={provider}
-                    options={data.value!.map((p) => [p.name, p.name + (p.active ? ' · Current' : '')])}
+                    options={providers!.map((p) => [p.name, p.name + (p.active ? ' · Current' : '')])}
                     change={(v) => {
                       choose(v)
-                      type('')
-                      field('')
                       show('')
                       select('')
                       action.reset()
@@ -235,95 +289,96 @@ export function ToolEditor({ profile, name, label, close }: Named & { label: str
                   />
                 }
               >
-                {uiText("Provider")}
+                {uiText('Provider')}
               </Row>
-              {!locked && !item.active && (
+              {data.value && item.can.length > 0 && (
+                <WebBackends
+                  provider={item}
+                  search={data.value.search}
+                  extract={data.value.extract}
+                  busy={action.busy}
+                  locked={!!locked}
+                  choose={(capability) => void save({ ...base, kind: 'provider', capability })}
+                />
+              )}
+              {!locked && !item.active && !item.can.length && (
                 <button
                   className="primary"
                   disabled={action.busy}
-                  onClick={() => save({ ...base, kind: 'provider' })}
+                  onClick={() => void save({ ...base, kind: 'provider' })}
                 >
-                  {uiText("Use")} {provider}
+                  {uiText('Use')} {provider}
                 </button>
               )}
-              {item.status === 'needs_auth' && item.nous && (
-                item.notInPlan ? <p className="hint">{uiText("Your Nous plan does not include this.")}</p> : (
-                  <button className="secondary" onClick={() => { close(); modal(); openAgent('model', 'provider-accounts', profile) }}>
-                    {uiText("Sign in to Nous")}
+              {item.status === 'needs_auth' &&
+                item.nous &&
+                !nous &&
+                (item.notInPlan ? (
+                  <p className="hint">{uiText('Your Nous plan does not include this.')}</p>
+                ) : (
+                  <button className="secondary" onClick={() => go('model', 'provider-accounts')}>
+                    {uiText('Sign in to Nous')}
                   </button>
-                )
-              )}
-              {item.setup && item.status === 'needs_setup' && !locked && (
-                <InstallTool
-                  key={provider}
-                  profile={profile}
-                  name={name}
-                  provider={provider}
-                  disabled={action.busy}
-                  done={data.reload}
-                />
-              )}
+                ))}
               <Feedback {...models} />
               {!!models.value?.models.length && item.active && (
                 <>
-                  <Row detail={models.value.models.find((m) => m.id === chosen)?.name}>{uiText("Model")}</Row>
-                  <ModelChoices models={models.value} value={chosen} disabled={!!locked || action.busy} change={select} />
+                  <Row detail={models.value.models.find((m) => m.id === chosen)?.name}>{uiText('Model')}</Row>
+                  <ModelChoices
+                    models={models.value}
+                    value={chosen}
+                    disabled={!!locked || action.busy}
+                    change={select}
+                  />
                   {!locked && (
                     <button
                       className="secondary"
                       disabled={!model || model === models.value.current || action.busy}
-                      onClick={() => save({ ...base, kind: 'model', model })}
+                      onClick={() => void save({ ...base, kind: 'model', model })}
                     >
-                      {uiText("Save model")}
+                      {uiText('Save model')}
                     </button>
                   )}
                 </>
               )}
-              {item.keys.map((k) => (
-                <Row
-                  key={k.name}
-                  detail={uiText(k.set ? 'Set' : 'Not set')}
-                  action={
-                    locked || action.busy
-                      ? undefined
-                      : () => {
-                          field(k.name)
-                          type('')
-                        }
-                  }
-                >
-                  {k.label}
-                </Row>
-              ))}
-              {key && !locked && item.keys.some((k) => k.name === key) && (
-                <>
-                  {item.keys.some((k) => k.name === key && k.url) && (
-                    <KeyPage url={item.keys.find((k) => k.name === key)!.url} />
-                  )}
-                  <label>
-                    {key}
-                    <input
-                      className="field"
-                      type="password"
-                      autoComplete="new-password"
-                      value={secret}
-                      onChange={(e) => type(e.target.value)}
-                    />
-                  </label>
-                  <button
-                    className="secondary"
-                    disabled={action.busy || !secret.trim()}
-                    onClick={() => save({ ...base, kind: 'env', key, value: secret })}
-                  >
-                    {uiText("Save")} {key} for @{profile}
-                  </button>
-                </>
+              {item.setup && (
+                <OneTimeInstall
+                  key={provider + item.setup}
+                  profile={profile}
+                  name={name}
+                  provider={item}
+                  locked={!!locked}
+                  finished={() => {
+                    data.reload()
+                    models.reload()
+                  }}
+                />
               )}
+              {!item.keys.length && (
+                <p className="settings-note tool-note">{uiText('No API key required.')}</p>
+              )}
+              {item.keys.map((k) => (
+                <ToolKey
+                  key={provider + k.name}
+                  item={k}
+                  bot={bot}
+                  busy={action.busy}
+                  locked={!!locked}
+                  save={(value) => save({ ...base, kind: 'env', key: k.name, value })}
+                  remove={() => save({ ...base, kind: 'unset', key: k.name })}
+                />
+              ))}
             </>
           )}
           {action.feedback}
-          {notice && <p role="status">{notice}</p>}
+          {notice && (
+            <p role="status" className="tool-note">
+              {notice}
+            </p>
+          )}
+          <ToolsetNotes profile={profile} name={name} bot={bot} go={go} />
         </Section>
+        {name === 'terminal' && <TerminalBackends profile={profile} locked={!!locked} />}
       </div>
     </Dialog>
   )
@@ -331,6 +386,8 @@ export function ToolEditor({ profile, name, label, close }: Named & { label: str
 import type { Discovery } from '../../../electron/customEndpoints'
 import { useUsage, useUsageDirection, useUsageProfile } from '../useUsage'
 import { poolAllowance } from '../../shared/usageLimits'
+import { unencryptedEndpoint } from '../../shared/providerPresets'
+import { AddProvider } from './AddProvider'
 import { allowance, usageTitle } from '../../shared/allowance'
 
 const blank: EndpointDraft = {
@@ -342,7 +399,7 @@ const blank: EndpointDraft = {
   mode: '',
   discover: true,
 }
-export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
+export function CustomEndpoints({ bot, protect, invalidate, go }: FeatureProps) {
   const profile = bot.id
   const locked = useHQ((s) => s.host?.readOnly)
   const data = useResource(() => window.hq.call('endpoints', { profile }), [profile])
@@ -354,15 +411,25 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
   const models = discovery?.models
   const routing = discovery?.details.find((row) => row.id === draft?.model.trim())
   const [tokens, setTokens] = useState('')
-  const invalid = !!tokens && (!/^\d+$/.test(tokens) || !Number.isSafeInteger(Number(tokens)) || Number(tokens) < 1)
+  const invalid =
+    !!tokens && (!/^\d+$/.test(tokens) || !Number.isSafeInteger(Number(tokens)) || Number(tokens) < 1)
   const [review, confirm] = useState<'save' | 'activate' | 'delete'>()
+  const [adding, add] = useState(false)
+  const [cleartext, accept] = useState(false)
   const action = useAction()
+  const savedUrl = before && (before.url || before.legacyAddress || '')
+  const moved = !!before && draft?.url.trim().replace(/\/+$/, '') !== savedUrl
+  // A saved address was accepted when it was added.
+  const warned = !!draft && unencryptedEndpoint(draft.url) && (!before || moved)
+  const needsKey = moved && !!before?.keySet && !key.trim() && !removeKey
   const dirty =
     !!draft &&
-    (invalid || !!routing || !!key ||
+    (invalid ||
+      !!routing ||
+      !!key ||
       removeKey ||
       (Object.keys(blank) as (keyof EndpointDraft)[]).some(
-        (field) => draft[field] !== (before ?? blank)[field],
+        (field) => draft[field] !== (field === 'url' && before ? savedUrl : (before ?? blank)[field]),
       ))
   const changing = dirty || !!review
   useEffect(() => {
@@ -370,13 +437,15 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
     return () => protect()
   }, [changing, protect])
   function start(e?: Endpoint | 'new') {
+    add(false)
+    accept(false)
     type('')
     remove(false)
     found(undefined)
     confirm(undefined)
     setTokens(e && e !== 'new' && e.context ? String(e.context) : '')
     original(e === 'new' ? undefined : e)
-    edit(e === 'new' ? blank : e)
+    edit(e && e !== 'new' ? { ...e, url: e.url || e.legacyAddress || '' } : e === 'new' ? blank : undefined)
     action.reset()
   }
   function patch(change: Partial<EndpointDraft>) {
@@ -384,6 +453,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
     edit({ ...draft!, ...change })
     if (change.url !== undefined) {
       type('')
+      accept(false)
     }
     if (change.url !== undefined || change.mode !== undefined) found(undefined)
   }
@@ -398,6 +468,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
           before,
           removeKey,
           routing,
+          cleartext,
           test: false,
         })
       } else {
@@ -416,6 +487,19 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             : 'Endpoint saved'
     })
   }
+  if (adding && data.value)
+    return (
+      <AddProvider
+        profile={profile}
+        saved={data.value}
+        close={() => add(false)}
+        openKey={(name) => go('keys', 'add/' + name)}
+        choose={(preset) => {
+          start('new')
+          if (preset) edit({ ...blank, name: preset.name, url: preset.url })
+        }}
+      />
+    )
   return (
     <Section title={'Custom endpoints · @' + profile}>
       <Feedback {...data} />
@@ -425,7 +509,11 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             <Row
               key={e.id}
               detail={[
-                e.url || (e.legacyAddress ? e.legacyAddress + ' · Create an HTTPS replacement with a separate key' : 'Check this address in Hermes'),
+                e.url ||
+                  (e.legacyAddress
+                    ? e.legacyAddress + ' · ' + uiText('Open it to use an HTTPS address')
+                    : 'Check this address in Hermes'),
+                e.url && unencryptedEndpoint(e.url) && uiText('Unencrypted'),
                 e.model,
                 e.isDefault ? 'Default' : e.current && 'Current provider',
                 e.source === 'direct-config' && 'Set in the main model configuration',
@@ -433,19 +521,17 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 .filter(Boolean)
                 .join(' · ')}
               action={
-                locked || !['providers', 'custom_providers'].includes(e.source) ? undefined
-                  : e.url ? () => start(e) : e.legacyAddress ? () => {
-                    start('new')
-                    setTokens(e.context ? String(e.context) : '')
-                    edit({ ...blank, name: e.name + ' HTTPS', url: e.legacyAddress!.replace(/^http:/, 'https:'),
-                      context: e.context, mode: e.mode, model: e.model, discover: e.discover })
-                  } : undefined
+                locked || !['providers', 'custom_providers'].includes(e.source)
+                  ? undefined
+                  : e.url || e.legacyAddress
+                    ? () => start(e)
+                    : undefined
               }
             >
               {e.name}
             </Row>
           ))}
-          {data.value && !locked && <Row action={() => start('new')}>{uiText("Add custom endpoint")}</Row>}
+          {data.value && !locked && <Row action={() => add(true)}>{uiText('Add Provider…')}</Row>}
         </>
       ) : (
         <fieldset className="agent-form" disabled={action.busy || locked}>
@@ -458,17 +544,44 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             <input
               className="field"
               value={draft.url}
-              readOnly={!!before}
               placeholder="https://example.org/v1"
               onChange={(e) => patch({ url: e.target.value })}
             />
           </label>
+          {needsKey && (
+            <p role="status">
+              {uiText(
+                'The saved key belongs to the old address. Enter the key again for the new one, or remove it.',
+              )}
+            </p>
+          )}
+          {warned && (
+            <Row
+              detail={uiText(
+                'This address isn’t encrypted. Anyone on its network could read your key and messages. Only continue on a network you trust.',
+              )}
+              right={
+                <Toggle
+                  label={uiText('Connect without encryption')}
+                  on={cleartext}
+                  change={(on) => {
+                    confirm(undefined)
+                    accept(on)
+                  }}
+                />
+              }
+            >
+              {uiText('Connect without encryption')}
+            </Row>
+          )}
           <label>
-            {uiText("API key")}{' '}
+            {uiText('API key')}{' '}
             {removeKey
               ? '· Removed when you save'
               : before?.keySet
-                ? '· Leave empty to keep existing key'
+                ? moved
+                  ? '· ' + uiText('Needed for the new address')
+                  : '· Leave empty to keep existing key'
                 : ''}
             <input
               className="field"
@@ -499,13 +612,24 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
               {removeKey ? 'Keep saved key' : 'Remove saved key'}
             </button>
           )}
-          <p>{uiText("Discovery connects from the gateway to the URL above using only the key you enter here.")}</p>
+          <p>
+            {uiText(
+              'Discovery connects from the gateway to the URL above using only the key you enter here.',
+            )}
+          </p>
           <button
             className="secondary"
-            disabled={!draft.url || invalid}
+            disabled={!draft.url || invalid || (warned && !cleartext)}
             onClick={() =>
               void action.run(async () => {
-                const result = await window.hq.call('editEndpoint', { profile, endpoint: draft, key, test: true })
+                const result = await window.hq.call('editEndpoint', {
+                  profile,
+                  endpoint: draft,
+                  before,
+                  key,
+                  cleartext,
+                  test: true,
+                })
                 if (result) {
                   edit({ ...draft, url: result.url, model: draft.model || result.models[0] || '' })
                   found(result)
@@ -517,33 +641,38 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
           </button>
           {models && (
             <Select
-              label={uiText("Discovered models")}
+              label={uiText('Discovered models')}
               value={draft.model}
-              options={[['', uiText("Choose a model")], ...models.map((m) => [m, m] as [string, string])]}
+              options={[['', uiText('Choose a model')], ...models.map((m) => [m, m] as [string, string])]}
               change={(model) => patch({ model })}
             />
           )}
           <label>
             Context window in tokens · Leave empty for automatic
-            <input className="field" inputMode="numeric" value={tokens} aria-invalid={invalid}
+            <input
+              className="field"
+              inputMode="numeric"
+              value={tokens}
+              aria-invalid={invalid}
               onChange={(e) => {
                 setTokens(e.target.value)
                 patch({ context: e.target.value ? Number(e.target.value) : undefined })
-              }} />
+              }}
+            />
           </label>
-          {invalid && <p role="alert">{uiText("Enter a positive whole number of tokens.")}</p>}
+          {invalid && <p role="alert">{uiText('Enter a positive whole number of tokens.')}</p>}
           <label>
-            {uiText("Model ID")}
+            {uiText('Model ID')}
             <input className="field" value={draft.model} onChange={(e) => patch({ model: e.target.value })} />
           </label>
           <Row
             right={
               <Select
-                label={uiText("API format")}
+                label={uiText('API format')}
                 value={draft.mode}
                 change={(mode) => patch({ mode })}
                 options={[
-                  ['', uiText("Automatic")],
+                  ['', uiText('Automatic')],
                   ['chat_completions', 'Chat Completions'],
                   ['codex_responses', 'Responses'],
                   ['anthropic_messages', 'Anthropic Messages'],
@@ -551,18 +680,18 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
               />
             }
           >
-            {uiText("API format")}
+            {uiText('API format')}
           </Row>
           <Row
             right={
               <Toggle
-                label={uiText("Discover models automatically")}
+                label={uiText('Discover models automatically')}
                 on={draft.discover}
                 change={(discover) => patch({ discover })}
               />
             }
           >
-            {uiText("Discover models automatically")}
+            {uiText('Discover models automatically')}
           </Row>
           <div className="agent-actions">
             <button
@@ -572,11 +701,19 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 start()
               }}
             >
-              {uiText("Cancel")}
+              {uiText('Cancel')}
             </button>
             <button
               className="primary"
-              disabled={invalid || !dirty || !draft.name.trim() || !draft.url.trim() || !draft.model.trim()}
+              disabled={
+                invalid ||
+                !dirty ||
+                needsKey ||
+                (warned && !cleartext) ||
+                !draft.name.trim() ||
+                !draft.url.trim() ||
+                !draft.model.trim()
+              }
               onClick={() => {
                 action.reset()
                 confirm('save')
@@ -587,7 +724,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
           </div>
           {before && !dirty && (
             <div className="agent-actions">
-              {!before.isDefault && before.model && (
+              {!before.isDefault && before.model && before.url && (
                 <button
                   className="secondary"
                   onClick={() => {
@@ -632,7 +769,7 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
                 disabled={action.busy}
                 onClick={() => confirm(undefined)}
               >
-                {review === 'save' ? 'Back to editing' : uiText("Cancel")}
+                {review === 'save' ? 'Back to editing' : uiText('Cancel')}
               </button>
               <button
                 className={review === 'delete' ? 'secondary danger' : 'primary'}
@@ -670,8 +807,14 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
             )}
             <Section title={draft.name + ' · @' + profile}>
               <Row detail={draft.url}>{draft.model}</Row>
-              {routing && <Row detail={[routing.canonical_model, routing.reasoning_effort].filter(Boolean).join(' · ')}>{uiText("Model routing")}</Row>}
-              <Row detail={draft.context?.toLocaleString() || uiText("Automatic")}>{uiText("Context window")}</Row>
+              {routing && (
+                <Row detail={[routing.canonical_model, routing.reasoning_effort].filter(Boolean).join(' · ')}>
+                  {uiText('Model routing')}
+                </Row>
+              )}
+              <Row detail={draft.context?.toLocaleString() || uiText('Automatic')}>
+                {uiText('Context window')}
+              </Row>
             </Section>
             {action.feedback}
           </div>
@@ -683,7 +826,9 @@ export function CustomEndpoints({ bot, protect, invalidate }: FeatureProps) {
   )
 }
 
+import { ManagedProviders } from './ManagedProviders'
 import { ProviderLogins, ProviderRotation } from './ProviderLogins'
+import { AnotherAccount, wantedProvider } from '../AccountOffer'
 
 export function ProviderAccounts({ bot, protect }: FeatureProps) {
   const profile = bot.id
@@ -692,14 +837,18 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
   const direction = useUsageDirection()
   const data = useResource(() => window.hq.call('providerPool', { profile }), [profile])
   const action = useAction()
+  const [wanted] = useState(wantedProvider)
   const [provider, choose] = useState('')
   const [key, type] = useState('')
   const [label, name] = useState('')
   const [edit, ask] = useState<NonNullable<Ops['providerPool'][0]['edit']>>()
   const [loginPending, pending] = useState(false)
+  const [managing, manage] = useState(false)
+  const [tick, changed] = useState(0)
+  const [logins, changedLogins] = useState(0)
+  const keyEditing = !!(key || label || provider || edit) || managing
   const [shown, setShown] = useState<Record<string, string[]>>({})
   const listed = useCallback((id: string, ids: string[]) => setShown((all) => ({ ...all, [id]: ids })), [])
-  const keyEditing = !!(key || label || provider || edit)
   const editing = keyEditing || loginPending
   useEffect(() => {
     if (editing) protect('setting edit')
@@ -707,44 +856,102 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
   }, [editing, protect])
   return (
     <>
+      <ManagedProviders
+        key={'managed-' + profile}
+        profile={profile}
+        name={bot.name}
+        tick={tick}
+        busy={manage}
+        disabled={editing && !managing}
+        changed={() => {
+          data.reload()
+          changedLogins((n) => n + 1)
+        }}
+      />
       <ProviderLogins
-        key={profile}
+        key={profile + ':' + logins}
         profile={profile}
         disabled={!!locked || keyEditing}
         pending={pending}
-        refresh={data.reload}
+        refresh={() => {
+          data.reload()
+          changed((n) => n + 1)
+        }}
         listed={listed}
         left={(provider, id) => poolAllowance(rows, provider, id)}
       />
+      {wanted && !locked && (
+        <AnotherAccount
+          provider={wanted}
+          profile={profile}
+          addKey={() => {
+            choose(wanted)
+            document.getElementById('provider-key-label')?.focus()
+          }}
+        />
+      )}
       <Section title={'Provider accounts · @' + profile}>
         <Feedback {...data} />
-        {data.value?.filter((e) => !shown[e.provider]?.includes(e.id)).map((e) => {
-          const left = poolAllowance(rows, e.provider, e.id)
-          const usage = left == null ? undefined : allowance(left, 0, direction)
-          return <Row
-            key={e.provider + ':' + e.index}
-            detail={[e.provider, e.status, e.manual ? 'Manual key' : 'Managed by provider']
-              .filter(Boolean)
-              .join(' · ')}
-            right={
-              e.manual && !locked && !editing ? (
-                <button
-                  className="secondary"
-                  onClick={() => ask({ kind: 'remove', provider: e.provider, id: e.id, index: e.index })}
-                >
-                  {uiText("Remove")}
-                </button>
-              ) : undefined
+        {data.value
+          ?.filter((e) => !shown[e.provider]?.includes(e.id))
+          .map((e) => {
+            const left = poolAllowance(rows, e.provider, e.id)
+            const usage = left == null ? undefined : allowance(left, 0, direction)
+            return (
+              <Row
+                key={e.provider + ':' + e.index}
+                detail={[e.provider, e.status, e.manual ? 'Manual key' : 'Managed by provider']
+                  .filter(Boolean)
+                  .join(' · ')}
+                right={
+                  e.manual && !locked && !editing ? (
+                    <button
+                      className="secondary"
+                      onClick={() => ask({ kind: 'remove', provider: e.provider, id: e.id, index: e.index })}
+                    >
+                      {uiText('Remove')}
+                    </button>
+                  ) : undefined
+                }
+              >
+                {e.label || e.provider + ' #' + e.index}
+                {usage && (
+                  <span>
+                    {' '}
+                    ·{' '}
+                    <meter
+                      aria-label={uiText(usageTitle(direction))}
+                      aria-valuetext={usage.text}
+                      min={0}
+                      max={100}
+                      value={usage.fill}
+                    />{' '}
+                    {usage.text}
+                  </span>
+                )}
+              </Row>
+            )
+          })}
+        {[...new Set(data.value?.map((e) => e.provider))].map((p) => (
+          <Row
+            key={'pool-' + p}
+            detail={
+              !locked &&
+              [
+                'anthropic',
+                'nous',
+                'openai-codex',
+                'xai-oauth',
+                'qwen-oauth',
+                'minimax-oauth',
+                'openrouter',
+              ].includes(p)
+                ? 'To add a login, run hermes auth add ' + p + ' --type oauth in this Bot’s terminal.'
+                : undefined
             }
           >
-            {e.label || e.provider + ' #' + e.index}
-            {usage && <span> · <meter aria-label={uiText(usageTitle(direction))} min={0} max={100} value={usage.fill} /> {usage.text}</span>}
-          </Row>
-        })}
-        {[...new Set(data.value?.map(e => e.provider))].map(p => (
-          <Row key={'pool-' + p} detail={!locked && ['anthropic','nous','openai-codex','xai-oauth','qwen-oauth','minimax-oauth','openrouter'].includes(p)
-            ? 'To add a login, run hermes auth add ' + p + ' --type oauth in this Bot’s terminal.' : undefined}>
-            {p}{data.value!.filter(e => e.provider === p).length > 1 && ' · Auto-Switch'}
+            {p}
+            {data.value!.filter((e) => e.provider === p).length > 1 && ' · Auto-Switch'}
           </Row>
         ))}
         {[...new Set(data.value?.map((e) => e.provider))]
@@ -775,6 +982,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                     void action.run(async () => {
                       const result = await window.hq.call('providerPool', { profile, edit })
                       data.reloadWith(result)
+                      changed((n) => n + 1)
                       type('')
                       choose('')
                       name('')
@@ -782,10 +990,10 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                     }, 'Account list refreshed.')
                   }
                 >
-                  {edit.kind === 'add' ? 'Add key' : uiText("Confirm removal")}
+                  {edit.kind === 'add' ? 'Add key' : uiText('Confirm removal')}
                 </button>
                 <button className="secondary" onClick={() => ask(undefined)}>
-                  {uiText("Cancel")}
+                  {uiText('Cancel')}
                 </button>
               </>
             ) : (
@@ -794,7 +1002,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                   For rotation, add the replacement key first. Check it works before removing the old key.
                 </p>
                 <label>
-                  {uiText("Provider ID")}
+                  {uiText('Provider ID')}
                   <input
                     className="field"
                     value={provider}
@@ -805,6 +1013,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                 <label>
                   Account label
                   <input
+                    id="provider-key-label"
                     className="field"
                     maxLength={80}
                     value={label}
@@ -837,7 +1046,7 @@ export function ProviderAccounts({ bot, protect }: FeatureProps) {
                       name('')
                     }}
                   >
-                    {uiText("Clear")}
+                    {uiText('Clear')}
                   </button>
                 )}
               </>

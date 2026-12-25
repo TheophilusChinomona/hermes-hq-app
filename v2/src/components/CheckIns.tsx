@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {localMainBot} from '../shared/mainBot'
 import {useState,useEffect,useRef} from 'react'
 import {RefreshCw} from 'lucide-react'
@@ -140,7 +141,7 @@ export function CheckIns({bot,protect,leave,go,focus}:FeatureProps & {focus?:str
    {!!status.problem&&<Row right={status.retry?<button className="secondary" disabled={locked||dirty} onClick={()=>void run({action:'retry',profile},'Schedule checked.')}>{uiText("Retry schedule")}</button>:undefined}>{status.problem}</Row>}
  </Section></>}
  {(dirty||error||notice||busy)&&<div className="check-save">
-  {error&&<p role="alert" className="error">{error}</p>}
+  {error&&<p role="alert" className="error">{errorWords(error)}</p>}
   {notice&&<p role="status">{notice}</p>}
   {busy&&<small role="status">Checking with {bot.name}…</small>}
   {stale?<button className="secondary" onClick={reload}>{uiText("Reload saved settings")}</button>:dirty&&<>

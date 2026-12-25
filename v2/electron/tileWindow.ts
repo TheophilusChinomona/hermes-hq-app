@@ -1,3 +1,4 @@
+import { say } from './dialogText'
 import { BrowserWindow, session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -53,7 +54,7 @@ export class TileWindow {
         done({ cancel: !allowedTileRequest(details.url, rendererDir) })
       })
       const window = new BrowserWindow({
-        title: 'Tiles',
+        title: say('Tiles'),
         width: 960,
         height: 720,
         minWidth: 380,

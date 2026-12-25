@@ -4,7 +4,8 @@ import {localMainBot} from '../shared/mainBot'
 import { keyFor } from '../shared/identity'
 import { pageActions, pageChoice, pageDefault, restingAction, type InputPage } from '../shared/pageActions'
 import { get, guardWorkspace, selectBot, setDraft, toast, useHQ } from '../store'
-import { Row, Section, Select, Toggle } from './ui'
+import type { LucideIcon } from 'lucide-react'
+import { anchor, Button, Menu, Row, Section, Select, Toggle, type Action, type MenuPoint } from './ui'
 import { FieldDictation } from './FieldDictation'
 import './page-actions.css'
 
@@ -47,7 +48,11 @@ type Props = {
   query: string
   search: (value: string) => void
   submit?: () => void
-  create?: { label: string; text: string; write: (text: string) => void; review: () => void; limit: number }
+  create?: { label: string; text: string; write: (text: string) => void; review: () => void; limit: number
+    /** Choices about what is typed, on a button beside the field. */
+    menu?: { label: string; title: string; icon: LucideIcon; items: Action[] } }
+  /** Return opens the first result. The list shows which one, so there is no button for it. */
+  first?: () => void
   close?: () => void
 }
 function usePageAction(page: InputPage, create: boolean) {
@@ -69,12 +74,13 @@ export function PageActionField(props: Props) {
   if (action === 'hidden') return null
   return <Field {...props} key={JSON.stringify([gateway, main])} main={main} action={action} />
 }
-function Field({ page, query, search, submit, create, close, main, action }: Props & {
+function Field({ page, query, search, submit, first, create, close, main, action }: Props & {
   main: string; action: 'chat' | 'create' | 'search'
 }) {
   const gatewayId = useHQ(s => s.host?.gatewayId)
   const scope = JSON.stringify([gatewayId, main, page])
   const [chat, setChat] = useState(() => drafts.get(scope) || '')
+  const [menu, showMenu] = useState<MenuPoint>()
   function write(value: string) {
     if (value) drafts.set(scope, value)
     else drafts.delete(scope)
@@ -113,7 +119,7 @@ function Field({ page, query, search, submit, create, close, main, action }: Pro
     e.preventDefault()
     if (draft) draft.review()
     else if (action === 'chat') openChat()
-    else submit?.()
+    else (submit ?? first)?.()
   }}>
     <input className="field" type={action === 'search' ? 'search' : 'text'} aria-label={label} placeholder={label}
       value={text} maxLength={limit} onChange={e => change(e.target.value)}
@@ -125,6 +131,13 @@ function Field({ page, query, search, submit, create, close, main, action }: Pro
           else e.currentTarget.blur()
         }
       }}/>
+    {draft?.menu && (draft.menu.title
+      ? <button type="button" className="secondary page-action-choice" aria-label={draft.menu.label + ', ' + draft.menu.title} title={draft.menu.label}
+        aria-haspopup="menu" aria-expanded={!!menu} onClick={e => showMenu(menu ? undefined : anchor(e, true, true))}>
+        <draft.menu.icon size={15} /><span className="ellipsis">{draft.menu.title}</span></button>
+      : <Button plain icon={draft.menu.icon} label={draft.menu.label} aria-haspopup="menu" aria-expanded={!!menu}
+        onClick={e => showMenu(menu ? undefined : anchor(e, true, true))} />)}
+    {menu && draft?.menu && <Menu at={menu} items={draft.menu.items} close={() => showMenu(undefined)} />}
     {main && action !== 'search' && <FieldDictation disabled={false} key={action} profile={main}
       append={words => change([text, words].filter(Boolean).join(' ').slice(0, limit))} />}
     {(action !== 'search' || submit) && <button className="secondary" disabled={!!draft && !text.trim()}>

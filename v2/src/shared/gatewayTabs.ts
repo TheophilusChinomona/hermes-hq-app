@@ -1,4 +1,4 @@
-import type { Workspace } from '../workspace'
+import type { SharedPage } from '../workspace'
 import type { RosterView } from './rosterView'
 import type { TabDestinationChange, WindowTab } from './windowTabs'
 
@@ -10,7 +10,7 @@ export type GatewayTabRoute = {
   gateway: string
   profile: string
   sid?: string
-  page?: Workspace['page']
+  page?: SharedPage
   title?: string
 }
 
@@ -44,7 +44,9 @@ export type GatewayTabRequest =
 export type GatewaySelection = {
   profile: string
   sid?: string
-  page?: Workspace['page']
+  page?: SharedPage
   historyIndex?: number
   activationId?: string
+  /** Shows the Bot's chat list instead of opening its chat. */
+  directory?: true
 }

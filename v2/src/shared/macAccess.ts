@@ -41,10 +41,15 @@ export const macSharing = {
     note: 'Open Music on this Mac before enabling access. Allow song details and playback controls separately.',
     choices: { nowPlaying: 'See what’s playing', control: 'Play, pause and skip music' },
   },
+  alarms: {
+    title: 'Alarms & timers',
+    note: 'Bots can set alarms and timers that ring on this Mac, and see or cancel only the ones they set. Keep HQ open: with HQ closed, macOS shows one notification with a sound instead, if notifications are allowed for HQ.',
+    choices: { set: 'Set alarms and timers' },
+  },
   drafts: {
-    title: 'Email drafts',
-    note: 'Review the recipients, text and any attachments. Only you can send in Mail.',
-    choices: { email: 'Prepare email drafts' },
+    title: 'Email & text drafts',
+    note: 'Bots can write an email or a text message for you. It waits on this Mac as a draft. Only you can send it, in Mail or Messages.',
+    choices: { email: 'Prepare email drafts', text: 'Prepare text message drafts' },
   },
 } as const
 
@@ -89,7 +94,11 @@ export const macRequests = {
   'photos.get': 'Send a photo',
   'music.now': 'See what’s playing',
   'music.control': 'Control playback',
-  'drafts.create': 'Prepare an email',
+  'alarms.set': 'Set an alarm',
+  'alarms.timer': 'Set a timer',
+  'alarms.list': 'See alarms',
+  'alarms.cancel': 'Cancel an alarm',
+  'drafts.create': 'Prepare a draft',
 } as const
 export type MacRequest = keyof typeof macRequests
 export type MacRequestEvent = {
@@ -99,8 +108,21 @@ export type MacRequestEvent = {
   outcome: 'answered' | 'failed' | 'unavailable' | 'undelivered'
   count?: number
 }
+/** An alarm or timer a Bot on this gateway set here. */
+export type MacAlarm = {
+  id: string
+  kind: 'alarm' | 'timer'
+  label: string
+  time?: string
+  repeat: string[]
+  at: number
+  profile: string
+  ringing: boolean
+}
 export type MacMail = {
   id: string
+  /** Older saved drafts have no kind. They are all emails. */
+  kind?: 'text'
   profile: string
   at: number
   to: string[]
@@ -117,11 +139,12 @@ export type AccessView = {
   available: boolean
   recent: MacRequestEvent[]
   drafts: MacMail[]
+  alarms: MacAlarm[]
   notice?: string
 }
 export type MacAccessInput =
   | { action: 'status' | 'sync' | 'stop' | 'clear' }
   | { action: 'save'; grants: AccessGrant[]; revision: string }
   | { action: 'privacy'; kind: AccessKind }
-  | { action: 'compose' | 'discard'; id: string }
+  | { action: 'compose' | 'discard' | 'alarmStop' | 'alarmCancel'; id: string }
 export type MacAccessOps = { macAccess: [MacAccessInput, AccessView] }

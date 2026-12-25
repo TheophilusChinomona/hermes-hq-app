@@ -1,5 +1,6 @@
+import { pluginSettings } from './pluginSettings'
 import { record, string } from '../../src/shared/identity'
-import { at, label, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
+import { at, label, parts, pick, pretty, rows, strings, text, textField, toggle, type Data, chip, sentence } from './fields'
 import { body, row, screen, type Completed, type Page } from './page'
 import { config } from './config'
 import { consentFor } from './consent'
@@ -234,6 +235,9 @@ export function installedPlugin(id: string, title: string) {
         write &&
           (installed ? item.origin !== 'bundled' : browseCatalog) &&
           installer(p, { ...t, pluginId: installId }, installed ? 'update' : 'install'),
+        installed &&
+          p.can('config.get', 'admin') &&
+          p.link('Settings', pluginSettings(id, t.name)),
         write &&
           installed &&
           p.operation(
@@ -362,14 +366,16 @@ export async function pluginManager(p: Page) {
       for (const item of rows(d?.categories))
         if (text(item.slug)) categories.push([text(item.slug), label(item, 'label', 'slug')])
     })
-  p.group('Plugins', [
+  const refresh = list?.mutationAllowed !== false &&
+    p.operation('Refresh inventory', 'plugins.refresh', [], 'Refresh the gateway plugin inventory.', {}, { timeout: 45000 })
+  if (browseCatalog || refresh || list?.mutationAllowed === false) p.group('Plugins', [
     row(
       browseCatalog ? 'Plugin catalog' : 'Gateway plugins',
       list?.mutationAllowed === false
         ? 'Changes are disabled by the gateway.'
         : browseCatalog
           ? 'Browse available extensions and inspect their permissions.'
-          : undefined,
+          : 'Extensions installed on this gateway.',
       browseCatalog &&
         p.link(
           'Browse catalog',
@@ -387,15 +393,7 @@ export async function pluginManager(p: Page) {
               : []),
           ],
         ),
-      list?.mutationAllowed !== false &&
-        p.operation(
-          'Refresh inventory',
-          'plugins.refresh',
-          [],
-          'Refresh the gateway plugin inventory.',
-          {},
-          { timeout: 45000 },
-        ),
+      refresh,
     ),
   ])
   p.group(
@@ -406,17 +404,12 @@ export async function pluginManager(p: Page) {
       .filter((item) => item.id && (browseCatalog || item.installed !== false))
       .map((item) => {
         const name = label(item, 'name', 'id')
-        return row(
+        const state = text(item.state).toLowerCase()
+        return { ...row(
           name,
-          parts(
-            item.origin,
-            item.version,
-            item.state,
-            item.enabled ? 'Enabled' : 'Disabled',
-            item.description,
-          ),
+          parts(sentence(item.origin), item.version, item.description),
           p.link('Manage ' + name, installedPlugin(text(item.id), name)),
-        )
+        ), status: chip(!item.enabled ? 'off' : /error|fail|degraded/.test(state) ? state : 'on') }
       }),
   )
   await p.part('Plugin pages', async () => {

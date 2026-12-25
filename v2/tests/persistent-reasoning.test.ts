@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { capabilitiesFor, effortOptions } from '../src/shared/effort'
+import { capabilitiesFor, effortOptions, listedEfforts } from '../src/shared/effort'
 import { compareProviders } from '../src/shared/providerMenus'
 import { reasoningCommand } from '../src/shared/hermesCommands'
 import { routes, routesPatch, mixtures, mixturePatch, type Row } from '../electron/modelRecords'
@@ -87,4 +87,12 @@ test('provider order is Nous first, then names, whichever provider is current', 
   const order = ['nous', 'alpha', 'zeta']
   assert.deepEqual([...rows].sort(compareProviders).map((r) => r.slug), order)
   assert.deepEqual([...rows].reverse().sort(compareProviders).map((r) => r.slug), order)
+})
+
+test('a plain list of levels leaves Persistent out until the model has it or it is saved', () => {
+  const list = ['', 'high', 'persistent']
+  const row = { capabilities: { 'demo-1': { fast: false, reasoning: true, persistent_reasoning: true } } } as never
+  assert.deepEqual(listedEfforts(list), ['high'])
+  assert.deepEqual(listedEfforts(list, undefined, 'persistent'), ['high', 'persistent'])
+  assert.deepEqual(listedEfforts(list, capabilitiesFor(row, 'demo-1-900k')), ['high', 'persistent'])
 })

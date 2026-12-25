@@ -14,7 +14,7 @@ function recoverable(t: Thread) {
       t.draft || t.quoted || t.files.length || t.links?.length || t.unread || t.attention?.length ||
       t.returning || t.busyThread || t.openingRows || t.streamId || t.segmentBuffer || t.promptDisconnected) return false
   return t.rows.every(m => (m.role === 'user' || m.role === 'assistant') &&
-    !m.files?.length && !m.pending && !m.delivery && !m.update && !m.recovery && !m.callId &&
+    !m.files?.length && !m.pending && !m.delivery && !m.sent && !m.update && !m.recovery && !m.callId &&
     !m.decision && !m.plugin && !m.replyContext && !m.questionDismissed && !m.dismissedCall &&
     !m.imagePath && !m.screenCapture && !m.protectedTurn)
 }

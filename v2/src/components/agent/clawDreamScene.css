@@ -1,0 +1,149 @@
+.claw-dream {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--gap-standard);
+  min-height: 340px;
+  margin-bottom: 20px;
+  padding: 24px 12px;
+  overflow: hidden;
+  text-align: center;
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: var(--radius-group);
+}
+.claw-dream[hidden] {
+  display: none;
+}
+.claw-dream-sky {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(
+      circle at bottom,
+      color-mix(in srgb, var(--more-indigo) 24%, transparent),
+      transparent 75%
+    ),
+    linear-gradient(
+      color-mix(in srgb, var(--blue) 4%, transparent),
+      color-mix(in srgb, var(--more-indigo) 14%, transparent)
+    );
+}
+.claw-dream-sky i {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--more-indigo);
+  opacity: 0.6;
+}
+.claw-dream-sky b {
+  position: absolute;
+  top: 20px;
+  right: 28px;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-pill);
+  background: radial-gradient(
+    circle at 35% 30%,
+    color-mix(in srgb, var(--on-solid) 68%, var(--moon)),
+    var(--moon) 65%
+  );
+  box-shadow: 0 0 16px color-mix(in srgb, var(--moon) 32%, transparent);
+}
+.claw-dream-thought {
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--blue) 12%, transparent);
+  color: var(--blue);
+  font-size: var(--type-control);
+}
+.claw-dream-sleeper {
+  position: relative;
+}
+.claw-dream-sleeper svg {
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 0 24px color-mix(in srgb, var(--blue) 24%, transparent));
+}
+.claw-dream-sleeper circle {
+  fill: var(--blue);
+}
+.claw-dream-sleeper path {
+  fill: none;
+  stroke: var(--on-solid);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+.claw-dream-sleeper [data-pale] path {
+  stroke: var(--ink-bubble);
+}
+.claw-dream-sleeper strong {
+  position: absolute;
+  top: -12px;
+  left: 100%;
+  margin-left: -8px;
+  color: var(--blue);
+  font-size: var(--type-body);
+  white-space: nowrap;
+}
+.claw-dream h3 {
+  margin: 6px 0 0;
+  font-size: var(--type-heading);
+  font-weight: 550;
+}
+.claw-dream p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+}
+.claw-dream .claw-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--quiet);
+}
+.claw-dot[data-tone='good'] {
+  background: var(--positive);
+}
+.claw-dot[data-tone='warn'] {
+  background: var(--usage-warning);
+}
+.claw-dream ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--gap-compact);
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.claw-dream li {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  font-size: var(--type-caption);
+}
+.claw-dream li span {
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .claw-dream-sky i:nth-child(3n + 1) {
+    animation: claw-twinkle 4s ease-in-out infinite alternate;
+  }
+}
+@keyframes claw-twinkle {
+  to {
+    opacity: 0.2;
+  }
+}

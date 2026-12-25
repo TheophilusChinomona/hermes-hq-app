@@ -1,3 +1,5 @@
+import { uiText } from './localization'
+
 // Hermes HQ's "pins" document. The pages are shared across Bots and devices.
 export const tileSizes = {
   small: 'Small',
@@ -44,6 +46,15 @@ export function tileOwner(bots: import('./types').Bot[], profile: string, board?
 // pin list while this renderer still has the previous source on screen.
 export function tileSource(pin: Tile) {
   return JSON.stringify([pin.id, pin.profile, pin.kind, pin.value, pin.pinnedAt, pin.sessionId])
+}
+/** Whether two sources name one pinned page, whichever chat each came from. */
+export function sameTile(source: string, other?: string) {
+  const pinned = (value: string) => JSON.stringify(JSON.parse(value).slice(0, 5))
+  try {
+    return !!other && pinned(source) === pinned(other)
+  } catch {
+    return false
+  }
 }
 export function tileReference(pin: Tile) {
   return { profile: pin.profile, id: pin.id, expectedSource: tileSource(pin) }
@@ -130,10 +141,22 @@ export type TileVersion = {
   design: string
   what?: string
 }
+export type KeepKind = 'made' | 'changed' | 'outside'
+/** The row's second line, in the same words as the iPhone: what was asked, or how the version came to be. */
+export function versionWords({ kind, what }: Pick<TileVersion, 'kind' | 'what'>) {
+  const asked = what?.trim()
+  if (kind === 'made') return asked || uiText('The tile as it was made')
+  if (kind === 'changed') return asked || uiText('Changed in Tiles')
+  if (kind === 'outside') return uiText('Changed in a chat')
+  if (kind === 'first') return uiText('The tile when versions began')
+  return asked ?? ''
+}
 export type VersionRequest = { profile: string; id: string; sourceId?:string; expectedSource?:string } & (
   | { action: 'list' }
   | { action: 'preview'; number: number; expected: string }
   | { action: 'save'; expected: string }
+  /** Kept as the bot starts or ends, without asking. Nothing is written when the design is the one that shows. */
+  | { action: 'keep'; kind: KeepKind; what?: string }
   | { action: 'restore'; number: number; expected: string; digest: string }
 )
 export type VersionResult = {

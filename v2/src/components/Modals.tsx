@@ -1,18 +1,22 @@
 import { uiText } from '../shared/localization'
 import { WhatsNew } from './WhatsNew'
+import { BuildNotes } from './BuildNotes'
 import {storedId} from '../shared/identity'
 import {reviewStamp} from '../shared/sessionReview'
 import {RenameChat} from './RenameChat'
 import type { Bot } from '../shared/types'
-import { lazy, memo, Suspense } from 'react'
-import { stableGatewayScope, useHQ } from '../store'
+import { lazy, memo, Suspense, useRef } from 'react'
+import { get, stableGatewayScope, useHQ } from '../store'
 import { canUseMicrophone } from '../shared/availability'
 import {RoomInfo} from './RoomInfo'
+import { AddToGroup } from './AddToGroup'
 import { Profile, Routines, Share, Shortcuts } from './Details'
 import { Computer, Library } from './Inspector'
 import { Model } from './Model'
 import { LinkedChat } from './LinkedChat'
 import { Search } from './Search'
+import { Arrival } from './Arrival'
+import { TalkIntro } from './VoiceHelp'
 import { HQ2Guide } from './HQ2Guide'
 import {ChatChoice,RemoveChat} from './ChatKeys'
 import { PinEditor } from './PinEditor'
@@ -33,11 +37,13 @@ const Skills = lazy(() => load.skills().then((m) => ({ default: m.Skills })))
 const ConnectApps = lazy(() => load.connectApps().then((m) => ({ default: m.ConnectApps })))
 const Screen = lazy(() => load.screen().then((m) => ({ default: m.Screen })))
 const WatchBrowser = lazy(() => load.watchBrowser().then((m) => ({ default: m.WatchBrowser })))
+const BrowserProfile = lazy(() => load.watchBrowser().then((m) => ({ default: m.BrowserProfile })))
 const Voice = lazy(() => load.voice().then((m) => ({ default: m.Voice })))
 const VoiceMemo = lazy(() => load.voiceMemo().then((m) => ({ default: m.VoiceMemo })))
 const PhoneDialog = lazy(() => load.phoneCall().then((m) => ({ default: m.PhoneDialog })))
 const SideChat = lazy(() => load.sideChat().then((m) => ({ default: m.SideChat })))
 
+const promoted = (key?: string) => !!key?.includes('::draft-') && !get().threads[key]
 export const Modals = memo(function Modals({ bot }: { bot: Bot }) {
   const view = useHQ((s) => s.modal)
   // Live calls stay mounted above navigation. Resolve the original conversation
@@ -45,11 +51,15 @@ export const Modals = memo(function Modals({ bot }: { bot: Bot }) {
   const call = useHQ(s => s.liveTalkKey)
   const chat = useHQ(s => s.liveTalkKey ?? (s.modal === 'voice' ? s.key : undefined))
   const thread = useHQ(s => chat ? s.threads[chat] : undefined)
+  // A new chat changes its key with the first message. The call must not start over.
+  const seen = useRef({ chat, identity: chat })
+  if (seen.current.chat !== chat)
+    seen.current = { chat, identity: call && promoted(seen.current.chat) ? seen.current.identity : chat }
   const owner = useHQ(s => s.bots.find(b => b.id === thread?.profile))
   const allowed = useHQ(s => canUseMicrophone(s.host, s.prefs))
   const voice = (call || view === 'voice') && allowed && thread && !thread.readonly && owner && !owner.members && !owner.hidden
   return <>
-    {voice && <Suspense fallback={null}><Voice key={chat} bot={owner} t={thread} /></Suspense>}
+    {voice && <Suspense fallback={null}><Voice key={seen.current.identity} bot={owner} t={thread} /></Suspense>}
     {view && !(view === 'voice' && voice) && <ActiveModal view={view} bot={bot} />}
   </>
 })
@@ -79,7 +89,7 @@ function ActiveModal({
   const profile = target.members ? main || target : target
   const recordingAllowed=useHQ(s=>canUseMicrophone(s.host,s.prefs))
   if (!t) return null
-  if ((view==='voice'||view==='voiceMemo')&&(!recordingAllowed||t.readonly||bot.members))
+  if ((view==='voice'||view==='voiceMemo')&&(!recordingAllowed||t.readonly||(view==='voice'&&bot.members)))
     return (
       <Dialog header label={uiText("Voice input")}>
         <div className="dialog-body">{uiText("Open a writable Bot chat. For a remote gateway, enable gateway transcription in Read aloud settings.")}</div>
@@ -87,6 +97,8 @@ function ActiveModal({
     )
   const content = (() => {
   switch (view) {
+    case 'arrival':
+      return <Arrival />
     case 'hq2Guide':
       return <HQ2Guide />
     case 'composio':case 'plugin-page.hermes-hq-gbrain':case 'marketplace':case 'spawn-tree':case 'star-map':case 'import-sessions':
@@ -100,6 +112,8 @@ function ActiveModal({
       return <RecoveryView />
     case 'new':
       return <BotEditor />
+    case 'buildNotes':
+      return <BuildNotes />
     case 'whatsNew':
       return <WhatsNew />
     case 'editFace':
@@ -122,6 +136,8 @@ function ActiveModal({
       return <RenameChat t={t} />
     case 'group':
       return <GroupEditor />
+    case 'addToGroup':
+      return <AddToGroup key={profile.id} bot={profile} />
     case 'roomInfo':
       return <RoomInfo key={target.id} bot={target}/>
     case 'members':
@@ -171,8 +187,12 @@ function ActiveModal({
     case 'voiceMemo':return <VoiceMemo key={t.profile} profile={t.profile}/>
     case 'voice':
       return null
+    case 'talkIntro':
+      return <TalkIntro name={bot.name} />
     case 'watchBrowser':
       return <WatchBrowser bot={profile} t={t}/>
+    case 'browserProfile':
+      return <BrowserProfile key={profile.id} bot={profile} />
     case 'screen':
       return <Screen bot={profile} />
     case 'computer':

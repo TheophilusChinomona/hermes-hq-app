@@ -1,3 +1,4 @@
+import WidgetKit
 import Foundation
 import Contacts
 import CoreLocation
@@ -94,19 +95,49 @@ enum MacService {
                 guard let draft = request["draft"] as? MacFields else { throw MacFailure.input }
                 try compose(draft)
                 return done([:])
+            case "alarms":
+                try await AlarmBackups.sync(request)
+                return done([:])
             case "protectedPrompt": return try await ProtectedPrompt.show(request)
             case "shortcutNext": return await ShortcutInbox.shared.next()
             case "shortcutResult": return ["accepted": ShortcutInbox.shared.settle(request)]
             case "shortcutClose":
                 ShortcutInbox.shared.close()
                 return done([:])
+            case "reloadWidgets":
+                // Only what the widget reads changed. macOS asks it for its timeline again.
+                WidgetCenter.shared.reloadTimelines(ofKind: request["kind"] as? String == "tasks" ? "hq.tasks" : "hq.tile")
+                return done([:])
+            case "placedWidgets":
+                let placed: [WidgetInfo] = try await withCheckedThrowingContinuation { next in
+                    WidgetCenter.shared.getCurrentConfigurations { next.resume(with: $0) }
+                }
+                var names: [WidgetFamily: String] = [.systemSmall: "small", .systemMedium: "medium", .systemLarge: "large"]
+                if #available(macOS 14, *) { names[.systemExtraLarge] = "extraLarge" }
+                return done(["families": placed.filter { $0.kind == "hq.tile" }.compactMap { names[$0.family] },
+                             "tasks": placed.contains { $0.kind == "hq.tasks" }])
+            case "observeChats":
+                ChatDonation.observe(NSApp?.delegate)
+                return done([:])
+            case "donate":
+                try await ChatDonation.donate(request)
+                return done([:])
+            case "forgetChats":
+                try await ChatDonation.forget(request)
+                return done([:])
             case "sharePicker":
                 try SharePicker.respond(request)
                 return done([:])
             case "shareReceipt":
-                guard let id = UUID(uuidString: try request.required("ticket")),
-                      let received = request["received"] as? Bool else { throw MacFailure.input }
-                let result = received ? "received" : "failed"
+                guard let id = UUID(uuidString: try request.required("ticket")) else { throw MacFailure.input }
+                let result: String
+                if let step = request["step"] as? String {
+                    guard ["sending", "sent", "busy", "failed", "expired", "uncertain"].contains(step) else { throw MacFailure.input }
+                    result = step
+                } else {
+                    guard let received = request["received"] as? Bool else { throw MacFailure.input }
+                    result = received ? "received" : "failed"
+                }
                 let notice = Notification.Name("com.hqbot.share." + result + "." + id.uuidString)
                 DistributedNotificationCenter.default().postNotificationName(notice, object: nil, userInfo: nil, deliverImmediately: true)
                 return done([:])

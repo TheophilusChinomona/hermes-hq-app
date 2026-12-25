@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import {
   createContext,
@@ -13,6 +14,7 @@ import {
 import {
   Check,
   Cloud,
+  Copy,
   KeyRound,
   Laptop,
   Pencil,
@@ -22,21 +24,39 @@ import {
   Trash2,
 } from 'lucide-react'
 import { errorText } from '../shared/identity'
-import { CloudGateways } from './CloudGateways'
+import { keepWords, removalWords, signOutWords } from '../shared/gatewayRemoval'
+import { CloudGateways, type CloudTarget } from './CloudGateways'
+import { CloudPanel } from './CloudPanel'
+import { GatewayUpdateButton, gatewayUpdate } from './HermesUpdate'
+import { useGatewayVersions } from '../hermesUpdates'
+import { isHermesCloud } from '../shared/browserSetup'
 import { SSHSignIn } from './SSHSignIn'
 import { OpenClawSignIn } from './OpenClawSignIn'
 import { GatewaySignIn } from './GatewaySignIn'
 import { LinkedBotsDialog } from './LinkedBots'
 import type { RemoteGatewayState } from '../shared/types'
-import { openAgent, set, changeReadOnly, guardSettings, selectBot, toast, useHQ, type State } from '../store'
-import { Button, Dialog, Feedback, Row, Section, Spinner, useResource, Toggle } from './ui'
+import { set, changeReadOnly, guardSettings, selectBot, toast, useHQ, type State } from '../store'
+import {
+  Button,
+  copy,
+  Dialog,
+  Feedback,
+  keyboardContext,
+  Menu,
+  Row,
+  Section,
+  Spinner,
+  useResource,
+  Toggle,
+  type MenuPoint,
+} from './ui'
+import { GatewayAccessRow } from './GatewayAccess'
 import type { GatewayEntry } from '../shared/utilityWindows'
-import { GatewayVersionLine, useGatewayVersions } from './GatewayVersion'
 import { openGateways, openNative } from '../native'
 import '../gateways.css'
 
 type Gateway = RemoteGatewayState['gateways'][number]
-type Entry = GatewayEntry | 'reauth' | 'guide' | 'access'
+type Entry = GatewayEntry | 'reauth' | 'guide' | 'access' | 'agent'
 export const localGateway: Gateway = { id: '', name: 'Local Hermes', base: 'On this Mac' }
 
 function useGatewayDirectory(close?: () => void, initialError = '', paused = false) {
@@ -99,9 +119,7 @@ function signInFor(gateway?: Gateway, entry?: Entry) {
 export function gatewayAddress(gateway: Gateway, platform?: string) {
   const prefix = gateway.engine === 'openclaw' ? 'OpenClaw · ' : gateway.transport === 'ssh' ? 'SSH · ' : ''
   const base =
-    !gateway.id && gateway.base === 'On this Mac' && platform !== 'darwin'
-      ? 'On this computer'
-      : gateway.base
+    !gateway.id && gateway.base === 'On this Mac' && platform !== 'darwin' ? 'On this computer' : gateway.base
   return prefix + base
 }
 
@@ -118,25 +136,50 @@ function GatewayRows({
   const account = useHQ((s) => s.host?.account)
   const platform = useHQ((s) => s.host?.platform)
   const status = useHQ((s) => s.status)
-  const writable = useHQ(s => !s.host?.readOnly)
-  const update = useResource(async () => {
-    if (status !== 'online' || !writable || !selected || selected.engine || window.hq.utility) return
-    return window.hq.call('maintenanceCheck', {summary:true})
-  }, [selected?.id, status, writable])
-  const versions = useGatewayVersions(!window.hq.utility)
+  const writable = useHQ((s) => !s.host?.readOnly)
+  // This window's gateway answers once it is online. The others are read with their saved sign-in.
+  const { versions, runs, checking, check } = useGatewayVersions([
+    ...(selected && !selected.engine && status === 'online' ? [selected.id] : []),
+    ...others.filter((gateway) => !gateway.engine).map((gateway) => gateway.id),
+  ])
+  const cloudUpdate = (gateway: Gateway) =>
+    isHermesCloud(gateway.base) ? () => openGateways('cloud') : undefined
+  const current = selected && !selected.engine ? gatewayUpdate(selected.id, versions, runs) : undefined
+  const [menu, showMenu] = useState<{ at: MenuPoint; base: string }>()
+  // This Mac has no address to copy.
+  const context = (gateway: Gateway) =>
+    gateway.id
+      ? (e: React.MouseEvent<HTMLElement>) => {
+          e.preventDefault()
+          showMenu({ at: { x: e.clientX, y: e.clientY, trigger: e.currentTarget }, base: gateway.base })
+        }
+      : undefined
   if (!list.value) return <Feedback {...list} />
   const identity =
     account && [account.provider === 'nous' ? 'Nous' : account.provider, account.user].join(' · ')
   return (
     <>
+      {menu && (
+        <Menu
+          at={menu.at}
+          close={() => showMenu(undefined)}
+          items={[{ label: uiText('Copy address'), icon: Copy, action: () => void copy(menu.base) }]}
+        />
+      )}
       {selected && (
         <Row
+          onContextMenu={context(selected)}
           className="gateway-current"
           icon={selected.id ? Server : Laptop}
           detail={
             <>
               {identity && <span title={identity}>{identity}</span>}
               <span title={gatewayAddress(selected, platform)}>{gatewayAddress(selected, platform)}</span>
+              {current?.line && (
+                <span className="gateway-version" data-available={current.available || undefined}>
+                  {current.line}
+                </span>
+              )}
             </>
           }
           right={
@@ -144,31 +187,36 @@ function GatewayRows({
               <span className="gateway-status" role="status">
                 {status === 'online' ? (
                   <>
-                    <Check size={15} /> {uiText("Connected")}
+                    <Check size={15} /> {uiText('Connected')}
                   </>
                 ) : status === 'connecting' ? (
                   <>
-                    <Spinner size={14} /> {uiText("Connecting")}
+                    <Spinner size={14} /> {uiText('Connecting')}
                   </>
                 ) : (
-                  uiText("Offline")
+                  uiText('Offline')
                 )}
               </span>
-              {update.value?.available && <button className="link" onClick={() => {
-                set({gatewayOpen:undefined})
-                guardSettings(() => openAgent('system','maintenance'))
-              }}>{uiText("Update Hermes")}</button>}
+              {writable && (
+                <GatewayUpdateButton
+                  gateway={selected.id}
+                  name={selected.name}
+                  update={current}
+                  cloud={cloudUpdate(selected)}
+                />
+              )}
               {selected.id && controls?.(selected)}
             </>
           }
         >
           <span title={selected.name}>{selected.name}</span>
-          <span className="gateway-here">{uiText("This window")}</span>
+          <span className="gateway-here">{uiText('This window')}</span>
         </Row>
       )}
       {others.map((gateway) => {
         const Icon = gateway.id ? Server : Laptop
         const address = gatewayAddress(gateway, platform)
+        const update = gateway.engine ? undefined : gatewayUpdate(gateway.id, versions, runs)
         return (
           <div key={gateway.id} className="gateway-choice">
             <button
@@ -178,27 +226,43 @@ function GatewayRows({
               aria-disabled={opening !== undefined}
               aria-busy={opening === gateway.id}
               onClick={() => void open(gateway)}
+              onContextMenu={context(gateway)}
+              onKeyDown={gateway.id ? keyboardContext : undefined}
             >
               <Icon size={17} />
               <span className="row-body">
                 <span title={gateway.name}>{gateway.name}</span>
                 <small title={address}>{address}</small>
-                <GatewayVersionLine row={versions.row(gateway.id)} />
+                {update?.line && (
+                  <small className="gateway-version" data-available={update.available || undefined}>
+                    {update.line}
+                  </small>
+                )}
               </span>
-              <span className="gateway-switch">{opening === gateway.id ? uiText("Switching…") : 'Switch'}</span>
+              <span className="gateway-switch">
+                {opening === gateway.id ? uiText('Switching…') : 'Switch'}
+              </span>
             </button>
-            {gateway.id && writable && versions.row(gateway.id)?.canApply && (
-              <button className="link" aria-label={uiText("Update Hermes on %@").replace('%@', gateway.name)}
-                onClick={() => void versions.update(gateway.id)}>{uiText("Update")}</button>
-            )}
+            <GatewayUpdateButton
+              gateway={gateway.id}
+              name={gateway.name}
+              update={update}
+              cloud={cloudUpdate(gateway)}
+            />
             {gateway.id && controls?.(gateway)}
           </div>
         )
       })}
-      {versions.shown && others.some((gateway) => gateway.id && !gateway.engine) && (
-        <Row right={<button className="link" disabled={versions.loading} onClick={versions.refresh}>{uiText("Check versions")}</button>}
-          detail={versions.error || uiText("Machines that are asleep or signed out are not checked.")}>
-          {uiText("Hermes versions")}
+      {!window.hq.utility && others.some((gateway) => gateway.id && !gateway.engine) && (
+        <Row
+          right={
+            <button className="link" disabled={checking} onClick={check}>
+              {uiText('Check versions')}
+            </button>
+          }
+          detail={uiText('Machines that are asleep or signed out are not checked.')}
+        >
+          {uiText('Hermes versions')}
         </Row>
       )}
     </>
@@ -236,50 +300,64 @@ export function GatewayDirectory() {
   const directory = useSavedGateways()
   const { opening } = directory
   const utility = window.hq?.utility
-  const mac = useHQ(s=>s.host?.platform==='darwin')
-  const [cloud,showCloud]=useState(false)
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const [cloud, showCloud] = useState(false)
   const busy = opening !== undefined
   return (
     <Section
       className="gateway-directory"
-      title={uiText("Gateways")}
+      title={uiText('Gateways')}
       action={
-        <button
-          type="button"
-          className="primary"
-          disabled={busy}
-          onClick={() => openGateways('add')}
-        >
-          <Plus size={16} /> {uiText("Add gateway")}
+        <button type="button" className="primary" disabled={busy} onClick={() => openGateways('add')}>
+          <Plus size={16} /> {uiText('Add gateway')}
         </button>
       }
     >
       {!utility && <GatewayRows directory={directory} />}
       <Row
         icon={SlidersHorizontal}
-        label={uiText("Manage gateways")}
+        label={uiText('Manage gateways')}
         className="gateway-manage"
         detail={utility ? 'Add or switch gateways in the main HQ window.' : undefined}
         action={() => {
           if (!busy) openNative('gateway')
         }}
       >
-        {uiText("Manage gateways")}
+        {uiText('Manage gateways')}
       </Row>
-      {mac && (cloud && !utility
-        ? <CloudGateways inline cancel={()=>showCloud(false)} close={()=>showCloud(false)}/>
-        : <Row icon={Cloud} action={()=>utility?openGateways('cloud'):showCloud(true)}
-            detail={uiText("Manage hosted agents and desktops.")}>Hermes Cloud</Row>)}
+      {mac &&
+        (cloud && !utility ? (
+          <CloudGateways inline cancel={() => showCloud(false)} close={() => showCloud(false)} />
+        ) : (
+          <Row
+            icon={Cloud}
+            action={() => (utility ? openGateways('cloud') : showCloud(true))}
+            detail={uiText('Manage hosted agents and desktops.')}
+          >
+            Hermes Cloud
+          </Row>
+        ))}
     </Section>
   )
 }
 
-export function Gateways({ close, entry: request }: { close: () => void; entry?: Exclude<State['gatewayOpen'], boolean> }) {
+export function Gateways({
+  close,
+  entry: request,
+}: {
+  close: () => void
+  entry?: Exclude<State['gatewayOpen'], boolean>
+}) {
   const entry = typeof request === 'string' ? request : undefined
   const failed = typeof request === 'object' ? request : undefined
   const [linking, link] = useState(false)
-  const [switched, setSwitched] = useState<string>()
-  const directory = useGatewayDirectory(close, failed?.error, Boolean(entry || linking || switched !== undefined))
+  const [switched, setSwitched] = useState<{ address: string; setup?: string }>()
+  const [hosted, manageAgent] = useState<CloudTarget>()
+  const directory = useGatewayDirectory(
+    close,
+    failed?.error,
+    Boolean(entry || linking || hosted || switched !== undefined),
+  )
   const { list, selected, opening, edit, setEdit, error, setError } = directory
   const background = useResource(() => window.hq.call('gatewayBackground', {}), [], true)
   const version = useHQ((s) => s.host?.version)
@@ -293,7 +371,8 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
   const [name, setName] = useState('')
   const [rename, setRename] = useState<Gateway>()
   const [remove, setRemove] = useState<Gateway>()
-  const [pending, setPending] = useState<'remove' | 'rename'>()
+  const [signingOut, askSignOut] = useState(false)
+  const [pending, setPending] = useState<'remove' | 'rename' | 'signOut'>()
   const body = useRef<HTMLDivElement>(null)
   const alert = useRef<HTMLParagraphElement>(null)
   const form = useId()
@@ -308,7 +387,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
   useLayoutEffect(() => {
     if (!returnTo) return
     const dialog = body.current?.closest('dialog')
-    dialog?.querySelector<HTMLButtonElement>('[data-focus], .gateway-return')?.focus()
+    dialog?.querySelector<HTMLButtonElement>('[data-focus], .gateway-return, [data-returned] button')?.focus()
     restore(undefined)
   }, [returnTo])
 
@@ -324,12 +403,22 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
     } else if (remove) {
       restore('remove-' + remove.id)
       setRemove(undefined)
+    } else if (signingOut) {
+      restore('sign-out')
+      askSignOut(false)
     } else close()
   }
 
   function controls(gateway: Gateway) {
     return (
       <>
+        <Button
+          plain
+          size={16}
+          icon={Copy}
+          label={uiText('Copy address of %@').replace('%@', () => gateway.name)}
+          onClick={() => void copy(gateway.base)}
+        />
         <Button
           plain
           size={16}
@@ -376,6 +465,13 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
     }
   }
 
+  // Count first: messages and recordings that never left this Mac go with the gateway.
+  const leaving = remove?.id ?? (signingOut ? selected?.id : undefined)
+  const waiting = useResource(
+    async () => (leaving && window.hq.call('gatewayPending', { id: leaving })) || undefined,
+    [leaving],
+  )
+
   async function forget() {
     if (working || !remove) return
     setPending('remove')
@@ -391,20 +487,84 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
     }
   }
 
+  // The next saved gateway opens as this window closes, or Local Hermes when this was the only one.
+  const next = state?.gateways.find((g) => g.id !== selected?.id)
+  const signOutText =
+    selected &&
+    [
+      next &&
+        uiText('%1$@ leaves this list and HQ switches to %2$@.')
+          .replace('%1$@', () => selected.name)
+          .replace('%2$@', () => next.name),
+      (waiting.value || waiting.error) && signOutWords(waiting.value, mac),
+      uiText('Your bots and chats stay on %@. You can sign in again any time.').replace(
+        '%@',
+        () => selected.name,
+      ),
+    ]
+      .filter(Boolean)
+      .join(' ')
+  async function signOut() {
+    if (working) return
+    setPending('signOut')
+    setError('')
+    try {
+      await window.hq.call('gatewaySignOut', undefined)
+    } catch (e) {
+      setError(errorText(e))
+      setPending(undefined)
+    }
+  }
+
   if ((entry === 'bots' || linking) && state && selected)
-    return <LinkedBotsDialog active={state.active} name={selected.name} close={entry === 'bots' ? close : () => {
-      link(false)
-      list.reload()
-      restore('bots')
-    }} />
+    return (
+      <LinkedBotsDialog
+        active={state.active}
+        name={selected.name}
+        close={
+          entry === 'bots'
+            ? close
+            : () => {
+                link(false)
+                list.reload()
+                restore('bots')
+              }
+        }
+      />
+    )
 
   if (switched !== undefined)
     return (
       <OpenClawSignIn
-        initialAddress={switched}
+        initialAddress={switched.address}
+        initialSetup={switched.setup}
         initialError=""
         cancel={() => setSwitched(undefined)}
         close={close}
+      />
+    )
+
+  const agentPage =
+    hosted ??
+    (entry === 'agent' && selected && isHermesCloud(selected.base)
+      ? { address: selected.base }
+      : entry === 'cloud-agent' && host?.cloudAgent
+        ? { address: host.cloudAgent, list: true }
+        : undefined)
+  if (agentPage)
+    return (
+      <CloudGateways
+        at={agentPage}
+        close={close}
+        cancel={
+          hosted
+            ? () => {
+                manageAgent(undefined)
+                list.reload()
+                restore('agent')
+              }
+            : close
+        }
       />
     )
 
@@ -415,11 +575,16 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
     entry === 'access' ||
     entry === 'openclaw' ||
     entry === 'ssh' ||
-    entry === 'cloud'
+    entry === 'cloud' ||
+    entry === 'cloud-agent'
   const directEdit = typeof edit === 'string'
   const retry = failed && state?.gateways.find((g) => g.id === failed.id)
-  if (entry !== 'bots' && (direct || directEdit || (state && (entry || retry || edit)))) {
-    if (entry === 'cloud' || edit === 'cloud')
+  if (
+    entry !== 'bots' &&
+    entry !== 'agent' &&
+    (direct || directEdit || (state && (entry || retry || edit)))
+  ) {
+    if (entry === 'cloud' || entry === 'cloud-agent' || edit === 'cloud')
       return (
         <CloudGateways
           close={close}
@@ -436,7 +601,11 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
         />
       )
     const gateway =
-      entry === 'reauth' ? (selected?.id ? selected : undefined) : retry ?? (typeof edit === 'string' ? undefined : edit)
+      entry === 'reauth'
+        ? selected?.id
+          ? selected
+          : undefined
+        : (retry ?? (typeof edit === 'string' ? undefined : edit))
     const method = entry ?? (typeof edit === 'string' ? edit : undefined)
     const Login = signInFor(gateway, method)
     const finishEdit =
@@ -455,24 +624,27 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
           start={entry === 'guide' || entry === 'access' ? entry : undefined}
           prefill={entry === 'add' ? host?.gatewayPrefill : undefined}
           initialError={error}
-          onOpenClaw={!gateway ? (address) => setSwitched(address) : undefined}
+          onOpenClaw={!gateway ? (address, setup) => setSwitched({ address, setup }) : undefined}
           cancel={finishEdit}
           close={close}
         />
       )
-    return (
-      <Login
-        gateway={gateway}
-        initialError={error}
-        cancel={finishEdit}
-        close={close}
-      />
-    )
+    return <Login gateway={gateway} initialError={error} cancel={finishEdit} close={close} />
   }
 
   return (
     <Dialog
-      label={all ? uiText("All Gateways") : rename ? uiText("Rename gateway") : remove ? uiText("Remove gateway?") : uiText("Gateways")}
+      label={
+        all
+          ? uiText('All Gateways')
+          : rename
+            ? uiText('Rename gateway')
+            : remove
+              ? uiText('Remove gateway?')
+              : signingOut && selected
+                ? uiText('Sign out of %@?').replace('%@', () => selected.name)
+                : uiText('Gateways')
+      }
       header
       className="gateways-dialog"
       onClose={dismiss}
@@ -484,19 +656,36 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
         ) : rename ? (
           <>
             <button className="secondary" onClick={dismiss} disabled={working}>
-              {uiText("Cancel")}
+              {uiText('Cancel')}
             </button>
             <button className="primary" form={form} type="submit" disabled={working || !name.trim()}>
-              {uiText("Save name")}
+              {uiText('Save name')}
             </button>
           </>
         ) : remove ? (
           <>
             <button key="keep" className="secondary" disabled={working} onClick={dismiss} autoFocus>
-              {uiText("Cancel")}
+              {uiText('Cancel')}
             </button>
-            <button className="secondary danger" disabled={working} onClick={() => void forget()}>
-              {working ? uiText("Removing…") : 'Remove gateway'}
+            <button
+              className="secondary danger"
+              disabled={working || !(waiting.value || waiting.error)}
+              onClick={() => void forget()}
+            >
+              {working ? uiText('Removing…') : uiText('Remove gateway')}
+            </button>
+          </>
+        ) : signingOut ? (
+          <>
+            <button key="stay" className="secondary" disabled={working} onClick={dismiss} autoFocus>
+              {uiText('Cancel')}
+            </button>
+            <button
+              className="secondary danger"
+              disabled={working || !(waiting.value || waiting.error)}
+              onClick={() => void signOut()}
+            >
+              {working ? uiText('Signing out…') : uiText('Sign Out')}
             </button>
           </>
         ) : state || list.error ? (
@@ -507,7 +696,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
               data-focus={returnTo === 'openclaw' || undefined}
               onClick={() => setEdit('openclaw')}
             >
-              {uiText("Connect to OpenClaw")}
+              {uiText('Connect to OpenClaw')}
             </button>
             <button
               className="primary"
@@ -515,7 +704,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
               disabled={working}
               onClick={() => setEdit('add')}
             >
-              <Plus size={16} /> {uiText("Add gateway")}
+              <Plus size={16} /> {uiText('Add gateway')}
             </button>
           </>
         ) : null
@@ -534,7 +723,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
             }}
           >
             <label className="field-label" htmlFor={form + '-rename'}>
-              {mac ? uiText("Gateway name on this Mac") : 'Gateway name on this computer'}
+              {mac ? uiText('Gateway name on this Mac') : 'Gateway name on this computer'}
             </label>
             <input
               id={form + '-rename'}
@@ -548,16 +737,18 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
             <p className="hint">{rename.base}</p>
           </form>
         ) : remove ? (
-          <p>
-            Remove the saved sign-in for <strong>{remove.name}</strong> from this {mac ? 'Mac' : 'computer'}? The gateway and its
-            chats will stay intact. This removes the phone key and local call history saved for this gateway.
-          </p>
+          <>
+            <p>{keepWords(remove.name, mac)}</p>
+            {(waiting.value || waiting.error) && <p>{removalWords(waiting.value)}</p>}
+          </>
+        ) : signingOut && selected ? (
+          <p>{signOutText}</p>
         ) : (
           state && (
             <>
               <Section
                 className="gateway-directory"
-                title={uiText("Saved gateways")}
+                title={uiText('Saved gateways')}
                 action={version && <small>HQ {version}</small>}
               >
                 <GatewayRows directory={directory} controls={controls} returnTo={returnTo} />
@@ -566,14 +757,14 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                 {opening !== undefined ? 'Opening gateway…' : 'Each gateway opens in its own HQ window.'}
               </p>
               {host?.platform === 'darwin' && (
-                <Section title={uiText("More ways to connect")}>
+                <Section title={uiText('More ways to connect')}>
                   <Row
                     icon={Cloud}
                     className={
                       returnTo === 'cloud' ? 'gateway-description gateway-return' : 'gateway-description'
                     }
                     action={() => setEdit('cloud')}
-                    detail={uiText("Sign in with Nous to manage hosted agents and desktops.")}
+                    detail={uiText('Sign in with Nous to manage hosted agents and desktops.')}
                   >
                     Hermes Cloud
                   </Row>
@@ -583,15 +774,20 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                       returnTo === 'ssh' ? 'gateway-description gateway-return' : 'gateway-description'
                     }
                     action={() => setEdit('ssh')}
-                    detail={uiText("Connect to a private Hermes dashboard.")}
+                    detail={uiText('Connect to a private Hermes dashboard.')}
                   >
-                    {uiText("Connect with SSH")}
+                    {uiText('Connect with SSH')}
                   </Row>
                 </Section>
               )}
+              {mac && selected && isHermesCloud(selected.base) && (
+                <div className="cloud-panel" data-returned={returnTo === 'agent' || undefined}>
+                  <CloudPanel address={selected.base} manage={manageAgent} />
+                </div>
+              )}
               {selected && (
                 <Section
-                  title={uiText("This window")}
+                  title={uiText('This window')}
                   action={
                     selected.id && (
                       <button
@@ -600,14 +796,29 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                         disabled={working}
                         onClick={() => setEdit(selected)}
                       >
-                        {uiText("Sign in again")}
+                        {uiText('Sign in again')}
                       </button>
                     )
                   }
                 >
+                  {/* A Hermes that Nous hosts is never behind someone's own Cloudflare Access. */}
+                  {selected.id &&
+                    !selected.transport &&
+                    !selected.base.startsWith('ws://') &&
+                    !isHermesCloud(selected.base) && (
+                      <GatewayAccessRow
+                        claw={!!selected.engine}
+                        on={!!selected.access}
+                        host={new URL(selected.base).host}
+                        changed={list.reload}
+                      />
+                    )}
                   {status === 'offline' && connectionError && (
-                    <Row className="gateway-description" detail={<span role="status">{connectionError}</span>}>
-                      {uiText("Offline")}
+                    <Row
+                      className="gateway-description"
+                      detail={<span role="status">{connectionError}</span>}
+                    >
+                      {uiText('Offline')}
                     </Row>
                   )}
                   <Row
@@ -621,25 +832,29 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                     }
                     right={
                       <Toggle
-                        label={uiText("Read-only gateway")}
+                        label={uiText('Read-only gateway')}
                         on={!!host?.readOnly}
                         disabled={!host || host.forcedReadOnly || host.deviceReadOnly}
                         change={(v) => void changeReadOnly(v).catch((e) => setError(errorText(e)))}
                       />
                     }
                   >
-                    {uiText("Read-only gateway")}
+                    {uiText('Read-only gateway')}
                   </Row>
                   <Row
                     className="gateway-description"
                     detail={
                       mac
-                        ? 'After closing this window, check this gateway every minute and count unread Bots in the Dock. Stops when you quit HQ Bot.'
-                        : 'After closing this window, check this gateway every minute and count unread Bots in the app icon. Stops when you quit HQ Bot.'
+                        ? uiText(
+                            'After closing this window, keep checking this gateway. New replies and requests still send alerts, and unread Bots count in the Dock. Stops when you quit HQ Bot.',
+                          )
+                        : uiText(
+                            'After closing this window, keep checking this gateway. New replies and requests still send alerts, and unread Bots count in the app icon. Stops when you quit HQ Bot.',
+                          )
                     }
                     right={
                       <Toggle
-                        label={uiText("Check in the background")}
+                        label={uiText('Check in the background')}
                         on={!!background.value}
                         disabled={background.loading}
                         change={(enabled) =>
@@ -651,28 +866,55 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                       />
                     }
                   >
-                    {uiText("Check in the background")}
+                    {uiText('Check in the background')}
                   </Row>
                   {background.error && <Feedback {...background} />}
+                  {selected.id && (
+                    <Row
+                      className="gateway-description"
+                      detail={uiText(
+                        mac
+                          ? 'Removes the saved sign-in from this Mac and closes this window.'
+                          : 'Removes the saved sign-in from this computer and closes this window.',
+                      )}
+                      right={
+                        <button
+                          className="secondary danger"
+                          data-focus={returnTo === 'sign-out' || undefined}
+                          disabled={working}
+                          onClick={() => {
+                            setError('')
+                            askSignOut(true)
+                          }}
+                        >
+                          {uiText('Sign Out')}
+                        </button>
+                      }
+                    >
+                      {uiText('Sign Out')}
+                    </Row>
+                  )}
                 </Section>
               )}
-              <Section title={uiText("All Gateways")}>
+              <Section title={uiText('All Gateways')}>
                 {selected && (
                   <Row
                     className={returnTo === 'bots' ? 'gateway-return' : ''}
                     action={() => link(true)}
-                    detail={uiText("Link a Bot’s main chat or a whole OpenClaw gateway.")}
+                    detail={uiText('Link a Bot’s main chat or a whole OpenClaw gateway.')}
                   >
-                    {uiText("Add Bots from gateways")}
+                    {uiText('Add Bots from gateways')}
                   </Row>
                 )}
                 {host?.platform === 'darwin' && tabs?.available && (
                   <Row
                     className="gateway-description"
-                    detail={uiText("Show Bots and tabs from saved Hermes and OpenClaw gateways. Chats open in their own window.")}
+                    detail={uiText(
+                      'Show Bots and tabs from saved Hermes and OpenClaw gateways. Chats open in their own window.',
+                    )}
                     right={
                       <Toggle
-                        label={uiText("All Gateways Together")}
+                        label={uiText('All Gateways Together')}
                         on={tabs.enabled}
                         disabled={working}
                         change={(enabled) =>
@@ -681,13 +923,13 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
                       />
                     }
                   >
-                    {uiText("All Gateways Together")}
+                    {uiText('All Gateways Together')}
                   </Row>
                 )}
                 <Row
                   className={returnTo === 'browse' ? 'gateway-return' : ''}
                   action={() => setAll(true)}
-                  detail={uiText("See unread activity and working Bots across saved gateways.")}
+                  detail={uiText('See unread activity and working Bots across saved gateways.')}
                 >
                   Browse all Bots
                 </Row>
@@ -697,7 +939,7 @@ export function Gateways({ close, entry: request }: { close: () => void; entry?:
         )}
         {error && (
           <p ref={alert} className="error" role="alert">
-            {error}
+            {errorWords(error)}
           </p>
         )}
       </div>
@@ -714,46 +956,61 @@ function AllGateways({ close }: { active: string; close: () => void }) {
   const refresh = () => {
     const token = view.current
     if (!token) return
-    void window.hq.call('gatewayBrowse', {action:'refresh', view:token})
-      .catch(e => fail(errorText(e)))
+    void window.hq.call('gatewayBrowse', { action: 'refresh', view: token }).catch((e) => fail(errorText(e)))
   }
   useEffect(() => {
     const stop = () => {
       const token = view.current
       view.current = ''
-      if (token) void window.hq.call('gatewayBrowse', {action:'stop', view:token}).catch(() => {})
+      if (token) void window.hq.call('gatewayBrowse', { action: 'stop', view: token }).catch(() => {})
     }
     const visit = () => {
-      if (windowHidden()) { stop(); setSections(undefined); return }
+      if (windowHidden()) {
+        stop()
+        setSections(undefined)
+        return
+      }
       if (view.current) return
       const token = crypto.randomUUID()
       view.current = token
-      void window.hq.call('gatewayBrowse', {action:'start', view:token})
-        .catch(e => { if (view.current === token) fail(errorText(e)) })
+      void window.hq.call('gatewayBrowse', { action: 'start', view: token }).catch((e) => {
+        if (view.current === token) fail(errorText(e))
+      })
     }
-    const off = window.hq.listen(event => {
+    const off = window.hq.listen((event) => {
       if (event.kind === 'gatewayDirectoryChanged' && event.view === view.current) setSections(event.sections)
     })
-    const focused = () => { if (!windowHidden()) view.current ? refresh() : visit() }
+    const focused = () => {
+      if (!windowHidden()) view.current ? refresh() : visit()
+    }
     onVisibilityChange(visit)
     window.addEventListener('focus', focused)
     visit()
-    return () => { stop(); off(); offVisibilityChange(visit); window.removeEventListener('focus', focused) }
+    return () => {
+      stop()
+      off()
+      offVisibilityChange(visit)
+      window.removeEventListener('focus', focused)
+    }
   }, [])
   const q = query.trim().toLocaleLowerCase()
-  const result = {value:sections, loading:!sections || sections.some(s => s.state === 'connecting'), reload:refresh}
+  const result = {
+    value: sections,
+    loading: !sections || sections.some((s) => s.state === 'connecting'),
+    reload: refresh,
+  }
   async function jump(row: string) {
     if (opening) return
-    if (result.value?.find(g => g.row === row)?.sleeping) {
-      set({gatewayOpen:'cloud'})
+    if (result.value?.find((g) => g.row === row)?.sleeping) {
+      set({ gatewayOpen: 'cloud' })
       return
     }
     fail('')
     busy(true)
     try {
-      const result = await window.hq.call('gatewayBrowse', {action:'open', view:view.current, row})
+      const result = await window.hq.call('gatewayBrowse', { action: 'open', view: view.current, row })
       if (result.local) {
-        const {profile, sid} = result.local
+        const { profile, sid } = result.local
         close()
         guardSettings(() => void selectBot(profile, sid).catch(toast))
         return
@@ -773,13 +1030,13 @@ function AllGateways({ close }: { active: string; close: () => void }) {
         autoFocus
         value={query}
         onChange={(e) => search(e.target.value)}
-        placeholder={uiText("Search Bots and gateways")}
-        aria-label={uiText("Search Bots and gateways")}
+        placeholder={uiText('Search Bots and gateways')}
+        aria-label={uiText('Search Bots and gateways')}
       />
       <div className="gateway-options">
         <span role="status">{result.loading ? 'Checking gateways…' : 'Showing saved gateways'}</span>
         <button className="link" onClick={result.reload} disabled={result.loading}>
-          {uiText("Refresh")}
+          {uiText('Refresh')}
         </button>
       </div>
       {!result.value && <Feedback {...result} />}
@@ -794,13 +1051,15 @@ function AllGateways({ close }: { active: string; close: () => void }) {
             title={group.name}
             action={
               <small>
-                {group.sleeping ? 'Sleeping' : group.state === 'online'
-                  ? group.background
-                    ? 'Checking in background'
-                    : uiText("Connected")
-                  : group.state === 'connecting'
-                    ? uiText("Connecting…")
-                    : uiText("Offline")}
+                {group.sleeping
+                  ? 'Sleeping'
+                  : group.state === 'online'
+                    ? group.background
+                      ? 'Checking in background'
+                      : uiText('Connected')
+                    : group.state === 'connecting'
+                      ? uiText('Connecting…')
+                      : uiText('Offline')}
               </small>
             }
           >
@@ -821,7 +1080,11 @@ function AllGateways({ close }: { active: string; close: () => void }) {
                 {bot.name}
               </Row>
             ))}
-            {!matching.length && <Row action={() => void jump(group.row)}>{group.sleeping ? 'Manage in Hermes Cloud' : 'Open gateway'}</Row>}
+            {!matching.length && (
+              <Row action={() => void jump(group.row)}>
+                {group.sleeping ? 'Manage in Hermes Cloud' : 'Open gateway'}
+              </Row>
+            )}
           </Section>
         )
       })}
@@ -831,10 +1094,10 @@ function AllGateways({ close }: { active: string; close: () => void }) {
           [g.name, ...g.bots.map((b) => g.name + ' ' + b.name + ' ' + b.profile)].some((s) =>
             s.toLocaleLowerCase().includes(q),
           ),
-        ) && <p className="hint">{uiText("No matching Bots or gateways.")}</p>}
+        ) && <p className="hint">{uiText('No matching Bots or gateways.')}</p>}
       {error && (
         <p className="error" role="alert">
-          {error}
+          {errorWords(error)}
         </p>
       )}
     </>

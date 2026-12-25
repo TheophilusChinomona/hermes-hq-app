@@ -4,7 +4,9 @@ extension MacService {
     // Only the local Review in Mail button reaches this handler. mailto:
     // cannot carry attachments. Mail copies the private files into a draft.
     @MainActor static func compose(_ draft: MacFields) throws {
+        if draft["kind"] as? String == "text" { return try composeText(draft) }
         var fields = draft
+        fields.removeValue(forKey: "kind")
         let attached = fields.removeValue(forKey: "attachments")
         let url = try mailURL(fields)
         guard let attached else {

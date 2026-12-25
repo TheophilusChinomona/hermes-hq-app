@@ -1,4 +1,4 @@
-import type { Message, Thread } from './shared/types'
+import type { Message, Outgoing, Thread } from './shared/types'
 import { isOpenClaw } from './shared/availability'
 import { gatewayScope } from './sessionReads'
 import { discardFailed, get, loadChat, sendPayload, takeBack, toast } from './store'
@@ -8,11 +8,15 @@ const older = new Set<string>()
 const scopeOf = (profile: string) =>
   JSON.stringify([gatewayScope(get().host, get().gatewayTabs?.id), profile])
 
+/** Whether the message box can hold all of this message again. A page's question would lose its page. */
+export const returnsWhole = (payload: Outgoing) =>
+  !payload.steerGeneration && !payload.voice && !payload.page && !payload.cardSource && !payload.command
+
 export function canWithdraw(chat: Thread | undefined, row: Message) {
   if (!chat?.sid || row.role !== 'user' || (row.delivery !== 'sending' && row.delivery !== 'unknown')) return false
   const payload = sendPayload(row.id)
   const { host, status } = get()
-  return !!payload && !payload.steerGeneration && !payload.voice && !payload.cardSource && !payload.command &&
+  return !!payload && returnsWhole(payload) &&
     status === 'online' && !host?.readOnly && !isOpenClaw(host) && !chat.profile.startsWith('room:') &&
     !chat.readonly && !chat.cachedAt && !chat.archived && !older.has(scopeOf(chat.profile))
 }

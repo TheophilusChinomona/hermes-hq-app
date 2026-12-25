@@ -65,7 +65,7 @@ test('a change of payment is announced for GPT-Live and Grok Live only when the 
   assert.equal(fundingNotice('elevenlabs-live', { to: 'api_key' }), undefined)
 })
 
-test('live access names the next source, the saved model and whether a voice was picked', () => {
+test('live access names the next source and the saved model', () => {
   const row = {
     available: true, auth: 'auto', voice: 'cedar', model: 'gpt-live-1.2',
     credentials: { subscription: false, api_key: true, nous: true },
@@ -73,11 +73,10 @@ test('live access names the next source, the saved model and whether a voice was
   const auto = readAccess('gpt-live', status(row), {})!
   assert.equal(auto.next, 'api_key')
   assert.equal(auto.model, '')
-  assert.equal(auto.picked, false)
   const chosen = readAccess('gpt-live', status({ ...row, auth: 'nous', voice: 'sage' }), {
     voice: { gpt_live: { model: 'gpt-live-1', voice: 'sage' } },
   })!
-  assert.deepEqual([chosen.next, chosen.model, chosen.picked], ['nous', 'gpt-live-1', true])
+  assert.deepEqual([chosen.next, chosen.model], ['nous', 'gpt-live-1'])
   const locked = readAccess('gpt-live', status({ ...row, auth: 'subscription', reason: 'Sign in to ChatGPT.' }), {})!
   assert.deepEqual([locked.next, locked.reason], [undefined, 'Sign in to ChatGPT.'])
   assert.equal('nous' in readAccess('grok-live', status({ ...row, credentials: { subscription: true, api_key: false } }, 'grok-live'), {})!.held, false)

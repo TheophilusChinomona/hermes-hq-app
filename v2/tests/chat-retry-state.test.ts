@@ -64,6 +64,134 @@ async function draft(text = '') {
 }
 const opened = { profile: 'atlas', sid: 's1', rows: [], prompts: [], queued: [], running: false, files: [] }
 
+test('an accepted request survives a delayed page before its reply and reconciles by admission, not text', async () => {
+  reset()
+  const key = await draft('Continue')
+  update(key, { sid: 's1', requested: 's1', generation: 1, epoch: 'one' })
+  const reply = { id: 'row:12', role: 'assistant' as const, text: 'Checking the samples', time: 12, run: 'r1' }
+  let rows: State['threads'][string]['rows'] = [reply]
+  let release: (() => void) | undefined
+  call = async (method) => {
+    if (method === 'send') return { status: 'accepted', sid: 's1', run: 'r1', generation: 1 }
+    if (method === 'open') {
+      await new Promise<void>(done => { release = done })
+      return { ...opened, rows, running: true, generation: 1, epoch: 'one' }
+    }
+  }
+  await send(undefined, false, undefined, key)
+  const sent = thread(key).rows.find(m => m.role === 'user')!
+  const refresh = loadChat(key, true)
+  await settle()
+  release!()
+  await refresh
+  assert.deepEqual(thread(key).rows.map(m => m.text), ['Continue', reply.text])
+  const stored = { id: 'row:11', role: 'user' as const, text: sent.text, run: sent.run, time: 11 }
+  rows = [stored, reply]
+  const fresh = loadChat(key, true)
+  await settle()
+  release!()
+  await fresh
+  assert.deepEqual(thread(key).rows.map(m => m.id), ['row:11', 'row:12'])
+})
+
+test('two identical accepted requests are reconciled independently and a removed local row is never resurrected', async () => {
+  reset()
+  const key = await draft('Continue')
+  update(key, { sid: 's1', requested: 's1', generation: 1 })
+  let admission = 0
+  let pageRows: State['threads'][string]['rows'] = []
+  call = async method => {
+    if (method === 'send') return { status: 'accepted', sid: 's1', run: 'r' + ++admission, generation: 1 }
+    if (method === 'open') return { ...opened, generation: 1, rows: pageRows }
+  }
+  await send(undefined, false, undefined, key)
+  const first = thread(key).rows[0]
+  update(key, { running: false, draft: 'Continue' })
+  await send(undefined, false, undefined, key)
+  const second = thread(key).rows[1]
+  const storedFirst = { id: 'row:11', role: 'user' as const, text: first.text, run: first.run, time: first.time }
+  const storedSecond = { id: 'row:12', role: 'user' as const, text: second.text, run: second.run, time: second.time }
+  pageRows = [storedFirst]
+  await loadChat(key, true)
+  assert.deepEqual(thread(key).rows.map(m => m.run), ['r1', 'r2'])
+  assert.deepEqual(thread(key).rows.map(m => m.id), ['row:11', second.id])
+  pageRows = [storedFirst, storedSecond]
+  await loadChat(key, true)
+  await loadChat(key, true)
+  assert.deepEqual(thread(key).rows.map(m => m.id), ['row:11', 'row:12'])
+  // Rewind/edit/queue cancellation remove rows in the store, not in a second
+  // retention cache. A later old empty page must not bring them back.
+  update(key, { rows: [] })
+  pageRows = []
+  await loadChat(key, true)
+  assert.deepEqual(thread(key).rows, [])
+})
+
+test('a group retains its accepted event until the delayed log contains that exact event id', async () => {
+  reset()
+  const base = thread(await draft())
+  const key = 'room:r::main'
+  useHQ.setState({ key, threads: { [key]: { ...base, profile: 'room:r', sid: 'r', requested: undefined,
+    draft: 'Continue', loading: false, generation: 0 } } })
+  let id = ''
+  let stored = false
+  call = async (method, payload) => {
+    if (method === 'sendGroup') { id = (payload as { id: string }).id; return { accepted: true } }
+  }
+  rpc = async (_profile, method) => {
+    if (method === 'groups.state') return { room: { room_id: 'r', name: 'Studio', latest_seq: stored ? 1 : 0, revision: 1, members: [] },
+      driver_status: { working: false, pending_actions: [] } }
+    if (method === 'groups.capabilities') return { methods: [] }
+    return { latest_seq: stored ? 1 : 0, has_more: false, events: stored ? [{ seq: 1, event_id: id,
+      kind: 'message.user', created_at: 1700000000, actor: { kind: 'user', id: 'reader' }, payload: { text: 'Continue' } }] : [] }
+  }
+  await send(undefined, false, undefined, key)
+  await settle(60)
+  assert.deepEqual(thread(key).rows.map(m => m.id), [id])
+  assert.equal(thread(key).rows[0].delivery, undefined)
+  stored = true
+  await loadChat(key, true)
+  assert.deepEqual(thread(key).rows.map(m => m.id), [id])
+  assert.equal(thread(key).rows[0].time, 1700000000000)
+})
+
+test('a first draft send follows its assigned session without losing its retained request', async () => {
+  reset()
+  const draftKey = await draft('First sample')
+  call = async method => {
+    if (method === 'send') return { status: 'accepted', sid: 's1', run: 'first', generation: 1 }
+    if (method === 'open') return { ...opened, generation: 1,
+      rows: [{ id: 'row:2', role: 'assistant', text: 'Checking', run: 'first', time: 2 }] }
+  }
+  await send(undefined, false, undefined, draftKey)
+  const key = state().key
+  assert.notEqual(key, draftKey)
+  assert.equal(thread(key).sid, 's1')
+  await loadChat(key, true)
+  assert.deepEqual(thread(key).rows.map(m => m.text), ['First sample', 'Checking'])
+})
+
+test('retained requests do not cross a gateway/account replacement or a compacted session', async () => {
+  for (const change of ['gateway', 'account', 'session', 'compaction', 'generation'] as const) {
+    reset()
+    const key = await draft('Continue')
+    update(key, { sid: 's1', requested: 's1', generation: 1, storedId: 'original' })
+    let page = { ...opened, generation: 1, storedId: 'original' }
+    call = async method => {
+      if (method === 'send') return { status: 'accepted', sid: 's1', run: 'r1', generation: 1 }
+      if (method === 'open') return page
+    }
+    await send(undefined, false, undefined, key)
+    if (change === 'gateway') useHQ.setState({ host: { ...state().host, gatewayId: 'another' } as State['host'] })
+    if (change === 'account') useHQ.setState({ host: { ...state().host, account: { user: 'another', provider: 'fixture' } } as State['host'] })
+    if (change === 'session') page = { ...page, sid: 'other' }
+    if (change === 'compaction') page = { ...page, storedId: 'compacted' }
+    if (change === 'generation') page = { ...page, generation: 2 }
+    await loadChat(key, true)
+    assert.deepEqual(thread(key).rows, [], change)
+  }
+})
+
 test('a failed Try again shows its error when the connection reports offline first', async () => {
   reset()
   const base = thread(await draft())
@@ -332,4 +460,34 @@ test('live side replies mark a covered conversation, leave the main chat alone a
   useHQ.setState({ modal: 'search' })
   finish('c', '[SILENT]')
   assert.equal(state().sideUnread.size, 0)
+})
+
+test('a reply that arrives with a history read is seen only when its main chat is in front', async () => {
+  reset()
+  const { hasUnread } = await import('../src/store')
+  const { emptyThread } = await import('../src/shared/messages')
+  const { keyFor } = await import('../src/shared/identity')
+  const key = keyFor('atlas'), now = Date.now()
+  const row = (n: number, time: number) => ({ id: 'row:' + n, role: 'assistant', text: 'Fictional samples ' + n, time })
+  const focus = page.document.hasFocus
+  const arrive = async (front: boolean, unread: string[] = []) => {
+    page.document.hasFocus = (() => front) as typeof focus
+    const first = row(1, now - 60_000)
+    useHQ.setState(s => ({
+      active: 'atlas', key, noChat: false, modal: undefined, workspace: undefined,
+      bots: [{ id: 'atlas', name: 'Atlas', session: 's1', lastActive: first.time, unreadAt: first.time }] as unknown as State['bots'],
+      prefs: { ...s.prefs, seen: { atlas: now - 50_000 }, unread },
+      threads: { [key]: { ...emptyThread('atlas'), sid: 's1', loading: false, rows: [first] as never } },
+    }))
+    call = async method => method === 'open' ? { ...opened, rows: [first, row(2, now - 5000)] } : undefined
+    await loadChat(key, true)
+    assert.equal(thread(key).rows.length, 2)
+    return hasUnread(state().bots[0], state().prefs)
+  }
+  try {
+    assert.equal(await arrive(true), false)
+    assert.equal(await arrive(false), true)
+    // A refresh is not a visit: a manual mark stays.
+    assert.equal(await arrive(true, ['atlas']), true)
+  } finally { page.document.hasFocus = focus }
 })

@@ -1,5 +1,6 @@
 import { string } from './identity'
-import { serializeTaskFields, type TaskList } from './tasks'
+import { serializeTaskFields, type HQTask, type TaskList } from './tasks'
+import type { ShortcutTask } from './macShortcuts'
 import { taskGroups, type TaskView } from './taskViews'
 import { taskCalendar } from './taskSchedule'
 
@@ -23,6 +24,24 @@ export function taskFromShortcut(list: TaskList, args: Record<string, unknown>, 
     if (args[key] !== undefined) fields[key] = args[key]
   }
   return serializeTaskFields(fields)
+}
+
+/** Your own lists, for Siri to file a task in. */
+export function taskListChoices(list: TaskList) {
+  return (list.sections ?? []).slice(0, 200).map(({ id, name }) => ({ id, name, detail: '' }))
+}
+export function shortcutTask(task: HQTask): ShortcutTask {
+  return {
+    id: task.id,
+    title: task.title,
+    notes: task.notes ?? '',
+    tags: task.tags ?? [],
+    done: task.status === 'done',
+    flagged: task.priority === 1,
+    ...(task.due && { due: task.due }),
+    ...(task.created_at && { created: task.created_at }),
+    ...(task.done_at && { finished: task.done_at }),
+  }
 }
 
 export function taskToComplete(list: TaskList, query: string) {

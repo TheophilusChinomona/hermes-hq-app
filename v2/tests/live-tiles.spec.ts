@@ -159,12 +159,13 @@ test('approved script-drawn tiles render offline on the board and refresh withou
   await tiles.getByRole('button', { name: 'Open Chart' }).click()
   const preview = page.getByRole('dialog', { name: 'Chart' })
   const frame = preview.frameLocator('iframe')
-  await expect(frame.getByText('Updated chart undefined undefined offline')).toBeVisible()
+  // The opened tile gets hermes.send, which only opens a review. HQ itself stays out of reach.
+  await expect(frame.getByText('Updated chart object undefined offline')).toBeVisible()
   await expect(preview.getByRole('button', { name: 'Run interactive tile' })).toHaveCount(0)
   await preview.getByRole('button', { name: 'Stop interactive tile' }).click()
   await expect(preview.locator('iframe')).toHaveCount(0)
   await preview.getByRole('button', { name: 'Run interactive tile' }).click()
-  await expect(frame.getByText('Updated chart undefined undefined offline')).toBeVisible()
+  await expect(frame.getByText('Updated chart object undefined offline')).toBeVisible()
   await writeFile(path, '<p>Sales 42</p>' + script)
   await preview.getByRole('button', { name: 'Refresh preview' }).click()
   await expect(frame.getByText('Sales 42')).toBeVisible()
@@ -177,7 +178,7 @@ test('approved script-drawn tiles render offline on the board and refresh withou
   }
 })
 
-test('opening interactive HTML runs just that version without a chat bridge',async({hq:{app,page,dir,server}})=>{
+test('opening interactive HTML runs just that version and reaches only its confirmed message bridge',async({hq:{app,page,dir,server}})=>{
   const path=join(dir,'Offline.html')
   const html='<button onclick="this.textContent=typeof window.hq+typeof window.hermes">Count</button><script>document.body.dataset.ran="yes"</script>'
   await writeFile(path,html)
@@ -191,7 +192,8 @@ test('opening interactive HTML runs just that version without a chat bridge',asy
   const frame=preview.frameLocator('iframe')
   await expect(preview.locator('iframe')).toHaveAttribute('sandbox','allow-scripts')
   await frame.getByText('Count').click()
-  await expect(frame.getByText('undefinedundefined')).toBeVisible()
+  // hermes.send only opens a review of the exact words. tile-tools.spec.ts covers Send and Cancel.
+  await expect(frame.getByText('undefinedobject')).toBeVisible()
   await writeFile(path,html+'<p>Updated</p>')
   await preview.getByRole('button',{name:'Refresh preview'}).click()
   await expect(frame.getByText('Updated')).toBeVisible()

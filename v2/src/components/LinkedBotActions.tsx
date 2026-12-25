@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {
   Fragment,
   useEffect,
@@ -16,17 +17,20 @@ import {
   ArrowDown,
   ArrowUp,
   Copy,
+  FolderInput,
   Info,
   MoreHorizontal,
   Pencil,
   Pin,
+  Shapes,
   PinOff,
   SlidersHorizontal,
   Unlink,
 } from 'lucide-react'
-import { linkedPinLayout, linkedRows, type LinkedPlacement, type LinkedTarget } from '../shared/linkedBots'
+import { linkedPinLayout, linkedRows, validSection, type LinkedPlacement, type LinkedTarget } from '../shared/linkedBots'
 import { errorText } from '../shared/identity'
-import { set, toast, useHQ } from '../store'
+import { maxTiles } from '../hq/pinned-model'
+import { get, pref, set, toast, useHQ } from '../store'
 import { LinkedFace, openLinkedBot, openLinkedProfile, showLinkedBots } from './LinkedBots'
 import { navigationIcons } from './NavigationIcon'
 import { useBotSwipe } from './useBotSwipe'
@@ -36,6 +40,7 @@ type Row = ReturnType<typeof linkedRows>[number]
 const target = ({ source, bot }: Row): LinkedTarget => ({ id: source.id, profile: bot.profile })
 const key = ({ source, bot }: Row) => JSON.stringify([source.id, bot.profile])
 const dragType = 'application/x-hq-linked-bot'
+const noSections: ReadonlyMap<string, number> = new Map()
 
 function LinkedButton({ history, ...props }: ComponentProps<'button'> & { history: () => void }) {
   const swipe = useBotSwipe(history)
@@ -91,7 +96,8 @@ function useChildren(rows: Row[], botChats: Record<string, string>) {
 
 // Keep linked pins in the normal pin area without putting source identifiers
 // into the local roster, synchronized preferences or the drag pasteboard.
-export function useLinkedBotRows(localPins: number) {
+// `sections` are the ones on screen, each with the number of local rows it holds.
+export function useLinkedBotRows(localPins: number, sections: ReadonlyMap<string, number> = noSections) {
   const sources = useHQ((s) => s.linkedBots) ?? []
   const visibility = useHQ((s) => s.prefs.botVisibility)
   const tiles = useHQ((s) => s.prefs.pinnedLook !== 'rows')
@@ -103,13 +109,23 @@ export function useLinkedBotRows(localPins: number) {
   const drag = useRef<Row | null>(null)
   const pinned = linkedRows(sources, true)
   const regular = linkedRows(sources, false)
-  const slots = Math.max(0, 6 - localPins)
-  const layout = linkedPinLayout(pinned.slice(0, slots), localPins)
+  const layout = linkedPinLayout(pinned, localPins)
+  // A Bot whose section is filtered out, renamed elsewhere or deleted waits with the other linked Bots.
+  const home = ({ bot }: Row) => (bot.section !== undefined && sections.has(bot.section) ? bot.section : undefined)
+  const loose = regular.filter((row) => !home(row))
+  const away = (row: Row) => row.bot.pinOrder === undefined && !!row.bot.section && !home(row)
+  // Drawn and compared by identity, so every reader gets the same rows.
+  const sectionLayout = (name: string) => linkedPinLayout(regular.filter((row) => row.bot.section === name), sections.get(name) ?? 0, 'order')
+  const listOf = (row: Row) => {
+    const section = home(row)
+    return row.bot.pinOrder !== undefined ? layout : section ? sectionLayout(section) : loose
+  }
   const botChats = useHQ((s) => s.prefs.botChats)
   const children = useChildren(
     [
-      ...(!tiles && visibility !== 'none' ? pinned.slice(0, slots) : []),
-      ...(!visibility || visibility === 'all' ? [...pinned.slice(slots), ...regular] : []),
+      // Pins shown as rows: all of them, or those past the faces.
+      ...(visibility === 'none' ? [] : layout.slice(tiles ? maxTiles : 0).filter((row) => typeof row !== 'number')),
+      ...(!visibility || visibility === 'all' ? regular : []),
     ],
     botChats,
   )
@@ -149,8 +165,19 @@ export function useLinkedBotRows(localPins: number) {
       void change(row, {
         ...target(row),
         kind: 'move',
-        at: index === undefined ? undefined : target(regular[index]),
+        at: index === undefined || !loose[index] ? undefined : target(loose[index]),
       })
+  }
+  function file(row: Row, section: string, slot = 0) {
+    // The section stays, even after its last local Bot leaves.
+    const saved = get().prefs.sections
+    if (!saved.includes(section)) pref({ sections: [...saved, section] })
+    void change(row, { ...target(row), kind: 'section', section, localCount: sections.get(section) ?? 0, slot })
+  }
+  function shift(row: Row, index: number) {
+    const section = home(row)
+    if (row.bot.pinOrder === undefined && section) file(row, section, index)
+    else place(row, row.bot.pinOrder !== undefined, index)
   }
   function dragOver(e: DragEvent) {
     if (drag.current && e.dataTransfer.types.includes(dragType)) e.preventDefault()
@@ -161,8 +188,20 @@ export function useLinkedBotRows(localPins: number) {
     drag.current = null
     e.preventDefault()
     e.stopPropagation()
-    if (!pin && index === undefined && row.bot.pinOrder === undefined) return
+    if (!pin && index === undefined && row.bot.pinOrder === undefined && !home(row)) return
+    // Its own section is out of view. Reordering here would quietly take it out.
+    if (!pin && away(row)) return
     place(row, pin, index)
+  }
+  function dropInSection(e: DragEvent, section: string, slot?: number) {
+    const row = drag.current
+    if (!row || !e.dataTransfer.types.includes(dragType) || !validSection(section)) return
+    drag.current = null
+    e.preventDefault()
+    e.stopPropagation()
+    const rows = sectionLayout(section)
+    // Dropped below its rows, a Bot already in the section goes to the end.
+    file(row, section, slot ?? rows.length - (rows.some((item) => typeof item !== 'number' && key(item) === key(row)) ? 1 : 0))
   }
   function render(row: Row, tile = false) {
     const { bot, source } = row
@@ -184,22 +223,30 @@ export function useLinkedBotRows(localPins: number) {
           : anchor(e, false, true)
       show(at && at.trigger === point.trigger ? undefined : { key: id, at: point })
     }
-    const list = pin ? layout : regular
+    const list = listOf(row)
     function actions() {
       const index = list.indexOf(row)
+      const folders = [
+        ...new Set([...get().prefs.sections, ...get().bots.filter((b) => !b.members).map((b) => b.section)]),
+      ].filter(validSection)
       return menuGroups(
         [
           {
             label: uiText("Edit Bot"),
             icon: Pencil,
-            detail: 'Name and face · Opens in ' + source.name,
+            detail: source.name,
             action: () => openLinkedProfile(target(row), 'edit'),
           },
           {
             label: uiText("Bot Info"),
             icon: Info,
-            detail: 'Opens in ' + source.name,
+            detail: source.name,
             action: () => openLinkedProfile(target(row), 'info'),
+          },
+          {
+            label: uiText("Change Face"),
+            icon: Shapes,
+            action: () => openLinkedProfile(target(row), 'face'),
           },
           { label: uiText("Copy Bot handle"), icon: Copy, action: () => void copy('@' + bot.profile) },
           { label: uiText("Chat history"), icon: navigationIcons.history, action: history },
@@ -207,18 +254,40 @@ export function useLinkedBotRows(localPins: number) {
         ],
         [
           { label: pin ? uiText("Unpin Bot") : uiText("Pin Bot"), icon: pin ? PinOff : Pin, action: () => place(row, !pin) },
+          ...(away(row) ? [] : [
           {
             label: uiText("Move up"),
             icon: ArrowUp,
-            disabled: index <= (pin && localPins ? 1 : 0),
-            action: () => place(row, pin, index - 1),
+            disabled: index <= 0,
+            action: () => shift(row, index - 1),
           },
           {
             label: uiText("Move down"),
             icon: ArrowDown,
             disabled: index < 0 || index === list.length - 1,
-            action: () => place(row, pin, index + 1),
+            action: () => shift(row, index + 1),
           },
+          ]),
+          ...(folders.length || bot.section
+            ? [
+                {
+                  label: uiText("Move to section"),
+                  icon: FolderInput,
+                  sub: [
+                    ...folders.map((name) => ({
+                      label: name,
+                      choice: 'radio' as const,
+                      checked: !pin && bot.section === name,
+                      action: () => file(row, name),
+                    })),
+                    ...(bot.section && !pin
+                      ? [{ label: uiText("Remove from section"), divider: true,
+                          action: () => place(row, false, loose.length ? 0 : undefined) }]
+                      : []),
+                  ],
+                },
+              ]
+            : []),
         ],
         [
           {
@@ -248,7 +317,11 @@ export function useLinkedBotRows(localPins: number) {
           onDragEnd={() => {
             drag.current = null
           }}
-          onDrop={(e) => drop(e, pin, list.indexOf(row))}
+          onDrop={(e) => {
+            const section = pin ? undefined : home(row)
+            if (section) dropInSection(e, section, list.indexOf(row))
+            else drop(e, pin, list.indexOf(row))
+          }}
         >
           <LinkedButton
             history={history}
@@ -312,6 +385,7 @@ export function useLinkedBotRows(localPins: number) {
         {group && (
           <BotChatRows
             label={title}
+            face={bot.face}
             shown={group.shown}
             more={group.more}
             partial={group.partial}
@@ -322,13 +396,18 @@ export function useLinkedBotRows(localPins: number) {
       </Fragment>
     )
   }
-  const rows = [...pinned.slice(slots), ...regular]
   return {
     pins:
-      visibility === 'none' ? [] : layout.map((row) => (typeof row === 'number' ? row : render(row, tiles))),
+      visibility === 'none' ? [] : layout.map((row) => (typeof row === 'number' ? row : (tile: boolean) => render(row, tile))),
     dragOver,
     drop,
-    group: (!visibility || visibility === 'all') && rows.length > 0 && (
+    dropInSection,
+    /** One section's rows: a number is a place among the local ones. */
+    section: (name: string) =>
+      validSection(name)
+        ? sectionLayout(name).map((row) => (typeof row === 'number' ? row : () => render(row)))
+        : Array.from({ length: sections.get(name) ?? 0 }, (_, i) => i),
+    group: (!visibility || visibility === 'all') && loose.length > 0 && (
       <section className="bot-group" aria-label={uiText("Linked Bots")}>
         <div className="group-title">
           <span>{uiText("Linked Bots")}</span>
@@ -340,7 +419,7 @@ export function useLinkedBotRows(localPins: number) {
             onClick={showLinkedBots}
           />
         </div>
-        {rows.map((row) => render(row))}
+        {loose.map((row) => render(row))}
       </section>
     ),
     confirmation: remove && (
@@ -374,13 +453,13 @@ export function useLinkedBotRows(localPins: number) {
           </p>
           {remove.source.all && (
             <p>
-              This turns off All Bots from {remove.source.name}. Other Bots stay linked, and new Bots won’t be
-              added automatically.
+              {uiText("All Bots from %@ stays on. The other Bots stay linked, and new ones are still added.").replace(
+                '%@', () => remove.source.name)}
             </p>
           )}
           {error && (
             <p className="error" role="alert">
-              {error}
+              {errorWords(error)}
             </p>
           )}
         </div>

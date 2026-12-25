@@ -8,6 +8,7 @@ import {record,string} from '../../shared/identity'
 import {calendarDay,reportRanges,noCriteria,filterSessions,reportJSON,dailyCSV,sessionsCSV,validDay,
   type ReportRequest,type Analytics,type SessionCriteria} from '../../shared/clawAnalytics'
 import {Button,Feedback,Select,Section,Row,Toggle,useResource} from '../ui'
+import {botLabel} from '../../botLabel'
 import {ProviderDetails} from '../UsageMeter'
 import {units,amount,compact,money,date} from './UsageChart'
 import {UsageSessions,UsageExport} from './ClawUsageSessions'
@@ -80,7 +81,7 @@ function Limits({
 }: {
   profile: string
   scoped: boolean
-  bots: { id: string }[]
+  bots: { id: string; name: string }[]
   onSelect: (id: string) => void
 }) {
   const [retry, attempt] = useState(0)
@@ -102,7 +103,7 @@ function Limits({
     )
   return (
     <Section
-      title={scoped ? 'Current provider limits · @' + profile : uiText("Current provider limits")}
+      title={scoped ? 'Current provider limits · ' + botLabel(bots.find((b) => b.id === profile) ?? { id: profile, name: '' }, bots) : uiText("Current provider limits")}
       action={
         <Button
           label={uiText("Refresh provider limits")}
@@ -119,7 +120,7 @@ function Limits({
             <Select
               label={uiText("Provider limits Bot")}
               value={profile}
-              options={bots.map((b) => [b.id, '@' + b.id])}
+              options={bots.map((b) => [b.id, botLabel(b, bots)])}
               change={onSelect}
             />
           }
@@ -204,12 +205,12 @@ function UsageView({storage,profile}:{storage:string;profile:string}){
     if(next.range!=='custom'){delete next.start;delete next.end}
     update({query:next,criteria:{...criteria,day:''}})
   }
-  const choices:[string,string][]=[['','All Bots'],...bots.map(b=>[b.id,'@'+b.id] as [string,string])]
+  const choices:[string,string][]=[['','All Bots'],...bots.map(b=>[b.id,botLabel(b,bots)] as [string,string])]
   if(missing&&!query.allAgents)choices.push([query.profile,'Unavailable Bot'])
   const creators:[string,string][]=(report?.identities||[]).map(c=>[c.key,c.name])
   if(query.creator&&!creators.some(([key])=>key===query.creator))creators.push([query.creator,'Selected identity'])
   return <div className="gateway-report claw-usage">
-    <Section title={uiText("Usage report")} action={<div className="report-buttons">
+    <Section title={uiText("What to count")} action={<div className="report-buttons">
       <Button icon={pinned?PinOff:Pin} plain label={pinned?'Unpin usage view':mac?'Pin usage view on this Mac':'Pin usage view on this computer'} aria-pressed={pinned}
         onClick={()=>update({pinned:!pinned})}/>
       <Button icon={RefreshCw} label={uiText("Refresh usage report")} plain disabled={response.loading} onClick={response.reload}/>

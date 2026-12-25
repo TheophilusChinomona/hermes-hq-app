@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { memo, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import {
@@ -8,6 +9,7 @@ import {
   Camera,
   Pencil,
   Copy,
+  Eraser,
   ExternalLink,
   Globe,
   Eye,
@@ -26,7 +28,8 @@ import {
 } from 'lucide-react'
 import { VaultEditor } from './agent/Vault'
 import { OnePassword } from './agent/OnePassword'
-import { addFiles,showFile,modal,closeBrowser, current, get, setDraft, toast, useHQ } from '../store'
+import { addFiles,showFile,modal,closeBrowser, current, get, setDraft, toast, useHQ, openOutside } from '../store'
+import { openedQuietly } from '../quietPage'
 import { browserCommand, closeTab, loadPage, newTab, selectTab, usePages, pinPage, forgetPages, clearSiteData, type BrowserTab } from '../browser'
 import { type LoginTarget,addressURL } from '../shared/browser'
 import { isOpenClaw } from '../shared/availability'
@@ -235,7 +238,8 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
   useLayoutEffect(() => {
     edit(undefined)
     warn(false)
-    address.current?.select()
+    // A page the Bot opened never takes the keys from the message box.
+    if (!openedQuietly(tab.url)) address.current?.select()
     const shortcut = (event: KeyboardEvent) => {
       if ((!event.metaKey && !event.ctrlKey) || event.key.toLowerCase() !== 'l') return
       if (get().gatewayOpen || get().modal || get().workspace || get().sidebarOpen) return
@@ -300,6 +304,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
       label:uiText("Find in page…"), icon:Search,
       action:()=>{window.dispatchEvent(new CustomEvent('hq.browser.command',{detail:'find'}))},
     }]:[]),
+    ...(loaded&&tab.marks?[{label:uiText("Clear Highlights"),icon:Eraser,action:()=>void browserCommand({action:'clearMarks',id:tab.id}).catch(toast)}]:[]),
     ...(botBrowser?[{label:'Watch '+bot.name+'’s browser',icon:Eye,action:()=>modal('watchBrowser',bot.id)}]:[]),
     ...(loaded?[{label:pinned?'Unpin page':'Pin page for '+bot.name, icon:pinned?PinOff:Pin,
       action:()=>void pinPage(scope,tab.url,!pinned).catch(toast)},
@@ -336,7 +341,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
               plain
               icon={ExternalLink}
               label={uiText("Open in default browser")}
-              onClick={() => void window.hq.call('external', { url: tab.url }).catch(toast)}
+              onClick={() => openOutside(tab.url)}
             />}
           </>
         )}
@@ -493,7 +498,7 @@ export const BrowserPane = memo(function BrowserPane({ bot, scope, overlay }: { 
         <div className="browser-start">
           <Globe size={34} />
           <h3>{uiText("Page unavailable")}</h3>
-          <p role="alert">{tab.error}</p>
+          <p role="alert">{errorWords(tab.error)}</p>
           <button type="button" className="pill" onClick={() => visit(tab.url)}>
             {uiText("Try again")}
           </button>

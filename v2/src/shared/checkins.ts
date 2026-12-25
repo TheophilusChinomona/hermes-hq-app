@@ -60,8 +60,8 @@ export function atLeast(actual:string,required:string){
 export function quiet(time:string,start:string,end:string){
  return start>end?time>=start||time<end:time>=start&&time<end
 }
-export type CheckItem={id:string;kind:'loop'|'offer'|'task';title:string;detail:string;due?:string;draft?:boolean;sent?:boolean;urgent?:boolean}
-export type CheckStatus={version:string;settings:Record<string,CheckValue>;zone:string;next:string;note:string;summary:string;problem:string;retry?:string;available:boolean;paused:boolean;pending:number;used:number;budget?:number;metric:'nudges'|'suggestions'}
+export type CheckItem={id:string;kind:'loop'|'offer'|'task';title:string;detail:string;due?:string;draft?:boolean;sent?:boolean;urgent?:boolean;tier?:number;info?:Record<string,string>}
+export type CheckStatus={version:string;settings:Record<string,CheckValue>;zone:string;next:string;note:string;summary:string;problem:string;retry?:string;available:boolean;paused:boolean;pending:number;used:number;budget?:number;metric:'nudges'|'suggestions';live?:import('./proactivity').CheckLive}
 export const usageLabel=(s:CheckStatus)=>s.used+(s.budget===undefined?'':' of '+s.budget)+' '+(s.metric==='nudges'?(s.used===1&&!s.budget?'nudge':'nudges'):(s.used===1&&!s.budget?'suggestion':'suggestions'))+' today'
 export type CheckOverview={status:CheckStatus;items:CheckItem[];history:{id:string;when:string;slot:string;outcome:string;count:number}[]}
 export type CheckRequest={profile:string}&(

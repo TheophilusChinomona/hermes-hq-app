@@ -47,7 +47,6 @@ FORBIDDEN_ENTITLEMENTS = frozenset({
     'com.apple.security.cs.allow-dyld-environment-variables',
     'com.apple.security.get-task-allow',
     'get-task-allow',
-    'com.apple.security.device.camera',
     'com.apple.security.device.bluetooth',
     'com.apple.security.device.usb',
     'com.apple.security.device.print',
@@ -56,6 +55,8 @@ MAIN_APP_ALLOWED_ENTITLEMENTS = frozenset({
     'com.apple.security.cs.allow-jit',
     'com.apple.security.automation.apple-events',
     'com.apple.security.device.audio-input',
+    # The main app only, for the photo sheet. Helpers are refused it by their own lists.
+    'com.apple.security.device.camera',
     'com.apple.security.personal-information.addressbook',
     'com.apple.security.personal-information.calendars',
     'com.apple.security.personal-information.location',
@@ -70,7 +71,7 @@ ELECTRON_HELPER_ALLOWED_ENTITLEMENTS = frozenset({
     'com.apple.security.cs.allow-jit',
 })
 NATIVE_RESOURCE_ALLOWED_ENTITLEMENTS = frozenset()
-NATIVE_RESOURCE_BINARIES = ('HQTerminalUnlock', 'HQLiveWords', 'HQMacAccess.node', 'HQReminders.node')
+NATIVE_RESOURCE_BINARIES = ('HQTerminalUnlock', 'HQLiveWords', 'HQMapPicture', 'HQMacAccess.node', 'HQReminders.node')
 
 
 def read_electron_fuses(binary_path):
@@ -257,7 +258,7 @@ def sign_workspace(template, dest, identity):
 def prepare_desktop(stage, identity):
     # Build in a fresh copy. In particular never package a local dist, .env,
     # gateway data, or an existing release/workspace app.
-    for name in ('assets', 'src', 'vendor', 'native', 'electron', 'scripts', 'tests'):
+    for name in ('assets', 'src', 'vendor', 'native', 'electron', 'scripts', 'tests', 'release-notes'):
         shutil.copytree(BASE / name, stage / name)
     for name in ('index.html', 'tiles.html', 'tsconfig.json', 'playwright.config.ts', 'vite.config.ts',
                  'package-lock.json', 'THIRD_PARTY.md'):

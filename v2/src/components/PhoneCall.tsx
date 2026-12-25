@@ -1,6 +1,6 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
-import { Phone, PhoneOff } from 'lucide-react'
+import { Copy, FileText, MoreHorizontal, Phone, Share as ShareIcon } from 'lucide-react'
 import { voiceHistory } from '../shared/liveVoice'
 import { errorText } from '../shared/identity'
 import type { Thread } from '../shared/types'
@@ -17,8 +17,11 @@ import {
   type PhoneCall,
   type PhoneScope,
 } from '../shared/phone'
-import { get, modal, setDraft, settings, toast, useHQ } from '../store'
-import { Dialog, Row, Section, Spinner, Toggle } from './ui'
+import { deliveryLabels } from '../shared/phoneResults'
+import { phoneShare } from '../shared/phoneCards'
+import { get, modal, setDraft, settings, shareText, toast, useHQ } from '../store'
+import { CallTimer, CallTranscript, EndCall } from './PhoneLive'
+import { Button, Dialog, Menu, Row, Section, Spinner, Toggle, anchor, copy, menuGroups, type MenuPoint } from './ui'
 import {
   callTime,
   openPhone,
@@ -86,6 +89,21 @@ function CallDetails({
   const { busy, run } = request
   const [ending, stop] = useState(false)
   const [endError, endFailed] = useState('')
+  const [options, showOptions] = useState<MenuPoint>()
+  async function hangUp() {
+    stop(true)
+    request.fail('')
+    endFailed('')
+    try {
+      const ended = await window.hq.call('phone', { ...scope, action: 'hangup' })
+      if (ended.notice) toast(ended.notice)
+    } catch (err) {
+      endFailed(errorText(err))
+    } finally {
+      stop(false)
+      refresh()
+    }
+  }
   const resultBox = useRef<HTMLDivElement>(null)
   useEffect(() => { if (preview) resultBox.current?.focus() }, [preview])
   const message = phoneResult(preview ?? call, transcript)
@@ -127,37 +145,27 @@ function CallDetails({
           <strong title={call.name || call.to}>{call.name || call.to}</strong>
           {call.name && <div>{call.to}</div>}
           <div role="status">
-            {phoneLabels[call.state]} · {callTime(call)}
+            {phoneLabels[call.state]}{!active && ' · ' + callTime(call)}
           </div>
         </div>
+        {active && <CallTimer call={call} />}
         {!active && !disabled && !removing &&
           <button className="secondary" onClick={() => {
             if (preview) resultBox.current?.focus()
             else share(call)
           }}>{uiText("Share…")}</button>}
         {active && call.state !== 'uncertain' && (
-          <button
-            className="secondary danger"
-            disabled={ending || (call.state === 'ending' && !call.detail && !call.unconfirmed)}
-            onClick={async () => {
-              stop(true)
-              request.fail('')
-              endFailed('')
-              try {
-                const ended = await window.hq.call('phone', { ...scope, action: 'hangup' })
-                if (ended.notice) toast(ended.notice)
-              } catch (err) {
-                endFailed(errorText(err))
-              } finally {
-                stop(false)
-                refresh()
-              }
-            }}
-          >
-            <PhoneOff size={14} />
-            {uiText("End call")}
-          </button>
+          <EndCall call={call} disabled={ending || (call.state === 'ending' && !call.detail && !call.unconfirmed)}
+            end={() => void hangUp()} />
         )}
+        <Button plain icon={MoreHorizontal} label={uiText("Call Options")} aria-haspopup="menu" aria-expanded={!!options}
+          onClick={(e) => showOptions(options ? undefined : anchor(e, false, true))} />
+        {options && <Menu at={options} close={() => showOptions(undefined)} items={menuGroups(
+          [{ label: uiText("Copy Number"), icon: Copy, action: () => void copy(call.to) }],
+          active ? [] : [
+            { label: uiText("Copy Call"), icon: FileText, action: () => void copy(phoneShare(call)) },
+            { label: uiText("Share Call…"), icon: ShareIcon, action: () => void shareText(phoneShare(call)).catch(toast) },
+          ])} />}
       </div>
       <p>{call.purpose}</p>
       <p className="hint">
@@ -228,6 +236,7 @@ function CallDetails({
           </div>
         </form>
       )}
+      {call.result && <Row right={uiText(deliveryLabels[call.result])}>{uiText("Sent to Chat")}</Row>}
       {call.summary && (
         <Section title={uiText("Call summary")}>
           <Row>{call.summary}</Row>
@@ -235,20 +244,7 @@ function CallDetails({
       )}
       {call.transcript.length > 0 && (
         <Section title={uiText("Transcript")}>
-          <div className="phone-transcript">
-            {call.truncated && <p className="hint">{uiText("Showing the last 300 lines.")}</p>}
-            {call.transcript.map((line, i) => (
-              <p key={i}>
-                {line.question && (
-                  <>
-                    <strong>{uiText("Assistant asked")}</strong> {line.question}
-                    <br />
-                  </>
-                )}
-                <strong>{line.speaker}</strong> {line.text}
-              </p>
-            ))}
-          </div>
+          <CallTranscript call={call} active={active} />
         </Section>
       )}
       {call.state !== 'uncertain' && (
@@ -337,14 +333,14 @@ function PhoneSheet({
   const [review, show] = useState<PhoneReview>()
   const [plan, write] = useState<Omit<PhonePlan, 'recording'>>({ name: '', to: '', purpose: '', voicemail: false })
   const setup = data?.setup
-  const initialized = useRef(false)
-  useEffect(() => {
-    if (!proposal || !setup || initialized.current) return
-    initialized.current = true
+  const [filled, fill] = useState(false)
+  // Filled in before the form shows, so a quick press cannot replace the proposal with an empty plan.
+  if (proposal && setup && !filled) {
+    fill(true)
     const parsed = phoneProposal(proposal, setup.from)
     if (parsed) write(parsed)
     else request.fail('Check the country code and enter the full phone number.')
-  }, [proposal, setup])
+  }
   // The dial response can take seconds. Look up only the local pending
   // intent so the owner can request hangup before samplehost returns an ID.
   useEffect(() => {
@@ -413,7 +409,8 @@ function PhoneSheet({
                 <button className="secondary" onClick={() => select(undefined)}>{uiText("All calls")}</button>
                 {!disabled && setup && [false, true].map(voicemail =>
                   <button className="secondary" key={String(voicemail)} onClick={() => {
-                    write({ to: call.to, name: call.name, purpose: call.purpose, voicemail })
+                    write({ to: call.to, name: call.name, purpose: call.purpose, voicemail,
+                      ...(call.result === 'off' && { sendResult: false }) })
                     select(undefined)
                   }}>{voicemail ? 'Leave a message' : 'Call again'}</button>)}
               </div>
@@ -540,6 +537,22 @@ function PhoneSheet({
                     >
                       {uiText("Leave a voicemail")}
                     </Row>
+                    {data.sendResults !== false && (
+                      <Row
+                        detail={plan.sendResult === false
+                          ? uiText("HQ won’t send this call’s results to chat. You can find them in Call History.")
+                          : uiText("Your bot will receive the outcome, answers and transcript.")}
+                        right={
+                          <Toggle
+                            label={uiText("Send Results to This Chat")}
+                            on={plan.sendResult !== false}
+                            change={(on) => write({ ...plan, sendResult: on ? undefined : false })}
+                          />
+                        }
+                      >
+                        {uiText("Send Results to This Chat")}
+                      </Row>
+                    )}
                     <p className="hint">
                       From {setup.from} · {setup.label} · Recording {setup.recording ? 'on' : 'off'}
                     </p>

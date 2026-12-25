@@ -1,6 +1,5 @@
 import { uiText } from '../shared/localization'
-import { useEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   get,
   useHQ,
@@ -23,7 +22,10 @@ import { lockedSession } from '../sessionChanges'
 import { ordinaryChat, outsideChat } from '../shared/sessionVisibility'
 import { sameChat, type ShareChat, type SharedItems } from '../shared/macShare'
 import type { Receipt, RemoteGatewayState } from '../shared/types'
-import { Button, Dialog, Row, Section, Select } from './ui'
+import { shareOwnerKey, type SharePlace } from '../shared/shareDirectory'
+import { ShareDestinations, shareableChats, useShareChats } from './ShareDestinations'
+import { SharedPreview } from './SharedPreview'
+import { Dialog, Row, Section, Select } from './ui'
 import './incomingShare.css'
 
 const blocked = (s: ReturnType<typeof get>) =>
@@ -63,16 +65,19 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
   const [message, edit] = useState(items.message)
   const [files, select] = useState(items.files)
   const [accounts, options] = useState<RemoteGatewayState>()
-  const [gateway, pick] = useState<string>()
+  const [gateway, switchTo] = useState<string>()
   const [profile, choose] = useState(items.target?.profile ?? '')
-  const [place, target] = useState(items.target?.chat ? 'recent:' + items.target.chat.sid : 'chat')
+  const [place, target] = useState(items.target?.chat ? 'recent:' + items.target.chat.sid : items.target?.fresh ? 'new' : 'chat')
   const [chats, list] = useState<ShareChat[]>([])
+  // Only the main process knows this Bot is still the one listed. Nothing leaves before it says so.
+  const [checked, check] = useState('')
   const [claimed, lock] = useState(false)
   const pending = useRef(false)
   const [busy, wait] = useState(false),
     [error, fail] = useState('')
   const alive = useRef(true)
-  const bots = useHQ((s) => s.bots).filter((b) => !b.hidden && !b.members && !b.gatewayReadOnly)
+  const roster = useHQ((s) => s.bots)
+  const bots = useMemo(() => roster.filter((b) => !b.hidden && !b.members && !b.gatewayReadOnly), [roster])
   const host = useHQ((s) => s.host)
   const connected = useHQ((s) => s.status === 'online')
   const recipient = bots.find((bot) => bot.id === profile)
@@ -83,9 +88,10 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
   const fresh = place === 'new'
   const recent = chats.find(row => place === 'recent:' + row.sid)
   const key = fresh ? newDraftKey(profile) : keyFor(profile, recent?.sid)
-  const missing = !fresh && place !== 'chat' && !recent
+  const checking = !!recipient && checked !== profile
+  const missing = !fresh && place !== 'chat' && !recent && !checking
   const thread = useHQ((s) => s.threads[key])
-  const conflict = !!recipient && hasSessionDraft(key, thread)
+  const conflict = !!recipient && !(checking && place.startsWith('recent:')) && hasSessionDraft(key, thread)
   const warning = missing ? 'Choose an available chat.' : !connected
     ? 'Connect to a gateway to choose a Bot.'
     : host?.readOnly
@@ -105,19 +111,29 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
       alive.current = false
     }
   }, [])
+  const usable = !moving && connected && !host?.readOnly
+  const all = useShareChats(ticket, bots, usable)
   useEffect(() => {
     list([])
-    if (!profile || moving || !connected || host?.readOnly) return
+    check('')
+    if (!profile || !usable) return
     let active = true
     void window.hq.call('macShare', { action: 'chats', ticket, profile }).then(({ chats }) => {
       if (!active) return
-      const marks = sessionMarks(profile)
-      list((chats ?? []).filter(row => !marks[row.sid]?.archived && !lockedSession(profile, row.sid) &&
-        (!items.target?.chat || items.target.profile !== profile || items.target.chat.sid !== row.sid ||
-          sameChat(items.target.chat, row))))
-    }).catch(() => { if (active) fail('Could not check recent chats. You can still choose a draft.') })
+      list(shareableChats(profile, chats).filter(row =>
+        !items.target?.chat || items.target.profile !== profile || items.target.chat.sid !== row.sid ||
+          sameChat(items.target.chat, row)))
+    }).catch(() => { if (active) fail(uiText('Could not check recent chats. You can still choose a draft.')) })
+      .finally(() => { if (active) check(profile) })
     return () => { active = false }
-  }, [ticket, profile, connected, moving, host?.readOnly])
+  }, [ticket, profile, usable])
+  const listed = useMemo(() => checked === profile && profile ? new Map(all.chats).set(profile, chats) : all.chats, [all.chats, chats, checked, profile])
+  const selected = recipient && shareOwnerKey({ profile }) + ':' + (recent?.sid ?? (fresh ? 'new' : place === 'chat' ? '' : place.slice('recent:'.length)))
+  const pick = (row: SharePlace) => {
+    choose(row.profile)
+    target(row.chat ? 'recent:' + row.chat.sid : row.fresh ? 'new' : 'chat')
+    fail('')
+  }
   async function finish(cancel = false, submit = false) {
     if (pending.current) return
     pending.current = true
@@ -219,13 +235,13 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
           </button>
           <button
             className={recent && !moving ? 'secondary' : 'primary'}
-            disabled={!ready || (!moving && (!recipient || !!warning || conflict))}
+            disabled={!ready || (!moving && (!recipient || checking || !!warning || conflict))}
             onClick={() => void finish()}
           >
             {busy ? uiText("Working…") : moving ? 'Continue in gateway' : 'Open draft'}
           </button>
           {recent && !moving && (
-            <button className="primary" disabled={!ready || !recipient || !!warning}
+            <button className="primary" disabled={!ready || !recipient || checking || !!warning}
               onClick={() => void finish(false, true)}>{uiText("Send")}</button>
           )}
         </>
@@ -244,52 +260,15 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
                     ...accounts.gateways.map((a) => [a.id, a.name] as [string, string]),
                   ]}
                   value={gateway ?? accounts.active}
-                  change={pick}
+                  change={switchTo}
                 />
               }
             >
               {uiText("Gateway")}
             </Row>
           )}
-          {!moving && (
-            <>
-              <Row
-                right={
-                  <Select
-                    label={uiText("Share with")}
-                    disabled={busy}
-                    value={recipient?.id || ''}
-                    change={value => { choose(value); target('chat'); list([]); fail('') }}
-                    options={[
-                      ['', uiText("Choose a Bot")],
-                      ...bots.map((bot) => [bot.id, bot.name + ' @' + bot.id] as [string, string]),
-                    ]}
-                  />
-                }
-              >
-                {uiText("Bot")}
-              </Row>
-              <Row
-                right={
-                  <Select
-                    label={uiText("Destination")}
-                    disabled={busy}
-                    value={missing ? '' : place}
-                    change={value => { if (value) target(value); fail('') }}
-                    options={[
-                      ...(missing ? [['', 'Choose a chat'] as [string, string]] : []),
-                      ['chat', uiText("Bot Chat")],
-                      ['new', uiText("New chat")],
-                      ...chats.map(row => ['recent:' + row.sid, row.title + ' · ' + row.sid] as [string, string]),
-                    ]}
-                  />
-                }
-              >
-                {uiText("Destination")}
-              </Row>
-            </>
-          )}
         </Section>
+        {!moving && <ShareDestinations bots={bots} chats={listed} loading={all.loading} selected={selected} disabled={busy} choose={pick} />}
         {(error || (!moving && warning)) && <p role="alert">{error || warning}</p>}
         <label className="incoming-note">
           {uiText("Message")}
@@ -303,29 +282,8 @@ function Review({ items, covered }: { items: SharedItems; covered: boolean }) {
             onChange={(e) => edit(e.target.value)}
           />
         </label>
-        {files.length > 0 && (
-          <Section title={uiText("Attachments")}>
-            {files.map((file) => (
-              <Row
-                key={file.key}
-                right={
-                  <Button
-                    plain
-                    icon={X}
-                    label={'Remove ' + file.name}
-                    disabled={busy}
-                    onClick={() => select((old) => old.filter((f) => f.key !== file.key))}
-                  />
-                }
-              >
-                <span>
-                  {file.name}
-                  <small>{file.bytes.toLocaleString()} bytes</small>
-                </span>
-              </Row>
-            ))}
-          </Section>
-        )}
+        <SharedPreview ticket={ticket} message={message} files={files} disabled={busy}
+          remove={key => select(old => old.filter(f => f.key !== key))} />
         {recent && !moving ? (
           <p className="hint">Send to {recipient?.name} @{profile} in {recent.title} · {recent.sid} on {host?.gatewayName || uiText("Local Hermes")}.
             {conflict && ' Your existing draft stays in the chat.'}</p>

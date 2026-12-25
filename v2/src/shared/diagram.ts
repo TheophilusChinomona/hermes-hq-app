@@ -42,3 +42,9 @@ export function closedDiagramFence(markdown: string, start?: number, end?: numbe
   const last = raw.slice(raw.lastIndexOf('\n') + 1).replace(/^[\s>]*/, '')
   return !!opening && last.startsWith(opening) && /^(`+|~+)$/.test(last)
 }
+
+// The iPhone's export: three times the drawn size, lowered until it fits 16 million pixels.
+// A canvas side can't pass 16384 pixels here, which a very long chart could otherwise reach.
+export function diagramScale(width: number, height: number) {
+  return Math.min(3, Math.sqrt(16_000_000 / (width * height)), 16_384 / Math.max(width, height))
+}

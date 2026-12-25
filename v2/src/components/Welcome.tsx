@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -22,6 +23,7 @@ import {
 import scene from '../../assets/hq-dawn.svg'
 import { isOpenClaw, isRemote } from '../shared/availability'
 import { needsReauth } from '../shared/gateways'
+import { noBotsYet } from '../shared/rosterNotice'
 import { openNative } from '../native'
 import { cancelSetup, get, loadRoster, modal, openAgent, set, useHQ } from '../store'
 import { HQ2Guide } from './HQ2Guide'
@@ -242,7 +244,7 @@ function LocalGuide({
           {error && (
             <details>
               <summary>{uiText("Connection details")}</summary>
-              <p>{error}</p>
+              <p>{errorWords(error)}</p>
             </details>
           )}
         </div>
@@ -348,6 +350,7 @@ export function Welcome() {
     wait(undefined)
   }
   const login = needsReauth(error)
+  const empty = remote && !connecting && noBotsYet(error)
   const readOnly = host?.readOnly
   const busy = !!pending || connecting
   const initial = connecting && !presented
@@ -381,7 +384,7 @@ export function Welcome() {
           {!window.hq ? (
             <>
               <h1>{uiText("Open HQ Bot")}</h1>
-              <p>{error}</p>
+              <p>{errorWords(error)}</p>
             </>
           ) : guide ? (
             <LocalGuide
@@ -393,12 +396,14 @@ export function Welcome() {
             />
           ) : (
             <>
-              <h1>{remote ? 'Reconnect to ' + host?.gatewayName : uiText("Welcome to HQ")}</h1>
+              <h1>{empty ? uiText('No Bots Yet') : remote ? 'Reconnect to ' + host?.gatewayName : uiText("Welcome to HQ")}</h1>
               <p>
                 {initial ? (
                   <span role="status">
                     <Spinner /> {remote ? uiText("Connecting to your gateway…") : uiText("Looking for Hermes on this Mac…")}
                   </span>
+                ) : empty ? (
+                  isOpenClaw(host) ? uiText('Agents you create on your OpenClaw gateway show up here.') : uiText('Bots you make in Hermes show up here.')
                 ) : remote ? (
                   login ? (
                     uiText("Sign in again to open your Bots and chats.")
@@ -548,7 +553,7 @@ export function Welcome() {
                         {error && (
                           <details>
                             <summary>{uiText("Connection details")}</summary>
-                            <p>{error}</p>
+                            <p>{errorWords(error)}</p>
                           </details>
                         )}
                       </div>
@@ -610,7 +615,7 @@ export function Welcome() {
                     <div className="welcome-error">
                       <details>
                         <summary>{uiText("Connection details")}</summary>
-                        <p>{error}</p>
+                        <p>{errorWords(error)}</p>
                       </details>
                     </div>
                   )}

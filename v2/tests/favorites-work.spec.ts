@@ -166,6 +166,12 @@ test.describe('Local Tasks Favorites', () => {
     expect((await data()).tasks.filter((t) => t.title === 'Choose ink')).toMatchObject([
       { bot: 'atlas', who: 'bot', section: 'design' },
     ])
+    await design.getByLabel('Task title').fill('Order ribbon')
+    await button(design, 'Add task').click()
+    const added = page.getByRole('status').filter({ hasText: 'Added “Order ribbon”' })
+    await added.getByRole('button', { name: 'Undo', exact: true }).click()
+    await expect(page.getByRole('status').filter({ hasText: 'Task removed' })).toBeVisible()
+    expect((await data()).tasks.map((t) => t.title)).not.toContain('Order ribbon')
     await button(design, 'Open Tasks').click()
     await expect(tasks.locator('.work-header')).toContainText('Design')
     await expect(tasks).toContainText('Choose ink')

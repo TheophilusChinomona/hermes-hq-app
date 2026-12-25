@@ -1,8 +1,9 @@
+import { pageNames } from './taskPageNames'
 import { reviewedDelivery } from './reviewedDelivery'
 import { execFile } from 'node:child_process'
 import { readFileSync, realpathSync, existsSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { toBot } from '../src/shared/identity'
+import { record, toBot } from '../src/shared/identity'
 import type { AgentOps } from '../src/shared/agent'
 import { normalizeTask, normalizeTaskList, serializeTaskFields } from '../src/shared/tasks'
 import { validPageId, normalizePage } from '../src/shared/taskActions'
@@ -84,7 +85,7 @@ export function localProfile(profiles: Profiles, name: string) {
 type LocalOperations = AgentOps & {
   taskChatLink: [import('./taskChat').StoreChatLink, unknown]
   taskDocument: [import('./taskDocuments').StoreDocument,import('./taskDocuments').StoreDocumentResponse]
-  taskImport: [{ profile: string; rows?: import('./macTasks').ReminderRow[] }, Awaited<ReturnType<import('./macTasks').ReminderStore>>]
+  taskImport: [{ profile: string; rows?: import('./macTasks').ReminderRow[]; timezone?: string }, Awaited<ReturnType<import('./macTasks').ReminderStore>>]
 }
 export function chatLinkStore(profiles: Profiles) {
   return async (request:import('./taskChat').StoreChatLink) =>
@@ -94,7 +95,8 @@ export function documentStore(profiles:Profiles) {
   return (request:import('./taskDocuments').StoreDocument) => call(profiles, 'taskDocument',request)
 }
 export function reminderStore(profiles: Profiles): import('./macTasks').ReminderStore {
-  return (rows) => call(profiles, 'taskImport', { profile:'default', rows })
+  return (rows) => call(profiles, 'taskImport', { profile:'default', rows,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone })
 }
 function call<M extends keyof LocalOperations>(
   profiles: Profiles,
@@ -207,10 +209,13 @@ export function agentOperations(profiles: Profiles) {
           timezone: taskTimezone(timezone),
         }),
       ),
-    taskPage: async ({ profile, id }) => {
+    taskPage: async ({ profile, id, names }) => {
       if (!validPageId(id))
         throw new Error('Select a task.')
-      return normalizePage(await call(profiles, 'taskPage', { profile: taskHome(profile), id }))
+      const page = await call(profiles, 'taskPage', { profile: taskHome(profile), id,
+        names: pageNames(names, id => profiles.known(id)) })
+      const drawn = id.startsWith('goal:') ? undefined : record(page).remotePage
+      return { ...normalizePage(page), ...(typeof drawn === 'string' && drawn && { remotePage: drawn }) }
     },
     taskListCreate: async ({ profile, name, rev }) => {
       if (typeof name !== 'string' || !name.trim() || name.trim().length > 60)
@@ -220,7 +225,7 @@ export function agentOperations(profiles: Profiles) {
     },
     taskCreate: async (q) => {
       const fields = taskFields(q.fields)
-      if (!fields.title || fields.status || fields.keep_open)
+      if (!fields.title || fields.status || fields.keep_open || fields.keep)
         throw new Error('Enter a title for the new task.')
       return normalizeTask(
         await serialized('taskCreate', {

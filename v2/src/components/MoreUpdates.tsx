@@ -5,6 +5,8 @@ import { isOpenClaw } from '../shared/availability'
 import { openAgent, toast, useHQ, workProfile } from '../store'
 import { navigationIcons } from './NavigationIcon'
 import { useResource } from './ui'
+import { openAddOns, useAddOnReminder } from '../addOns'
+import { addOnHeadline, addOnTitle } from '../shared/addOns'
 
 type Props = {
   open: boolean
@@ -30,8 +32,11 @@ export function MoreUpdates({ open, close, groups, addOns }: Props) {
   const pending = active ? value : undefined
   const plugins = pending?.plugins ?? []
   const bots = host?.readOnly ? [] : groups
-  const hq = active && !claw ? addOns : []
-  if (!hq.length && !app && !pending?.gateway && !plugins.length && !bots.length) return null
+  const reminder = useAddOnReminder()
+  const own = active && !claw ? reminder : undefined
+  // One sheet updates every Bot's copy, so the separate rows step aside for it.
+  const hq = active && !claw && !own ? addOns : []
+  if (!own && !hq.length && !app && !pending?.gateway && !plugins.length && !bots.length) return null
 
   function action(
     id: string,
@@ -71,6 +76,9 @@ export function MoreUpdates({ open, close, groups, addOns }: Props) {
           (claw
             ? action('gateway', 'status', 'Update OpenClaw', () => openRail('openclaw:about'))
             : action('gateway', 'status', 'Update Hermes', () => openAgent('system', 'maintenance')))}
+        {own && action('hq-add-ons', 'plugins', own.state.run && own.state.run.phase !== 'asking' && own.state.run.phase !== 'checking'
+          ? addOnHeadline(own.state.run, uiText)
+          : addOnTitle(own.state, uiText) ?? addOnHeadline(own.state.run!, uiText), () => void openAddOns())}
         {hq.map(bot => action('hq-' + bot.id, 'plugins', 'Update HQ add-on · ' + bot.name,
           () => openAgent('extensions', 'hq-updates', bot.id)))}
         {plugins.length > 0 &&

@@ -1,44 +1,63 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { ClawField, ClawGroup, ClawRow, ClawAction } from '../../src/shared/clawTools'
 import { cleanField, safe, type Data, type Values } from './fields'
+import { wordsText, type ClawWord } from '../../src/shared/clawWords'
 
 export type Grant = 'read' | 'write' | 'admin' | 'approvals' | 'questions' | 'talk' | 'pairing'
 export type ClawWire = {
   epoch: string
   scopes?: string[]
+  /** What the gateway said about itself when this Mac connected. */
+  connection?: { protocol?: number; server?: string; method?: string; role?: string; tick?: number }
   controlUi?: string
-  recentEvents?: () => {name:string; at:number}[]
+  // Newest first, with secrets removed.
+  recentEvents?: () => {id:number; name:string; at:number; payload:unknown}[]
+  // Every method the gateway advertised.
+  methods?: () => string[]
   session?: string
   sideChats?: import('../clawSide').ClawSideChats
   sessionBusy?: (key: string) => boolean
   changedAgent?: () => void
   busyAgent?: (id: string) => boolean
-  changedSession?: (key: string, action: 'metadata' | 'history' | 'delete' | 'new') => void
+  // The gateway's session groups were added, renamed, moved or removed.
+  changedGroups?: () => void
+  changedSession?: (key: string, action: 'metadata' | 'history' | 'delete' | 'new', from?: string) => void
   progress?: (message: string) => void
   listen?: (receive: (name: string, payload: Data) => void) => () => void
   invalidate?: (page: string) => void
   supports: (method: string) => boolean
   allows: (grant: Grant, method: string) => boolean
   request: (method: string, params: Data, timeout?: number) => Promise<Data>
+  // The same call without turning a list or a single value into an object.
+  exact?: (method: string, params: Data, timeout?: number) => Promise<unknown>
   valid: () => boolean
 }
 export type Screen = { title: string; draw: (page: Page) => Promise<void> | void }
-export type Completed = { notice: string; next?: Screen | 'back'; replace?: boolean }
+// `restarted`: the gateway came back on a new connection, where the page is drawn again.
+export type Completed = { notice: string; next?: Screen | 'back'; replace?: boolean; restarted?: boolean }
 export type CodeWindow = { closed: Promise<void>; dismiss: () => void }
 export type AskSession = { id: string; label: string; started: number }
 export type Surface = {
   view: import('../../src/shared/clawLive').LiveView
-  handle: (event: import('../../src/shared/clawLive').LiveAction) => Promise<void> | void
+  handle: (event: import('../../src/shared/clawLive').LiveAction, shell?: string) => Promise<void> | void
 }
 export type HostOps = {
   terminalFiles?: () => Promise<{ name: string; data: Buffer }[]>
   fingerprint?: () => string | undefined
+  /** What a proxy in front of the gateway asks for. */
+  headers?: () => Record<string, string>
   activity?: (page: string, kind?: Surface['view']['kind']) => void
   live?: (packet: import('../../src/shared/clawLive').LivePacket) => void
   workspace?: { read: () => Record<string, Values> | undefined; save: (a: Record<string, Values>) => void }
   ask?: { read: () => AskSession[] | undefined; save: (a: AskSession[]) => void }
   chat?: (profile: string, sid: string) => void
+  // A new chat with this agent, and this model when one is given. Nothing is sent.
+  newChat?: (profile: string, model?: { provider: string; id: string }) => void
   widget?: (view: import('./widget').WidgetView) => Promise<void>
+  // The same widget inside HQ's own page, in a sandboxed frame.
+  frame?: (view: import('./widget').WidgetView, id: string) => Promise<string>
+  unframe?: (id: string) => void
+  confirmWidget?: (widget: string, title: string, detail: string) => Promise<void>
   download?: (url: string, signal: AbortSignal) => Promise<Buffer>
   media?: (path: string, signal: AbortSignal) => Promise<Buffer>
   save?: (filename: string, data: Buffer, valid: () => boolean) => Promise<boolean>
@@ -49,7 +68,9 @@ export type HostOps = {
   confirmExternal?: (url: string, host: string) => Promise<boolean>
   copy?: (value: string) => Promise<void>
   open: (url: string) => Promise<void>
-  reveal?: (title: string, detail: string, qr?: string) => Promise<void>
+  // A page the person is looking at, in their own browser. Plain HTTP is allowed there.
+  browse?: (url: string) => Promise<void>
+  reveal?: (title: string, detail: string, qr?: string, command?: string) => Promise<void>
   avatar?: () => Promise<string | undefined>
   deviceId?: () => string
   gateway?: () => string
@@ -71,7 +92,9 @@ export type Edit = {
   validate?: (v: Values) => void
 }
 type Visit = { kind: 'visit'; next: (v: Values) => Screen }
-export type Control = { view: ClawAction; op: Edit | Visit }
+/** Draws the same page again after `before`. */
+type Here = { kind: 'here'; before: () => void }
+export type Control = { view: ClawAction; op: Edit | Visit | Here }
 export type Choice = ClawAction | undefined | false
 export const screen = (title: string, draw: Screen['draw']): Screen => ({ title, draw })
 export const row = (title: string, detail?: string, ...actions: Choice[]): ClawRow => ({
@@ -79,25 +102,46 @@ export const row = (title: string, detail?: string, ...actions: Choice[]): ClawR
   detail: safe(detail, 8000),
   actions: actions.filter((a): a is ClawAction => !!a),
 })
+// A row whose detail mixes HQ’s own words with values from the gateway.
+export const cleanWords = (words: (ClawWord | undefined | false)[]) =>
+  words
+    .filter((word): word is ClawWord => !!word && !!word.length)
+    .map((word): ClawWord =>
+      typeof word === 'string' ? safe(word) : [word[0], ...word.slice(1).map((value) => safe(value))],
+    )
+export const worded = (title: string, words: (ClawWord | undefined | false)[], ...actions: Choice[]): ClawRow => {
+  const clean = cleanWords(words)
+  return { ...row(title, wordsText(clean, (key) => key), ...actions), words: clean }
+}
 export const body = (title: string, content: string, ...actions: Choice[]): ClawRow => ({
   ...row(title, '', ...actions),
   body: safe(content, 160000),
 })
+/** The same for raw output: closed until someone asks for it. */
+export const folded = (...from: Parameters<typeof body>): ClawRow => ({ ...body(...from), fold: true })
 export const expired =
   'The gateway, account or selection changed. Refresh this view and review the action again.'
 // Stop, Reject and Take over stay in view. These remove something for good.
 const destructive = /^(?!Delete without)(Delete|Remove|Revoke|Uninstall|Destroy|Forget|Clear|Log out|Disconnect)\b/
-const forbidden = (method: string, params: Data) =>
-  method === 'gateway.stop.request' ||
-  method.startsWith('gateway.suspend.') ||
-  method.startsWith('push.web.') ||
-  (method === 'environments.destroy' && params.force === true)
+// What HQ never sends, with the reason for someone who typed the method.
+export function refusal(method: string, params: Data) {
+  if (method === 'gateway.stop.request')
+    return 'Stopping the OpenClaw gateway host process is disabled from HQ.'
+  if (method.startsWith('gateway.suspend.'))
+    return 'Suspending the OpenClaw gateway host process is disabled from HQ.'
+  if (method.startsWith('push.web.'))
+    return 'Browser Web Push subscriptions are not supported in HQ.'
+  if (method === 'environments.destroy' && params.force === true)
+    return 'Force-destroying cloud worker environments with attached sessions is disabled from HQ.'
+}
+// Red on a row means it ends or removes something. Anything else that needs care says so when it is reviewed.
+const ends = /^(Delete|Remove|Revoke|Uninstall|Destroy|Forget|Clear|Log out|Sign out|Disconnect|Unlink|Stop|Reject|Reset|Close|Discard|Undo|Quarantine|Merge)\b/
 export class Page {
   readonly id = randomUUID()
   live?: Surface
-  send(data: import('../../src/shared/clawLive').LiveData) {
+  send(data: import('../../src/shared/clawLive').LiveData, shell?: string) {
     if (!this.signal.aborted && this.live && this.wire.valid() && this.writable())
-      this.host.live?.({ page: this.id, data })
+      this.host.live?.({ page: this.id, data, ...(shell === undefined ? {} : { shell }) })
   }
   bind(surface: Surface) {
     if (this.live || this.signal.aborted || !this.wire.valid() || !this.writable()) throw Error(expired)
@@ -133,6 +177,8 @@ export class Page {
     this.lifetime.abort()
   }
   stopRequested = false
+  /** This page's gateway over the current connection. */
+  renew?: () => Page
   refreshAfter?: number
   readonly events = new Set<string>()
   watch(...events: string[]) {
@@ -147,6 +193,15 @@ export class Page {
     this.signal.addEventListener('abort', stop, { once: true })
   }
   readonly groups: ClawGroup[] = []
+  // What to say when the page has no rows at all.
+  empty?: { title: string; detail?: string }
+  dashboard?: import('../../src/shared/clawTools').ClawDashboard
+  // Read when the page is sent, so nothing that arrived while it was drawn is missed.
+  feed?: () => import('../../src/shared/clawTools').ClawFeed
+  log?: import('../../src/shared/clawTools').ClawLog
+  scene?: import('../../src/shared/clawTools').ClawScene
+  // How to open each widget this page may show.
+  readonly widgets = new Map<string, () => Promise<import('./widget').WidgetView>>()
   readonly controls = new Map<string, Control>()
   private errors: string[] = []
   constructor(
@@ -155,10 +210,12 @@ export class Page {
     readonly host: HostOps,
     readonly writable: () => boolean,
     readonly samples = new Map<string, { label: string; value: number }[]>(),
+    // Kept from opening a section until leaving it, across its details and refreshes.
+    readonly visit = new Map<string, unknown>(),
   ) {}
-  group(title: string, items: (ClawRow | undefined | false)[]) {
+  group(title: string, items: (ClawRow | undefined | false)[], ours?: boolean) {
     const rows = items.filter((r): r is ClawRow => !!r)
-    if (rows.length) this.groups.push({ title: safe(title), rows })
+    if (rows.length) this.groups.push({ title: safe(title), rows, ...(ours ? { ours } : {}) })
   }
   lane(board: string, target: string, title: string, rows: ClawRow[], detail?: string) {
     const scope = createHash('sha256')
@@ -182,10 +239,11 @@ export class Page {
         'Needs attention',
         this.errors.map((message) => row(message)),
       )
-    if (!this.groups.length && !this.live)
-      this.group('OpenClaw', [
-        row('No available items', 'Check the connected gateway’s features and device permissions.'),
-      ])
+    if (!this.groups.length && !this.live && !this.log)
+      this.empty ??= {
+        title: 'Nothing here yet',
+        detail: 'Check the connected gateway’s features and device permissions.',
+      }
     return this.groups
   }
   can(method: string, grant: Grant = 'read') {
@@ -203,11 +261,21 @@ export class Page {
           : 'This device does not have permission for this action.',
       )
   }
-  async call(method: string, params: Data = {}, grant: Grant = 'read', timeout = 20000) {
-    if (forbidden(method, params)) throw Error('This operation is unavailable in HQ Bot.')
+  // The answer exactly as the gateway sent it, whatever its shape and even when it reports a failure.
+  async exact(method: string, params: Data, grant: Grant, timeout?: number): Promise<unknown> {
+    return this.raw(method, params, grant, timeout, this.wire.exact)
+  }
+  private async raw(method: string, params: Data, grant: Grant, timeout?: number): Promise<Data>
+  private async raw(method: string, params: Data, grant: Grant, timeout?: number, send?: ClawWire['exact']): Promise<unknown>
+  private async raw(method: string, params: Data, grant: Grant, timeout?: number, send?: ClawWire['exact']) {
+    if (refusal(method, params)) throw Error('This operation is unavailable in HQ Bot.')
     this.assert(method, grant)
-    const result = await this.wire.request(method, params, timeout)
+    const result = await (send ? send(method, params, timeout) : this.wire.request(method, params, timeout))
     if (this.signal.aborted || !this.wire.valid()) throw Error(expired)
+    return result
+  }
+  async call(method: string, params: Data = {}, grant: Grant = 'read', timeout = 20000) {
+    const result = await this.raw(method, params, grant, timeout)
     if ((result.ok === false && method !== 'health') || result.applied === false)
       throw Error('OpenClaw did not confirm the request. Refresh to check the current state.')
     return result
@@ -216,7 +284,7 @@ export class Page {
     if (!this.can(method, grant)) return
     return this.call(method, params, grant)
   }
-  private control(label: string, fields: ClawField[], op: Edit | Visit, hint?: string): ClawAction {
+  private control(label: string, fields: ClawField[], op: Edit | Visit | Here, hint?: string, tucked = false): ClawAction {
     const id = randomUUID()
     const view = {
       label: safe(label),
@@ -224,8 +292,9 @@ export class Page {
       id,
       hint: safe(hint),
       edit: op.kind === 'edit',
-      danger: op.kind === 'edit' && op.danger && !/^Enable\b/.test(label),
-      tucked: op.kind === 'edit' && op.danger && destructive.test(label),
+      ...(op.kind === 'here' && { here: true }),
+      danger: op.kind === 'edit' && op.danger && ends.test(label),
+      tucked: tucked || (op.kind === 'edit' && op.danger && destructive.test(label)),
     }
     this.controls.set(id, { view, op })
     return view
@@ -237,6 +306,9 @@ export class Page {
       { kind: 'visit', next: typeof next === 'function' ? next : () => next },
       hint,
     )
+  }
+  here(label: string, before: () => void, hint?: string) {
+    return this.control(label, [], { kind: 'here', before }, hint)
   }
   edit(
     label: string,
@@ -252,6 +324,8 @@ export class Page {
       summarize?: (v: Values) => [string, string][]
       validate?: (v: Values) => void
       hint?: string
+      // Kept in the row's More menu.
+      tucked?: boolean
     } = {},
   ) {
     const grant = options.grant ?? 'admin'
@@ -276,6 +350,7 @@ export class Page {
               : false,
       },
       options.hint,
+      options.tucked,
     )
   }
   // Short form for a single gateway change. All parameters are built by a named native workflow.

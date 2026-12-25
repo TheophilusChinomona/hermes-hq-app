@@ -2,13 +2,15 @@ import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
 import {
   at,
-  date,
+  chip,
+  dated,
   label,
   longField,
   parts,
   pick,
   rows,
   safe,
+  sentence,
   strings,
   text,
   textField,
@@ -22,7 +24,7 @@ import { agentFiles } from './agentFiles'
 const name = (user: Data) => label(user, 'displayName', 'id')
 const role = (user: Data) => label(user, 'effectiveRole', 'role')
 const summary = (user: Data) =>
-  parts(role(user), strings(user.emails).join(', '), at(user, 'githubIdentity', 'login'))
+  parts(sentence(role(user)), strings(user.emails).join(', '), at(user, 'githubIdentity', 'login'))
 const write = { grant: 'write' as const }
 const author = 'git.coauthor.enabled'
 async function identity(p: Page) {
@@ -64,8 +66,8 @@ async function personal(p: Page, profileId: string) {
   const editable = content === safe(content, 4000)
   p.group('Personal instructions', [
     body(
-      agentId,
-      content || 'No personal instructions for this agent.',
+      'What agents should know about you',
+      content || 'Nothing written yet.',
       editable &&
         p.edit(
           'Edit instructions',
@@ -130,10 +132,9 @@ async function modelAccounts(p: Page, profileId: string) {
       const authProfileId = text(account.authProfileId),
         provider = text(account.provider)
       return (
-        !!authProfileId &&
-        row(
+        !!authProfileId && { ...row(
           text(account.label) || authProfileId,
-          parts(provider, account.authType, account.selected ? 'Selected' : ''),
+          parts(provider, sentence(account.authType)),
           !account.selected &&
             p.operation(
               'Use account',
@@ -153,7 +154,7 @@ async function modelAccounts(p: Page, profileId: string) {
               { profileId, provider },
               { ...write, danger: true },
             ),
-        )
+        ), status: account.selected ? { label: 'Selected', tone: 'good' as const } : undefined }
       )
     }),
   ])
@@ -230,11 +231,10 @@ function authorize(flow: Data, scope: Scope) {
 const gitDetails = (account: Data) =>
   parts(
     at(account, 'account', 'login'),
-    account.state,
-    account.credentialState,
-    account.source,
-    account.refreshState,
-    date(account.accessExpiresAtMs),
+    sentence(account.state),
+    account.credentialState !== account.state && sentence(account.credentialState),
+    sentence(account.source),
+    dated('Expires', account.accessExpiresAtMs),
     at(account, 'gitAuthor', 'name'),
     at(account, 'gitAuthor', 'email'),
   )
@@ -385,9 +385,9 @@ export async function profile(p: Page) {
     const choice = record(prefs.entries)[author]
     const enabled = choice === undefined || choice === true
     p.group('Git preferences', [
-      row(
+      { ...row(
         'Git co-author credit',
-        enabled ? 'Enabled' : 'Disabled',
+        'Adds you as a co-author to commits agents make for you.',
         p.operation(
           'Change credit',
           'users.prefs.set',
@@ -396,7 +396,7 @@ export async function profile(p: Page) {
           (v) => ({ entries: { [author]: v.enabled === 'true' } }),
           write,
         ),
-      ),
+      ), status: chip(enabled ? 'on' : 'off') },
     ])
   })
   await p.part('Personal instructions', () => personal(p, id))

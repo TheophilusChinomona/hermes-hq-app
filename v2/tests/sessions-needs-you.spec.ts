@@ -5,7 +5,7 @@ async function sessions(page: import('@playwright/test').Page) {
   await page.getByRole('group', { name: 'More destinations' }).getByRole('button', { name: 'Sessions', exact: true }).click()
 }
 
-test('Sessions lists side chats rather than the Bots’ main chats, including when a main chat needs attention', async ({ hq: { page, server, resize } }) => {
+test('Sessions lists side chats rather than the Bots’ main chats, including when a main chat needs attention', async ({ hq: { page, server, resize } }, info) => {
   server.threads.set('jasper-sample', [{ role: 'assistant', row_id: 101, text: 'The sample report is ready.' }])
   server.titles.set('jasper-sample', 'Sample report')
   await jasper(page)
@@ -16,14 +16,14 @@ test('Sessions lists side chats rather than the Bots’ main chats, including wh
   await sessions(page)
   const rows = page.locator('#session-list .session-conversation')
   await expect(rows.filter({ hasText: 'Sample report' })).toBeVisible()
-  await page.screenshot({ path: 'docs/evidence/sessions-needs-you/main-chats.png', scale: 'css' })
+  await page.screenshot({ path: info.outputPath('main-chats.png'), scale: 'css' })
   await expect(rows).toHaveCount(1)
   for (const [width, height] of [[1440, 900], [520, 500]]) {
     await resize(width, height)
     if (width === 520) await page.getByRole('button', { name: 'Show sidebar' }).click()
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
-      await page.screenshot({ path: `docs/evidence/sessions-needs-you/side-chats-${width}-${colorScheme}.png`, scale: 'css' })
+      await page.screenshot({ path: info.outputPath(`side-chats-${width}-${colorScheme}.png`), scale: 'css' })
     }
   }
 })
@@ -48,7 +48,7 @@ test('project rows exclude main Bot Chats and do not trust a stale needs_input s
 })
 
 for (const kind of ['clarify', 'approval'] as const) {
-  test(`Sessions releases an expired ${kind} without a settlement event`, async ({ hq: { page, server, resize } }) => {
+  test(`Sessions releases an expired ${kind} without a settlement event`, async ({ hq: { page, server, resize } }, info) => {
     const sid = 'jasper-sample'
     server.threads.set(sid, [{ role: 'assistant', row_id: 101, text: 'The sample report is ready. Let me know if you need anything else.' }])
     server.titles.set(sid, 'Sample report')
@@ -74,7 +74,7 @@ for (const kind of ['clarify', 'approval'] as const) {
       if (width === 520) await page.getByRole('button', { name: 'Show sidebar' }).click()
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme, reducedMotion: 'reduce' })
-        await page.screenshot({ path: `docs/evidence/sessions-needs-you/expired-${kind}-${width}-${colorScheme}.png`, scale: 'css' })
+        await page.screenshot({ path: info.outputPath(`expired-${kind}-${width}-${colorScheme}.png`), scale: 'css' })
       }
     }
     expect(server.calls.filter(c => ['clarify.respond', 'approval.respond', 'prompt.submit'].includes(c.method))).toHaveLength(0)

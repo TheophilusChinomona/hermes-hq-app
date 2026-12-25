@@ -86,8 +86,8 @@ export function workbench(methods: MockRPC, host: Partial<HostOps> = {}) {
     state,
     listeners,
     event,
-    stream: (panel: ClawPanel, input: import('../../src/shared/clawLive').LiveAction) =>
-      service.stream({ profile, page: panel.id, input }),
+    stream: (panel: ClawPanel, input: import('../../src/shared/clawLive').LiveAction, shell?: string) =>
+      service.stream({ profile, page: panel.id, input, shell }),
     methods,
     service,
     profile,

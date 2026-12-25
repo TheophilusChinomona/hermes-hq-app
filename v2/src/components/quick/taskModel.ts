@@ -1,4 +1,6 @@
-import { taskPosition, type TaskFilter } from '../../shared/taskViews'
+import { goalNextTask, goalStall } from '../../shared/goalCare'
+import { goalTasks } from '../../shared/goalChat'
+import { type TaskFilter } from '../../shared/taskViews'
 import type { HQTask, TaskFields, TaskList } from '../../shared/tasks'
 import type { HQGoal } from '../../shared/taskActions'
 import type { Calendar } from '../../shared/taskSchedule'
@@ -61,16 +63,11 @@ const days = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) /
 
 // Match GoalViews in the native client. Calendar days are independent of the
 // device offset and daylight saving. A stall needs 14 full days with no move.
-export function goalProgress(goal: HQGoal, list: TaskList, dates: Calendar, now = Date.now()) {
-  const tasks = list.tasks
-    .filter((t) => t.goal === goal.id)
-    .sort((a, b) => taskPosition(a) - taskPosition(b) || a.id.localeCompare(b.id))
+export function goalProgress(goal: HQGoal, list: TaskList, dates: Calendar, now = Date.now(), kept?: number) {
+  const tasks = goalTasks(list.tasks, goal.id)
   const open = tasks.filter((t) => t.status !== 'done')
   const { milestones, measure } = goal
-  const current = milestones.find((m) => !m.done)
-  const next =
-    (current && open.find((t) => t.milestone === current.id)) ||
-    open.find((t) => !t.milestone || !milestones.some((m) => m.id === t.milestone))
+  const next = goalNextTask(goal, tasks)
   const active = goal.status === 'active'
   const plan =
     active &&
@@ -118,24 +115,8 @@ export function goalProgress(goal: HQGoal, list: TaskList, dates: Calendar, now 
                   : Math.floor(behind / 7) + ' weeks behind'
     }
   }
-  const movement = [
-    goal.created_at,
-    goal.status_at,
-    goal.kept_at,
-    measure?.at,
-    ...milestones.map((m) => m.done_at),
-    ...tasks.filter((t) => t.status === 'done').map((t) => t.done_at),
-  ]
-  const last = movement.reduce<number>((max, at) => {
-    const stamp = Date.parse(at || '')
-    return Number.isFinite(stamp) ? Math.max(max, stamp) : max
-  }, -Infinity)
-  const stalled = active && open.length && Number.isFinite(last) && now - last >= 14 * dayLength
-  const stall = stalled
-    ? 'Nothing has moved in ' +
-      Math.max(14, days(dates.day(new Date(last).toISOString()), dates.today)) +
-      ' days'
-    : ''
+  const stalled = goalStall(goal, tasks, dates, now, kept)
+  const stall = stalled ? 'Nothing has moved in ' + stalled.days + ' days' : ''
   return { next, plan, line, fraction, pace, stall, due }
 }
 

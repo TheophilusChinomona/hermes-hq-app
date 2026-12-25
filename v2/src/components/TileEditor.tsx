@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {
   liveSources,
   nativeFormats,
@@ -6,12 +7,15 @@ import {
   type NativeFormat,
   type LiveSource,
 } from '../shared/dashboard'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { FolderOpen, CalendarClock, ChartColumn } from 'lucide-react'
 import { Face } from './Face'
 import { TileIdeas } from './TileIdeas'
 import { errorText } from '../shared/identity'
-import { fileLinks } from '../shared/messages'
+import { SharedFiles, type SharedFile } from './SharedFiles'
+import { TileFace } from './TilePreview'
+import { tileJobs } from '../tileSchedules'
+import { pausedJob, suggestedSchedule } from '../shared/tileModels'
 import {
   tileName,
   tileSymbols,
@@ -22,9 +26,14 @@ import {
   type TilePage,
   type TileSize,
 } from '../shared/tiles'
-import { requestTile } from './TileRequests'
-import { get, useHQ } from '../store'
-import { Dialog, Select, Spinner } from './ui'
+import { requestTile } from '../tileWork'
+import { changeTile, makeTile } from '../tileMakers'
+import {
+  duplicateTilePrompt, hasChange, newTilePrompt, quickChanges, tileSchedules, toggleChange, type TileSchedule,
+} from '../shared/tileMaking'
+import { newLead } from '../shared/tileRequests'
+import { get, toast, useHQ } from '../store'
+import { Dialog, Select, Spinner, useResource } from './ui'
 
 export type TileForm =
   | { kind: 'new'; description?: string }
@@ -44,6 +53,8 @@ type Props = {
   busy: boolean
   error: string
   protect: (kind?: string) => void
+  /** The Favorites page that asked for a new tile. It goes there when it is ready. */
+  favoritePage?: string
 }
 
 const sources = ['Ask a Bot', 'Live data', 'Files'] as const
@@ -59,14 +70,18 @@ export function TileEditor({
   ownerIds,
   save,
   close,
-  busy,
+  busy: saving,
   error,
   protect,
+  favoritePage,
 }: Props) {
-  const [format, formatAs] = useState<NativeFormat>('auto')
+  const [format, formatAs] = useState<NativeFormat | 'scheduled'>('auto')
+  const [updates, updateEvery] = useState<TileSchedule>('auto')
+  const [sending, wait] = useState(false)
   const [source, connect] = useState<LiveSource>('usage')
   const bots = useHQ((s) => s.bots).filter((b) => !b.members && !b.hidden && (!ownerIds || ownerIds.includes(b.id)))
-  const threads = useHQ((s) => s.threads)
+  const drawn = useHQ((s) => !!sourceKey && s.prefs.tilePreviews.includes(sourceKey))
+  const online = useHQ((s) => s.status === 'online' && !s.host?.readOnly)
   const pin = 'pin' in form ? form.pin : undefined
   const isPage = 'page' === form.kind || form.kind === 'removePage'
   const remove = form.kind === 'unpin' || form.kind === 'removePage'
@@ -85,49 +100,38 @@ export function TileEditor({
   )
   const [link, changeLink] = useState('')
   const [file, picked] = useState('')
-  const [path, select] = useState('')
+  const [shared, select] = useState<SharedFile>()
   const [ask, describe] = useState(form.kind === 'new' ? form.description ?? '' : '')
   const [failure, fail] = useState('')
+  const busy = saving || sending
   const live = mode === 'Live data'
   const fromChat = mode === 'From chat'
   const varying = form.kind === 'change' || form.kind === 'duplicate'
   const asking = varying || (form.kind === 'new' && mode === 'Ask a Bot')
+  // The Bot makes, schedules and pins these by itself. Other formats are reviewed in chat first.
+  const making = varying || (asking && format === 'scheduled')
   const ownerProfile = bots.find((b) => b.id === (varying ? form.pin.profile : profile))
   const fromLink = mode === 'Web link'
+  // How often the tile is kept fresh, when a job does it. The change can be asked for without knowing.
+  const status = useResource(async () => {
+    if (!varying) return
+    const jobs = await tileJobs(form.pin.profile)
+    const job = jobs.find((row) => row.job_id === form.pin.jobId) ?? suggestedSchedule(form.pin.value, jobs)
+    return job && (pausedJob(job) ? uiText('Updates paused') : uiText('Updates: %@').replace('%@', () => job.schedule || uiText('Scheduled')))
+  }, [varying])
   const dirty =
     name !== initialName ||
     symbol !== (existing?.symbol || '') ||
     size !== (pin?.size ?? 'small') ||
     page !== initialPage ||
-    !!(link || file || path || ask || format !== 'auto')
+    !!(link || file || shared || ask || format !== 'auto')
   useLayoutEffect(() => {
     if (dirty) {
       protect(isPage ? 'page name' : 'tile')
       return () => protect()
     }
   }, [dirty, isPage, protect])
-  const choices = useMemo(() => {
-    const byPath = new Map<string, { path: string; name: string; sid: string; title: string }>()
-    if (form.kind === 'new' && fromChat)
-      for (const t of Object.values(threads)) {
-        if (t.profile !== profile || !t.sid) continue
-        for (const m of t.rows) {
-          if (m.delivery || !['assistant', 'user'].includes(m.role)) continue
-          for (const item of [...(m.files ?? []), ...fileLinks(m.text)]) {
-            if (item.path && item.mime !== 'inode/directory' && !item.roomFile)
-              byPath.set(item.path, {
-                path: item.path,
-                name: item.name,
-                sid: t.sid,
-                title: t.title || 'Chat',
-              })
-          }
-        }
-      }
-    return [...byPath.values()].reverse()
-  }, [form.kind, threads, profile, fromChat])
-  const chat = choices.find((v) => v.path === path)
-  const value = fromLink ? link.trim() : fromChat ? chat?.path : file
+  const value = fromLink ? link.trim() : fromChat ? shared?.value : file
   const canSave =
     ((form.kind !== 'new' && !varying) || !!ownerProfile) &&
     (remove ||
@@ -152,46 +156,44 @@ export function TileEditor({
       fail(errorText(e))
     }
   }
+  async function make() {
+    const what = ask.trim()
+    wait(true)
+    fail('')
+    try {
+      if (form.kind === 'change')
+        await changeTile(form.pin, { pages, previewKeys: { [form.pin.id]: sourceKey ?? '' } }, what)
+      else if (form.kind === 'duplicate') {
+        const name = tileName(form.pin), path = form.pin.value
+        await makeTile({ profile: form.pin.profile, kind: 'duplicate', sourceKey, page, size,
+          maker: { name, path, what }, prompt: duplicateTilePrompt(path, name, what, size) })
+      } else await makeTile({ profile, kind: 'new', page, size, maker: { what }, favoritePage,
+        prompt: newTilePrompt(what, size === 'small' ? undefined : size, updates) })
+      toast(uiText(form.kind === 'change' ? '%@ is changing your tile' : '%@ is making your tile').replace('%@', () => ownerProfile!.name))
+      protect()
+      close()
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      wait(false)
+    }
+  }
   function submit() {
     if (!canSave || busy) return
     const fields = { page, title: name, size }
     if (live) return void save({ action: 'live', profile, source, ...fields })
-    if (asking) {
-      const path = JSON.stringify(pin?.value)
-      const request =
-        form.kind === 'change'
-          ? 'Revise the existing HTML dashboard tile at ' + path + ' in place. Apply these changes: '
-          : form.kind === 'duplicate'
-            ? 'Make a new, separate HTML dashboard tile based on ' +
-              path +
-              '. Keep the original untouched. For the new copy: '
-            : 'Create a dashboard tile for '
+    if (making) return void make()
+    if (asking && format !== 'scheduled') {
       const text =
-        request +
-        ask
-          .trim()
-          .concat(
-            '. ',
-            varying
-              ? 'Keep the current document format and update its data and static fallback together. For managed tiles use tiles_get, then tiles_update with the current revision for edits or tiles_create for a new copy.'
-              : tileInstructions(format),
-            ' Design for the ',
-          ) +
+        newLead +
+        ask.trim() +
+        '. ' +
+        tileInstructions(format) +
+        ' Design for the ' +
         tileSizes[size].toLowerCase() +
         ' size. Do not schedule updates or pin anything. Return each finished file as a MEDIA attachment so I can review it in HQ Bot.'
       protect()
-      if (
-        !requestTile(
-          {
-            profile: pin?.profile || profile,
-            kind: form.kind === 'change' || form.kind === 'duplicate' ? form.kind : 'new',
-            sourceKey,
-            page,
-            size,
-          },
-          text,
-        )
-      ) {
+      if (!requestTile({ profile, kind: 'new', sourceKey, page, size }, text, favoritePage)) {
         protect('tile')
         fail(get().notice || 'Finish this Bot’s unsent chat before creating a new draft.')
       }
@@ -204,10 +206,10 @@ export function TileEditor({
             ...fields,
             action: 'pin',
             profile,
-            link: fromLink,
+            link: fromLink || (fromChat && !!shared?.link),
             value,
-            sessionId: chat?.sid,
-            sessionTitle: chat?.title,
+            sessionId: fromChat ? shared?.sid : undefined,
+            sessionTitle: fromChat ? shared?.title : undefined,
           })
         return
       case 'edit':
@@ -235,7 +237,9 @@ export function TileEditor({
         : pin
           ? 'Edit tile'
           : 'Add Tile'
-  const action = asking
+  const action = making
+    ? uiText(form.kind === 'change' ? 'Change' : form.kind === 'duplicate' ? 'Duplicate' : 'Make')
+    : asking
     ? 'Review in chat'
     : remove
       ? isPage
@@ -253,7 +257,8 @@ export function TileEditor({
       header
       label={heading}
       className={form.kind === 'new' ? 'tile-editor tile-create' : 'tile-editor'}
-      onClose={close}
+      // A refused ask is shown here, so the sheet waits for the answer.
+      onClose={() => { if (!sending) close() }}
       footer={
         <>
           <button className="secondary" disabled={busy} onClick={close}>
@@ -261,7 +266,7 @@ export function TileEditor({
           </button>
           <button
             className={remove ? 'secondary danger' : 'primary'}
-            disabled={!canSave || busy}
+            disabled={!canSave || busy || (making && !online)}
             onClick={submit}
           >
             {busy ? <Spinner /> : action}
@@ -334,23 +339,43 @@ export function TileEditor({
           <>
             {varying && pin && (
               <>
+                <div className="tile-changing" role="group" aria-label={tileName(pin)}>
+                  <TileFace pin={pin} show={drawn} />
+                  <div>
+                    <strong>{tileName(pin)}</strong>
+                    {ownerProfile && <span><Face bot={ownerProfile} size={18} still />{ownerProfile.name}</span>}
+                    {status.value && <small><CalendarClock size={13} aria-hidden="true" />{status.value}</small>}
+                  </div>
+                </div>
                 {!ownerProfile && <p className="error" role="alert">{uiText("Bot unavailable")}</p>}
-                <p className="hint">
-                  {form.kind === 'change'
-                    ? 'Ask the Bot to edit this file in place. Save a version first to keep the current design.'
-                    : 'Ask the Bot to create a separate file and leave the original untouched.'}
-                </p>
                 <label className="field-label" htmlFor="tile-revise">
-                  What should change?
+                  {uiText(form.kind === 'change' ? 'What Should Change?' : 'How Should the New Tile Differ?')}
                 </label>
                 <textarea
                   className="field"
                   id="tile-revise"
-                  rows={4}
+                  rows={3}
                   value={ask}
                   data-focus
+                  placeholder={uiText(form.kind === 'change' ? 'For example: make it a bar chart and add last month' : 'For example: show expenses instead of revenue')}
                   onChange={(e) => describe(e.target.value)}
                 />
+                <span className="field-label">{uiText('Quick Changes')}</span>
+                <div className="tile-quick" role="group" aria-label={uiText('Quick Changes')}>
+                  {quickChanges.map(([label, words]) => (
+                    <button key={label} type="button" className="pill small" title={uiText(words)}
+                      aria-pressed={hasChange(ask, words)} onClick={() => describe(toggleChange(words, ask))}>
+                      {uiText(label)}
+                    </button>
+                  ))}
+                </div>
+                {ownerProfile && <p className="hint">
+                  {uiText(form.kind === 'change'
+                    ? '%@ changes it in a new chat. The tile stays where it is and shows it’s being changed, then it’s drawn again when it’s done.'
+                    : '%@ copies this tile’s style into a new tile in a separate chat. The original tile stays untouched.')
+                    .replace('%@', () => ownerProfile.name)}
+                  {form.kind === 'change' && ' ' + uiText('HQ keeps the current design in Versions.')}
+                </p>}
               </>
             )}
             {!pin && (
@@ -372,7 +397,8 @@ export function TileEditor({
                       onChange={(e) => describe(e.target.value)}
                     />
                     <p className="hint">
-                      Review the draft in chat before sending. Pin the result from the reply.
+                      {making ? uiText('The Bot creates and pins a scheduled HTML tile.')
+                        : 'Review the draft in chat before sending. Pin the result from the reply.'}
                     </p>
                   </>
                 ) : live ? (
@@ -417,7 +443,7 @@ export function TileEditor({
                       aria-pressed={bot.id === profile}
                       title={bot.name}
                       onClick={() => {
-                        if (profile !== bot.id) select('')
+                        if (profile !== bot.id) select(undefined)
                         owner(bot.id)
                       }}
                     >
@@ -447,9 +473,9 @@ export function TileEditor({
                       <Select
                         label={uiText("Tile format")}
                         value={format}
-                        options={Object.entries(nativeFormats)}
+                        options={[...Object.entries(nativeFormats), ['scheduled', uiText('HTML with updates')]]}
                         change={(value) => {
-                          const next = value as NativeFormat
+                          const next = value as NativeFormat | 'scheduled'
                           formatAs(next)
                           if (next === 'report') resize('extraLarge')
                           else if (['chart', 'metrics', 'list', 'email'].includes(next))
@@ -457,6 +483,11 @@ export function TileEditor({
                         }}
                       />
                     </div>
+                    {making && <div className="tile-choice">
+                      <span>{uiText('Updates')}</span>
+                      <Select label={uiText('Tile updates')} value={updates} change={updateEvery}
+                        options={tileSchedules.map(([id, name]) => [id, uiText(name)])} />
+                    </div>}
                   </>
                 ) : live ? null : fromLink ? (
                   <>
@@ -477,24 +508,7 @@ export function TileEditor({
                     )}
                   </>
                 ) : fromChat ? (
-                  <div className="tile-choice">
-                    {choices.length ? (
-                      <>
-                        <span>{uiText("Chat file")}</span>
-                        <Select
-                          label={uiText("Chat file")}
-                          value={path}
-                          change={select}
-                          options={[
-                            ['', uiText("Choose a file")],
-                            ...choices.map((c): [string, string] => [c.path, c.name + ' · ' + c.title]),
-                          ]}
-                        />
-                      </>
-                    ) : (
-                      <small>{uiText("Open a chat with a shared file to find it here.")}</small>
-                    )}
-                  </div>
+                  ownerProfile && <SharedFiles key={ownerProfile.id} bot={ownerProfile} chosen={shared?.value ?? ''} choose={select} />
                 ) : (
                   <button className="secondary tile-pick" onClick={pick}>
                     <FolderOpen size={16} />
@@ -520,10 +534,10 @@ export function TileEditor({
                 />
               </>
             )}
-            <div className="tile-choice">
+            {form.kind !== 'change' && <div className="tile-choice">
               <span>{uiText("Size")}</span>
               <Select label={uiText("Tile size")} value={size} options={sizes} change={(v) => resize(v as TileSize)} />
-            </div>
+            </div>}
             {!varying && (pin || pages.length > 1) && (
               <div className="tile-choice">
                 <span>{uiText("Page")}</span>
@@ -544,7 +558,7 @@ export function TileEditor({
         )}
         {(failure || error) && (
           <p role="alert" className="error">
-            {failure || error}
+            {errorWords(failure || error)}
           </p>
         )}
       </div>

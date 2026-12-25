@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { errorText } from '../shared/identity'
+import { noteList } from '../moreDetails'
 import { legacyMetrics, parseDashboard, type Dashboard, type TileUsage } from '../shared/dashboard'
 import { tileReference, tileSource, type Tile, type TileBoard } from '../shared/tiles'
 import { tileJobs } from '../tileSchedules'
@@ -12,7 +13,9 @@ export function useTileBoard(revision?: number) {
   const resource = useResource(() => window.hq.call('tiles', { action: 'list' }), [revision])
   const [board, store] = useState<TileBoard>()
   useEffect(() => {
-    if (resource.value) store(resource.value)
+    if (!resource.value) return
+    store(resource.value)
+    noteList({ board: resource.value })
   }, [resource.value])
   return { ...resource, board, store }
 }
@@ -109,8 +112,8 @@ const pending = new Map<string, { task: Promise<ReadResult>; waiting: Set<() => 
 function drain() {
   while (running < 3 && queue.length) queue.shift()!()
 }
-async function readTile(pin: Tile, wanted: () => boolean) {
-  const file = await window.hq.call('tilePreview', tileReference(pin))
+export async function readTile(pin: Tile, wanted: () => boolean, quiet = false) {
+  const file = await window.hq.call('tilePreview', { ...tileReference(pin), ...(quiet && { quiet }) })
   if (!wanted()) throw Error('Preview closed.')
   let data: Dashboard | undefined
   if (file.type === 'text' && /\.html?$/i.test(file.name)) {

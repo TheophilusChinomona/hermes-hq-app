@@ -71,7 +71,12 @@ test('check a closed gateway until quit, restore the owning draft and stop on ac
     expect(JSON.stringify(await cached())).not.toMatch(
       /Private Studio|jasper-main|through|markers|Keep in Studio/,
     )
-    expect(studio.calls.slice(remoteCalls).map((c) => c.method)).toEqual(['profiles.list'])
+    // The check reads status and the finished turn. It never opens a chat.
+    const reads = studio.calls.slice(remoteCalls).map((c) => c.method)
+    expect(reads).toContain('profiles.list')
+    const connecting = ['client.capabilities', 'runtime.describe']
+    const allowed = [...connecting, 'profiles.list', 'session.active_list', 'session.transcript']
+    expect(reads.filter((m) => !allowed.includes(m))).toEqual([])
     await page.evaluate((id) => window.hq.call('gatewayUse', { id, profile: 'jasper' }), id)
     await expect.poll(() => app.windows().length).toBe(2)
     const reopened = app.windows().find((w) => w !== page)!
@@ -85,6 +90,54 @@ test('check a closed gateway until quit, restore the owning draft and stop on ac
     expect(await cached()).toBeUndefined()
     await expect.poll(() => studio.gateway.clients.size).toBe(0)
     expect([...studio.calls, ...server.calls].some((c) => c.method === 'prompt.submit')).toBe(false)
+  } finally {
+    for (const socket of studio.gateway.clients) socket.terminate()
+    studio.gateway.close()
+  }
+})
+
+test('a closed gateway still posts a reply alert, and its click opens that window', async ({
+  hq: { app, page },
+}) => {
+  test.setTimeout(150000)
+  const studio = new Fixture()
+  type Posted = typeof globalThis & { posted: Electron.Notification[]; studioAttempts: number }
+  try {
+    await installStudio(app, studio)
+    await app.evaluate(({ Notification }) => {
+      const state = globalThis as Posted
+      state.studioAttempts = 1
+      state.posted = []
+      Notification.isSupported = () => true
+      Notification.prototype.show = function () {
+        state.posted.push(this)
+      }
+    })
+    await jasper(page)
+    await page.evaluate((address) => window.hq.call('gatewayAdd', { address, name: 'Studio' }), base)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const remote = app.windows().find((w) => w !== page)!
+    await jasper(remote)
+    await remote.evaluate(() => window.hq.call('gatewayBackground', { enabled: true }))
+    const before = studio.calls.length
+    await remote.close()
+    await expect.poll(() => studio.calls.slice(before).some((c) => c.method === 'profiles.list')).toBe(true)
+    await page.waitForTimeout(1000)
+    studio.profiles.find((b) => b.name === 'jasper')!.canonical_session = {
+      id: 'jasper-main',
+      last_active: Date.now() + 60000,
+      preview: 'Private Studio message',
+    }
+    await app.evaluate(({ powerMonitor }) => {
+      powerMonitor.emit('resume')
+    })
+    const posted = () => app.evaluate(() => (globalThis as Posted).posted.map((a) => [a.title, a.body]))
+    // Previews are off, so the alert does not carry the message.
+    await expect.poll(posted, { timeout: 40000 }).toEqual([['Jasper', 'New reply']])
+    await app.evaluate(() => (globalThis as Posted).posted[0].emit('click', {} as Electron.Event))
+    await expect.poll(() => app.windows().length).toBe(2)
+    const reopened = app.windows().find((w) => w !== page)!
+    await expect(reopened.locator('.chat-title')).toContainText('Jasper', { timeout: 20000 })
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()
     studio.gateway.close()

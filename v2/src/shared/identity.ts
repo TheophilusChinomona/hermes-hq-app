@@ -1,3 +1,4 @@
+import { filedAsPinned, shownSection } from './pinnedSection'
 import type {
   CanonicalProfileRow,
   CanonicalSessionListRow,
@@ -92,9 +93,11 @@ export function toBot(row: CanonicalProfileRow): Bot {
     primary:main||row.is_default===true,
     name: identity.name,
     description: identity.role ?? '',
-    section: string(meta.sectionName).trim() || 'Unassigned',
-    pinned: main || meta.pinned === true,
-    hidden: !main && meta.hidden === true,
+    section: shownSection(meta)?.name || 'Unassigned',
+    // The default Bot starts pinned. Unpinning, moving or hiding it is a choice like any other Bot's.
+    pinned: (main ? meta.pinned !== false : meta.pinned === true) || filedAsPinned(meta),
+    hidden: meta.hidden === true,
+    ...(meta.screenAutoOpen === false ? { computerAlert: false } : {}),
     color: normalizedColor(meta.color || (main ? swatches.White : ''), id),
     shape: basic || (main ? 'blob' : shapes[hash(id) % shapes.length]),
     head,
@@ -143,6 +146,14 @@ export function roomAuthor(room: Bot | undefined, actor: RoomActor) {
   return { id: key, profile: key, name: actor.display_name }
 }
 
+/** iPhone names a group the app runs by its own key, and one a gateway hosts by its owner and id. */
+function roomKey(room: Room) {
+  if (room.authority_gateway_id !== 'this-app') return 'gw:default/' + room.room_id
+  return string(record(room).appKey) || undefined
+}
+export const isRoomKey = (bot: Pick<Bot, 'id' | 'roomKey'>, key: string) =>
+  bot.id === key || bot.id === 'room:' + key || bot.roomKey === key
+
 export function roomBot(room: Room): Bot {
   const seats = room.members.map((member, index) => {
     const profile = localMemberProfile(member)
@@ -155,6 +166,7 @@ export function roomBot(room: Room): Bot {
     id: 'room:' + room.room_id,
     name: room.name,
     appRoom:room.authority_gateway_id==='this-app'&&room.room_id.startsWith('hq-app-'),
+    roomKey: roomKey(room),
     image:typeof record(room).appPhoto==='string'&&/^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/=]{1,24000}$/.test(string(record(room).appPhoto))?string(record(room).appPhoto):undefined,
     members: seats.map(({ key }) => key),
     roomRevision: room.revision,

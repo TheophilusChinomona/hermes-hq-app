@@ -4,9 +4,12 @@ import { CombinedTasks } from './CombinedTasks'
 import { PageHeading } from './PageHeading'
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Maximize2, Search, SquarePen } from 'lucide-react'
+import { startFiltered } from '../filteredStart'
 import { guardWorkspace, modal, navigate, openAgent, openSessionDraft, set, settings, startDraft, useHQ } from '../store'
 import type { Bot, Thread } from '../shared/types'
-import { destinations, type Workspace } from '../workspace'
+import type { Workspace } from '../workspace'
+import { workspaceLabel } from '../workspaceLabel'
+import { ClawSections } from './agent/ClawSections'
 import type { FeatureProps } from './agent/AgentHub'
 import { Inbox, Projects } from './agent/Projects'
 import { Conversation } from './agent/Conversation'
@@ -67,7 +70,7 @@ export default function WorkPage({
     if (page === 'sessions' && bot) return
     title.current?.focus({ preventScroll: true })
   }, [page])
-  const label = uiText(destinations[page].label)
+  const label = workspaceLabel(route)
   function content(bot: Bot) {
     const props: FeatureProps = {
       bot,
@@ -80,12 +83,14 @@ export default function WorkPage({
       invalidate: () => {},
     }
     switch (page) {
+      case 'openclaw':
+        return <ClawSections key={bot.id} work profile={bot.id} initial={route.section} protect={protect} go={props.go} />
       case 'sessions':
         return <Sessions bot={bot} panel={panel} />
       case 'terminal':
         return <ShellPage/>
       case 'quick-actions':
-        return <QuickActions bot={bot}/>
+        return <QuickActions bot={bot} protect={protect}/>
       case 'board':
         return <TaskBoard {...props} workspace />
       case 'jobs':
@@ -135,7 +140,7 @@ export default function WorkPage({
             <select
               value={bot?.id || ''}
               aria-label={uiText("Workspace Bot")}
-              onChange={(e) => navigate(page, e.target.value)}
+              onChange={(e) => page === 'openclaw' ? openAgent('system', route.section?.split('/')[0], e.target.value) : navigate(page, e.target.value)}
             >
               {!bot && (
                 <option value="" disabled>
@@ -159,7 +164,7 @@ export default function WorkPage({
             className="sessions-new"
             label={uiText("New chat")}
             disabled={recording}
-            onClick={() => panel ? openSessionDraft() : askProject ? modal('newChatWith', bot.id) : startDraft(bot.id, '', undefined, true)}
+            onClick={() => startFiltered() ? undefined : panel ? openSessionDraft() : askProject ? modal('newChatWith', bot.id) : startDraft(bot.id, '', undefined, true)}
           />
         )}
       </header>
@@ -186,11 +191,15 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
   const view = projects ? choice : 'Chats'
   const [visited, visit] = useState(false)
   const selection = useProjectSelection(projects)
+  const [total, count] = useState(0)
+  // The combined list of several gateways says nothing about what is new.
+  const unread = useHQ(s => s.gatewayTabs?.enabled) ? 0 : total
   const root = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (panel || document.querySelector('#workspace-more:popover-open')) return
     const section = root.current?.querySelector<HTMLElement>(':scope > div:not([hidden]):not(.sessions-tabs)')
-    const field = section?.querySelector<HTMLInputElement>('input[type="search"]')
+    // Inside a project the chats come first; its search field waits for a click.
+    const field = section?.querySelector('.project-heading') ? null : section?.querySelector<HTMLInputElement>('input[type="search"]')
     let target = field || section?.querySelector<HTMLElement>('[aria-current="true"]') || section?.querySelector('button')
     // Expanding a long project keeps the scroll position. Don't strand keyboard
     // focus on Back or a selected chat above the visible rows.
@@ -212,15 +221,16 @@ function Sessions({ bot, panel }: { bot: Bot; panel: boolean }) {
       {projects && (
         <div className="sessions-tabs segment-strip" role="group" aria-label={uiText("Session list")}>
           {(['Chats', 'Projects'] as const).map(name => (
-            <button key={name} data-session-list={name === 'Chats' ? '' : undefined} aria-pressed={view === name} onClick={() => {
+            <button key={name} data-session-list={name === 'Chats' ? '' : undefined} aria-pressed={view === name}
+              aria-label={uiText(name)} aria-description={name === 'Chats' && unread ? unread + ' ' + uiText('unread') : undefined} onClick={() => {
               if (name === 'Projects' && view === name) selection.setProject('')
               select(name)
               if (name === 'Projects') visit(true)
-            }}>{uiText(name)}</button>
+            }}>{uiText(name)}{name === 'Chats' && unread > 0 && <span className="tab-count" aria-hidden="true">{unread}</span>}</button>
           ))}
         </div>
       )}
-      <div hidden={view !== 'Chats'}><WorkspaceChats visible={view === 'Chats'} /></div>
+      <div hidden={view !== 'Chats'}><WorkspaceChats visible={view === 'Chats'} onUnread={count} /></div>
       {projects && visited && <div hidden={view !== 'Projects'}><ChatProjects bot={bot} {...selection} workspace visible={view === 'Projects'} /></div>}
     </div>
   )

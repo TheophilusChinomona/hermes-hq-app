@@ -1,0 +1,86 @@
+.arrival {
+  width: 420px;
+}
+.arrival-scene {
+  position: relative;
+  height: 210px;
+  flex: none;
+  overflow: hidden;
+  border-radius: inherit;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.arrival-scene img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 88%;
+}
+.arrival-face {
+  position: absolute;
+  inset: auto 0 18px;
+  display: flex;
+  justify-content: center;
+}
+.arrival .dialog-body {
+  padding: 20px 24px;
+  text-align: center;
+}
+.arrival h2 {
+  font-size: var(--type-title);
+  margin-bottom: var(--gap-standard);
+}
+.arrival ul {
+  list-style: none;
+  display: inline-grid;
+  gap: var(--gap-compact);
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+.arrival li {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+}
+.arrival li svg {
+  flex: none;
+  color: var(--accent-ink);
+}
+.arrival-others {
+  margin-top: 18px;
+  display: grid;
+  justify-items: center;
+  gap: var(--gap-compact);
+  color: var(--muted);
+}
+.arrival-others > span {
+  display: flex;
+  gap: var(--gap-standard);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .arrival-scene img {
+    animation: arrival-dawn 1800ms var(--ease-out) both;
+  }
+  .arrival-face {
+    animation: arrival-rise 900ms var(--ease-out) 350ms both;
+  }
+  .arrival .dialog-body > * {
+    animation: enter-up 420ms var(--ease-out) 900ms both;
+  }
+  .arrival .arrival-others {
+    animation-delay: 1250ms;
+  }
+}
+@keyframes arrival-dawn {
+  from {
+    transform: scale(1.18) translateY(6%);
+    opacity: 0.35;
+  }
+}
+@keyframes arrival-rise {
+  from {
+    transform: translateY(130px) scale(0.72);
+    opacity: 0;
+  }
+}

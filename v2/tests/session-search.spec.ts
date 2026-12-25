@@ -56,8 +56,8 @@ test('message search shows only visible matches in their Bot, restores the query
   const draft=page.locator('#composer')
   await draft.fill('A note for Jasper')
   const {list,field}=await open(app,page)
+  // Return would open the first match. The search runs on its own.
   await field.fill('hazel')
-  await field.press('Enter')
   const rows=list.locator('.session-conversation')
   await expect(rows).toHaveCount(3)
   await expect(list.locator('mark')).toHaveText(['hazel','hazel','hazel'])

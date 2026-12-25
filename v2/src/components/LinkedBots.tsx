@@ -8,6 +8,7 @@ import { errorText, normalizedColor } from '../shared/identity'
 import { matchWords } from '../shared/agent'
 import type { GatewaySection } from '../shared/gateways'
 import { linkChoices, type LinkChange, type LinkedBot, type LinkedTarget } from '../shared/linkedBots'
+import { hasLinkedDrafts, keepLinkedDrafts } from '../linkedDrafts'
 import { get, modal, set, toast, useHQ } from '../store'
 import { Face } from './Face'
 import { GatewaySignIn } from './GatewaySignIn'
@@ -24,7 +25,14 @@ export function openLinkedBot(id: string, profile: string, directory = false, of
   modal('linkedChat')
 }
 
-export function openLinkedProfile({ id, profile }: LinkedTarget, action: 'edit' | 'info') {
+/** Info and editors for a linked Bot, over whatever is open here. */
+export function openLinkedProfile({ id, profile }: LinkedTarget, page: 'edit' | 'info' | 'face') {
+  if (get().modal === 'search') modal()
+  set({ linkedProfile: { id, profile, page } })
+}
+
+/** The same Bot in its own gateway's window, for what can't be changed from here. */
+export function openLinkedSource({ id, profile }: LinkedTarget, action: 'edit' | 'info') {
   if (get().modal === 'search') modal()
   void window.hq.call('linkedBots', { [action]: { id, profile } }).catch(toast)
 }
@@ -45,6 +53,9 @@ export function useRefreshLinkedBots() {
         if (live && (sources.length || JSON.stringify(sources) !== JSON.stringify(get().linkedBots))) {
           set({ linkedBots: sources })
         }
+        // A removed or signed-out gateway takes the words typed to its Bots along.
+        if (live && hasLinkedDrafts())
+          keepLinkedDrafts((await window.hq.call('gatewayList', undefined)).gateways.map((g) => g.id))
       } catch {
         // Keep the last labels while the saved directory is locked.
       }
@@ -187,12 +198,21 @@ export function LinkedBotsDialog({
     if (!matches.length && !matchWords(label, q)) return null
     let all = prior?.all === true
     const selected = new Set(prior?.bots.filter((bot) => bot.individual).map((bot) => bot.profile))
+    const excluded = new Set(prior?.excluded)
     for (const edit of pending) {
       if (edit.id !== source.id) continue
-      if (edit.profile === undefined) all = edit.enabled
-      else if (edit.enabled) selected.add(edit.profile)
+      if (edit.unavailable) selected.clear()
+      else if (edit.profile === undefined) {
+        all = edit.enabled
+        excluded.clear()
+      } else if (all) {
+        if (edit.enabled) excluded.delete(edit.profile)
+        else excluded.add(edit.profile)
+      } else if (edit.enabled) selected.add(edit.profile)
       else selected.delete(edit.profile)
     }
+    // A fresh list already drops Bots that are gone, and one that is only out of reach may come back.
+    const unavailable = !all && source.state === 'offline' && source.signedOut ? selected.size : 0
     const change = (enabled: boolean, profile?: string) =>
       void updateLinks({ id: source.id, profile, enabled })
     return (
@@ -208,7 +228,7 @@ export function LinkedBotsDialog({
         {claw && (
           <Row
             className="gateway-description"
-            detail={uiText("Include future Bots. Turn off to return to your individual choices.")}
+            detail={uiText("Include future Bots, except the ones you turn off.")}
             right={
               <Toggle
                 label={'All Bots from ' + source.name}
@@ -229,8 +249,8 @@ export function LinkedBotsDialog({
             right={
               <Toggle
                 label={bot.name + ' · @' + bot.profile + ' · ' + source.name}
-                on={all || selected.has(bot.profile)}
-                disabled={all || closing}
+                on={all ? !excluded.has(bot.profile) : selected.has(bot.profile)}
+                disabled={closing}
                 change={(on) => change(on, bot.profile)}
               />
             }
@@ -238,6 +258,11 @@ export function LinkedBotsDialog({
             {bot.name}
           </Row>
         ))}
+        {unavailable > 0 && (
+          <Row action={closing ? undefined : () => void updateLinks({ id: source.id, enabled: false, unavailable: true })}>
+            {uiText("Remove unavailable links (%@)").replace('%@', String(unavailable))}
+          </Row>
+        )}
         {!bots.length && source.state !== 'connecting' && (
           <Row>
             {source.state === 'online' ? 'No visible Bots' : 'Refresh when the gateway is available.'}

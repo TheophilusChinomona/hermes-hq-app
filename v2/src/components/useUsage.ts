@@ -252,7 +252,7 @@ export function useUsage(
     live,
     async () => {
       const result = await readProfileCatalog(entry)
-      return { provider: result?.provider, providers: usageRows(result) }
+      return { provider: result?.provider, providers: entry.recall(usageRows(result), Date.now()) }
     },
     (value, now) => entry.acceptCatalog(value, now),
     sid,
@@ -388,6 +388,7 @@ export function useUsage(
         gauge: liveGauge,
         bars: settings ? undefined : balance,
         openRouter: router.value,
+        explain: !!settings,
         now,
       })
     : activePlanWindows(status.value?.groups ?? [], now)

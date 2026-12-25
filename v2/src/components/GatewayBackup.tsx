@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { Download, Upload, RotateCcw } from 'lucide-react'
 import type { GatewayBackupRequest, GatewayBackupReview } from '../shared/gatewayBackup'
@@ -121,12 +122,12 @@ export function GatewayBackup({ bot, invalidate, leave }: FeatureProps) {
             )}
             {status && (
               <p className="agent-banner" role="status">
-                {status}
+                {errorWords(status)}
               </p>
             )}
             {error && (
               <p className="danger" role="alert">
-                {error}
+                {errorWords(error)}
               </p>
             )}
             {review ? (

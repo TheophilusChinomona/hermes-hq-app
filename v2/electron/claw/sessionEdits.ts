@@ -86,11 +86,7 @@ export function sessionEdits(p: Page, s: Data, groups: Data[] | undefined, detai
       { grant: 'write', danger },
     )
   const group =
-    groups &&
-    groups.length &&
-    (!sessionGroup(s) || groups.some((g) => [g.name, g.id].includes(sessionGroup(s))))
-      ? categoryPicker(groups, sessionGroup(s))
-      : undefined
+    groups && (groups.length || sessionGroup(s)) ? categoryPicker(groups, sessionGroup(s)) : undefined
   const options = [
     !main && save(pinned(s) ? 'Unpin session' : 'Pin session', [], () => ({ pinned: !pinned(s) })),
     save(unread(s) ? 'Mark as read' : 'Mark as unread', [], () =>
@@ -194,7 +190,7 @@ export function sessionEdits(p: Page, s: Data, groups: Data[] | undefined, detai
         const next = keyOf(result)
         if (next === key || !sessionOf(next, agent))
           throw Error('The gateway did not identify the fork. Check your session list before retrying.')
-        p.wire.changedSession?.(next, 'new')
+        p.wire.changedSession?.(next, 'new', key)
         return { notice: 'Session forked.', next: detail(next) }
       },
       { grant: 'write' },

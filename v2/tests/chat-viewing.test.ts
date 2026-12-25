@@ -182,3 +182,15 @@ test('a remote cookie queue re-samples current visibility immediately before the
   await assert.rejects(pending)
   assert.equal(calls.length, 1)
 })
+
+test('linked modal uses the same selector and never reports its duplicate host chat', () => {
+  const s = state()
+  const linked = {profile:'jasper',session:'same-session',linked:{token:'fixture',scope:'scope',
+    owner:{account:'B',generation:'1',bot:'jasper',session:'same-session'}}}
+  const covered = {...s,modal:'linkedChat',linkedViewing:linked} as State
+  assert.deepEqual(viewingChats(covered,true),[linked])
+  assert.deepEqual(viewingChats({...covered,gatewayOpen:true},true),[])
+  assert.deepEqual(viewingChats(covered,false),[])
+  assert.deepEqual(viewingChats({...covered,linkedViewing:undefined},true),[])
+  assert.deepEqual(viewingChats({...s,linkedViewing:linked},true),[A])
+})

@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { learningGraph, spawnRows } from '../src/shared/gatewayTools'
+import {
+  createdByWord,
+  learningGraph,
+  spawnRows,
+  starShown,
+  starTitle,
+  usedLine,
+} from '../src/shared/gatewayTools'
 import { allowsQuery } from '../src/shared/readOnly'
 test('orphaned helpers, reused IDs and cycles cannot hide or duplicate a child', () => {
   const data = spawnRows([
@@ -32,4 +39,37 @@ test('Star Map keeps known records and undirected edges once', () => {
 test('read-only allows previews and rejects importing a coding chat', () => {
   assert.equal(allowsQuery('session.foreign.preview', { id: 'one' }), true)
   assert.equal(allowsQuery('session.foreign.import', { id: 'one' }), false)
+})
+
+test('Star Map says who made a skill and what state it is in, and filters by them', () => {
+  const { nodes } = learningGraph({
+    nodes: [
+      { id: 'a', createdBy: 'agent', state: 'stale', useCount: 3 },
+      { id: 'b', createdBy: 'learn' },
+      { id: 'c', createdBy: 'user', useCount: 1 },
+      { id: 'd', kind: 'memory', createdBy: 'agent', memorySource: 'profile' },
+      { id: 'e', createdBy: 'some-studio' },
+    ],
+  })
+  const ids = (filter: Parameters<typeof starShown>[1]) =>
+    nodes.filter((n) => starShown(n, filter)).map((n) => n.id)
+  assert.deepEqual(
+    [ids(''), ids('used'), ids('learned')],
+    [
+      ['a', 'b', 'c', 'd', 'e'],
+      ['a', 'c'],
+      ['a', 'b'],
+    ],
+  )
+  assert.deepEqual(
+    nodes.map((n) => n.state),
+    ['stale', 'active', 'active', 'active', 'active'],
+  )
+  assert.deepEqual(
+    nodes.map((n) => createdByWord(n.createdBy)),
+    ['Hermes', 'Taught by You', 'You', 'Hermes', 'Some Studio'],
+  )
+  assert.equal(nodes[3].profile, true)
+  assert.equal(starTitle('software-development'), 'Software Development')
+  assert.deepEqual([0, 1, 4].map(usedLine), ['Not used yet', 'Used 1 time', 'Used %@ times'])
 })

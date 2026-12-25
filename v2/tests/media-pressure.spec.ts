@@ -354,3 +354,35 @@ test('rapid switches release inline playback and keep large draft media and post
   expect(last.documents).toBeLessThanOrEqual(first.documents + 1)
   expect(sends(server)).toEqual([])
 })
+
+test('each Bot’s face is drawn for its alerts and its drawing is then let go', async ({ hq }) => {
+  const { app, page, server } = hq
+  await app.evaluate(({ nativeImage }) => {
+    const faces: number[] = ((globalThis as { drawnFaces?: number[] }).drawnFaces = [])
+    const read = nativeImage.createFromDataURL
+    nativeImage.createFromDataURL = (url) => {
+      const image = read(url)
+      const pixels = image.toBitmap()
+      let opaque = 0
+      for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 200) opaque++
+      faces.push(pixels.length ? opaque / (pixels.length / 4) : 0)
+      return image
+    }
+  })
+  await page.reload()
+  await expect(page.locator('#bot-list')).toBeVisible({ timeout: 30_000 })
+  const drawn = () => app.evaluate(() => (globalThis as { drawnFaces?: number[] }).drawnFaces!)
+  await expect.poll(async () => (await drawn()).length, { timeout: 30_000 }).toBe(server.profiles.length)
+  // Each picture holds its Bot, with clear corners around it.
+  for (const part of await drawn()) {
+    expect(part).toBeGreaterThan(0.3)
+    expect(part).toBeLessThan(1)
+  }
+  const client = await page.context().newCDPSession(page)
+  try {
+    await client.send('HeapProfiler.collectGarbage')
+    expect((await client.send('Memory.getDOMCounters')).documents).toBeLessThan(server.profiles.length)
+  } finally {
+    await client.detach()
+  }
+})

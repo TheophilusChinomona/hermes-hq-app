@@ -54,7 +54,7 @@ function repeatsCard(m: Message, group: Chunk | undefined, options: Options) {
 // show_first asks the model to explain before retrying. Keep the original
 // failure in Tool Calls, but omit this internal retry from chat.
 const contextHold = 'Context not shown yet. Always give brief context in chat before asking a question'
-function quietStep(m: Message) {
+export function quietStep(m: Message) {
   if (m.name === 'clarify' && m.toolFailed && !m.pending && !m.stopped) {
     const error = jsonRecord(m.result).error ?? m.result
     return typeof error === 'string' && error.startsWith(contextHold)
@@ -332,7 +332,10 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
   const asked = new Set<string>()
   let peer: Message | undefined
   let first = -1,
-    latest = -1
+    latest = -1,
+    // Rows of words since the latest wake. Tool work between a request and its
+    // answer says nothing about who the answer is for, however long it runs.
+    since = 0
   function reset() {
     first = latest = -1
     asked.clear()
@@ -382,6 +385,7 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
     if (finished || botDelivery(m)) {
       if (first < 0) first = i
       latest = i
+      since = 0
       peer = finished && m.update?.deliveryTarget === undefined ? undefined : m
       continue
     }
@@ -392,9 +396,10 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
       reset()
       continue
     }
+    since++
     if (
       peer &&
-      i - latest <= 8 &&
+      since <= 8 &&
       // A completed delivery can prompt a report for the person. Fold only
       // words addressed back to the teammate, even without the original tool call.
       (addressesBot(m.text, peer) || (peer.update?.deliveryTarget === undefined &&
@@ -403,7 +408,7 @@ function backgroundReplies(rows: Message[], options: Options, activeRun?: string
       // The peer context already proves the audience. Unlike progress prose,
       // a reply to another bot does not become owner-facing at 600 characters.
       fold.add(m)
-    } else if (!m.commentary && first >= 0 && latest > first) {
+    } else if (!options.busy && !m.commentary && first >= 0 && latest > first) {
       if (i - first <= 160) {
         for (let j = first + 1; j < latest; j++) {
           if (eligible(rows[j])) fold.add(rows[j])
@@ -449,7 +454,8 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
     if (!m?.update || !quiet.has(i))return g
     return {...g,message:{...m,update:{...m.update,question:false}}}
   })
-  if(options.busy)return prepared
+  // A busy chat does not make earlier, settled exchanges live again. The
+  // active admission and pending/delivery barriers below protect ongoing work.
   const foldedReplies = backgroundReplies(rows, options, activeRun)
   const output:Chunk[]=[]
   let bundle:Chunk[]=[]
@@ -462,7 +468,7 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
         if (!peers.has(key)) peers.set(key, m.author)
       }
     }
-    if(bundle.length<2 && !peers.size) output.push(...bundle)
+    if(bundle.length<2 && !peers.size && !bundle[0]?.message?.forBot) output.push(...bundle)
     else {
       const jobs=bundle.filter(g=>g.message?.update?.kind==='job').length
       const names=[...new Set(bundle.map(x=>x.message?.author).filter(Boolean))]
@@ -479,10 +485,13 @@ function quietHistory(groups: Chunk[], options:Options, rows:Message[], activeRu
     const g=prepared[i],m=g.message
     const update=m?.update
     const settledUpdate=update && !update.question && !update.attention && !['command','side','plugin'].includes(update.kind)
-    const incoming = botDelivery(m) || (m && foldedReplies.has(m))
+    const incoming = botDelivery(m) || (m && (m.forBot || foldedReplies.has(m)))
     const meaningfulStep=g.tools && g.tools.every(t=>!t.toolFailed&&!t.stopped&&!t.pending&&!['clarify','ask_to_act','draft_message','order_card','send_message'].includes(t.name||''))
     const fileOnly=g.cards?.every(c=>c.kind==='files') && options.changes!=='expanded' && !!prepared[i+1]?.message?.update&&!human(prepared[i+1]?.message)
-    const batchable=!g.saved && !barrier(m) && !m?.reaction && !m?.reactions?.length && (settledUpdate || incoming || meaningfulStep || fileOnly)
+    const batchable=!g.saved && !barrier(m) && !(activeRun && m?.run === activeRun) && !m?.update?.question &&
+      !g.tools?.some(t => (activeRun && t.run === activeRun) || t.pending || t.delivery) &&
+      !m?.reaction && !m?.reactions?.length && (!options.busy || incoming) &&
+      (settledUpdate || incoming || meaningfulStep || fileOnly)
     if(bundle.length && (!batchable || day(bundle[0])!==day(g)))flush()
     if(batchable)bundle.push(g)
     else output.push(g)

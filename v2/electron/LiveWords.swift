@@ -127,6 +127,12 @@ private func run(_ mode: String, _ locale: Locale) async throws {
 
 #if compiler(>=6.2) && canImport(Speech)
 if #available(macOS 26, *), CommandLine.arguments.count == 3 {
+    if CommandLine.arguments[1] == "languages" {
+        var offered: [Locale] = SpeechTranscriber.isAvailable ? await SpeechTranscriber.supportedLocales : []
+        offered += await DictationTranscriber.supportedLocales
+        send(["type":"languages","languages":offered.map { $0.identifier(.bcp47) }.joined(separator: " ")])
+        exit(0)
+    }
     do {
         let language = CommandLine.arguments[2]
         let locale = language == "system" ? Locale(identifier: Locale.preferredLanguages.first ?? Locale.current.identifier) : Locale(identifier: language)

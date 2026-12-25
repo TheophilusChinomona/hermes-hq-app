@@ -1,5 +1,5 @@
 import { cleanPreviewText } from '../src/hq/bot-preview'
-import { requestText, responseText } from '../src/shared/conversationText'
+import { requestDecision, requestText, responseText } from '../src/shared/conversationText'
 import { mediaWords } from '../src/shared/mediaText'
 import { hiddenMessage } from '../src/shared/displayContent'
 import { record, string } from '../src/shared/identity'
@@ -96,6 +96,10 @@ export function preview(row: Fields) {
 
 export function messageText(row: Fields, user: boolean) {
   return user ? requestText(textOf(row)) : reply(textOf(row))
+}
+
+export function messageDecision(row: Fields) {
+  return requestDecision(textOf(row))
 }
 
 export function toolArguments(row: Fields) {

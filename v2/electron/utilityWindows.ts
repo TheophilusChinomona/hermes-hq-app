@@ -1,7 +1,8 @@
+import { say } from './dialogText'
 import { BrowserWindow, dialog, nativeTheme, systemPreferences, type WebContents } from 'electron'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { inlinePageURL } from '../src/shared/inlinePage'
+import { guardFrames } from './inlinePage'
 import { titleAction } from './desktopMenu'
 
 import {
@@ -48,6 +49,7 @@ export function reachesUtilities(event: import('../src/shared/types').DesktopEve
     case 'refresh': return !!event.tasks
     case 'clawChange': case 'clawProgress': case 'remoteTasks': case 'serviceChanged': case 'gatewaySwitching':
     case 'attachmentLimit': case 'hardware': case 'macPushChanged': case 'guideBookmark':
+    case 'hermesUpdates': case 'addOns': case 'browserActivity':
     // Tool rules can be open in the separate Settings window.
     case 'userDeviceChanged': return true
     default: return false
@@ -95,6 +97,11 @@ export class UtilityWindows {
   }
   // Packets are only sent to the owning view. The parent is the fallback
   // when the OS did not grant us a window.
+  /** The person has this viewer in front of them. */
+  watching(kind: ViewerKind, profile: string) {
+    const child = this.viewer(kind)
+    return child?.view.profile === profile && child.win.isVisible() && child.win.isFocused()
+  }
   route(kind: ViewerKind, channel: 'hq:screen' | 'hq:event', packet: unknown) {
     const target = this.viewer(kind)
     if (!target) return false
@@ -133,9 +140,9 @@ export class UtilityWindows {
     return (
       dialog.showMessageBoxSync(win, {
         type: 'question',
-        message,
-        detail: 'Unsaved changes in the separate windows will be discarded.',
-        buttons: ['Keep editing', 'Discard changes'],
+        message: say(message),
+        detail: say('Unsaved changes in the separate windows will be discarded.'),
+        buttons: [say('Keep editing'), say('Discard changes')],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
@@ -188,7 +195,7 @@ export class UtilityWindows {
         child.win.close()
         return
       case 'focusOwner':
-        if (q.intent.type !== 'tasksChanged' && q.intent.type !== 'preferences') {
+        if (!['tasksChanged', 'preferences', 'planTaken'].includes(q.intent.type)) {
           if (owner.isMinimized()) owner.restore()
           owner.show()
           owner.focus()
@@ -231,7 +238,7 @@ export class UtilityWindows {
     const main = owner.getNormalBounds()
     const bot = view.bots.find((b) => b.id === view.profile)
     const title =
-      view.kind === 'file' ? view.preview.name : titles[view.kind] + (viewer ? ' · ' + bot?.name : '')
+      view.kind === 'file' ? view.preview.name : say(titles[view.kind]) + (viewer ? ' · ' + bot?.name : '')
     const win = new BrowserWindow({
       title: title + ' · ' + owner.title,
       width: viewer ? main.width : view.kind === 'settings' ? 1010 : 900,
@@ -246,6 +253,8 @@ export class UtilityWindows {
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,
+        // Runs the preload in frames too, where it only removes WebRTC.
+        nodeIntegrationInSubFrames: true,
         webviewTag: false,
         disableDialogs: true,
         additionalArguments: ['--hq-utility=' + view.kind],
@@ -262,13 +271,7 @@ export class UtilityWindows {
     web.on('will-frame-navigate', (event) => {
       if (event.isMainFrame) {
         if (event.url !== indexURL) event.preventDefault()
-      } else if (
-        event.url !== inlinePageURL &&
-        event.url !== 'about:srcdoc' &&
-        event.url !== 'about:blank'
-      ) {
-        event.preventDefault()
-      }
+      } else guardFrames(event)
     })
     web.on('will-attach-webview', (e) => e.preventDefault())
     win.on('page-title-updated', (e) => e.preventDefault())

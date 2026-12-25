@@ -7,6 +7,8 @@ import { openBrowser,update, useHQ } from '../store'
 import { Button } from './ui'
 import { Bubble, ToolGroup } from './Message'
 import { ResultCards } from './ResultCards'
+import { LockedChat } from './LockedChat'
+import { PreviewRow, usePreviews } from './PreviewSuggestions'
 
 export function ActivityGroup({group,chatKey,inThread}:{group:Chunk;chatKey:string;inThread?:boolean}){
  const language=useHQ(s=>s.prefs.language)
@@ -38,8 +40,12 @@ export function ChatNotices({thread,chatKey}:{thread:Thread;chatKey:string}){
    return ()=>clearTimeout(timer)
  },[next])
  const page=thread.suggestedPage
- if(!visible.length&&!page)return null
+ const pages=usePreviews(thread)
+ const locked=thread.locked!==undefined
+ if(!visible.length&&!page&&!pages.length&&!locked)return null
  return <div className="chat-notices">
+ {locked&&<LockedChat thread={thread} chatKey={chatKey}/>}
+ {pages.filter(item=>item.target!==page?.url).map(item=><PreviewRow key={item.target} item={item} thread={thread} chatKey={chatKey}/>)}
  {page&&<div role="status">
    <span className="ellipsis" title={page.url}>{[page.label,new URL(page.url).host].filter(Boolean).join(' · ')}</span>
    <button className="pill small" onClick={()=>{update(chatKey,{suggestedPage:undefined});void openBrowser(page.url)}}>{uiText("Open page")}</button>

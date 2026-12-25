@@ -46,6 +46,10 @@ static UNNotificationRequest *sample(NSString *identifier) {
         [NSError errorWithDomain:@"fixture" code:1 userInfo:nil] : nil;
     complete(error);
 }
+- (void)requestAuthorizationWithOptions:(UNAuthorizationOptions)options completionHandler:(void (^)(BOOL, NSError *))complete {
+    self.authorizationStatus = UNAuthorizationStatusAuthorized;
+    complete(YES, nil);
+}
 @end
 
 int main(void) {
@@ -81,6 +85,14 @@ int main(void) {
             NSTimeInterval seconds = ((UNTimeIntervalNotificationTrigger *)r.trigger).timeInterval;
             assert(seconds > 55 && seconds <= 60.1);
         }
+        // Another gateway's pending and delivered reminders stay.
+        RecordingCenter *shared = [RecordingCenter new];
+        shared.added = [NSMutableArray array];
+        shared.authorizationStatus = UNAuthorizationStatusAuthorized;
+        HQReconcileReminders((UNUserNotificationCenter *)shared,
+            @{@"keep": @[], @"schedule": @[], @"others": @[@"hq.task.previous", @"hq.task.old"]}, 1);
+        assert(!shared.removedPending);
+        assert([shared.removedDelivered isEqual:@[@"hq.task.keep"]]);
         RecordingCenter *delayed = [RecordingCenter new];
         delayed.authorizationStatus = UNAuthorizationStatusAuthorized;
         delayed.added = [NSMutableArray array];
@@ -90,6 +102,16 @@ int main(void) {
         delayed.deferred((UNNotificationSettings *)delayed);
         delayed.deferred = nil;
         assert(!delayed.added.count);
+        // Usage resets keep their own list, title and delivered alerts, and may ask first.
+        RecordingCenter *usage = [RecordingCenter new];
+        usage.authorizationStatus = UNAuthorizationStatusNotDetermined;
+        usage.added = [NSMutableArray array];
+        NSArray *resets = HQReconcileReminders((UNUserNotificationCenter *)usage, @{@"prefix": @"hq.usage.", @"ask": @YES, @"keep": @[],
+            @"schedule": @[@{@"key":@"hq.usage.one", @"title":@"Weekly Has Reset", @"body":@"Full again", @"at":@(now+60000)},
+                           @{@"key":@"hq.task.one", @"body":@"Another list", @"at":@(now+60000)}]}, 1);
+        assert([resets isEqual:@[@"hq.usage.one"]] && usage.added.count == 1);
+        assert([usage.added.firstObject.content.title isEqual:@"Weekly Has Reset"]);
+        assert(!usage.removedPending && !usage.removedDelivered);
         puts("Verified macOS reminder scheduling, denials, isolated withdrawals, failures and timeout.");
     }
     return 0;

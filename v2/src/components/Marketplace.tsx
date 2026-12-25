@@ -1,6 +1,8 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import '../agent.css'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { clearMarketLink } from '../marketLinks'
 import { ArrowLeft } from 'lucide-react'
 import { modal, openAgent, useHQ } from '../store'
 import { errorText } from '../shared/identity'
@@ -13,6 +15,7 @@ import { SkillContents, SkillScanResult, useSkillReview } from './SkillReview'
 export function Marketplace({ profile }: { profile: string }) {
   const bots = useHQ((s) => s.bots).filter((b) => !b.hidden && !b.members && b.id !== 'all')
   const [target, pick] = useState(profile)
+  useEffect(() => clearMarketLink, [])
   const chosen = bots.some((b) => b.id === target) ? target : profile
   return (
     <>
@@ -20,14 +23,14 @@ export function Marketplace({ profile }: { profile: string }) {
         <Row
           right={
             <Select
-              label={uiText("Install to Bot")}
+              label={uiText('Install to Bot')}
               options={bots.map((b) => [b.id, '@' + b.id])}
               value={chosen}
               change={pick}
             />
           }
         >
-          {uiText("Install to")}
+          {uiText('Install to')}
         </Row>
       )}
       <Store key={chosen} profile={chosen} />
@@ -92,7 +95,7 @@ function Store({ profile }: { profile: string }) {
         }}
       >
         <ArrowLeft size={14} />
-        {uiText("Back to Marketplace")}
+        {uiText('Back to Marketplace')}
       </button>
       <Feedback loading={review.loading} error={review.error} reload={review.reload} />
       {skill && (
@@ -100,23 +103,45 @@ function Store({ profile }: { profile: string }) {
           <Row detail={skill.description}>{skill.identifier}</Row>
           {skill.excerpt && <p className="gateway-text">{skill.excerpt}</p>}
           {skill.preview && <SkillContents preview={skill.preview} />}
-          {refused ? <p role="alert" className="skill-revoked">{refused}</p> : (
+          {refused ? (
+            <p role="alert" className="skill-revoked">
+              {refused}
+            </p>
+          ) : (
             <>
               <SkillScanResult scan={scan} scanning={review.scanning} failed={review.scanFailed} />
               <p>
-                Installing makes these instructions available to @{profile}. Review the source and install only
-                skills you trust.
+                Installing makes these instructions available to @{profile}. Review the source and install
+                only skills you trust.
               </p>
             </>
           )}
-          {confirming && <p role="alert">{uiText('The scan wants you to confirm this skill.')} {scan?.reason}</p>}
-          {failure && <p role="alert" className="skill-revoked">{failure}</p>}
+          {confirming && (
+            <p role="alert">
+              {uiText('The scan wants you to confirm this skill.')} {scan?.reason}
+            </p>
+          )}
+          {failure && (
+            <p role="alert" className="skill-revoked">
+              {errorWords(failure)}
+            </p>
+          )}
           {installed ? (
-            <Row action={() => modal('skills', profile)}>{uiText("View installed skills")}</Row>
-          ) : !refused && (
-            <button className="primary skill-install" disabled={busy || readonly || blocked || review.scanning} onClick={() => void install()}>
-              {busy ? uiText("Installing…") : confirming ? uiText('Install Anyway') : 'Install for @' + profile}
-            </button>
+            <Row action={() => modal('skills', profile)}>{uiText('View installed skills')}</Row>
+          ) : (
+            !refused && (
+              <button
+                className="primary skill-install"
+                disabled={busy || readonly || blocked || review.scanning}
+                onClick={() => void install()}
+              >
+                {busy
+                  ? uiText('Installing…')
+                  : confirming
+                    ? uiText('Install Anyway')
+                    : 'Install for @' + profile}
+              </button>
+            )
           )}
         </Section>
       )}
@@ -129,7 +154,7 @@ function Store({ profile }: { profile: string }) {
     <>
       {reviewing}
       <div hidden={!!reviewing}>
-        <div className="agent-pills" role="group" aria-label={uiText("Marketplace views")}>
+        <div className="agent-pills" role="group" aria-label={uiText('Marketplace views')}>
           <button aria-pressed={category === 'all'} onClick={() => pick('all')}>
             Nous Research catalog
           </button>
@@ -137,7 +162,7 @@ function Store({ profile }: { profile: string }) {
             Gateway skills
           </button>
           <button aria-pressed={category === 'plugins'} onClick={() => pick('plugins')}>
-            {uiText("Install by name or URL")}
+            {uiText('Install by name or URL')}
           </button>
         </div>
         {category === 'all' ? (
@@ -153,15 +178,15 @@ function Store({ profile }: { profile: string }) {
                 find(query.trim())
               }}
             >
-              <AgentSearch label={uiText("Search skill catalog")} value={query} change={type} />
+              <AgentSearch label={uiText('Search skill catalog')} value={query} change={type} />
               <button className="secondary" type="submit">
-                {uiText("Search catalog")}
+                {uiText('Search catalog')}
               </button>
             </form>
             <Feedback {...catalog} />
             {!catalog.loading && catalog.value && (
-              <Section title={search || uiText("Skill catalog")}>
-                {!entries?.length && <Row>{uiText("No matching skills.")}</Row>}
+              <Section title={search || uiText('Skill catalog')}>
+                {!entries?.length && <Row>{uiText('No matching skills.')}</Row>}
                 {entries?.map((r, i) => (
                   <Row
                     key={i}
@@ -171,18 +196,18 @@ function Store({ profile }: { profile: string }) {
                     {r.name || r.identifier}
                   </Row>
                 ))}
-                {!search && page > 1 && <Row action={() => go(page - 1)}>{uiText("Previous page")}</Row>}
+                {!search && page > 1 && <Row action={() => go(page - 1)}>{uiText('Previous page')}</Row>}
                 {!search && page < (catalog.value.total_pages || 1) && (
-                  <Row action={() => go(page + 1)}>{uiText("Next page")}</Row>
+                  <Row action={() => go(page + 1)}>{uiText('Next page')}</Row>
                 )}
               </Section>
             )}
           </>
         )}
-        <Section title={uiText("Manage")}>
-          <Row action={() => modal('skills', profile)}>{uiText("Installed skills")}</Row>
-          <Row action={() => openAgent('extensions', 'mcp', profile)}>{uiText("MCP servers")}</Row>
-          <Row action={() => modal('apps', profile)}>{uiText("Connected apps")}</Row>
+        <Section title={uiText('Manage')}>
+          <Row action={() => modal('skills', profile)}>{uiText('Installed skills')}</Row>
+          <Row action={() => openAgent('extensions', 'mcp', profile)}>{uiText('MCP servers')}</Row>
+          <Row action={() => modal('apps', profile)}>{uiText('Connected apps')}</Row>
         </Section>
       </div>
     </>

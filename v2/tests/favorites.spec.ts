@@ -743,5 +743,15 @@ test('Usage Bars updates every Limits card, keeping its warning, reset and tight
       }
     }
     await card(page, 'Wide').screenshot({ path: 'test-results/limits-' + direction + '.png', scale: 'css' })
+    const open = card(page, 'Wide').getByRole('button', { name: /Weekly/ })
+    await open.click()
+    const sheet = dialog(page, 'Wide')
+    const weekly = sheet.locator('.limit-window').filter({ hasText: 'Weekly' })
+    await expect(weekly).toContainText(used ? '94% used' : '6% left')
+    await expect(weekly).not.toContainText(used ? '% left' : '% used')
+    await expect(weekly.getByRole('progressbar')).toHaveJSProperty('value', used ? 94 : 6)
+    await expect(weekly.getByRole('progressbar')).toHaveAttribute('title', used ? '94% used' : '6% left')
+    await page.keyboard.press('Escape')
+    await expect(open).toBeFocused()
   }
 })

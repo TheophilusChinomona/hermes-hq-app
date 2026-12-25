@@ -1,5 +1,5 @@
 import {
-  cloudAsleep,
+  cloudStopped,
   cloudFieldLabel,
   cloudOnline,
   cloudPending,
@@ -10,6 +10,8 @@ import {
 } from '../src/shared/cloud'
 import { record } from '../src/shared/identity'
 import { label } from './cloudTools'
+import { regionName } from '../src/shared/cloudRegions'
+import { reviewPrice } from '../src/shared/cloudPrices'
 
 const warnings: Record<CloudAction, string> = {
   create: 'A new hosted agent can incur compute and storage charges. Check the current price in Nous Portal.',
@@ -33,7 +35,7 @@ export function reviewCloud(draft: CloudDraft, forms: CloudForm[], agents: Cloud
   if (current && cloudPending(current.status)) throw Error('Wait for this agent to finish changing.')
   if (current && action === 'start' && cloudOnline(current.status))
     throw Error('This agent is already running.')
-  if (current && (action === 'stop' || action === 'restart') && cloudAsleep(current.status))
+  if (current && (action === 'stop' || action === 'restart') && cloudStopped(current))
     throw Error('This agent is already stopped. Refresh to check its status.')
   const values: Record<string, unknown> = {}
   const lines: string[] = []
@@ -76,7 +78,7 @@ export function reviewCloud(draft: CloudDraft, forms: CloudForm[], agents: Cloud
       values[name] = v === 'true'
     } else values[name] = v
     if (type !== 'password')
-      lines.push(fieldName + ' · ' + (type === 'boolean' ? (v === 'true' ? 'On' : 'Off') : v))
+      lines.push(fieldName + ' · ' + (type === 'boolean' ? (v === 'true' ? 'On' : 'Off') : name === 'region' && field.choices ? regionName(v) : v))
   }
   if (action === 'update_env') {
     const key = label(values.variable)
@@ -109,6 +111,7 @@ export function reviewCloud(draft: CloudDraft, forms: CloudForm[], agents: Cloud
       name,
       lines,
       warning: warnings[action],
+      price: reviewPrice(action, current?.size, typeof values.size === 'string' ? values.size : undefined),
       paid: ['create', 'resize', 'grow_disk', 'start'].includes(action),
     },
   }

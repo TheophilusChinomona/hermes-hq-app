@@ -1,9 +1,13 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
+import { noteList } from '../moreDetails'
 import { PageActionField } from './PageActionField'
 import { placeTone } from '../icons/catalog'
 import { createPortal } from 'react-dom'
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Ellipsis,
@@ -15,6 +19,7 @@ import {
   Circle,
   CircleCheck,
   ClipboardCheck,
+  Download,
   MessageCircle,
   Plus,
   RefreshCw,
@@ -23,15 +28,17 @@ import {
   X,
 } from 'lucide-react'
 import { errorText } from '../shared/identity'
-import { taskChatTarget, taskRequest, taskWatcher, type HQTask, type TaskDocumentInput, type TaskFields } from '../shared/tasks'
+import { startWords, statusLabels, taskChatTarget, taskRequest, taskStatuses, taskWatcher, type HQTask, type TaskStatus, type ListedGoal, type TaskDocumentInput, type TaskFields, type TaskOps } from '../shared/tasks'
 import { taskCalendar, quickTask } from '../shared/taskSchedule'
 import { repeatLabel, type TaskChange, type TaskSection } from '../shared/taskActions'
 import { TaskGoals } from './TaskGoals'
+import { GoalShelf } from './GoalRows'
 import { refreshTaskReminders } from './TaskReminders'
 import { TaskSelection } from './TaskSelection'
 import {
   TaskDates,
   TaskResults,
+  TaskTalk,
   TaskLists,
   TaskSettings,
   Suggestions,
@@ -39,17 +46,28 @@ import {
   move,
   Reorder,
 } from './TaskTools'
-import { taskDay, taskGroups, taskPosition, taskSummary, type TaskFilter, type TaskView } from '../shared/taskViews'
+import { isStale, taskDay, taskGroups, taskPosition, taskSummary, type TaskFilter, type TaskView } from '../shared/taskViews'
 import { TaskNavigation, viewTitle } from './TaskNavigation'
+import { favoriteAction } from './favoriteAction'
 import { useTaskOrder } from './TaskOrder'
+import { useDayDrag } from './TaskDayDrag'
 import { useToday } from './useToday'
 import { TaskScheduleMenu } from './TaskScheduleMenu'
+import { useTaskRowMenu } from './TaskRowMenu'
+import { useTaskSort } from './useTaskSort'
+import { assignmentAsks, clearDue, duplicateFields, moveFields, stepOwnerShown } from '../shared/taskEdits'
 import type { Bot } from '../shared/types'
 import { useDetachAction } from '../utilityWindows'
 import { get, set, modal, guardWorkspace, selectBot, sendTyped, setDraft, startDraft, toast, useHQ } from '../store'
+import { tellPlanTaken } from '../goalPlan'
+import { watchTaskBrowser } from './chatViewing'
+import { showTaskFile } from '../taskThread'
+import { TaskNotes } from './TaskNotes'
+import { TaskTags } from './TaskTags'
+import { tagCandidates } from '../shared/taskTags'
 import { TaskRowCopy } from './TaskRowCopy'
 import { ReminderImport } from './ReminderImport'
-import { anchor, Menu, menuGroups, type Action, type MenuPoint, Button, Feedback, Row, Section, Select, Spinner, useMedia, useResource } from './ui'
+import { anchor, keyboardContext, Menu, menuGroups, type Action, type MenuPoint, Button, Feedback, Row, Section, Select, Spinner, copy, useMedia, useResource } from './ui'
 import './tasks.css'
 
 const sortOptions: [string, string][] = [
@@ -68,6 +86,8 @@ const status = {
   needs_you: 'Needs you',
   done: 'Completed',
 }
+// The same scope name the iPhone uses. No Bot can have it.
+const justMe = '@me'
 type Props = { showSearch: boolean; bot: Bot; titleSlot: HTMLSpanElement | null; protect: (kind?: string) => void }
 
 export function Tasks(props: Props) {
@@ -95,6 +115,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const [menu, showMenu] = useState<MenuPoint>()
   const readOnly = useHQ(s => s.host?.readOnly)
   const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
+  const darwin = useHQ(s => s.host?.platform === 'darwin')
   const remote = useHQ(s => s.host?.remoteTasks === true)
   const canChat = useHQ(s => !s.host?.readOnly && s.host?.engine !== 'openclaw')
   const sidebar = useHQ((s) => s.taskSidebar)
@@ -106,6 +127,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const name = useCallback((id: string) => roster.get(id)?.name || id, [roster])
   const data = useResource(() => window.hq.call('tasks', { profile }), [profile], true)
   const list = data.value
+  useEffect(() => { if (list) noteList({ tasks: list.enabled === false ? undefined : list.tasks }) }, [list])
+  // Apple Reminders are read on this Mac and copied to whichever Hermes gateway this window shows.
+  const canImport = (mac || (remote && canChat && darwin)) && list?.enabled !== false
   const currentDay = useToday(zone)
   const dates = useMemo(() => taskCalendar(language, zone), [language, zone, list, currentDay])
   const { timezone } = dates
@@ -116,12 +140,15 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const [query, search] = useState('')
   const [waitingOnly, focusWaiting] = useState(false)
   const [tools, showTools] = useState(false)
-  const [sort, sortBy] = useState('default')
+  const [sort, sortBy] = useTaskSort(list?.settings, !!readOnly, (before, sort) =>
+    apply({ kind: 'preferences', before, fields: { sort } }, uiText("Order saved")))
   const [selectedBot, filterBot] = useState('')
   const [selectedTag, filterTag] = useState('')
   const [selectedPriority, filterPriority] = useState('')
   const [day, pickDay] = useState('')
   const [selection, choose] = useState<HQTask[]>()
+  const [shownGoal, showGoal] = useState<string>()
+  const [asking, askLater] = useState<{ id: string; words: string }>()
   const [panel, setPanel] = useState<'settings' | 'suggestions' | 'goals' | 'list' | 'reminders' | undefined>(linkedPanel)
   const [editingList, setEditingList] = useState<{ section: TaskSection; rev: number }>()
   const [confirmDelete, remove] = useState(false)
@@ -137,7 +164,18 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const [tagText, tags] = useState('')
   const [error, fail] = useState('')
   const [busy, wait] = useState(false)
-  const [completed, setCompleted] = useState<HQTask>()
+  const [completed, markCompleted] = useState<HQTask>()
+  // The last thing Undo can take back: a finished task, one just added, or one dropped on another day.
+  const [undoable, offerUndo] = useState<{ task: HQTask; label: string; undo: () => void }>()
+  const setCompleted = (task?: HQTask) => {
+    markCompleted(task)
+    offerUndo(undefined)
+  }
+  useEffect(() => {
+    if (!undoable) return
+    const timer = window.setTimeout(() => offerUndo(undefined), 6000)
+    return () => clearTimeout(timer)
+  }, [undoable])
   useEffect(() => {
     if (!completed || data.loading) return
     const timer = window.setTimeout(() => setCompleted(undefined), 6000)
@@ -159,6 +197,23 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   }, [focusTarget])
   const dirty = !!listName || Object.keys(fields).length > 0 || tagText !== (current?.tags || []).join(', ')
   const pending = busy || data.loading || !list
+  // Tasks read themselves again after every change and on focus. A choice made
+  // during that read waits for it, then acts on the newest list.
+  const live = useRef({ busy, loading: data.loading, list })
+  live.current = { busy, loading: data.loading, list }
+  const shown = useRef(true)
+  useEffect(() => {
+    shown.current = true
+    return () => { shown.current = false }
+  }, [])
+  async function settled() {
+    if (live.current.busy) return
+    live.current.busy = true
+    wait(true)
+    while (shown.current && live.current.loading) await new Promise((done) => setTimeout(done, 40))
+    if (shown.current && live.current.list) return live.current.list
+    wait(false)
+  }
   const lists = useMemo(() => list?.sections ?? [], [list])
   const listNames = useMemo(() => new Map(lists.map((l) => [l.id, l.name])), [lists])
   const activeView = view
@@ -169,14 +224,15 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const term = query.trim() ? deferred : ''
   const updating = term !== query.trim()
   const searching = !!term
-  const logbook = activeView === 'logbook' && !searching
+  // Words typed in the Logbook look through finished tasks alone.
+  const logbook = activeView === 'logbook'
   const upcoming = activeView === 'upcoming' && !searching
   const today = !searching && activeView === 'today'
   const filtered = useMemo(
     () =>
       (list?.tasks ?? []).filter(
         (t) =>
-          (!selectedBot || (t.bot === selectedBot && t.who !== 'me')) &&
+          (!selectedBot || (selectedBot === justMe ? (t.who || 'me') === 'me' : t.bot === selectedBot && t.who !== 'me')) &&
           (!selectedTag || t.tags?.includes(selectedTag)) &&
           (!selectedPriority || String(t.priority || 0) === selectedPriority),
       ),
@@ -194,8 +250,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const groups = useMemo(() => {
     const visible: typeof grouped =
       canFocus && waitingOnly ? [{ label: 'Waiting on you', rows: summary.waiting }] : grouped
-    if (logbook || sort === 'default') return visible
-    return visible.map((group) => ({
+    // Upcoming is already by day and time, so Due date reads as the default there.
+    if (logbook || sort === 'default' || (upcoming && sort === 'due')) return visible
+    return visible.map((group) => group.stale ? group : ({
       ...group,
       rows: [...group.rows].sort((a, b) =>
         sort === 'position'
@@ -209,7 +266,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 : (a.due || 'z').localeCompare(b.due || 'z'),
       ),
     }))
-  }, [canFocus, waitingOnly, summary, grouped, logbook, sort])
+  }, [canFocus, waitingOnly, summary, grouped, logbook, upcoming, sort])
   const tagOptions = useMemo(
     () =>
       tools
@@ -226,6 +283,8 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       : undefined
 
   const [invalidation, invalidate] = useState(0)
+  // An open goal follows its lead while nothing on it is unsaved. The other panels keep what they opened with.
+  const held = panel === 'goals' ? editing : !!panel
   const connected = useHQ(s => s.status === 'online')
   useEffect(() => {
     const refresh = () => invalidate(n => n + 1)
@@ -238,15 +297,21 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     wasConnected.current = connected
   }, [connected])
   useEffect(() => {
-    if (!invalidation || busy || dirty || panel || selection || data.loading) return
+    if (!invalidation || busy || dirty || held || selection || data.loading) return
     const timer = window.setTimeout(() => {
       invalidate(0)
       data.reload()
     }, 500)
     return () => window.clearTimeout(timer)
-  }, [!!invalidation, busy, dirty, panel, selection, data.loading])
+  }, [!!invalidation, busy, dirty, held, selection, data.loading])
   const latest = useMemo(() => current && list?.tasks.find((t) => t.id === current.id), [list, current])
   const stale = !!current && !!list && current.rev !== latest?.rev
+  // A Bot writes to its task while it is open. Without unsaved words the page simply follows.
+  useEffect(() => {
+    if (!current || !latest || latest.rev <= current.rev || dirty || linkDraft || busy || confirmDelete) return
+    edit(latest)
+    tags((latest.tags || []).join(', '))
+  }, [current, latest, dirty, linkDraft, busy, confirmDelete])
 
   useEffect(() => {
     if (dirty || linkDraft) {
@@ -255,11 +320,11 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     }
   }, [dirty, linkDraft, protect, listing])
   useEffect(() => {
-    if (busy || dirty || panel || selection) return
+    if (busy || dirty || held || selection) return
     const refresh = () => data.reload()
     window.addEventListener('focus', refresh)
     return () => window.removeEventListener('focus', refresh)
-  }, [busy, dirty, panel, selection])
+  }, [busy, dirty, held, selection])
   useEffect(() => {
     if (!linked || !list || data.loading) return
     const item = list.tasks.find((t) => t.id === linked)
@@ -268,6 +333,18 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     if (item) open(item)
     else toast(uiText("This task is no longer available."))
   }, [linked, list, data.loading])
+  // The widget's New Task: the full form, as + opens it on the iPhone.
+  const starting = !!route?.newTask
+  useEffect(() => {
+    if (!starting || !list || data.loading) return
+    const workspace = get().workspace
+    if (workspace) set({ workspace: { ...workspace, newTask: undefined } })
+    guardWorkspace(() => {
+      reset()
+      expand(true)
+      focus()
+    })
+  }, [starting, list, data.loading])
   useEffect(() => {
     choose(undefined)
   }, [selectedBot, selectedTag, selectedPriority, query])
@@ -275,7 +352,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     filterBot('')
     filterTag('')
     filterPriority('')
-    sortBy('default')
+  }
+  function resetTools() {
+    clearFilters()
+    void sortBy('default')
   }
   function launch(next: typeof panel) {
     guardWorkspace(() => {
@@ -286,11 +366,12 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   }
   function back() {
     setPanel(undefined)
+    showGoal(undefined)
     setEditingList(undefined)
     fail('')
   }
-  async function apply(change: TaskChange, message: string) {
-    if (pending) return false
+  async function apply(change: TaskChange, message: string, trouble = '') {
+    if (!await settled()) return false
     setCompleted(undefined)
     wait(true)
     fail('')
@@ -299,10 +380,11 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       data.reloadWith(next)
       refreshTaskReminders()
       toast(next.warning || message)
+      if (change.kind === 'offer' && change.action === 'accept') void tellPlanTaken(next, change.id)
       return true
     } catch (e) {
       const message = errorText(e)
-      fail(message)
+      fail(trouble ? trouble + ' ' + message : message)
       if (message.includes('changed in HQ')) {
         choose(undefined)
         data.reload()
@@ -489,7 +571,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       setDraft(note,key)
       if (sending) await sendTyped(key)
     } catch (e) {
-      if (sending) toast('Task saved. Couldn’t send the help request. ' + errorText(e))
+      if (sending) toast(uiText('Task saved. Couldn’t send the help request.') + ' ' + errorWords(errorText(e)))
       else if (panel?.isConnected) {
         fail(errorText(e))
         data.reload()
@@ -499,8 +581,24 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     }
   }
 
+  // The task's own chat, made when it has none yet. Nothing is sent and no chat is selected.
+  async function linkChat(task: HQTask) {
+    const target = taskChatTarget(task, id => roster.has(id), lists)
+    if (!target) throw Error(uiText("Refresh Tasks and check the assigned Bot."))
+    const linked = await window.hq.call('taskChat', {
+      profile, id: task.id, rev: task.rev, bot: target, watcher: taskWatcher(task, lists) })
+    if (linked.chat?.profile !== target) throw Error(uiText("Refresh Tasks and check the assigned Bot."))
+    refreshTaskReminders()
+    edit(value => value?.id === task.id && value.rev === task.rev ? linked : value)
+    // An older row in the list would make this copy look changed and hold back the next message.
+    const { list } = live.current
+    if (list) data.reloadWith({ ...list, tasks: list.tasks.map(item => item.id === linked.id ? linked : item) })
+    else data.reload()
+    return linked
+  }
+
   async function save(task?: HQTask, toggle = false, after?: 'draft' | 'send') {
-    if (pending) return
+    if (toggle ? !await settled() : pending) return
     setCompleted(undefined)
     wait(true)
     fail('')
@@ -523,14 +621,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         ? { status: task?.status === 'done' ? 'open' : 'done' }
         : { ...defaults, ...fields }
       if (!toggle && tagText !== (task?.tags || []).join(', ')) {
-        patch.tags = [
-          ...new Set(
-            tagText
-              .split(',')
-              .map((s) => s.trim().replace(/^#/, ''))
-              .filter(Boolean),
-          ),
-        ]
+        patch.tags = tagCandidates(tagText)
       }
       const saved = task
         ? await window.hq.call('taskUpdate', { profile, timezone, id: task.id, rev: task.rev, fields: patch,
@@ -550,14 +641,20 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         }
         focus(task?.id)
       }
-      if (saved.queued) toast(after === 'send'
+      if (saved.queued && !task && !after) {
+        set({ notice: undefined })
+        offerUndo({ task: saved, label: uiText('Task queued. It will sync when connected.'), undo: () => void undoAdd(saved) })
+      } else if (saved.queued) toast(after === 'send'
         ? 'Task saved on this device. No request sent. Reopen it after syncing to ask for help.'
         : 'Saved on this device. Tasks will sync when connected.')
-      else if (toggle && saved.status === 'done') {
+      else if (saved.status === 'done' && (toggle || patch.status === 'done')) {
         // A repeated occurrence that has already rolled forward is a new task state.
         // Never use it or a refreshed revision to undo the preceding completion.
         set({ notice: undefined })
         setCompleted(saved)
+      } else if (!task && !after) {
+        set({ notice: undefined })
+        offerUndo({ task: saved, label: uiText('Added “%@”').replace('%@', () => saved.title), undo: () => void undoAdd(saved) })
       } else {
         toast(
           toggle
@@ -572,9 +669,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       // A row can be opened again before HQ finishes refreshing the list.
       // Use the returned revision immediately, including for step-only edits.
       const tasks = task
-        ? list!.tasks.map((item) => (item.id === saved.id ? saved : item))
-        : [...list!.tasks, saved]
-      data.reloadWith({ ...list!, tasks })
+        ? live.current.list!.tasks.map((item) => (item.id === saved.id ? saved : item))
+        : [...live.current.list!.tasks, saved]
+      data.reloadWith({ ...live.current.list!, tasks })
       if (after && !toggle && !saved.queued) {
         if (after === 'send' && (saved.bot !== helper?.id || (task && saved.id !== task.id)))
           return toast('Task saved. No request sent. Check the assigned Bot.')
@@ -589,20 +686,21 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     }
   }
 
-  async function schedule(task: HQTask, day: string) {
-    if (pending) return
+  // One change to one task, from its row. The editor and its draft stay out of it.
+  async function patchTask(task: HQTask, fields: TaskOps['taskUpdate'][0]['fields'], message?: string) {
+    const list = await settled()
+    if (!list) return
     wait(true)
     fail('')
     try {
-      const due = dates.stamp(day, dates.time(task.due))
-      const saved = await window.hq.call('taskUpdate', {
-        profile, timezone, id: task.id, rev: task.rev, fields: { due },
-      })
+      const saved = await window.hq.call('taskUpdate', { profile, timezone, id: task.id, rev: task.rev, fields })
       setCompleted(undefined)
-      data.reloadWith({ ...list!, tasks: list!.tasks.map(t => t.id === saved.id ? saved : t) })
+      data.reloadWith({ ...list, tasks: list.tasks.map(t => t.id === saved.id ? saved : t) })
       refreshTaskReminders()
-      toast(saved.queued ? 'Saved on this device. Tasks will sync when connected.' : 'Scheduled for ' + dates.label(due))
+      if (saved.queued) toast('Saved on this device. Tasks will sync when connected.')
+      else if (message) toast(message)
       focus(task.id)
+      return saved
     } catch (e) {
       const message = errorText(e)
       fail(message)
@@ -611,12 +709,214 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       wait(false)
     }
   }
+  async function addTask(fields: TaskFields) {
+    const list = await settled()
+    if (!list) return false
+    wait(true)
+    fail('')
+    try {
+      const saved = await window.hq.call('taskCreate', { profile, timezone, fields })
+      data.reloadWith({ ...list, tasks: [...list.tasks, saved] })
+      refreshTaskReminders()
+      setCompleted(undefined)
+      set({ notice: undefined })
+      offerUndo({ task: saved, label: saved.queued ? uiText('Task queued. It will sync when connected.')
+        : uiText('Added “%@”').replace('%@', () => saved.title), undo: () => void undoAdd(saved) })
+      return true
+    } catch (e) {
+      fail(errorText(e))
+      return false
+    } finally {
+      wait(false)
+    }
+  }
+  async function linkGoal(goal: ListedGoal) {
+    const saved = await window.hq.call('goalChat', { profile, id: goal.id, rev: goal.rev, bot: goal.lead || '' })
+    if (saved.chat?.profile !== goal.lead) throw Error(uiText("Refresh Tasks and check the assigned Bot."))
+    data.reload()
+    return saved
+  }
+  async function undoAdd(task: HQTask) {
+    if (task.queued) {
+      setCompleted(undefined)
+      wait(true)
+      fail('')
+      try {
+        // Reading Tasks may have sent it meanwhile. Then it is a saved task to open, not one to drop here.
+        const now = await window.hq.call('tasks', { profile })
+        const edit = now.pendingEdits?.find((row) => row.id === task.id && !row.blocked)
+        if (!edit) {
+          data.reloadWith(now)
+          return toast(uiText('The task changed. Open it to review.'))
+        }
+        await window.hq.call('discardTaskEdit', { key: edit.key })
+        data.reload()
+        toast(uiText("Task removed"))
+        focus()
+      } catch (e) {
+        fail(errorText(e))
+      } finally {
+        wait(false)
+      }
+      return
+    }
+    if (await apply({ kind: 'delete', items: [{ id: task.id, rev: task.rev }] }, uiText("Task removed")))
+      focus()
+  }
+  async function reschedule(task: HQTask, day: string) {
+    let due: string
+    try {
+      due = dates.stamp(day, dates.time(task.due))
+    } catch (e) { return fail(errorText(e)) }
+    if (due === task.due) return
+    const saved = await patchTask(task, { due })
+    if (!saved || saved.queued) return
+    const back = task.due
+    offerUndo({ task: saved, label: uiText("Scheduled for %@").replace('%@', () => dates.label(due)),
+      undo: () => void (back ? setDue(saved, back) : patchTask(saved, clearDue(saved), uiText("Cleared due date"))) })
+  }
+  async function schedule(task: HQTask, day: string | null) {
+    if (!day) return void await patchTask(task, clearDue(task), uiText("Cleared due date"))
+    try {
+      await setDue(task, dates.stamp(day, dates.time(task.due)))
+    } catch (e) { fail(errorText(e)) }
+  }
+  async function setDue(task: HQTask, due: string) {
+    if (due !== task.due) await patchTask(task, { due }, uiText("Scheduled for %@").replace('%@', () => dates.label(due)))
+  }
+  async function copyTask(task: HQTask) {
+    const list = await settled()
+    if (!list) return
+    wait(true)
+    fail('')
+    try {
+      const saved = await window.hq.call('taskCreate', { profile, timezone,
+        fields: duplicateFields(task, { fields: list.fields, goals: !!list.goals && list.settings?.goals !== false }) })
+      data.reloadWith({ ...list, tasks: [...list.tasks, saved] })
+      if (task.prep && !saved.queued && saved.who !== 'me')
+        data.reloadWith(await window.hq.call('taskChange', { profile, timezone,
+          change: { kind: 'prepare', task: { id: saved.id, rev: saved.rev }, enabled: true } }))
+      refreshTaskReminders()
+      toast(saved.queued ? 'Saved on this device. Tasks will sync when connected.'
+        : uiText("Duplicated “%@”").replace('%@', () => saved.title))
+    } catch (e) {
+      fail(errorText(e))
+    } finally {
+      wait(false)
+    }
+  }
+  async function moveToNewList(task: HQTask, name: string) {
+    const list = await settled()
+    if (!list) return false
+    wait(true)
+    fail('')
+    let created: { id: string; name: string } | undefined
+    try {
+      created = await window.hq.call('taskListCreate', { profile, rev: list.rev, name })
+      await window.hq.call('taskUpdate', { profile, timezone, id: task.id, rev: task.rev,
+        fields: moveFields(task, created.id, list.tasks)! })
+      select(`list:${created.id}`)
+      return true
+    } catch (e) {
+      fail((created ? uiText("The list was made, but the task didn’t move.") + ' ' : '') + errorWords(errorText(e)))
+      return !!created
+    } finally {
+      wait(false)
+      data.reload()
+    }
+  }
+  // It stays on the list and leaves Still Need These? for two weeks.
+  const keepTask = (task: HQTask) => patchTask(task, { keep: true })
+  async function createList(name: string) {
+    const list = await settled()
+    if (!list) return
+    wait(true)
+    fail('')
+    try {
+      const made = await window.hq.call('taskListCreate', { profile, rev: list.rev, name })
+      data.reload()
+      return made.id
+    } catch (e) {
+      const message = errorText(e)
+      fail(message)
+      if (message.includes('changed in HQ')) data.reload()
+    } finally {
+      // The move that follows starts before this page draws again.
+      live.current.busy = false
+      wait(false)
+    }
+  }
+  function moveList(id: string, by: number) {
+    const ids = lists.map((item) => item.id)
+    const at = ids.indexOf(id)
+    if (!list || at < 0 || !ids[at + by]) return
+    void apply({ kind: 'sectionOrder', rev: list.rev, ids: move(ids, at, by) }, uiText("List moved"))
+  }
+  function beginSelection(items: HQTask[]) {
+    guardWorkspace(() => {
+      reset()
+      if (items.length !== 1) scrollToTop()
+      choose(items)
+    })
+  }
+  const rowMenu = useTaskRowMenu({
+    list,
+    dates,
+    // The main Bot comes first, as on the iPhone.
+    bots: useMemo(() => [...roster.values()].sort((a, b) => Number(b.id === 'default') - Number(a.id === 'default')), [roster]),
+    pending: busy,
+    reading: data.loading,
+    error,
+    readOnly: !!readOnly,
+    open,
+    toggle: (task) => void save(task, true),
+    keep: (task) => activeView === 'inbox' && !searching && isStale(task) ? () => void keepTask(task) : undefined,
+    watch: (task) => {
+      const watched = roster.get(task.chat?.profile || (task.who === 'me' ? '' : task.bot || 'default'))
+      return watched && watchTaskBrowser(watched, task.chat?.session_id)
+    },
+    copyTitle: (task) => void copy(task.title),
+    schedule: (task, day) => void schedule(task, day),
+    setDue: (task, due) => void setDue(task, due),
+    patch: (task, fields) => void patchTask(task, fields),
+    assign: (task, fields) => void assignTask(task, fields),
+    newList: moveToNewList,
+    duplicate: (task) => void copyTask(task),
+    select: (task) => beginSelection([task]),
+    remove: (task) => apply({ kind: 'delete', items: [{ id: task.id, rev: task.rev }] }, uiText("Task removed")),
+    openGoal,
+  })
+  function openGoal(id: string) {
+    guardWorkspace(() => {
+      reset()
+      showGoal(id)
+      setPanel('goals')
+    })
+  }
+  // Giving a task to another Bot asks that Bot at once, as assigning it anywhere else in HQ does.
+  async function assignTask(task: HQTask, fields: TaskFields) {
+    const asks = canChat && assignmentAsks(task, fields)
+    const saved = await patchTask(task, fields)
+    if (!saved || saved.queued || !asks) return
+    if (window.hq.utility) return void await openTaskChat(saved)
+    guardWorkspace(() => {
+      reset(saved)
+      askLater({ id: saved.id, words: startWords(saved) })
+    })
+  }
 
   const order = useTaskOrder({
     enabled: sort === 'position' && !selection && !pending && !logbook,
     apply,
     focus,
     fail,
+  })
+
+  const days = useDayDrag({
+    enabled: upcoming && !selection && !readOnly && !pending && !searching,
+    find: (id) => live.current.list?.tasks.find((t) => t.id === id),
+    dayOf: (task) => taskDay(task, dates),
+    drop: (task, day) => void reschedule(task, day),
   })
 
   function refresh() {
@@ -630,8 +930,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     return () => page.removeEventListener('hq:page-refresh', refresh)
   })
 
+  const searchWords = logbook ? uiText("Search Completed Tasks") : uiText("Search all tasks")
   const favoriteFilter = view === 'mine' || view === 'open'
-  const heading = searching
+  const heading = searching && !logbook
     ? 'Search results'
     : view === 'mine'
       ? 'Assigned to me'
@@ -645,12 +946,21 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       !panel && (
         <TaskNavigation
           list={list}
+          dates={dates}
           heading={showSidebar ? undefined : heading}
-          active={searching ? undefined : favoriteFilter ? 'all' : view}
+          active={searching && !logbook ? undefined : favoriteFilter ? 'all' : view}
           busy={busy}
           pending={pending}
           switchView={switchView}
           launch={launch}
+          moveList={readOnly ? undefined : moveList}
+          editList={readOnly ? undefined : (id) => guardWorkspace(() => {
+            const section = lists.find((item) => item.id === id)
+            if (!section) return
+            reset()
+            setEditingList({ section, rev: list.rev })
+            setPanel('list')
+          })}
           newList={
             listing
               ? undefined
@@ -669,12 +979,15 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       showSidebar,
       heading,
       searching,
+      logbook,
       favoriteFilter,
       view,
       busy,
       pending,
       listing,
       section,
+      dates,
+      readOnly,
     ],
   )
   const week = useMemo(
@@ -692,9 +1005,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             })
           }
           tasks={filtered}
+          drop={days.day}
         />
       ),
-    [current, panel, upcoming, dates, day, filtered],
+    [current, panel, upcoming, dates, day, filtered, days.enabled],
   )
   // Row callbacks use the displayed task revision. Only the non-toggle
   // submit path reads the editor fields, so typing needn't rebuild this tree.
@@ -706,10 +1020,11 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             <Section
               key={i}
               className="task-group"
+              drop={upcoming && group.label !== 'Overdue' && group.rows[0] ? days.day(taskDay(group.rows[0], dates)) : undefined}
               title={
                 i === 0 && group.label === heading ? undefined : (
                   <>
-                    <span className={group.label === 'Overdue' ? 'danger' : ''}>{group.label}</span>{' '}
+                    <span className={group.label === 'Overdue' ? 'danger' : ''}>{group.stale ? uiText("Still Need These?") : group.label}</span>{' '}
                     <small>{group.rows.length}</small>
                   </>
                 )
@@ -722,6 +1037,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 ) : null
               }
             >
+              {group.stale && <div className="row muted">
+                {uiText("Bots added these and nobody touched them for 2 weeks. Keep the ones you still want.")}
+              </div>}
               {group.rows.map((t, index) => {
                 const done = t.status === 'done'
                 const assigned = t.who !== 'me'
@@ -730,7 +1048,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 const watching = taskWatcher(t, lists)
                 const responder = waiting && (!readOnly || t.chat) && roster.get(t.chat?.profile || watching || t.bot || '')
                 const listName = t.section && listNames.get(t.section)
-                const description = [
+                const description = group.stale ? [
+                  uiText("Added by %@").replace('%@', () => name(t.createdBy || 'default')),
+                  dates.label(dates.day(t.created_at)),
+                ].filter(Boolean).join(' · ') : [
                   assigned && (t.who === 'together' ? 'With ' : '') + name(t.bot || 'default'),
                   listName && (searching || (!section && !group.view)) && listName,
                   !!t.steps?.length && t.steps.filter((s) => s.done).length + '/' + t.steps.length + ' steps',
@@ -747,7 +1068,8 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 return (
                   <div
                     key={t.id}
-                    {...order.row(group.rows, index)}
+                    {...days.row(t, group.stale ? {} : order.row(group.rows, index))}
+                    onContextMenu={selection ? undefined : rowMenu.context(t.id)}
                     className={
                       'task-row' + (done ? ' completed' : '') + (t.id === completed?.id ? ' just-done' : '')
                     }
@@ -768,7 +1090,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                         icon={done ? CircleCheck : Circle}
                         size={20}
                         plain
-                        disabled={pending}
+                        disabled={busy}
                         label={(done ? 'Reopen ' : 'Complete ') + t.title}
                         onClick={() => void save(t, true)}
                       />
@@ -777,6 +1099,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                       type="button"
                       data-task={t.id}
                       disabled={busy}
+                      onKeyDown={selection ? undefined : keyboardContext}
                       onClick={() =>
                         selection
                           ? choose(
@@ -816,16 +1139,23 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                         <Reply size={15} /> {uiText("Reply")}
                       </button>
                     )}
+                    {group.stale && !selection && !readOnly && (
+                      <button className="task-reply" disabled={busy} onClick={() => void keepTask(t)}
+                        aria-label={uiText("Keep %@").replace('%@', () => t.title)}>
+                        {uiText("Keep")}
+                      </button>
+                    )}
                     {!done && !selection && (
                       <TaskScheduleMenu
                         task={t}
                         dates={dates}
                         dueText={dueText}
-                        disabled={pending}
+                        disabled={busy}
                         schedule={(day) => void schedule(t, day)}
+                        setDue={(due) => void setDue(t, due)}
                       />
                     )}
-                    {sort === 'position' && !selection && !pending && !done && !logbook && (
+                    {sort === 'position' && !group.stale && !selection && !pending && !done && !logbook && (
                       <Reorder
                         label={t.title}
                         index={index}
@@ -860,9 +1190,20 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       logbook,
       name,
       listNames,
+      readOnly,
     ],
   )
 
+  const undoToast = undoable && !completed && list?.tasks.some((t) => t.id === undoable.task.id && t.rev === undoable.task.rev) &&
+    createPortal(
+      <div className="toast task-undo" role="status">
+        <CircleCheck size={17} /> <span className="ellipsis">{undoable.label}</span>
+        <button disabled={pending} onClick={undoable.undo}>
+          {uiText("Undo")}
+        </button>
+      </div>,
+      document.body,
+    )
   if (!list && !dirty) return <Feedback {...data} />
   if (list && panel) {
     const props = { list, busy: pending, back, apply, protect, bots: [...roster.values()] }
@@ -892,16 +1233,17 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         </div>
         {error && (
           <p role="alert" className="feedback">
-            {error}
+            {errorWords(error)}
           </p>
         )}
+        {undoToast}
         {panel === 'settings' && list.settings && (
           <TaskSettings
             {...props}
-            reminders={mac && list.enabled !== false ? () => launch('reminders') : undefined}
+            reminders={canImport ? () => launch('reminders') : undefined}
           />
         )}
-        {panel === 'reminders' && mac && (
+        {panel === 'reminders' && canImport && (
           <ReminderImport
             key={profile}
             profile={profile}
@@ -913,8 +1255,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             }}
           />
         )}
-        {panel === 'goals' && <TaskGoals {...props} open={open} />}
-        {panel === 'suggestions' && <Suggestions {...props} />}
+        {panel === 'goals' && <TaskGoals key={shownGoal} {...props} busy={busy} open={open} initial={shownGoal} link={linkGoal}
+          tasks={{ add: addTask, patch: (task, fields) => void patchTask(task, fields), toggle: (task) => void patchTask(task,
+            { status: task.status === 'done' ? 'open' : 'done' }, uiText("Task updated")) }} />}
+        {panel === 'suggestions' && <Suggestions {...props} reload={data.reload} />}
         {panel === 'list' && editingList && <TaskLists {...props} {...editingList} />}
       </div>
     )
@@ -941,6 +1285,22 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     ? taskChatTarget(personal, id => roster.has(id), lists)
     : profile
   const helper = roster.get(owner === 'me' ? recipient || '' : value.bot || 'default')
+  // Who the open task talks to. A gateway without linked task chats keeps its reviewed drafts.
+  const speaker = current && canChat && (mac || remote || current.chat) && !current.queued
+    ? roster.get(taskChatTarget(current, id => roster.has(id), lists) || '')
+    : readOnly && current?.chat ? roster.get(current.chat.profile) : undefined
+  const conversation = current && <>
+    {(current.status_note || current.page?.summary || current.page?.next) && (
+      <Section title={status[current.status]}>
+        {current.status_note && <Row>{current.status_note}</Row>}
+        {current.page?.summary && <Row>{current.page.summary}</Row>}
+        {current.page?.next && <Row detail={current.page.next}>{uiText("Next")}</Row>}
+      </Section>
+    )}
+    <TaskTalk key={current.id} task={current} disabled={dirty || busy || stale} linkDraft={linkDraft}
+      talk={speaker && (current.status !== 'done' || current.chat) ? { bot: speaker, link: () => linkChat(current),
+        ask: asking?.id === current.id ? asking.words : undefined, asked: () => askLater(undefined) } : undefined} />
+  </>
   const offerHelp = canChat && helper && owner === 'together' && !window.hq.utility &&
     !current?.queued && (!current || (value.status === 'open' && (!current.chat || current.bot !== helper.id)))
   if (list && !current && !dirty && view.startsWith('list:') && !section)
@@ -950,19 +1310,12 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       <button className="secondary" onClick={() => switchView('all')}>{uiText("Show all tasks")}</button>
     </div>
   const filters = [
-    selectedBot && name(selectedBot),
+    selectedBot && (selectedBot === justMe ? uiText("Just Me") : name(selectedBot)),
     selectedPriority && priority[Number(selectedPriority)] + ' priority',
     selectedTag && '#' + selectedTag,
   ].filter(Boolean)
   const hasFilters = filters.length > 0 || sort !== 'default'
   const caughtUp = today && !!list?.tasks.length && !filters.length && summary.done === summary.total
-  function beginSelection(items: HQTask[]) {
-    guardWorkspace(() => {
-      reset()
-      scrollToTop()
-      choose(items)
-    })
-  }
   const actions: Action[] = []
   if (!listing && !expanded) {
     if (!selection && !updating && groups.length) {
@@ -970,11 +1323,21 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
       if (groups[0].label === 'Overdue')
         actions.push({ label: uiText("Select overdue"), icon: ListChecks, action: () => beginSelection(groups[0].rows.slice(0, 200)) })
     }
-    if (section) actions.push({ label: uiText("Edit list"), icon: SlidersHorizontal, action: () => launch('list') })
+    if (section) {
+      actions.push({ label: uiText("Edit list"), icon: SlidersHorizontal, action: () => launch('list') })
+      const at = lists.indexOf(section)
+      if (!readOnly && at > 0)
+        actions.push({ label: uiText("Move List Up"), icon: ArrowUp, disabled: pending, action: () => moveList(section.id, -1) })
+      if (!readOnly && at < lists.length - 1)
+        actions.push({ label: uiText("Move List Down"), icon: ArrowDown, disabled: pending, action: () => moveList(section.id, 1) })
+      actions.push(favoriteAction({ kind: 'tasks', view: `list:${section.id}`, name: section.name }))
+    }
   }
   const utilities: Action[] = []
   if (list?.settings)
     utilities.push({ label: uiText("Task settings"), icon: Settings2, disabled: pending, action: () => launch('settings') })
+  if (canImport && list?.settings)
+    utilities.push({ label: uiText("Import from Reminders…"), icon: Download, disabled: pending, action: () => launch('reminders') })
   utilities.push({ label: uiText("Refresh tasks"), icon: RefreshCw, disabled: pending, action: refresh })
   const windowActions: Action[] = []
   if (showSearch) windowActions.push({ label: uiText("Search HQ"), icon: Search, action: () => modal('search') })
@@ -1014,6 +1377,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
           </div>,
           document.body,
         )}
+      {undoToast}
       {titleSlot &&
         navigation &&
         createPortal(
@@ -1067,12 +1431,12 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                   onClick={() => set({ taskSidebar: !sidebar })}
                 />
               )}
-              <label className={'search-field' + (query ? ' has-query' : '')} title={uiText("Search all tasks")}>
+              <label className={'search-field' + (query ? ' has-query' : '')} title={searchWords}>
                 <Search size={18} />
                 <input
                   type="search"
-                  aria-label={uiText("Search all tasks")}
-                  placeholder={uiText("Search all tasks")}
+                  aria-label={searchWords}
+                  placeholder={searchWords}
                   value={query}
                   onChange={(e) => {
                     scrollToTop()
@@ -1111,6 +1475,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
           </>,
           titleSlot,
         )}
+      {rowMenu.view}
       {showSidebar && navigation}
       <div className="task-content" aria-busy={updating} inert={updating}>
         {!current && (
@@ -1129,20 +1494,21 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     .filter(Boolean)
                     .join(' · ')}
                 </span>
-                <button onClick={clearFilters}>{uiText("Reset")}</button>
+                <button onClick={resetTools}>{uiText("Reset")}</button>
               </div>
             )}
           </>
         )}
         {!current && tools && (
           <div className="task-inline task-filters">
-            <Select label={uiText("Sort tasks")} value={sort} change={sortBy} options={sortOptions} />
+            <Select label={uiText("Sort tasks")} value={sort} disabled={pending} change={(next) => void sortBy(next)} options={sortOptions} />
             <Select
               label={uiText("Filter by Bot")}
               value={selectedBot}
               change={filterBot}
               options={[
                 ['', uiText("All Bots")],
+                [justMe, uiText("Just Me")],
                 ...[...roster.values()].map((b): [string, string] => [b.id, b.name]),
               ]}
             />
@@ -1161,7 +1527,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                 ...tagOptions,
               ]}
             />
-            <button className="secondary" onClick={clearFilters}>
+            <button className="secondary" onClick={resetTools}>
               {uiText("Reset")}
             </button>
           </div>
@@ -1173,6 +1539,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             dates={dates}
             busy={pending}
             apply={apply}
+            createList={createList}
             close={() => choose(undefined)}
           />
         )}
@@ -1285,8 +1652,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
             )}
             {expanded && (
               <>
+                {/* What a Bot asks or says comes before the form, as on the iPhone. */}
+                {current && current.who !== 'me' && conversation}
                 <fieldset disabled={busy} className="task-fields">
-                  {list && <TaskDates value={value} dates={dates} list={list} change={change} />}
+                  {list && <TaskDates value={value} dates={dates} list={list} change={change} openGoal={openGoal} />}
                   {!!lists.length && (
                     <label>
                       {uiText("List")}
@@ -1301,6 +1670,15 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                             {l.name}
                           </option>
                         ))}
+                      </select>
+                    </label>
+                  )}
+                  {current && (
+                    <label>
+                      {uiText("Status")}
+                      <select className="field" value={value.status}
+                        onChange={(e) => change({ status: e.target.value as TaskStatus })}>
+                        {taskStatuses.map((id) => <option key={id} value={id}>{uiText(statusLabels[id])}</option>)}
                       </select>
                     </label>
                   )}
@@ -1362,32 +1740,17 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                           ))}
                         </select>
                       </label>
-                      <label>
-                        {uiText("Tags")}
-                        <input
-                          className="field"
-                          value={tagText}
-                          placeholder={uiText("Separate with commas")}
-                          onChange={(e) => tags(e.target.value)}
-                        />
-                      </label>
+                      <TaskTags text={tagText} change={tags} tasks={list.tasks} />
                     </>
                   )}
-                  <label className="task-notes">
-                    {uiText("Notes")}
-                    <textarea
-                      className="field"
-                      maxLength={4000}
-                      value={value.notes || ''}
-                      onChange={(e) => change({ notes: e.target.value })}
-                    />
-                  </label>
+                  <TaskNotes key={current?.id ?? 'new'} value={value.notes || ''}
+                    change={(notes) => change({ notes })} open={(path) => showTaskFile(path, current)} />
                 </fieldset>
-                {(owner === 'together' || !!value.steps?.length) && (
+                {(current?.status !== 'done' || !!value.steps?.length) && (
                   <Section
-                    title={uiText("Steps")}
+                    title={<>{uiText("Steps")}{!!value.steps?.length && <small> {value.steps.filter((s) => s.done).length}/{value.steps.length}</small>}</>}
                     action={
-                      owner === 'together' && (
+                      current?.status !== 'done' && (
                         <button
                           type="button"
                           disabled={busy || (value.steps?.length || 0) >= 50}
@@ -1406,7 +1769,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     }
                   >
                     {value.steps?.map((step, i) => {
-                      const stepName = step.who === 'bot' ? helper?.name || 'Bot' : 'Me'
+                      const stepName = step.who === 'bot' ? helper?.name || uiText("Bot") : uiText("Me")
                       const modify = (patch: Partial<typeof step>) =>
                         change({ steps: value.steps?.map((s) => (step === s ? { ...s, ...patch } : s)) })
                       return (
@@ -1429,7 +1792,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                             value={step.title}
                             onChange={(e) => modify({ title: e.target.value })}
                           />
-                          <select
+                          {stepOwnerShown(owner, step.who) && <select
                             aria-label={uiText("Step owner")}
                             className="field"
                             disabled={busy}
@@ -1438,7 +1801,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                           >
                             <option value="me">{uiText("Me")}</option>
                             <option value="bot" disabled={owner==='me'}>{helper?.name || uiText("Bot")}</option>
-                          </select>
+                          </select>}
                           <Reorder
                             index={i}
                             count={value.steps!.length}
@@ -1478,15 +1841,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     })}
                   </Section>
                 )}
-                {current && (current.status_note || current.page?.summary || current.page?.next) && (
-                  <Section title={status[current.status]}>
-                    {current.status_note && <Row>{current.status_note}</Row>}
-                    {current.page?.summary && <Row>{current.page.summary}</Row>}
-                    {current.page?.next && <Row detail={current.page.next}>{uiText("Next")}</Row>}
-                  </Section>
-                )}
+                {current?.who === 'me' && conversation}
                 {current && <TaskResults key={current.id} task={current} profile={profile} disabled={dirty || pending || stale}
-                  files={!!list?.files} document={documentChange} linkDraft={linkDraft} setLink={setLink} />}
+                  files={!!list?.files} document={documentChange} linkDraft={linkDraft} setLink={setLink}
+                  talk={!!speaker} />}
                 {current && (
                   <div className="task-inline task-options">
                     {owner !== 'me' && !!current.bot && current.status !== 'done' && (
@@ -1514,6 +1872,9 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
                     )}
                     <button type="button" disabled={dirty || pending} onClick={() => duplicate(current)}>
                       {uiText("Duplicate task")}
+                    </button>
+                    <button type="button" onClick={() => void copy(current.title)}>
+                      {uiText("Copy Title")}
                     </button>
                     {!confirmDelete ? (
                       <button
@@ -1629,7 +1990,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
         ) : (
           error && (
             <div role="alert" className="feedback">
-              {error}
+              {errorWords(error)}
             </div>
           )
         )}
@@ -1653,6 +2014,10 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
               {uiText("View tomorrow")} <ChevronRight size={15} />
             </button>
           </div>
+        )}
+        {!current && list && !waitingOnly && (
+          <GoalShelf list={list} dates={dates} bots={[...roster.values()]} bot={selectedBot} today={activeView === 'today'}
+            searching={searching} disabled={busy || !!selection} open={openGoal} all={() => launch('goals')} />
         )}
         {!current &&
           (groups.length

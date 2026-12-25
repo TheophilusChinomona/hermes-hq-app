@@ -43,6 +43,12 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+## pdf.js
+
+The PDF preview uses [pdf.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist` 6.5.438) by the Mozilla Foundation and
+contributors, under the Apache License, Version 2.0 (<https://www.apache.org/licenses/LICENSE-2.0>). HQ bundles its
+worker, character maps and image decoders unchanged; the license ships in the package.
+
 ## Native workspace and simulator preview
 
 The optional Mac companion and iOS simulator target are built from the public Hermes HQ source tree at revision `96104dafcd1227c34a49a52be01d16fe55af7d4c` (GNU General Public License version 3). Each carries the upstream license as `HQ-LICENSE.txt`. The local build script uses a clean Git archive and overlays the Mac route handler and separate bundle settings. The iPhone build applies [local Swift overlays](native/) for navigation, Sessions, Bot Info, faces and model controls to the temporary source tree. The native process and Electron application communicate through an allowlisted destination URL. The source repository, pinned revision, [build script](scripts/workspace.py), [Swift changes](native/WorkspaceRoute.swift), [catalog](native/places.json) and [instructions](docs/hq-0.5.md#reproduce-the-builds) describe the local build. These are development artifacts. Review upstream source, license, trademark, dependency notices and distribution requirements before sharing a package.

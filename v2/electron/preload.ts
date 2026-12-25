@@ -49,4 +49,14 @@ const api: Bridge = {
     }
   },
 }
-contextBridge.exposeInMainWorld('hq', api)
+if (process.isMainFrame) contextBridge.exposeInMainWorld('hq', api)
+// A reply, tile or widget runs in a frame without a network. WebRTC is outside
+// a content policy, and a frame can open a fresh one of its own, so each loses
+// it here before its first script. No frame is given HQ's bridge.
+else
+  contextBridge.executeInMainWorld({
+    func: () => {
+      for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport'])
+        Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false })
+    },
+  })

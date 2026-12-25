@@ -42,6 +42,10 @@ test('Mac custom provider reviews protect the saved key, current default and sel
       globalThis.fetch = async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input)
         const root = '/api/providers/custom-endpoints'
+        if (url.origin === base && url.pathname === '/api/env')
+          return Response.json({
+            OPENROUTER_API_KEY: { is_set: false, category: 'provider', is_password: true },
+          })
         if (url.origin !== base || !url.pathname.startsWith(root)) return next(input, init)
         if (
           new Headers(init?.headers).get('authorization') !== 'Bearer fixture-access' ||
@@ -97,7 +101,25 @@ test('Mac custom provider reviews protect the saved key, current default and sel
     await expect(remote.locator('body')).not.toContainText('fixture-secret')
     await study.click()
     const model = remote.getByLabel('Model ID', { exact: true })
-    await expect(remote.getByLabel('Base URL', { exact: true })).toHaveAttribute('readonly', '')
+    // A new address never inherits the saved key.
+    const address = remote.getByLabel('Base URL', { exact: true })
+    const ready = button('Review endpoint')
+    await address.fill('https://moved.example/v1')
+    await expect(remote.getByText(/saved key belongs to the old address/)).toBeVisible()
+    await expect(ready).toBeDisabled()
+    await remote.getByLabel(/^API key/).fill('fixture-new-key')
+    await expect(ready).toBeEnabled()
+    await address.fill('http://workshop.lan:8080/v1')
+    await expect(remote.getByLabel(/^API key/)).toHaveValue('')
+    await remote.getByLabel(/^API key/).fill('fixture-new-key')
+    await expect(ready).toBeDisabled()
+    await expect(button('Discover models')).toBeDisabled()
+    await shot('unencrypted-light')
+    await remote.getByRole('switch', { name: 'Connect without encryption' }).click()
+    await expect(ready).toBeEnabled()
+    await expect(button('Discover models')).toBeEnabled()
+    await address.fill('https://studio.example/v1')
+    await expect(remote.getByRole('switch', { name: 'Connect without encryption' })).toHaveCount(0)
     await model.fill('writer-2')
     await expect(button('Remove provider')).toHaveCount(0)
     await button('Review endpoint').click()
@@ -167,7 +189,18 @@ test('Mac custom provider reviews protect the saved key, current default and sel
     await shot('delete-dark')
     await review.getByRole('button', { name: 'Remove provider' }).click()
     await expect(study).toHaveCount(0)
-    await expect(button('Add custom endpoint')).toBeVisible()
+    await button('Add Provider…').click()
+    await expect(remote.getByText('Very fast open models')).toBeVisible()
+    await shot('add-provider-dark')
+    // Hermes has its own key for OpenRouter, so that row leads there.
+    await remote.getByRole('button', { name: /^Ollama/ }).click()
+    await expect(remote.getByLabel('Endpoint name', { exact: true })).toHaveValue('Ollama')
+    await expect(remote.getByLabel('Base URL', { exact: true })).toHaveValue('http://127.0.0.1:11434/v1')
+    await expect(remote.getByRole('switch', { name: 'Connect without encryption' })).toHaveCount(0)
+    await button('Cancel').click()
+    await button('Add Provider…').click()
+    await remote.getByRole('button', { name: /^OpenRouter/ }).click()
+    await expect(remote.getByRole('heading', { name: 'OPENROUTER_API_KEY' })).toBeVisible()
     expect(await changes()).toEqual(['keep', 'default', 'clear', 'delete'])
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()

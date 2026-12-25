@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { AppWindow } from 'lucide-react'
 import { captureHostVersion, get, mergeHostRead, modal, navigate, set, toast, useHQ, receive, type State } from './store'
+import { followPresence } from './botPresence'
 import { keyFor } from './shared/identity'
 import { emptyThread } from './shared/messages'
 import type { WindowView } from './shared/utilityWindows'
@@ -82,6 +83,8 @@ export function startUtility() {
   const stop = window.hq.listen((event) => {
     if (['utilityAccess', 'gatewayRenamed', 'gatewaySwitching', 'attachmentLimit', 'hardware'].includes(event.kind))
       receive(event)
+    // A task in this window can say that its Bot needs you in its browser.
+    if (event.kind === 'browserActivity') followPresence(event, get())
   })
   function update(e: StorageEvent) {
     if (e.key === 'hq.settings' && e.newValue) {

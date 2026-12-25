@@ -60,7 +60,7 @@ export type ProviderQuery = { profile: string } & (
 )
 const root = '/api/providers/oauth'
 const clean = (v: unknown) => maskSecrets(string(v)).trim().slice(0, 250)
-const accountId = (v: unknown) => /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(string(v)) ? string(v) : ''
+const accountId = (v: unknown) => (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(string(v)) ? string(v) : '')
 const states = ['active', 'ready', 'rate_limited', 'signed_out'] as const
 function cliAccounts(value: unknown): CliAccount[] {
   if (!Array.isArray(value)) throw Error('This gateway does not list these accounts.')
@@ -70,13 +70,15 @@ function cliAccounts(value: unknown): CliAccount[] {
     const state = states.find((s) => s === row.state)
     if (!id || !state) return []
     const at = typeof row.reset_at === 'string' ? Date.parse(row.reset_at) : Number(row.reset_at) * 1000
-    return [{
-      id,
-      state,
-      label: clean(row.label) || id,
-      canSignIn: row.can_sign_in === true,
-      ...(state === 'rate_limited' && at > 0 && { resetsAt: at }),
-    }]
+    return [
+      {
+        id,
+        state,
+        label: clean(row.label) || id,
+        canSignIn: row.can_sign_in === true,
+        ...(state === 'rate_limited' && at > 0 && { resetsAt: at }),
+      },
+    ]
   })
 }
 const stale = 'This sign-in changed or expired. Refresh the account list.'
@@ -219,7 +221,11 @@ export class ProviderSignIns {
       const id = accountId(q.account)
       if (!(await listed()).some((row) => row.id === id)) throw Error(stale)
       check()
-      const result = await this.http({ ...route, path: path + '/' + encodeURIComponent(id), method: 'DELETE' })
+      const result = await this.http({
+        ...route,
+        path: path + '/' + encodeURIComponent(id),
+        method: 'DELETE',
+      })
       check()
       if (result.ok !== true || (result.provider && result.provider !== q.provider))
         throw Error('Refresh to verify the account was removed.')
@@ -251,7 +257,12 @@ export class ProviderSignIns {
         throw Error('A sign-in is already open for this Bot.')
       this.opening.add(key)
       try {
-        const r = await this.http({ ...route, path: path + '/start', method: 'POST', body: q.account ? { account: q.account } : {} })
+        const r = await this.http({
+          ...route,
+          path: path + '/start',
+          method: 'POST',
+          body: q.account ? { account: q.account } : {},
+        })
         const id = string(r.session_id)
         if (!/^[a-zA-Z0-9_-]{1,256}$/.test(id)) throw Error('Hermes did not start a sign-in.')
         const login: Login = {

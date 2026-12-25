@@ -144,27 +144,48 @@ test('rotation writes just the reviewed provider and checks for stale strategies
 test('a provider app sign-in can add, renew and remove its accounts, and explains what went wrong', async () => {
   const calls: HttpRequest[] = []
   let missing = ''
-  let poll: Record<string, unknown> = { status: 'pending', cli_message: 'Invalid code', auth_url: 'https://login.example.test/authorize' }
+  let poll: Record<string, unknown> = {
+    status: 'pending',
+    cli_message: 'Invalid code',
+    auth_url: 'https://login.example.test/authorize',
+  }
   const accounts = [
     { id: 'cred-1', label: 'Orchard', state: 'active', can_sign_in: false },
     { id: 'cred-2', label: 'Meadow', state: 'rate_limited', reset_at: 1_800_000_000, can_sign_in: true },
     { id: 'cred-3', label: 'Later', state: 'something_new' },
   ]
-  const auth = new ProviderSignIns(async (req) => {
-    calls.push(req)
-    if (req.path === root)
-      return { providers: [{ id: 'demo-cli', flow: 'external', status: { logged_in: true }, cli_login: { accounts: true }, cli_missing: missing }] }
-    if (req.path.endsWith('/start')) return { session_id: 'one', flow: 'cli_login', expires_in: 600 }
-    if (req.path.endsWith('/submit')) return { ok: true, status: 'pending' }
-    if (req.path.endsWith('/poll/one')) return poll
-    if (req.path.endsWith('/accounts')) return { provider: 'demo-cli', accounts }
-    return { ok: true }
-  }, () => 'bot', async () => {})
+  const auth = new ProviderSignIns(
+    async (req) => {
+      calls.push(req)
+      if (req.path === root)
+        return {
+          providers: [
+            {
+              id: 'demo-cli',
+              flow: 'external',
+              status: { logged_in: true },
+              cli_login: { accounts: true },
+              cli_missing: missing,
+            },
+          ],
+        }
+      if (req.path.endsWith('/start')) return { session_id: 'one', flow: 'cli_login', expires_in: 600 }
+      if (req.path.endsWith('/submit')) return { ok: true, status: 'pending' }
+      if (req.path.endsWith('/poll/one')) return poll
+      if (req.path.endsWith('/accounts')) return { provider: 'demo-cli', accounts }
+      return { ok: true }
+    },
+    () => 'bot',
+    async () => {},
+  )
   const query = { profile, provider: 'demo-cli' }
   const [card] = (await auth.run({ profile, action: 'list' })).cards!
   assert.equal(card.accounts, true)
   const listed = (await auth.run({ ...query, action: 'accounts' })).accounts!
-  assert.deepEqual(listed.map((a) => a.id), ['cred-1', 'cred-2'])
+  assert.deepEqual(
+    listed.map((a) => a.id),
+    ['cred-1', 'cred-2'],
+  )
   assert.equal(listed[1].resetsAt, 1_800_000_000_000)
 
   const { login } = await auth.run({ ...query, action: 'start', version: card.version, account: 'new' })
@@ -175,10 +196,16 @@ test('a provider app sign-in can add, renew and remove its accounts, and explain
   assert.equal(waiting.login?.message, 'Invalid code')
   assert.equal(waiting.login?.host, 'login.example.test')
   poll = { status: 'error', error_message: 'The sign-in timed out. Start it again.' }
-  assert.match((await auth.run({ profile, action: 'poll', ticket })).message!, /failed: The sign-in timed out/)
+  assert.match(
+    (await auth.run({ profile, action: 'poll', ticket })).message!,
+    /failed: The sign-in timed out/,
+  )
 
   await assert.rejects(auth.run({ ...query, action: 'remove_account', account: 'cred-9' }), /changed/)
-  assert.equal((await auth.run({ ...query, action: 'remove_account', account: 'cred-2' })).message, 'Account removed.')
+  assert.equal(
+    (await auth.run({ ...query, action: 'remove_account', account: 'cred-2' })).message,
+    'Account removed.',
+  )
   assert.equal(calls.at(-1)?.path, root + '/demo-cli/accounts/cred-2')
   assert.equal(allowsRead('providerSignIn', { ...query, action: 'accounts' }), true)
   assert.equal(allowsRead('providerSignIn', { ...query, action: 'remove_account' }), false)
@@ -186,5 +213,8 @@ test('a provider app sign-in can add, renew and remove its accounts, and explain
   missing = 'Install the demo app on the Hermes computer first.'
   const [blocked] = (await auth.run({ profile, action: 'list' })).cards!
   assert.equal(blocked.missing, missing)
-  await assert.rejects(auth.run({ ...query, action: 'start', version: blocked.version }), /Install the demo app/)
+  await assert.rejects(
+    auth.run({ ...query, action: 'start', version: blocked.version }),
+    /Install the demo app/,
+  )
 })

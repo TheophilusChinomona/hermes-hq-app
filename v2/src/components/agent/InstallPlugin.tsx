@@ -1,11 +1,13 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { useEffect, useState, useRef } from 'react'
 import { errorText } from '../../shared/identity'
-import { countsForPluginBadge, pluginOrigin, type PluginManagement, type PluginReport } from '../../shared/plugins'
+import { commitPin, countsForPluginBadge, pluginOrigin, type PluginManagement, type PluginReport } from '../../shared/plugins'
 import { managePlugin } from '../../pluginUpdates'
 import { localMainBot } from '../../shared/mainBot'
 import { startDraft, useHQ } from '../../store'
 import { Row, Toggle } from '../ui'
+import { openAddOns } from '../../addOns'
 
 export function InstallPlugin({
   profile,
@@ -28,6 +30,10 @@ export function InstallPlugin({
 }) {
   const [address, type] = useState(source ?? '')
   const [catalog, mode] = useState(catalogEntry)
+  const [enable, turnOn] = useState(true)
+  const [force, replace] = useState(false)
+  const [ref, pin] = useState('')
+  const pinned = commitPin(ref.trim())
   const [busy, wait] = useState(false)
   const [report, show] = useState<PluginReport>()
   const [error, fail] = useState('')
@@ -100,7 +106,7 @@ export function InstallPlugin({
                   placeholder={catalog ? uiText("Plugin name") : 'owner/repository or owner/repository/folder'}
                 />
               </label>
-              <Toggle
+              <Row right={<Toggle
                 label={uiText("Use a catalog name")}
                 disabled={locked}
                 on={catalog}
@@ -108,14 +114,44 @@ export function InstallPlugin({
                   mode(value)
                   type('')
                 }}
-              />
+              />}>
+                {uiText("Use a catalog name")}
+              </Row>
+              {!catalog && (
+                <fieldset className="plugin-options" disabled={locked}>
+                  <legend>{uiText("Options")}</legend>
+                  <Row right={<Toggle label={uiText("Turn On After Installing")} disabled={locked} on={enable} change={turnOn} />}>
+                    {uiText("Turn On After Installing")}
+                  </Row>
+                  <Row right={<Toggle label={uiText("Replace If Already Installed")} disabled={locked} on={force} change={replace} />}>
+                    {uiText("Replace If Already Installed")}
+                  </Row>
+                  <label className="config-copy">
+                    {uiText("Pin to Commit (Optional)")}
+                    <input
+                      className="field"
+                      value={ref}
+                      onChange={(e) => pin(e.target.value)}
+                      spellCheck={false}
+                      aria-invalid={!pinned}
+                      placeholder={uiText("Full 40-character commit SHA")}
+                    />
+                  </label>
+                  {pinned ? (
+                    <p className="settings-note">{uiText("Everyone installing this SHA gets the same code; the plugin then refuses updates until re-pinned. Leave empty for the latest commit.")}</p>
+                  ) : (
+                    <p className="error" role="alert">{uiText("Must be a full 40-character commit SHA (branches and tags are not accepted).")}</p>
+                  )}
+                </fieldset>
+              )}
             </>
           )}
           <div className="agent-actions left">
             <button
               className="secondary"
-              disabled={locked || !pluginOrigin(address, catalog)}
-              onClick={() => void request({ action: 'inspect', source: address, catalog, profile })}
+              disabled={locked || !pluginOrigin(address, catalog) || (!source && !catalog && !pinned)}
+              onClick={() => void request({ action: 'inspect', source: address, catalog, profile,
+                ...(!source && !catalog ? { options: { enable, force, ref: ref.trim() } } : {}) })}
             >
               {label ?? (source && !catalogEntry ? uiText("Review Proactivity plugin") : uiText("Review plugin"))}
             </button>
@@ -131,10 +167,15 @@ export function InstallPlugin({
           </div>
         </>
       )}
+      {addOns && !readonly && (
+        <Row action={() => void openAddOns()} detail={uiText("Checks every Bot, installs what is missing and follows the restart.")}>
+          {uiText("Set up or update for all Bots…")}
+        </Row>
+      )}
       {busy && <p role="status">{uiText("Waiting for Hermes…")}</p>}
       {error && (
         <p role="alert" className="error">
-          {error}
+          {errorWords(error)}
         </p>
       )}
       {report && (

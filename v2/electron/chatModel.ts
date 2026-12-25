@@ -16,12 +16,26 @@ export async function readControls(client:Pick<GatewayClient,'request'>,sid:stri
 }
 
 const valid=(s:unknown)=>typeof s==='string'&&s.trim()===s&&s.length>0&&s.length<=512&&!/[\u0000-\u001F]/.test(s)
+// The refusal names where the chat is now. A choice is harmless to send again there, once.
+function movedTo(error:unknown,generation:number):[number,number]|undefined{
+  const {data,message}=record(error)
+  const now=record(data)
+  if(!['revision_conflict','stale_generation'].includes(string(now.reason)||string(message)))return
+  if(typeof now.revision!=='number'||!Number.isSafeInteger(now.revision))return
+  return [now.revision,typeof now.execution_generation==='number'?now.execution_generation:generation]
+}
+export const busySwitch=(error:unknown)=>{
+  const text=error instanceof Error?error.message:String(error)
+  return /session busy/i.test(text)&&/switching models/i.test(text)
+}
 const changed='The chat or its settings changed. Reopen the controls and review them.'
 export async function changeModel(client:Pick<GatewayClient,'request'>,snap:CanonicalSnapshot,q:ModelChange):Promise<ControlResult>{
   const {sid,profile,action}=q
-  if(!sid||snap.session_id!==sid||(snap.info.profile_name&&snap.info.profile_name!==profile)||
-    snap.revision!==q.revision||snap.execution_generation!==q.generation||snap.running||
-    snap.pending?.length||snap.prompts?.length||snap.open_requests?.length||snap.info.archived)
+  // A choice made while a reply runs is for the next one. The chat keeps moving under it, so only its identity is fixed.
+  const waiting=q.waiting===true
+  if(!sid||snap.session_id!==sid||(snap.info.profile_name&&snap.info.profile_name!==profile)||snap.info.archived||
+    !waiting&&(snap.revision!==q.revision||snap.execution_generation!==q.generation||snap.running||
+    snap.pending?.length||snap.prompts?.length||snap.open_requests?.length))
     throw Error(changed)
   if(action==='model'||action==='reset'){
     if(snap.info.desktop_protocol!=='hermes-gateway-v1')throw Error('This Hermes does not support saving a model in this chat.')
@@ -39,15 +53,27 @@ export async function changeModel(client:Pick<GatewayClient,'request'>,snap:Cano
         payload.confirm=q.confirm
       }
     }
-    const result=await client.request<SessionMutateResult>('session.mutate',{request_id:randomUUID(),
-      session_id:sid,operation:'model',expected_generation:q.generation,expected_revision:q.revision,payload},60000)
+    const write=(revision:number,generation:number)=>client.request<SessionMutateResult>('session.mutate',{request_id:randomUUID(),
+      session_id:sid,operation:'model',expected_generation:generation,expected_revision:revision,payload},60000)
+    let result:SessionMutateResult
+    try{
+      result=await(waiting?write(snap.revision,snap.execution_generation).catch(error=>{
+        const moved=movedTo(error,snap.execution_generation)
+        if(!moved)throw error
+        return write(...moved)
+      }):write(q.revision,q.generation))
+    }catch(error){
+      // A gateway from before deferred switches refuses one while it works. The next message carries the choice instead.
+      if(waiting&&action==='model'&&busySwitch(error))return {deferred:true,carry:true,model:q.model,provider:q.provider}
+      throw error
+    }
     if(result.session_id!==sid||result.operation!=='model')throw Error(changed)
     if(result.confirm_required||result.status==='confirmation_required'){
       if(!/^[a-f0-9]{64}$/.test(string(result.confirm)))throw Error('Hermes requested confirmation without a valid review. Reopen the picker.')
       return {warning:string(result.confirm_message)||'Hermes requires confirmation for this model.',token:string(result.confirm)}
     }
-    if(['error','rejected','failed','invalid'].includes(string(result.status))||(!result.model&&!result.revision&&result.status!=='ok'))throw Error(string(result.note)||'Hermes could not apply this model.')
-    return {model:string(result.model)||undefined,provider:string(result.provider)||undefined}
+    if(['error','rejected','failed','invalid'].includes(string(result.status))||(!result.model&&!result.revision&&result.status!=='ok'&&result.status!=='deferred'))throw Error(string(result.note)||'Hermes could not apply this model.')
+    return {model:string(result.model)||undefined,provider:string(result.provider)||undefined,...(result.status==='deferred'&&{deferred:true})}
   }
   // Never send a free-form config key or a profile-wide fallback for a chat setting.
   const current=await readControls(client,sid)

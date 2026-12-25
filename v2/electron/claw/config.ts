@@ -3,16 +3,18 @@ import { record, string } from '../../src/shared/identity'
 import type { ClawField } from '../../src/shared/clawTools'
 import { sensitive, text, validKey, type Data, type Values } from './fields'
 import type { Page } from './page'
+import { configState } from './configState'
 
 // `active` includes the gateway's own defaults, which its list check also reads.
-export type Config = { value: Data; active?: Data; hash: string; valid: boolean }
-export async function config(p: Page): Promise<Config> {
-  const data = await p.call('config.get', {}, 'admin')
+export type Config = { value: Data; active?: Data; hash: string; valid: boolean; state: ReturnType<typeof configState> }
+export async function config(p: Page, timeout?: number): Promise<Config> {
+  const data = await p.call('config.get', {}, 'admin', timeout)
   return {
     value: record(data.sourceConfig ?? data.resolved ?? data.config),
     active: record(data.config),
     hash: text(data.hash),
     valid: data.valid !== false,
+    state: configState(data),
   }
 }
 // The gateway asks for the exact path of every list a change removes, at any depth.

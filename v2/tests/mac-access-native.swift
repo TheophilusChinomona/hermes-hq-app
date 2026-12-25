@@ -46,6 +46,21 @@ import ImageIO
     var injected = draft
     injected["subject"] = "Demo\nBcc: another@example.test"
     precondition((try? MacService.mailURL(injected)) == nil)
+    let text = try MacService.textDraft([
+      "id": "a", "at": 1, "profile": "otto", "kind": "text", "to": ["555-0100", "ivy@example.com"], "cc": [String](),
+      "subject": "", "body": "Running late.",
+    ])
+    precondition(text == MacService.TextDraft(to: ["555-0100", "ivy@example.com"], body: "Running late."))
+    for broken in [["to": [String]()], ["to": ["555-0100\nother"]], ["body": " "], ["kind": "email"], ["file": "x"]] as [MacFields] {
+      let fields: MacFields = ["kind": "text", "to": ["555-0100"], "body": "Hi"]
+      precondition((try? MacService.textDraft(fields.merging(broken) { _, new in new })) == nil)
+    }
+    let clock = Date(timeIntervalSince1970: 1_000)
+    let copies = try AlarmBackups.entries(
+      [["key": "past", "title": "Tea", "at": 999_000.0], ["key": "next", "title": "Tea", "at": 1_005_000.0]], now: clock)
+    precondition(copies == [AlarmBackups.Entry(key: "hq.alarm.next", title: "Tea", at: Date(timeIntervalSince1970: 1_005))])
+    precondition((try? AlarmBackups.entries([["key": "x", "at": 9e15]])) == nil)
+    precondition((try? AlarmBackups.entries("x")) == nil)
     let token = PhotoTickets.shared.issue("fixture-id", owner: "one")
     precondition(PhotoTickets.shared.find(token, owner: "two") == nil)
     precondition(PhotoTickets.shared.find(token, owner: "one") == "fixture-id")

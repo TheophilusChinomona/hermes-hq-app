@@ -166,6 +166,57 @@ import Foundation
     job.waitForResult = true
     let report = try await job.perform()
     precondition(report.value == "Fixture report")
+    try await reminders()
+  }
+
+  // Siri's reminder, with the same fields the schema intent passes. The intent itself needs macOS 27.
+  static func reminders() async throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "America/Chicago")!
+    let now = ISO8601DateFormatter().date(from: "2026-12-24T16:00:00Z")!  // a Thursday, 10:00
+    func due(_ parts: DateComponents?) -> String? { ReminderTaskFields.due(parts, calendar: calendar, now: now) }
+    precondition(due(nil) == nil && due(DateComponents(year: 2027)) == nil)
+    precondition(due(DateComponents(year: 2027, month: 7, day: 2)) == "2027-07-02")
+    precondition(due(DateComponents(year: 2027, month: 7, day: 2, hour: 9, minute: 5)) == "2027-07-02T09:05:00-05:00")
+    precondition(due(DateComponents(weekday: 4)) == "2026-12-30")
+    precondition(due(DateComponents(hour: 9)) == "2026-12-25T09:00:00-06:00")
+    let away = DateComponents(timeZone: TimeZone(identifier: "Europe/Paris"), year: 2027, month: 1, day: 5, hour: 8)
+    precondition(due(away) == "2027-01-05T08:00:00+01:00")
+    precondition(ReminderTaskFields.repeats("weekly", interval: 1, weekdays: [2, 3, 4, 5, 6]) == "weekdays")
+    precondition(ReminderTaskFields.repeats("weekly", interval: 1, weekdays: [2]) == "weekly")
+    precondition(ReminderTaskFields.repeats("daily", interval: 2, weekdays: []) == nil)
+    precondition(ReminderTaskFields.components("2027-07-02", calendar: calendar)?.hour == nil)
+    let link = URL(string: "https://example.com/linen")!
+    let plain = ReminderTaskFields.make(
+      title: "  Order linen ", note: "A4", flagged: true, tags: [" press ", ""], urls: [link], due: nil,
+      repeats: "daily", place: "the studio", arriving: false, section: "design", calendar: calendar, now: now)
+    precondition(plain["notes"] as? String == "A4\nhttps://example.com/linen\nWhen leaving the studio")
+    precondition(plain["title"] as? String == "Order linen" && plain["repeat"] == nil && plain["priority"] as? Int == 1)
+    precondition(plain["tags"] as? [String] == ["press"] && plain["list"] as? String == "design")
+
+    let lists = try await ReminderTasks.call("taskLists")
+    precondition(lists.choices.map(\.name) == ["Design"])
+    let folder = try SharePayload.newFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var fields = ReminderTaskFields.make(
+      title: "Order linen", note: nil, flagged: nil, tags: [], urls: [],
+      due: DateComponents(year: 2027, month: 7, day: 2, hour: 9), repeats: "weekdays",
+      section: lists.choices[0].id, calendar: calendar, now: now)
+    // An empty file and a picture that can't be read never cost the reminder.
+    let photos = await ReminderTaskFields.archive(
+      [IntentFile(data: Data(), filename: "Empty.txt"), IntentFile(data: Data("no".utf8), filename: "Broken.jpg", type: .jpeg),
+        IntentFile(data: Data("A4".utf8), filename: "Paper.txt", type: .plainText)],
+      title: "Order linen", folder: folder)
+    precondition(photos.left == 2)
+    let none = await ReminderTaskFields.archive([IntentFile(data: Data(), filename: "Empty.txt")], title: "Order linen", folder: folder)
+    precondition(none.path == nil && none.left == 1)
+    fields["archive"] = photos.path
+    fields["message"] = "Order linen"
+    let made = try await ReminderTasks.call("addTask", fields)
+    precondition(made.tasks.count == 1 && made.tasks[0].id == "t1" && made.tasks[0].flagged && !made.tasks[0].done)
+    precondition(ReminderTaskFields.components(made.tasks[0].due, calendar: calendar)?.hour == 9)
+    let read = try await ReminderTasks.call("taskDetails", ["ids": ["t1"]])
+    precondition(read.tasks.map(\.title) == ["Order linen"])
   }
 
   static func main() async throws {

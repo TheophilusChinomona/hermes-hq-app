@@ -1,11 +1,18 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
-import { date, label, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
+import { date, label, ours, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
 import { body, row, screen, type Page } from './page'
 
 const roles = (d: Data) => [...new Set([...strings(d.roles), text(d.role)].filter(Boolean))]
 const name = (d: Data) => label(d, 'operatorLabel', 'displayName', 'clientId', 'deviceId', 'nodeId', 'id')
 const setupMethod = 'device.pair.setupCode'
+// The command a person runs on the machine they are connecting. The code sits inside
+// double quotes, so one the shell would read differently gets no command.
+export function nodeCommand(access: string, code: string, joinUrl: string) {
+  const pair = joinUrl || code
+  if (!['node', 'voice-node'].includes(access) || !pair || /[\x00-\x20\x7f"$`\\!]/.test(pair)) return
+  return 'openclaw node run --pair "' + pair + '"'
+}
 function setup(p: Page) {
   return (
     !!p.host.reveal &&
@@ -48,7 +55,9 @@ function setup(p: Page) {
           result.accessDowngraded ? 'Access reduced by gateway' : '',
           date(result.expiresAtMs),
         )
-        await p.host.reveal!(title, code, string(result.qrDataUrl))
+        const command = nodeCommand(v.access, text(result.setupCode) || code, text(result.joinUrl))
+        await p.host.reveal!(title, code, string(result.qrDataUrl), command)
+        const until = Number(result.expiresAtMs) > 0 ? Number(result.expiresAtMs) : undefined
         const setupId = text(result.setupId)
         if (!setupId || !p.can('device.pair.setupStatus', 'pairing'))
           return 'Refresh this list to check for new devices.'
@@ -56,27 +65,26 @@ function setup(p: Page) {
           notice: 'Invitation created.',
           next: screen('Pairing status', async (page) => {
             const state = await page.call('device.pair.setupStatus', { setupId }, 'pairing')
-            if (
-              !state.completion &&
-              !state.deliveryUncertain &&
-              (!result.expiresAtMs || Number(result.expiresAtMs) > Date.now())
-            )
-              page.refreshAfter = 4000
+            const waiting = !state.completion && !state.deliveryUncertain
+            if (waiting && until && until <= Date.now())
+              return page.group('Device setup', [
+                ours(row('Expired', 'This setup link has expired. Create a new one.')),
+              ])
+            if (waiting) page.refreshAfter = 4000
             const item = record(state.completion ?? state.deliveryUncertain)
-            page.group('Device setup', [
-              row(
-                state.completion
-                  ? 'Device connected'
-                  : state.deliveryUncertain
-                    ? 'Delivery uncertain'
-                    : 'Waiting for a device',
-                parts(
-                  label(item, 'deviceName', 'displayName', 'deviceId'),
-                  title,
-                  state.completion ? 'Return to the list to view the new device.' : 'Refresh to check again.',
-                ),
+            const progress = row(
+              state.completion
+                ? 'Device connected'
+                : state.deliveryUncertain
+                  ? 'Delivery uncertain'
+                  : 'Waiting for a device',
+              parts(
+                label(item, 'deviceName', 'displayName', 'deviceId'),
+                title,
+                state.completion ? 'Return to the list to view the new device.' : 'Refresh to check again.',
               ),
-            ])
+            )
+            page.group('Device setup', [{ ...progress, until: waiting ? until : undefined }])
           }),
         }
       },

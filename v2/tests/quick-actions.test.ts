@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {createAction,jobKey,quickReply,quickRows,readQuickBoard,removePage,reposition,routineIssue,verifiedLink} from '../src/shared/quickActions'
+import {createAction,duplicateAction,jobKey,moveToPage,resizeAction,shortenAction,sizeChoices,sizeOf,quickReply,quickRows,readQuickBoard,removePage,reposition,routineIssue,verifiedLink} from '../src/shared/quickActions'
 test('quick actions keep unavailable items, order, page ownership and collapsed sections',()=>{
  const a=createAction('open-chat','main','jasper','a')
  const b=createAction('new-chat','main','atlas','b')
@@ -44,4 +44,31 @@ test('a routine validates every step before running, with no implicit Bot or com
  assert.deepEqual(jobKey({...send,job:'jasper|job-1'}),{profile:'jasper',id:'job-1'})
  assert.equal(verifiedLink('https://example.org/abc'),'https://example.org/abc')
  for(const sample of ['https://user:pass@example.org','file:///demo','javascript:1','hqbot-workspace://open/owner'])assert.equal(verifiedLink(sample),undefined)
+})
+
+test('card menu edits store the same fields as the iPhone and keep unknown ones',()=>{
+ const act={...createAction('send','main','otto','a'),name:'Daily',future:{badge:1}}
+ const card={...createAction('usage','later','otto','b'),short:true}
+ assert.deepEqual(sizeChoices('send'),['mini','small','wide','banner'])
+ assert.deepEqual(sizeChoices('usage'),['small','wide','tall-card','large','banner','extra-large'])
+ const wide=resizeAction(act,'wide')
+ assert.deepEqual([wide.wide,'size' in wide,(wide as typeof act).future],[true,false,{badge:1}])
+ assert.deepEqual([resizeAction(act,'large'),resizeAction(card,'mini')],[act,card])
+ const tall=resizeAction(card,'extra-large')
+ assert.deepEqual([tall.size,tall.wide,tall.short],['extra-large',true,false])
+ assert.equal(sizeOf(resizeAction(card,'tall-card')),'tall-card')
+ assert.equal(sizeOf({...card,size:'mini'}),'small')
+ assert.equal(sizeOf({...act,size:'large'}),'wide')
+ const mini=resizeAction({...act,short:true},'mini')
+ assert.deepEqual([mini.size,mini.short],['mini',false])
+ const short=shortenAction(mini,true)
+ assert.deepEqual([short.short,'size' in short],[true,false])
+ assert.equal(shortenAction(card,false),card)
+ const board=readQuickBoard({pages:[{id:'later',name:'Later'}],tiles:[act,card]})
+ const twice=duplicateAction(board,'a','c')
+ assert.deepEqual(twice.tiles.map(t=>[t.id,t.name]),[['a','Daily'],['c','Daily Copy'],['b','Token Usage']])
+ assert.deepEqual((twice.tiles[1] as typeof act).future,{badge:1})
+ assert.equal(moveToPage(board,'a','later').tiles[0].pageId,'later')
+ assert.equal('pageId' in moveToPage(board,'b','main').tiles[1],false)
+ assert.equal(moveToPage(board,'a','gone'),board)
 })

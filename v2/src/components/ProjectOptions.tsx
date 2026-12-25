@@ -1,18 +1,22 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useState } from 'react'
 import { FolderOpen, Star } from 'lucide-react'
 import type { ProjectInfo } from '../../vendor/hermes/gateway-contract.generated'
 import { isRemote } from '../shared/availability'
 import { errorText, record, string } from '../shared/identity'
-import { projectKey } from '../shared/projectChats'
+import { capabilitiesFor, listedEfforts } from '../shared/effort'
+import { efforts } from '../shared/modelSetup'
+import { projectDirectory, projectKey } from '../shared/projectChats'
 import { stringList } from '../shared/sync'
 import type { FolderGrant } from '../shared/types'
 import { get, toggle, useHQ } from '../store'
-import { FolderBrowser } from './FolderBrowser'
 import { ProjectAppearance } from './ProjectIconPicker'
+import { ProjectFiles, isCoding, setCodingProject } from './ProjectPage'
 import { ProjectReview } from './ProjectReview'
 import { saveView } from './SessionView'
 import { DIRECTORY_CONCURRENCY, collect, fetchProjectsList, projectBotChoice, useDirectory } from './sessionDirectory'
+import { ProjectIconGuide } from './ProjectIconGuide'
 import { Dialog, Feedback, Row, Section, Select, Toggle, useResource } from './ui'
 
 export function ProjectOptions({
@@ -30,6 +34,7 @@ export function ProjectOptions({
   const { bots, profiles, signature, owner } = useDirectory()
   const [folder, browse] = useState<FolderGrant>()
   const [failure, fail] = useState('')
+  const [guide, showGuide] = useState(false)
   const favorites = stringList(p.favoriteProjects)
   const saved = string(record(p.projectBots)[id])
   // A shared folder can have a distinct project ID on each Bot. Look up
@@ -50,7 +55,9 @@ export function ProjectOptions({
   )
   const holders = new Set([profile])
   for (const [other, available] of others.value?.results ?? []) if (available) holders.add(other)
-  const choice = projectBotChoice(saved, holders, profile)
+  // A Bot without a shared folder's project gets it when its first chat starts.
+  const eligible = bots.filter((bot) => id.startsWith('/') || holders.has(bot.id))
+  const choice = saved && eligible.some((bot) => bot.id === saved) ? saved : projectBotChoice(saved, holders, profile)
   const files = async () => {
     fail('')
     try {
@@ -70,7 +77,7 @@ export function ProjectOptions({
             disabled={others.loading}
             options={[
               ['ask', uiText("Ask every time")],
-              ...bots.filter((b) => holders.has(b.id)).map((b) => [b.id, b.name] as [string, string]),
+              ...eligible.map((b) => [b.id, b.name] as [string, string]),
             ]}
             change={(value) =>
               saveView({ projectBots: { ...record(get().prefs.sessionPrefs.projectBots), [id]: value } })
@@ -78,7 +85,7 @@ export function ProjectOptions({
           />
         }
         detail={
-          saved && saved !== 'ask' && !holders.has(saved) && !others.loading
+          saved && saved !== 'ask' && !eligible.some((bot) => bot.id === saved)
             ? 'Saved Bot unavailable. Choose a Bot before starting a chat.'
             : undefined
         }
@@ -89,6 +96,14 @@ export function ProjectOptions({
         <Row action={others.reload}>{uiText("Some Bots couldn’t load projects. Try again")}</Row>
       )}
       <ProjectDefaults id={id} name={item.name} profile={choice === 'ask' ? profile : choice} />
+      <Row
+        detail={uiText("Shows pull request status, checks, and diff size on this project’s chats.")}
+        right={
+          <Toggle label={uiText("Coding project")} on={isCoding(p, id)} change={(on) => setCodingProject(id, on, profile)} />
+        }
+      >
+        {uiText("Coding project")}
+      </Row>
       {id.startsWith('/') && id !== '/' && (
         <ProjectReview
           project={id}
@@ -96,27 +111,39 @@ export function ProjectOptions({
           folders={[...(item.folders ?? []).map((f) => f.path), ...folders]}
         />
       )}
-      {!remote && (
+      {(!remote || projectDirectory(item)) && (
         <Row icon={FolderOpen} action={files} detail={item.primary_path}>
           {uiText("Project files")}
         </Row>
       )}
-      {folder && (
-        <Dialog header className="project-browse" label={uiText("Project files")} onClose={() => browse(undefined)}>
-          <div className="workspace-files">
-            <FolderBrowser source={folder} back={() => browse(undefined)} />
-          </div>
-        </Dialog>
-      )}
-      {failure && <p role="alert">{failure}</p>}
+      {folder && <ProjectFiles source={folder} close={() => browse(undefined)} />}
+      {failure && <p role="alert">{errorWords(failure)}</p>}
       <Row icon={Star} action={() => saveView({ favoriteProjects: toggle(favorites, id) })}>
         {favorites.includes(id) ? uiText("Remove from favorites") : uiText("Add to favorites")}
       </Row>
+      <Row action={() => showGuide(true)}>{uiText("Icon Guide")}</Row>
+      {guide && <ProjectIconGuide coding={isCoding(p, id)} close={() => showGuide(false)} />}
     </Section>
   )
 }
 
-function ProjectDefaults({ id, name, profile }: { id: string; name: string; profile: string }) {
+// The names the iPhone gives each level.
+const effortNames: Record<string, string> = { none: 'Off', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra', persistent: 'Persistent' }
+/** The few settings Home has: it is no folder, so nothing about code, looks or new chats. */
+export function HomeSettings({ id, close }: { id: string; close: () => void }) {
+  const [guide, showGuide] = useState(false)
+  return <Dialog header label={uiText('Home settings')} onClose={close}>
+    <div className="dialog-body">
+      <Section>
+        <ProjectDefaults id={id} name="" profile="" home />
+        <Row action={() => showGuide(true)}>{uiText('Icon Guide')}</Row>
+      </Section>
+      {guide && <ProjectIconGuide coding={false} close={() => showGuide(false)} />}
+    </div>
+  </Dialog>
+}
+
+function ProjectDefaults({ id, name, profile, home = false }: { id: string; name: string; profile: string; home?: boolean }) {
   const p = useHQ((s) => s.prefs.sessionPrefs)
   const [expand, open] = useState(false)
   const read = (field: string) => record(p[field])[id]
@@ -134,6 +161,11 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
       .map((model) => ({ model, provider: provider.slug })),
   )
   const selected = models.findIndex((m) => m.provider === defaults.provider && m.model === defaults.model)
+  const reasoning = listedEfforts(
+    efforts,
+    capabilitiesFor(catalog.value?.providers?.find((q) => q.slug === defaults.provider), string(defaults.model)),
+    string(defaults.reasoning),
+  )
   const rule = string(read('projectAutoDone')).split('+')
   const branch = read('projectBranchRows') === true
   return (
@@ -173,7 +205,7 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
       >
         {uiText("Move quiet chats to Done")}
       </Row>
-      <Row
+      {!home && <Row
         detail={uiText("Use the pull request status reported by the HQ gateway add-on.")}
         right={
           <Toggle
@@ -184,8 +216,8 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
         }
       >
         {uiText("Move merged chats to Done")}
-      </Row>
-      <Row
+      </Row>}
+      {!home && <Row
         detail={uiText("Hide quiet chats in this project from Recent. Search and requests stay available.")}
         right={
           <Toggle
@@ -196,7 +228,7 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
         }
       >
         {uiText("Keep chats in this project")}
-      </Row>
+      </Row>}
       <Row
         right={
           <Toggle
@@ -208,7 +240,7 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
       >
         {uiText("Pins stay in project")}
       </Row>
-      <Row
+      {!home && <><Row
         right={
           <Toggle label={uiText("Show branch on rows")} on={branch} change={(v) => write('projectBranchRows', v)} />
         }
@@ -217,7 +249,7 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
       </Row>
       <Row action={() => open(!expand)}>
         {expand ? 'Hide appearance and defaults' : 'Appearance and new chat defaults'}
-      </Row>
+      </Row></>}
       {expand && (
         <>
           <ProjectAppearance id={id} name={name} />
@@ -254,11 +286,7 @@ function ProjectDefaults({ id, name, profile }: { id: string; name: string; prof
                 value={string(defaults.reasoning)}
                 options={[
                   ['', uiText("Bot default")],
-                  ['none', uiText("None")],
-                  ['low', uiText("Low")],
-                  ['medium', uiText("Medium")],
-                  ['high', uiText("High")],
-                  ['xhigh', uiText("Extra high")],
+                  ...reasoning.map((level) => [level, uiText(effortNames[level] ?? level)] as [string, string]),
                 ]}
                 change={(v) => write('projectNewChat', { ...defaults, reasoning: v || undefined })}
               />

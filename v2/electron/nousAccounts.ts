@@ -13,6 +13,9 @@ type Tool = {
   facet: string
   enabled: boolean
   locked: boolean
+  /** The organization turned it off, not this account's own rules. */
+  org: boolean
+  deprecated: boolean
 }
 type Policy = {
   enabled: boolean
@@ -28,7 +31,9 @@ type Policy = {
 type View = { accounts: Account[]; named: boolean; policy?: Policy; revision: string }
 type Impact = { bots: string[]; unavailable: string[]; revision: string }
 type Flow = { ticket: string; host: string }
-type Result = { labels?: Record<string, string>; view?: View; impact?: Impact; flow?: Flow; message?: string }
+type Result = { labels?: Record<string, string>; view?: View; impact?: Impact; flow?: Flow; message?: string;
+  /** Someone else saved these rules first. Nothing was written; this is their version. */
+  conflict?: View }
 type Base = { profile: string; slug: string }
 type Edit = { revision: string } & (
   | { action: 'rename'; id: string; alias: string }
@@ -117,6 +122,8 @@ function policyView(slug: string, policy: unknown, inventory: unknown, own: bool
         facet: text(tool.facet),
         enabled: !denied && !member?.disabled.includes(id),
         locked: denied || locked,
+        org: denied,
+        deprecated: tool.deprecated === true,
       })
     }
   const view: Policy = {
@@ -308,7 +315,12 @@ export class NousAccounts {
         return { flow: { ticket: q.ticket, host: op.page.host }, message: 'Waiting for sign-in.' }
       }
       const { view, ids, rules } = await load()
-      if (view.revision !== q.revision) throw Error(stale)
+      const editableRules = (rules?: { view: Policy }) =>
+        !!rules && rules.view.available && rules.view.enabled && !rules.view.stale && !rules.view.locked
+      if (view.revision !== q.revision) {
+        if (q.action === 'tools' && editableRules(rules)) return { conflict: view }
+        throw Error(stale)
+      }
       const account = 'id' in q ? view.accounts.find((a) => a.id === q.id) : undefined
       const key = account && ids.get(account.id)
       if ('id' in q && q.id && !key) throw Error(stale)
@@ -399,8 +411,10 @@ export class NousAccounts {
         result = record(await this.rpc(profile, 'connectors.policy.set', { profile, change, expected_revision: rules.revision }))
         valid()
       } catch (error) {
-        if (q.action !== 'enable' || jsonRpcErrorReason(error) !== 'POLICY_CONFLICT') throw Error(stale)
+        if (jsonRpcErrorReason(error) !== 'POLICY_CONFLICT') throw Error(stale)
         const fresh = await load()
+        if (q.action === 'tools' && editableRules(fresh.rules)) return { conflict: fresh.view }
+        if (q.action !== 'enable') throw Error(stale)
         if (!fresh.rules?.revision || fresh.rules.view.locked ||
             JSON.stringify(fresh.view.accounts) !== JSON.stringify(view.accounts)) throw Error(stale)
         if (fresh.rules.view.enabled === enabled) return { message: 'Nous access already updated.' }

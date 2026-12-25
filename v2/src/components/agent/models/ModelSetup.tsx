@@ -1,4 +1,5 @@
 import { uiText } from '../../../shared/localization'
+import { errorWords } from '../../../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { errorText } from '../../../shared/identity'
@@ -93,8 +94,14 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
       }
       const edit = pending.edit
       if (also.length && canShare(edit))
-        report(await applyToBots(also.filter((key) => others.some((b) => b.id === key)), edit,
-          (q) => window.hq.call('modelSetup', q), !!warning))
+        report(
+          await applyToBots(
+            also.filter((key) => others.some((b) => b.id === key)),
+            edit,
+            (q) => window.hq.call('modelSetup', q),
+            !!warning,
+          ),
+        )
       invalidate()
       store(result)
       approve(undefined)
@@ -109,14 +116,24 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
       wait(false)
     }
   }
+  // Reads again in place, so a setup step keeps its result on the page.
+  const reread = () =>
+    window.hq.call('modelSetup', { profile: id, action: 'load', area }).then(
+      (result) => {
+        if (result.area === area) store(result)
+      },
+      (e) => fail(errorText(e)),
+    )
   const child = { review, protect }
   return (
     <div className="model-setup">
       <div className="setup-line">
-        <span className="hint">{readOnly ? uiText("Read-only gateway") : 'Shared with other devices using this Bot'}</span>
+        <span className="hint">
+          {readOnly ? uiText('Read-only gateway') : 'Shared with other devices using this Bot'}
+        </span>
         <Button
           icon={RefreshCw}
-          label={uiText("Reload model settings")}
+          label={uiText('Reload model settings')}
           disabled={record.loading || busy}
           plain
           onClick={() =>
@@ -132,7 +149,9 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
         />
       </div>
       <Feedback {...record} />
-      {catalog.error && <p className="hint">{uiText("The model menu could not load. Reload or enter model IDs.")}</p>}
+      {catalog.error && (
+        <p className="hint">{uiText('The model menu could not load. Reload or enter model IDs.')}</p>
+      )}
       {status && (
         <p
           role="status"
@@ -149,7 +168,7 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
         <ul className="agent-banner" role="status">
           {applied.map(({ id: key, error }) => (
             <li key={key} className={error ? 'danger' : undefined}>
-              {botName(key)}: {error ?? uiText("Saved")}
+              {botName(key)}: {error ?? uiText('Saved')}
             </li>
           ))}
         </ul>
@@ -165,17 +184,34 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
           <p className="setup-summary">{pending.summary}</p>
           {canShare(pending.edit) && others.length > 0 && !readOnly && (
             <details>
-              <summary>{uiText("Apply to other Bots…")}{also.length > 0 && ' (' + also.length + ')'}</summary>
+              <summary>
+                {uiText('Apply to other Bots…')}
+                {also.length > 0 && ' (' + also.length + ')'}
+              </summary>
               <fieldset disabled={busy}>
-                <legend className="hint">{uiText("Replaces the same setting on each Bot you pick. Each Bot uses its own sign-ins.")}</legend>
+                <legend className="hint">
+                  {uiText('Replaces the same setting on each Bot you pick. Each Bot uses its own sign-ins.')}
+                </legend>
                 <label className="setup-check">
-                  <input type="checkbox" checked={also.length === others.length}
-                    onChange={(e) => include(e.target.checked ? others.map((b) => b.id) : [])} /> {uiText("All Bots")}
+                  <input
+                    type="checkbox"
+                    checked={also.length === others.length}
+                    onChange={(e) => include(e.target.checked ? others.map((b) => b.id) : [])}
+                  />{' '}
+                  {uiText('All Bots')}
                 </label>
                 {others.map((b) => (
                   <label key={b.id} className="setup-check">
-                    <input type="checkbox" checked={also.includes(b.id)}
-                      onChange={(e) => include((list) => e.target.checked ? [...list, b.id] : list.filter((key) => key !== b.id))} /> {b.name}
+                    <input
+                      type="checkbox"
+                      checked={also.includes(b.id)}
+                      onChange={(e) =>
+                        include((list) =>
+                          e.target.checked ? [...list, b.id] : list.filter((key) => key !== b.id),
+                        )
+                      }
+                    />{' '}
+                    {b.name}
                   </label>
                 ))}
               </fieldset>
@@ -184,7 +220,7 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
           {warning && <p role="alert">{warning}</p>}
           {error && (
             <p className="danger" role="alert">
-              {error}
+              {errorWords(error)}
             </p>
           )}
           <div className="setup-actions">
@@ -214,7 +250,13 @@ export default function ModelSetup(props: FeatureProps & { area: SetupArea }) {
             ) : area === 'delegation' ? (
               <Defaults data={data.data as ModelSetupResult<'delegation'>['data']} {...child} />
             ) : (
-              <Routing data={data.data as ModelSetupResult<'routing'>['data']} {...child} profile={id} leave={leave} />
+              <Routing
+                data={data.data as ModelSetupResult<'routing'>['data']}
+                {...child}
+                leave={leave}
+                profile={id}
+                reload={() => void reread()}
+              />
             )}
           </fieldset>
         </Catalog.Provider>

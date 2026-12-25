@@ -82,3 +82,7 @@
 .file-table .copy-cell {position:relative;min-height:var(--control-compact);max-height:min(8lh,18vh)}
 .file-table .copy-cell:hover {background:var(--hover)}
 .file-table table button:focus-visible {outline-offset:-1px}
+.page-request blockquote {margin:var(--gap-compact) 0 0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+.document-preview .document-page {padding:0;min-height:0;background:none;border-radius:var(--radius-small);overflow:clip;max-width:100%}
+.document-preview .document-page img {display:block;max-width:100%;max-height:52vh;height:auto;background:var(--paper);box-shadow:0 0 0 1px var(--line)}
+.code-file {white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font-size:var(--type-control);line-height:1.5}

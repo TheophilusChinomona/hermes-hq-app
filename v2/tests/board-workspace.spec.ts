@@ -171,7 +171,8 @@ test('Kanban creates ready work, opens dependencies and previews card evidence',
   await afterHermes(panel.getByRole('button', { name: /Check the printer/ })).toBeVisible()
   await action('New task').click()
   await panel.getByLabel('Task title').fill('Print brochure')
-  await choice('Wait for task').selectOption({ label: 'Check the printer' })
+  await panel.getByText('Depends on (0)').click()
+  await panel.locator('.kanban-depends').getByLabel('Check the printer').check()
   await action('Save task').click()
   await panel.getByRole('button', { name: /Print brochure/ }).click()
   await expect(panel).toContainText('Dependencies')
@@ -194,4 +195,42 @@ test('Kanban creates ready work, opens dependencies and previews card evidence',
   await panel.getByLabel('Type studio-plans to confirm').fill('studio-plans')
   await action('Confirm archive').click()
   await afterHermes(choice('Kanban board')).toHaveValue('default')
+})
+
+test('Undo takes back a card just added, but never one that changed since', async ({ hq: { page } }) => {
+  await jasper(page)
+  await page
+    .getByRole('navigation', { name: 'Workspace' })
+    .getByRole('button', { name: 'Kanban', exact: true })
+    .press('Enter')
+  const panel = page.locator('.work-scroll')
+  const button = (name: string) => panel.getByRole('button', { name, exact: true })
+  const board = panel.getByRole('region', { name: 'Kanban columns' })
+  const add = async (title: string) => {
+    await button('New task').click()
+    await panel.getByLabel('Task title').fill(title)
+    await button('Save task').click()
+    await afterHermes(board.getByRole('button', { name: new RegExp(title) })).toBeVisible()
+  }
+  await afterHermes(panel).toContainText('No tasks here yet')
+  await add('Order brass hooks')
+  await afterHermes(panel).toContainText('Added “Order brass hooks”')
+  await button('Undo').click()
+  await afterHermes(board.getByRole('button', { name: /Order brass hooks/ })).toHaveCount(0)
+
+  await add('Measure the shelf')
+  await page.evaluate(async () => {
+    const { board, tasks } = await window.hq.call('agentBoard', { profile: 'jasper' })
+    const { id } = tasks.find((task) => task.title === 'Measure the shelf')!
+    const { revision } = await window.hq.call('agentTask', { profile: 'jasper', board, id })
+    await window.hq.call('agentTask', {
+      profile: 'jasper',
+      board,
+      id,
+      change: { action: 'comment', revision, text: 'Two metres' },
+    })
+  })
+  await button('Undo').click()
+  await afterHermes(panel).toContainText('The card changed. It’s still on the board.')
+  await expect(board.getByRole('button', { name: /Measure the shelf/ })).toBeVisible()
 })

@@ -18,7 +18,8 @@ async function browse(key:string,changes:boolean,file?:string){
   const t=context(key)
   if(!t)return
   try{
-    const chosen=await window.hq.call('folderOpen',{profile:t.profile,sid:t.sid,projectId:t.cwd&&t.sid?undefined:t.draftProject?.id||t.projectId})
+    const chosen=await window.hq.call('folderOpen',{profile:t.profile,sid:t.sid,projectId:t.cwd&&t.sid||t.draftProject?.folder?undefined:t.draftProject?.id||t.projectId,
+      ...(!t.sid&&t.draftProject?.folder&&{startAt:t.draftProject.key})})
     if(!chosen)return
     const now=context(key)
     if(!now||now.profile!==t.profile||now.sid!==t.sid||now.projectId!==t.projectId||now.draftProject?.id!==t.draftProject?.id||now.cwd!==t.cwd){
@@ -78,11 +79,11 @@ function Change({card,local,chatKey}:{card:Card;local:boolean;chatKey:string}){
   </div>
 }
 
-export function ChangedFiles({cards,chatKey,source}:{cards:Card[];chatKey:string;source:Message}){
+export function ChangedFiles({cards,chatKey,source,linked}:{cards:Card[];chatKey:string;source:Pick<Message,'id'>;linked?:boolean}){
   const [all,reveal]=useState(false)
   const expanded=useHQ(s=>s.prefs.fileChanges==='expanded')
   const [open,show]=useState<boolean>()
-  const local=useHQ(s=>!s.threads[chatKey]?.profile.startsWith('room:')&&!s.threads[chatKey]?.cachedAt)
+  const local=useHQ(s=>!linked&&!s.threads[chatKey]?.profile.startsWith('room:')&&!s.threads[chatKey]?.cachedAt)
   const totals=useMemo(()=>cards.reduce((a,c)=>{
     const s=editLines(c.body||'')
     return {added:a.added+s.added,removed:a.removed+s.removed}

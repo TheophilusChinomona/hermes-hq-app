@@ -11,6 +11,14 @@ import type { ReportPage } from './shared/tileWindow'
 function WindowPage({ page }: { page: ReportPage | null }) {
   const [report, expand] = useState(false)
   if (!page) return null
+  if (page.widget) {
+    const [item] = page.items
+    return (
+      <main className="tile-widget">
+        {item.data && <NativeTile data={item.data} />}
+      </main>
+    )
+  }
   return (
     <main className="tile-window" data-expanded={report}>
       <header className="tile-window-header">

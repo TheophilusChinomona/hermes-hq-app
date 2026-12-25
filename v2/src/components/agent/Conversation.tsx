@@ -249,7 +249,7 @@ function Checkpoints({ profile, sid }: { profile: string; sid: string }) {
       {hash ? (
         <div className="agent-form">
           <div className="agent-actions left">
-            <button className="secondary" onClick={() => choose('')}>
+            <button className="secondary" data-page-back onClick={() => choose('')}>
               <ArrowLeft size={14} />
               {uiText("Checkpoints")}
             </button>

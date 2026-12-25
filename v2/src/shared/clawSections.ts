@@ -159,6 +159,21 @@ export const clawCategories: Record<ClawSection, string> = {
   files: 'Quick views',
   jobs: 'Quick views',
 }
+// Work opens in the main window, as it does on Hermes. Setting up an agent or the gateway stays in Settings.
+export function clawWorkSection(query?: string): ClawSection | undefined {
+  if (!query) return
+  const section = sessionWorkspaceKey(query) ? 'sessionWorkspace' : query
+  if (!Object.hasOwn(clawCategories, section)) return
+  const id = section as ClawSection
+  return id === 'decisions' || ['Work', 'Workspace', 'Memory'].includes(clawCategories[id]) ? id : undefined
+}
+const workTitles: Partial<Record<ClawSection, string>> = {
+  schedules: 'Jobs',
+  decisions: 'Pending approvals',
+  memorySettings: 'Memory',
+}
+export const clawTitle = (section: ClawSection) =>
+  workTitles[section] ?? clawPinLabels[section] ?? clawSections[section]
 export const relatedClawTools: Partial<Record<ClawSection, ClawSection[]>> = {
   status: ['diagnostics', 'configuration', 'updates'],
   devices: ['pairing'],

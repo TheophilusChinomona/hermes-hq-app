@@ -311,3 +311,57 @@ test('editing a queued message uses its own request and keeps the next draft', a
   await expect(page.locator('.delivery')).toHaveCount(0)
   expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(2)
 })
+
+test('Always allow names the rule first and closes when the request is settled elsewhere', async ({ hq: { page, server } }) => {
+  await jasper(page)
+  const ask = (id: string) => server.send('jasper', 'jasper-main', 'approval.request', {
+    prompt_id: id, description: 'List sample files', command: 'ls /Users/me/samples', choices: ['once', 'always', 'deny'],
+  })
+  const answers = () => server.calls.filter((c) => c.method === 'approval.respond')
+  ask('always-1')
+  const card = page.getByRole('group', { name: 'Hermes request' })
+  await card.getByRole('button', { name: 'Always allow' }).click()
+  const confirm = page.getByRole('dialog', { name: 'Always Allow This Command?' })
+  await expect(confirm).toContainText('won’t ask again before running commands that match “List sample files”')
+  await expect(confirm.locator('pre')).toHaveText('ls /Users/me/samples')
+  await confirm.getByRole('button', { name: 'Cancel' }).click()
+  await expect(confirm).toHaveCount(0)
+  await expect(card).toBeVisible()
+  expect(answers()).toEqual([])
+  await card.getByRole('button', { name: 'Always allow' }).click()
+  await expect(confirm).toBeVisible()
+  server.send('jasper', 'jasper-main', 'request.cancel', { prompt_id: 'always-1' })
+  await expect(confirm).toHaveCount(0)
+  expect(answers()).toEqual([])
+  ask('always-2')
+  await card.getByRole('button', { name: 'Always allow' }).click()
+  await confirm.getByRole('button', { name: 'Always Allow' }).click()
+  await expect.poll(() => answers().map((c) => [c.params.prompt_id, c.params.choice])).toEqual([['always-2', 'always']])
+})
+
+test('a long queue counts its messages, folds after three and resumes from its heading', async ({ hq: { page, server } }, info) => {
+  await jasper(page)
+  await typeAndSend(page, 'hold it')
+  await page.getByRole('button', { name: 'Stop reply' }).waitFor()
+  const card = page.locator('.queue')
+  for (const [i, words] of ['First note', 'Second note', 'Third note', 'Fourth note', 'Fifth note'].entries()) {
+    await typeAndSend(page, words)
+    await expect(card.getByRole('status')).toHaveText(i ? i + 1 + ' Queued · Send After This Reply' : 'Queued · Sends After This Reply')
+  }
+  await expect(card.locator(':scope > div')).toHaveCount(3)
+  await card.getByRole('button', { name: 'Show 2 More' }).click()
+  await expect(card).toContainText('Fifth note')
+  await page.screenshot({ path: info.outputPath('queue-open.png'), scale: 'css' })
+  await card.getByRole('button', { name: 'Show Less' }).click()
+  await expect(card).not.toContainText('Fourth note')
+  const answer = server.answer.bind(server)
+  server.answer = (profile, method, params) => {
+    const reply = answer(profile, method, params)
+    return method === 'session.resume' && profile === 'jasper' ? { ...(reply as object), queue_held: true } : reply
+  }
+  await page.reload()
+  await expect(card.getByRole('status')).toHaveText('Queue Paused · 5 Messages')
+  await expect(card.getByRole('button', { name: 'Resume' })).toHaveCount(1)
+  await card.getByRole('button', { name: 'Resume' }).click()
+  expect(server.calls.filter((c) => c.method === 'prompt.resume_queue').map((c) => c.params)).toEqual([{ session_id: 'jasper-main' }])
+})

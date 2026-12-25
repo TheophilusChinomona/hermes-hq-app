@@ -7,12 +7,14 @@ import { liveHelper } from '../../shared/helpers'
 import { storedId } from '../../shared/identity'
 import { chatOrigin, ordinaryChat } from '../../shared/sessionVisibility'
 import type { Ops, Thread } from '../../shared/types'
+import type { WaitingChat } from './requests'
 
 export type ActivityRead = {
   profile: string
   sessions?: CanonicalSessionListRow[]
   helpers?: ActiveSubagent[]
   more?: boolean
+  waiting?: WaitingChat[]
 }
 type Health = Ops['favoriteStatus'][1]
 

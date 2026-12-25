@@ -1,13 +1,15 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useId, useRef, useState } from 'react'
-import { Copy, Laptop, LockKeyhole, ShieldCheck } from 'lucide-react'
-import { openClawAddress, openClawSetup } from '../shared/openClaw'
+import { Copy, Laptop, LockKeyhole, ScanQrCode, ShieldCheck, TriangleAlert } from 'lucide-react'
+import { openClawAddress, openClawSetup, unencryptedOpenClaw } from '../shared/openClaw'
 import type { NearbyClaw, OpenClawLogin } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
 import { errorText } from '../shared/identity'
 import { useHQ } from '../store'
 import { Button, copy, Dialog, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
+import { codeErrors } from '../shared/gatewayCode'
+import { canReadQRCodes, ReadQRCode } from './ReadQRCode'
 
 // A quick look right after the request, then a slower one: OpenClaw limits
 // sign-ins from one address.
@@ -25,19 +27,25 @@ type Props = {
   stayInPicker?: boolean
   gateway?: RemoteGatewayState['gateways'][number]
   initialAddress?: string
+  /** A setup code read from a QR code. */
+  initialSetup?: string
   initialError: string
   cancel: () => void
   close: () => void
 }
 
-export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, close, stayInPicker }: Props) {
+export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialError, cancel, close, stayInPicker }: Props) {
   const form = useId()
   const [address, setAddress] = useState(gateway?.base ?? initialAddress ?? '')
   const [checkedAddress, checkAddress] = useState(false)
   const [name, setName] = useState(gateway?.name ?? '')
-  const [method, choose] = useState<OpenClawLogin['method']>('token')
+  const [method, choose] = useState<OpenClawLogin['method']>(initialSetup ? 'setup' : 'token')
   const [management,manage]=useState(false)
-  const [secret, setSecret] = useState('')
+  const [secret, setSecret] = useState(initialSetup ?? '')
+  const [scanning, scan] = useState(false)
+  const [access, protect] = useState(false)
+  const [client, setClient] = useState('')
+  const [clientSecret, setClientSecret] = useState('')
   const [error, fail] = useState(initialError)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
   const [pending, wait] = useState(false)
@@ -46,6 +54,8 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   const [nearby, results] = useState<NearbyClaw[]>()
   const [certificate, inspect] = useState<{ address: string; fingerprint: string; trusted: boolean }>()
   const [accepted, trust] = useState('')
+  const [warning, warn] = useState('')
+  const consented = useRef('')
   const attempt = useRef<symbol | undefined>(undefined)
   const body = useRef<HTMLDivElement>(null)
   const pinRef = useRef<HTMLDivElement>(null)
@@ -84,6 +94,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
     !!secret.trim() &&
     !codeError &&
     !addressError &&
+    (!access || (destination.startsWith('wss://') && !!client.trim() && !!clientSecret.trim())) &&
     (!fingerprint || confirmation === accepted)
   function changeAddress(value: string) {
     manage(false)
@@ -91,6 +102,8 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
     trust('')
     checkAddress(false)
     setAddress(value)
+    setClient('')
+    setClientSecret('')
     setSecret('')
     fail('')
   }
@@ -122,13 +135,14 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   const local = 'ws://127.0.0.1:18789'
 
   useEffect(() => {
-    if (pending || approval) {
+    if (warning) stop.current?.focus()
+    else if (pending || approval) {
       if (!approval?.checks) stop.current?.focus()
     } else
       body.current
-        ?.querySelector<HTMLInputElement>(setup || gateway || address ? 'input[type=password]' : 'input')
+        ?.querySelector<HTMLInputElement>(setup || gateway || address ? 'input[data-secret]' : 'input')
         ?.focus()
-  }, [pending, method])
+  }, [pending, method, warning, scanning])
   useEffect(() => {
     if (error) body.current?.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' })
   }, [error, pending])
@@ -146,6 +160,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
   )
 
   function back() {
+    if (warning) return warn('')
     if (approval) {
       attempt.current = undefined
       wait(false)
@@ -168,6 +183,9 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
 
   async function connect() {
     if (!ready || pending || attempt.current) return
+    const unencrypted = unencryptedOpenClaw(destination)
+    // Signing in again to a saved address was already accepted.
+    if (unencrypted && !gateway && consented.current !== destination) return warn(destination)
     const id = Symbol()
     attempt.current = id
     wait(true)
@@ -181,6 +199,8 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
         secret,
         gateway: gateway?.id,
         ...(management && !limited ? { management: true } : {}),
+        ...(unencrypted ? { cleartext: true } : {}),
+        ...(access ? { access: { client: client.trim(), secret: clientSecret.trim() } } : {}),
         ...(fingerprint ? { tlsFingerprint: fingerprint } : {}),
       })
       if (id !== attempt.current) return
@@ -219,14 +239,55 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
     return () => window.clearTimeout(timer)
   }, [approval, pending])
 
+  if (scanning)
+    return (
+      <ReadQRCode
+        hint={uiText('Use the QR code from /pair qr in your OpenClaw chat or openclaw qr in Terminal.')}
+        close={() => scan(false)}
+        accept={(code) => {
+          if (code.kind === 'hermes' && code.link) return codeErrors.openClaw
+          setClient('')
+          setClientSecret('')
+          if ('setup' in code) {
+            // Keep the address and certificate checks between reading the code and connecting.
+            choose('setup')
+            inspect(undefined)
+            trust('')
+            manage(false)
+            setSecret(code.setup)
+          } else {
+            if (gateway) return 'Use a code for the saved address or add a new gateway.'
+            choose('token')
+            changeAddress(openClawAddress(code.address))
+          }
+          scan(false)
+        }}
+      />
+    )
   return (
     <Dialog
-      label={gateway ? 'Sign in to OpenClaw again' : uiText("Connect to OpenClaw")}
+      label={warning ? uiText('Connect Without Encryption?') : gateway ? 'Sign in to OpenClaw again' : uiText("Connect to OpenClaw")}
       header
       className="gateways-dialog gateway-login openclaw-login"
       onClose={back}
       footer={
-        approval ? (
+        warning ? (
+          <>
+            <button ref={stop} className="secondary" onClick={back}>
+              {uiText('Cancel')}
+            </button>
+            <button
+              className="primary"
+              onClick={() => {
+                consented.current = warning
+                warn('')
+                void connect()
+              }}
+            >
+              {uiText('Connect Anyway')}
+            </button>
+          </>
+        ) : approval ? (
           <>
             <button ref={stop} className="secondary" onClick={back}>
               {uiText("Back")}
@@ -252,7 +313,19 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
       }
     >
       <div className="dialog-body" ref={body}>
-        {approval ? (
+        {warning ? (
+          <div className="pairing-wait" role="alert">
+            <h3>
+              <TriangleAlert size={18} />
+              {uiText('Unencrypted')}
+            </h3>
+            <p>
+              {uiText('"%1$@" (%2$@) uses an unencrypted local WebSocket connection (ws://). Anyone on this network could observe credentials or spoof this gateway. Only continue on a network you trust.')
+                .replace('%1$@', () => name.trim() || new URL(warning).hostname)
+                .replace('%2$@', () => warning.replace(/\/$/, ''))}
+            </p>
+          </div>
+        ) : approval ? (
           <div className="pairing-wait">
             <h3>
               <ShieldCheck size={18} />
@@ -289,6 +362,13 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                 ? 'Ask the owner for a setup code, or run /pair qr in your OpenClaw chat. Paste the code here and check the address before connecting.'
                 : 'Use the address and credentials from the computer running OpenClaw. Have a pairing code? Choose Setup code below.'}
             </p>
+            {canReadQRCodes && (
+              <div className="claw-discovery">
+                <button className="link" type="button" disabled={!!finding} onClick={() => { fail(''); scan(true) }}>
+                  <ScanQrCode size={16} /> {uiText('Read a QR code')}
+                </button>
+              </div>
+            )}
             {!setup && (
               <div className="openclaw-address">
                 <Field
@@ -309,7 +389,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                     className="link"
                     onClick={() => {
                       changeAddress(local)
-                      body.current?.querySelector<HTMLInputElement>('input[type=password]')?.focus()
+                      body.current?.querySelector<HTMLInputElement>('input[data-secret]')?.focus()
                     }}
                   >
                     <Laptop size={16} /> {mac ? 'Use this Mac · port 18789' : 'Use this computer · port 18789'}
@@ -360,15 +440,17 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
                     className="secondary"
                     key={item.host + ':' + item.port}
                     disabled={!!finding || !item.address}
+                    title={item.address}
                     onClick={() => {
                       if (!item.address) return
                       changeAddress(item.address)
                       if (!name) setName(item.name)
                       results(undefined)
-                      body.current?.querySelector<HTMLInputElement>('input[type=password]')?.focus()
+                      body.current?.querySelector<HTMLInputElement>('input[data-secret]')?.focus()
                     }}
                   >
                     {item.name} · {item.address ?? item.host + ' needs a secure address'}
+                    {item.address && unencryptedOpenClaw(item.address) && <small> · {uiText('Unencrypted')}</small>}
                   </button>
                 ))}
               </div>
@@ -405,6 +487,9 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
               ))}
             </div>
             <Field
+              key={method}
+              data-secret
+              reveal={!setup}
               label={
                 setup ? 'OpenClaw setup code' : method === 'token' ? 'Gateway token' : uiText("Gateway password")
               }
@@ -414,12 +499,30 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
               value={secret}
               change={(v) => {
                 if (setup) {
+                  // Another code can name another gateway, which must not get this token.
+                  setClient('')
+                  setClientSecret('')
                   trust('')
                   manage(false)
                 }
                 setSecret(v)
               }}
             />
+            {access ? (
+              <>
+                <p className="hint" role="status">
+                  {uiText('Check this address before you continue. HQ sends your service token here and saves it with your encrypted sign-in.')}
+                </p>
+                <Field label={uiText('Access client ID')} maxLength={512} value={client} change={setClient} />
+                <Field label={uiText('Access client secret')} type="password" maxLength={8192} value={clientSecret} change={setClientSecret} />
+              </>
+            ) : (
+              <div className="claw-discovery">
+                <button className="link" type="button" onClick={() => protect(true)}>
+                  <ShieldCheck size={16} /> {uiText('Behind Cloudflare Access?')}
+                </button>
+              </div>
+            )}
             {limited && <p className="hint">{uiText("This setup code allows chat access only.")}</p>}
             {mac && !limited && <label className="gateway-check">
               <input type="checkbox" checked={management} onChange={e=>manage(e.target.checked)}/>
@@ -475,6 +578,9 @@ export function OpenClawSignIn({ gateway, initialAddress, initialError, cancel, 
               <LockKeyhole size={15} />
               HQ encrypts the device key and token on this {mac ? 'Mac' : 'computer'}.
             </p>
+            {access && destination.startsWith('ws://') && !addressError && (
+              <p className="error" role="alert">{uiText('Use a secure OpenClaw address with Cloudflare Access.')}</p>
+            )}
             {(error || codeError || ((checkedAddress || secret) && addressError)) && (
               <p className="error" role="alert">
                 {error || codeError || addressError}

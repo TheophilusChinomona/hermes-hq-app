@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, truncate, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { Files } from '../electron/files'
-import { MacShares, shareTicket } from '../electron/macShare'
+import { MacShares, shareSendTicket, shareTicket } from '../electron/macShare'
+import { sendOutcome, shareBusy } from '../src/shared/shareSend'
+import type { ShareStep } from '../src/shared/macShare'
 import { nativeShareFile, shareFile } from './support/share'
 import { allowsRead } from '../src/shared/readOnly'
 
@@ -265,6 +267,9 @@ test('share destinations reject ambiguous, hidden, external, archived, task and 
     row('draft-new'), row('hidden', { hidden: true }), row('archived', { archived: true }),
     row('task', { task_id: 'work' }), row('busy', { running: true }), row('sms', { source: 'sms' })]
   assert.deepEqual(recentChats(rows, 'main').map(c => c.sid), ['ok', 'ok2'])
+  const many = Array.from({ length: 40 }, (_, i) => row('chat-' + i))
+  const listed = recentChats(many, undefined, new Set(['chat-35', 'gone'])).map(c => c.sid)
+  assert.deepEqual([listed.length, listed.at(-1)], [21, 'chat-35'])
   const choices = new ShareChoices()
   const route = { profile: 'jasper', gateway: 'studio', owner: 'private' }
   const id = choices.issue(route, 0)
@@ -272,4 +277,127 @@ test('share destinations reject ambiguous, hidden, external, archived, task and 
   const next = choices.issue(route)
   choices.forget(route.gateway)
   assert.throws(() => choices.take(next))
+})
+
+async function sending(t: import('node:test').TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'hq-share-'))
+  const asked: string[] = [], told: [string, ShareStep][] = [], reviews: string[] = []
+  const inbox = new MacShares(root, (id) => reviews.push(id), (id, ticket) => asked.push(id + ':' + ticket), (source, step) => told.push([source, step]))
+  let owner = 'v1'
+  const chat = { sid: 'proof', title: 'Proof', started: 1, source: 'gui' }
+  const host = {
+    root, files: new Files(root), writable: () => true, move: () => {}, owner: () => owner, chats: async () => [chat],
+  }
+  t.after(async () => { inbox.close(); await rm(root, { force: true, recursive: true }) })
+  const document = async (choice?: string) => {
+    const path = await shareFile(root, '', [{ name: 'Proof.txt', data: 'A4 paper' }],
+      { format: 'HQBotShare1', message: 'Print this', files: [{ name: 'Proof.txt', bytes: 8 }], choice })
+    const next = join(root, basename(path).replace('HQBot-', 'HQBot-Send-'))
+    await rename(path, next)
+    return next
+  }
+  return { inbox, host, asked, told, reviews, chat, document, recreate: () => { owner = 'v2' } }
+}
+
+test('the share sheet can send only to a destination it was given, once, and hears each step', async (t) => {
+  const { inbox, host, asked, told, reviews, chat, document } = await sending(t)
+  await assert.rejects(inbox.receive(await document(), 'first', () => true), /Could not read/)
+  await assert.rejects(inbox.receive(await document(randomUUID()), 'first', () => true), /Could not read/)
+  const route = { gateway: 'second', profile: 'otto', owner: 'v1', chat }
+  const choice = inbox.choices.issue(route)
+  const path = await document(choice)
+  const source = shareSendTicket(path)!.toLowerCase()
+  assert.equal(shareTicket(path), undefined)
+  const ticket = await inbox.receive(path, 'first', (r) => r.owner === 'v1')
+  assert.deepEqual([asked, reviews], [['second:' + ticket], []])
+  // It is never offered as a review as well.
+  assert.deepEqual(await inbox.run('second', { action: 'peek' }, host), {})
+  await assert.rejects(inbox.run('first', { action: 'direct', ticket }, host), /available/)
+  const { items } = await inbox.run('second', { action: 'direct', ticket }, host)
+  assert.deepEqual([items!.message, items!.target], ['Print this', { profile: 'otto', chat }])
+  const other = { profile: 'herald' }
+  await assert.rejects(inbox.run('second', { action: 'claim', ticket, target: other }, host), /available/)
+  await assert.rejects(inbox.run('second', { action: 'report', ticket, step: 'sent' }, host), /available/)
+  const { files } = await inbox.run('second', { action: 'prepare', ticket, keys: [], target: other }, host)
+  assert.equal(await readFile(files![0].path!, 'utf8'), 'A4 paper')
+  await inbox.run('second', { action: 'claim', ticket, target: other }, host)
+  await assert.rejects(inbox.run('second', { action: 'claim', ticket, target: other }, host), /available/)
+  await inbox.run('second', { action: 'report', ticket, step: 'sent' }, host)
+  assert.deepEqual(told, [[source, 'sending'], [source, 'sent']])
+  assert.throws(() => inbox.choices.take(choice))
+  await assert.rejects(inbox.receive(path, 'first', () => true), /already being shared/)
+})
+
+test('a send that never left can be tried again, and one the sheet stopped waiting for never begins', async (t) => {
+  const { inbox, host, told, document, recreate } = await sending(t)
+  const route = { gateway: 'first', profile: 'otto', owner: 'v1', fresh: true }
+  const choice = inbox.choices.issue(route)
+  const ticket = await inbox.receive(await document(choice), 'first', () => true)
+  await inbox.run('first', { action: 'report', ticket, step: 'busy' }, host)
+  assert.deepEqual(inbox.choices.take(choice), route)
+  inbox.choices.restore(choice, route)
+
+  const old = await document(choice)
+  await utimes(old, new Date(Date.now() - 46_000), new Date(Date.now() - 46_000))
+  const late = await inbox.receive(old, 'first', () => true)
+  for (const action of ['direct', 'prepare', 'claim'] as const)
+    await assert.rejects(inbox.run('first', { action, ticket: late, keys: [], target: { profile: 'otto' } }, host), /available/)
+  await inbox.run('first', { action: 'report', ticket: late, step: 'failed' }, host)
+
+  const next = await inbox.receive(await document(choice), 'first', () => true)
+  await inbox.run('first', { action: 'prepare', ticket: next, keys: [] }, host)
+  recreate()
+  await assert.rejects(inbox.run('first', { action: 'claim', ticket: next, target: { profile: 'otto' } }, host), /available/)
+  inbox.forget('first')
+  assert.deepEqual(told.map(([, step]) => step), ['busy', 'failed', 'failed'])
+  assert.equal(allowsRead('macShare', { action: 'claim', ticket, target: { profile: 'otto' } }), false)
+})
+
+test('Cancel in the share sheet takes the document back, so the send never begins', async (t) => {
+  const { inbox, host, told, document } = await sending(t)
+  const path = await document(inbox.choices.issue({ gateway: 'first', profile: 'otto', owner: 'v1', fresh: true }))
+  const ticket = await inbox.receive(path, 'first', () => true)
+  await inbox.run('first', { action: 'prepare', ticket, keys: [] }, host)
+  await rm(path)
+  await assert.rejects(inbox.run('first', { action: 'claim', ticket, target: { profile: 'otto' } }, host), /available/)
+  assert.deepEqual(told, [])
+})
+
+test('only a send that certainly failed is offered again', () => {
+  assert.equal(sendOutcome({ status: 'started' } as never, undefined), 'sent')
+  assert.equal(sendOutcome({ status: 'unknown' } as never, undefined), 'uncertain')
+  assert.equal(sendOutcome(undefined, 'unknown'), 'uncertain')
+  assert.equal(sendOutcome(undefined, 'failed'), 'failed')
+  assert.equal(sendOutcome(undefined, undefined), 'failed')
+  const idle = { prompts: [], queued: [] } as never as NonNullable<Parameters<typeof shareBusy>[0]>
+  assert.equal(shareBusy(idle), false)
+  assert.equal(shareBusy({ ...idle, running: true }), true)
+  assert.equal(shareBusy(undefined), true)
+})
+
+test('a share shows its files’ pictures and other Bots’ chats without choosing or keeping anything', async (t) => {
+  const { inbox, root, host, peek } = await fixture(t)
+  const ticket = await inbox.receive(await shareFile(root, '', [{ name: 'Study.jpg', data: 'picture' }]), 'first')
+  const [file] = (await peek())!.files
+  const seen: string[] = []
+  const active = {
+    ...host, owner: (profile: string) => (profile === 'otto' ? 'v1' : undefined), chats: async () => [{ sid: 'proof', title: 'Proof', started: 1, source: 'gui' }],
+    thumbnail: async (path: string) => {
+      seen.push(basename(path))
+      assert.equal(await readFile(path, 'utf8'), 'picture')
+      return 'data:image/png;base64,AAAA'
+    },
+  }
+  assert.deepEqual(await inbox.run('first', { action: 'thumbnail', ticket, key: file.key }, active), { thumbnail: 'data:image/png;base64,AAAA' })
+  assert.match(seen[0], /^preview-.*\.jpg$/)
+  const [folder] = await readdir(join(root, 'Incoming Shares'))
+  assert.deepEqual(await readdir(join(root, 'Incoming Shares', folder)), [file.key])
+  for (const q of [{ ticket, key: '../../x' }, { ticket: randomUUID(), key: file.key }])
+    assert.deepEqual(await inbox.run('first', { action: 'thumbnail', ...q }, active), {})
+  assert.deepEqual(await inbox.run('first', { action: 'thumbnail', ticket, key: file.key }, { ...active, thumbnail: async () => { throw Error('no') } }), {})
+  assert.equal((await inbox.run('first', { action: 'recent', ticket, profile: 'otto' }, active)).chats?.length, 1)
+  await assert.rejects(inbox.run('first', { action: 'recent', ticket, profile: 'other' }, active), /available/)
+  // Listing another Bot's chats is not choosing it.
+  await assert.rejects(inbox.run('first', { action: 'prepare', ticket, keys: [], target: { profile: 'otto' } }, active), /available/)
+  assert.equal(allowsRead('macShare', { action: 'recent' }), false)
 })

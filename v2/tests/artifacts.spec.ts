@@ -186,7 +186,7 @@ test('seek an audio file, continue in a separate player without a bridge, releas
   },ticket)).toBe(true)
   await page.locator('.place-bar').getByRole('button',{name:'Chat'}).click()
   await page.getByRole('button',{name:/Bad.mp3/}).click()
-  await expect(page.locator('.file-dialog')).toContainText('could not be played')
+  await expect(page.locator('.file-dialog')).toContainText('Couldn’t load this recording.')
 })
 
 test('a picked video waits for a click, gets a thumbnail during playback and expands without submitting',async({hq:{page,app,server,dir}})=>{

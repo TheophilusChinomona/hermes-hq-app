@@ -1,0 +1,34 @@
+{
+  "build": "1758",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-24",
+  "summary": "Hermes 1.1.0 support, clearer approvals, Tool Rules, Gemini Live calls and a new OpenClaw Sessions page.",
+  "new": [
+    {"title": "Hermes 1.1.0", "detail": "HQ works with the latest Hermes, including its new sign-in for gateways over SSH. Older gateways keep working."},
+    {"title": "Tool Rules", "detail": "Choose for each bot which tools are always allowed, ask first or are blocked."},
+    {"title": "Approvals in a call", "detail": "On Hermes 1.1.0, a live call can ask for an approval aloud. Say a clear yes or no, or answer on the card."},
+    {"title": "Gemini Live", "detail": "Pick Gemini Live as the voice engine for calls, if your gateway offers it."},
+    {"title": "Goals in a chat", "detail": "Edit, copy, continue or dismiss a goal right in the chat."},
+    {"title": "OpenClaw Sessions", "detail": "The Main chat gets its own card, folded sections show their newest chat, and channel chats wear their service’s mark."}
+  ],
+  "improved": [
+    {"title": "Approval cards", "detail": "Cards say what an action does, where it runs and why Hermes asks. You can untick jobs you don’t want."},
+    {"title": "Skills", "detail": "Read a skill’s instructions, files and security check before you install it."},
+    {"title": "Usage meters", "detail": "A meter keeps its last reading while new numbers load. Providers you switched off no longer show."},
+    {"title": "Token Usage", "detail": "The history of tokens and cost is now called Token Usage, apart from your plan limits."},
+    {"title": "Tasks", "detail": "A change on one device shows on your others right away, with the newest HQ add-on on your gateway."},
+    {"title": "Chinese", "detail": "Approval cards and screen control buttons are translated."}
+  ],
+  "fixed": [
+    {"title": "Reply notifications", "detail": "Reading a chat on one device no longer clears newer reply notifications on another.", "prs": [{"number": 1376, "by": "krzysztofwojt"}]},
+    {"title": "Proactivity", "detail": "Settings shows Proactivity as on when any of your bots has it on.", "prs": [{"number": 1282, "by": "sendmebits"}]},
+    {"title": "Usage Bars", "detail": "OpenClaw and provider limits follow your choice to show what is used or what is left."}
+  ],
+  "test": [
+    "Answer an approval from its card, then check that the bot carries on.",
+    "In a live call on Hermes 1.1.0, ask for something that needs approval. Answer aloud and check the chat.",
+    "Open a bot’s Tool Rules, set one tool to ask, and check that the bot asks.",
+    "If you use OpenClaw, open Sessions. Check the Main chat card and the folded sections."
+  ]
+}

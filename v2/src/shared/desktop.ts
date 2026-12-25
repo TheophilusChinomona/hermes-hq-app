@@ -4,6 +4,8 @@ export const hqLinks = {
   discord: 'https://discord.gg/KP9cDXD6ET',
 } as const
 
+import type { ChatMenu } from './chatMenu'
+
 export type DesktopMenu={
   ready:boolean
   editing?:boolean
@@ -17,6 +19,7 @@ export type DesktopMenu={
   terminal?:boolean
   recent?: {id:string;label:string;room?:boolean}[]
   talk?:'live'|'muted'
+  chat?:ChatMenu
 }
 // HQ reserves the ninth shortcut for the last visible place on a long rail.
 export function placeNumber(index:number,count:number){

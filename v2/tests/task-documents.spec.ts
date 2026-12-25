@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, jasper, test } from './support/fixture'
-import { hasTasks } from './support/tasks'
+import { answerTasks, hasTasks } from './support/tasks'
 import type { Page } from '@playwright/test'
 
 test.use({ withAgent: true, withTasks: 'documents' })
@@ -91,27 +91,35 @@ test('attach, preview, share and remove only a task copy and revise the right no
   expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
 })
 
-test('task replies preserve an existing draft and the linked conversation', async ({
+test('answering a Bot’s question sends at once, stays on the task and leaves the chat draft alone', async ({
   hq: { page, server },
-}) => {
+}, info) => {
   await jasper(page)
   page.setDefaultTimeout(8000)
   await page.locator('#composer').fill('My ongoing notes')
   const panel = await tasks(page)
   await panel.getByRole('button', { name: 'Open ' + title }).click()
-  await panel.getByRole('button', { name: 'Two samples' }).press('Enter')
+  const talk = panel.getByRole('region', { name: 'Task chat with Jasper' })
+  const answer = talk.getByRole('button', { name: 'Two samples' })
+  await expect(answer).toBeEnabled()
+  await page.screenshot({ path: info.outputPath('answers.png'), scale: 'css' })
+  await answer.press('Enter')
+  await expect(talk.getByText('You: Two samples')).toBeVisible()
+  await expect(talk.getByRole('button', { name: 'Five samples' })).toHaveCount(0)
+  const sent = () => server.calls.filter((c) => c.method === 'prompt.submit')
+  await expect.poll(() => sent().length).toBe(1)
+  expect(sent()[0]).toMatchObject({ profile: 'jasper', params: { session_id: 'jasper-main', text: expect.stringMatching(/^Two samples/) } })
+  await expect(panel.getByLabel('Task title')).toHaveValue(title)
+  await talk.getByRole('button', { name: 'Continue task chat' }).click()
   await expect(page.locator('#composer')).toHaveValue('My ongoing notes')
-  await page.locator('#composer').fill('')
-  const reopened = await tasks(page)
-  await reopened.getByRole('button', { name: 'Open ' + title }).click()
-  await reopened.getByRole('button', { name: 'Five samples' }).click()
-  await expect(page.locator('#composer')).toHaveValue('Five samples')
-  expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
+  expect(sent()).toHaveLength(1)
 })
 
 test('save the goal team and review schedule and request a plan from its lead', async ({
-  hq: { page, server, resize },
+  hq: { app, dir, page, server, resize },
 }) => {
+  await answerTasks(app, dir)
+  server.groupReply = () => ''
   page.setDefaultTimeout(8000)
   await jasper(page)
   const panel = await tasks(page)
@@ -131,9 +139,13 @@ test('save the goal team and review schedule and request a plan from its lead', 
   await expect(panel.getByRole('checkbox', { name: /Atlas/ })).toBeChecked()
   await expect(panel.getByLabel('Review day')).toHaveValue('3')
   await expect(panel.getByLabel('Review time on gateway')).toHaveValue('14:35')
-  await panel.getByRole('button', { name: 'Ask for a plan' }).click()
-  await expect(page.locator('#composer')).toHaveValue(/Please propose a plan for my goal “Launch the studio”/)
-  expect(server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
+  // Opening the goal sends nothing. Asking sends one request in the goal's own chat, and the main draft stays empty.
+  const sent = () => server.calls.filter((c) => c.method === 'prompt.submit')
+  expect(sent()).toHaveLength(0)
+  await panel.getByRole('button', { name: 'Ask Jasper for a Plan' }).click()
+  await expect.poll(() => sent().length).toBe(1)
+  expect(String(sent()[0].params.text)).toContain('In my words: “Launch the studio”.')
+  await expect(panel.getByRole('region', { name: 'Goal chat with Jasper' })).toContainText('You: Launch the studio')
 })
 
 test('a new task owns one hidden chat and a reviewed first request while other drafts survive', async ({
@@ -230,7 +242,9 @@ test('a new task owns one hidden chat and a reviewed first request while other d
   await panel.getByRole('searchbox',{name:'Search all tasks'}).fill(unique)
   await panel.getByRole('button',{name:'Open '+unique}).click()
   await assigned.selectOption('me')
-  await expect(field('Step owner')).toHaveValue('me')
+  // One person works on it now, so its steps no longer name an owner.
+  await expect(field('Step title')).toHaveValue('Select the binding')
+  await expect(field('Step owner')).toHaveCount(0)
   await action('Save task').press('Enter')
   await expect(action('Save task')).toHaveCount(0)
   await expect(field('Task title')).toHaveValue('')

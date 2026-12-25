@@ -14,20 +14,24 @@ export async function screenSetupArchive(directory: string) {
   return { sha256, data: Uint8Array.from(bytes).buffer }
 }
 
+/** The Mac screen plugin's health under its current name, or the one from before the rename. */
+export async function screenHealth(http: GatewayHttp): Promise<Record<string, unknown>> {
+  for (const path of ['/api/plugins/hermes-hq-screen/health', '/api/plugins/dispatch-screen/health']) {
+    try {
+      return await http({ profile: 'default', path, timeout: 8000 })
+    } catch (error) {
+      if (!(error instanceof GatewayHttpError && error.status === 404)) throw error
+    }
+  }
+  return {}
+}
+
 export async function checkScreenSetup(
   http: GatewayHttp,
   _profile: string,
   status?: Pick<DisplayStatus, 'display' | 'installed' | 'running' | 'supported' | 'missing' | 'blocker'>,
 ) {
-  let health: Record<string, unknown> = {}
-  for (const path of ['/api/plugins/hermes-hq-screen/health', '/api/plugins/dispatch-screen/health']) {
-    try {
-      health = await http({ profile: 'default', path, timeout: 8000 })
-      break
-    } catch (error) {
-      if (!(error instanceof GatewayHttpError && error.status === 404)) throw error
-    }
-  }
+  const health = await screenHealth(http)
   if (health.installed !== true) return 'The Mac screen plugin is not loaded in this gateway.'
   if (health.platform !== 'darwin') return 'Mac screen sharing needs a Mac gateway.'
   if (health.ok !== true || !Array.isArray(health.drift) || health.drift.length)

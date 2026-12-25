@@ -3,7 +3,10 @@ import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
 import {
   at,
+  chip,
+  count,
   date,
+  dated,
   label,
   parts,
   pick,
@@ -31,7 +34,7 @@ async function policy(p: Page, nodeId = '') {
   const data = await p.call(get, target, 'admin')
   if (nodeId && data.enabled != null && !data.file) {
     p.group('Host rules', [
-      row('Managed on the host Mac', parts(data.defaultAction, rows(data.rules).length + ' rules')),
+      row('Managed on the host Mac', parts(data.defaultAction, count(rows(data.rules).length, 'rule'))),
     ])
     return
   }
@@ -98,7 +101,7 @@ async function policy(p: Page, nodeId = '') {
             resolved.security != null && say(resolved.security),
             resolved.ask != null && 'Asks: ' + say(resolved.ask),
             resolved.askFallback != null && 'If nobody can answer: ' + say(resolved.askFallback),
-          )
+          ) || 'Uses the gateway’s own defaults.'
         : 'No current revision. Refresh to edit these rules.',
       mutable &&
         p.edit(
@@ -114,7 +117,7 @@ async function policy(p: Page, nodeId = '') {
     ),
     row(
       'Allowed commands · @' + agent,
-      parts(allowlist.length + ' entries', entry.security && say(entry.security), entry.ask && 'Asks: ' + say(entry.ask)),
+      parts(count(allowlist.length, 'command'), entry.security && say(entry.security), entry.ask && 'Asks: ' + say(entry.ask)),
       mutable &&
         p.edit(
           'Add command rule',
@@ -178,29 +181,38 @@ export async function approvals(p: Page) {
       ),
     ...nodes
       .filter((n) => text(n.nodeId))
-      .map((n) =>
-        row(
+      .map((n) => ({
+        ...row(
           label(n, 'displayName', 'nodeId'),
-          parts(n.platform, n.connected ? 'Connected' : 'Offline'),
+          text(n.platform),
           p.can('exec.approvals.node.get', 'admin') &&
             p.link(
               'Node rules',
               screen(label(n, 'displayName', 'nodeId'), (page) => policy(page, text(n.nodeId))),
             ),
         ),
-      ),
+        status: chip(n.connected ? 'connected' : 'offline'),
+      })),
   ])
 }
 
+const kinds: Record<string, string> = { exec: 'Command', plugin: 'Plugin', 'system-agent': 'System agent' }
+const choices: Record<string, string> = {
+  'allow-once': 'Allowed once',
+  'allow-always': 'Always allowed',
+  deny: 'Denied',
+  denied: 'Denied',
+}
 function history(cursor = '') {
   return screen('Approval history', async (p) => {
     const result = await p.call('approval.history', { limit: 40, ...(cursor ? { cursor } : {}) }, 'approvals')
-    const entries = rows(result.items).map((a) =>
-      row(
+    const entries = rows(result.items).map((a) => ({
+      ...row(
         label(record(a.presentation), 'commandText', 'title') || label(a, 'command', 'title', 'id'),
-        parts(a.kind, a.status, a.decision, a.reason, date(a.resolvedAtMs ?? a.createdAtMs)),
+        parts(kinds[text(a.kind)] ?? a.kind, choices[text(a.decision)] ?? a.decision, a.reason, date(a.resolvedAtMs ?? a.createdAtMs)),
       ),
-    )
+      status: chip(/^den/.test(text(a.decision)) ? 'Denied' : a.status === 'resolved' ? '' : a.status),
+    }))
     const next = string(result.nextCursor)
     p.group('Approval history', [
       ...entries,
@@ -239,10 +251,15 @@ async function approvalQueue(p: Page, onlyKind?: string) {
         waitingTitle[kind],
         items.map((current) => {
               const info = decisionInfo(current, kind)
-              const desc = [info.detail, parts(info.sid, date(info.expiresAt))].filter(Boolean).join('\n')
+              // The first line of the request is already the title.
+              const said = info.detail.split('\n').filter((line) => line !== info.title)
+              const desc = said.join('\n')
+              const agent = /^agent:([^:]+):/.exec(info.sid)?.[1]
               const status = info.invalid || info.expired ? 'Unavailable or expired.' : 'Respond in OpenClaw.'
               return {
-                ...body(info.title, [desc, status].filter(Boolean).join('\n')),
+                ...body(info.title, desc),
+                ...(agent && { bot: agent }),
+                detail: parts(agent && '@' + agent, dated('Expires', info.expiresAt), status),
                 tone: 'wait' as const,
                 controlUi: !info.invalid && !info.expired,
               }
@@ -269,10 +286,10 @@ export async function decisions(p: Page) {
         return row(
           label(g, 'command', 'grantId'),
           parts(
-            g.agentId,
+            g.agentId && '@' + g.agentId,
             g.cwd,
             g.cronJobName,
-            revoked ? 'Revoked ' + date(g.revokedAtMs) : (ended ? 'Expired ' : '') + date(g.expiresAtMs),
+            revoked ? dated('Revoked', g.revokedAtMs) : dated(ended ? 'Expired' : 'Expires', g.expiresAtMs),
           ),
           !ended &&
             !!g.grantId &&

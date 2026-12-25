@@ -1,8 +1,12 @@
-import {useLayoutEffect,useRef,type MutableRefObject} from 'react'
+import {uiText} from '../../shared/localization'
+import {useLayoutEffect,useRef,useState,type MutableRefObject} from 'react'
 import {Terminal} from '@xterm/xterm'
 import {FitAddon} from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import {errorText} from '../../shared/identity'
+import {get} from '../../store'
+import {linkDestination,linksAt,terminalLink} from '../../shared/terminalLinks'
+import {Dialog} from '../ui'
 import {maxKeys,shellCopyOffer,type Face,type ShellPhase,type ShellRequest} from '../../shared/shells'
 
 export type ScreenStatus={phase:ShellPhase;message:string}
@@ -33,6 +37,7 @@ export function Screen(props:Props){
  const root=useRef<HTMLDivElement>(null)
  const instance=useRef<Terminal|undefined>(undefined)
  const refresh=useRef<(()=>void)|undefined>(undefined)
+ const [link,offer]=useState('')
  const handlers=useRef(props)
  handlers.current=props
  const {page,id,name,selected,face,size,api}=props
@@ -42,11 +47,19 @@ export function Screen(props:Props){
    allowProposedApi:false,allowTransparency:false,scrollback:5000,screenReaderMode:true,
    minimumContrastRatio:4.5,fontSize:handlers.current.size,fontFamily:family(handlers.current.face),theme:theme(el),
    cursorBlink:false,macOptionIsMeta:true,disableStdin:true,
+   // A link the program names itself (OSC 8). Its text can say anything, so the address is shown first.
+   linkHandler:{activate:(_,text)=>review(text)},
   })
   const fitter=new FitAddon()
   term.loadAddon(fitter)
   term.open(el)
   // A program printing terminal control sequences has no clipboard grant.
+  function review(text:string){
+    const href=terminalLink(text)
+    if(href&&!disposed&&ready&&handlers.current.selected)offer(href)
+  }
+  const links=term.registerLinkProvider({provideLinks:(y,found)=>found(linksAt(term.buffer.active,y).map(({text,start,end})=>
+    ({text,range:{start,end},activate:()=>review(text)})))})
   const block=term.parser.registerOscHandler(52,payload=>{
     const target=handlers.current
     if(!disposed && ready && target.selected && target.onCopyOffer && document.hasFocus() && !document.hidden){
@@ -126,6 +139,8 @@ export function Screen(props:Props){
     observer.disconnect()
     colors.disconnect()
     block.dispose()
+    links.dispose()
+    offer('')
     term.dispose()
     instance.current=undefined
     refresh.current=undefined
@@ -150,8 +165,19 @@ export function Screen(props:Props){
     instance.current?.focus()
    }
  },[selected])
- return <div className="shell-screen" hidden={!selected} ref={root} aria-label={name} role="region"
+ const close=()=>{offer('');instance.current?.focus()}
+ const destination=link?linkDestination(link):undefined
+ return <><div className="shell-screen" hidden={!selected} ref={root} aria-label={name} role="region"
    onPasteCapture={e=>{e.preventDefault();e.stopPropagation();handlers.current.onPaste(e.clipboardData.getData('text/plain'))}}
    onKeyDown={e=>{if(e.key==='Escape'&&!e.shiftKey)e.stopPropagation()}}/>
+  {destination&&selected&&<Dialog className="shell-dialog" header label={uiText("Open Link from Terminal?")} onClose={close} footer={<>
+    <button type="button" data-focus className="secondary" onClick={close}>{uiText("Cancel")}</button>
+    <button type="button" className="primary" onClick={()=>{
+      void window.hq.call('external',{url:link,browser:get().prefs.linkBrowser}).catch(e=>handlers.current.onError(errorText(e)))
+      close()
+    }}>{uiText("Open")}</button>
+  </>}>
+    <div className="dialog-body"><strong className="shell-link">{destination.host}</strong><p className="shell-link">{destination.full}</p></div>
+  </Dialog>}</>
 }
 

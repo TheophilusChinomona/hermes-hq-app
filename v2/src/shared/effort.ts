@@ -21,6 +21,13 @@ export function capabilitiesFor(
 export const offersPersistent = (capabilities?: Partial<ModelCapabilities>) =>
   capabilities?.persistent_reasoning === true
 
+/** `list` without Persistent, unless this model has it or the level is already saved. */
+export const listedEfforts = (
+  list: readonly string[],
+  capabilities?: Partial<ModelCapabilities>,
+  saved?: string,
+) => list.filter((id) => id && (id !== 'persistent' || offersPersistent(capabilities) || saved === id))
+
 export const levels = [
   ['', 'Default', 'Profile default'],
   ['none', 'Off', 'Off'],

@@ -139,3 +139,29 @@ test('a downloaded update waits for restart, including after choosing Later', as
   await Promise.resolve()
   assert.deepEqual(calls.slice(1), ['check', 'install'])
 })
+
+test('every failure leaves its cause for the log, including a silent background one', async () => {
+  const cases = [
+    [async () => new Response('', { status: 503 }), /HTTP 503/],
+    [async () => { throw new TypeError('fictional network failure') }, /fictional network failure/],
+  ] as const
+  for (const [load, message] of cases) {
+    const records: { phase: string; error: { message: string | null } }[] = []
+    const updater = Object.assign(new EventEmitter(), { setFeedURL() {}, checkForUpdates() {} })
+    const updates = betaUpdates(updater as unknown as AutoUpdater, {} as Dialog, '2.0.5', () => null,
+      undefined, load as typeof fetch, record => records.push(record))
+    await updates.check(false)
+    assert.equal(records.length, 1)
+    assert.match(records[0].error.message!, message)
+  }
+  const records: { phase: string; error: { domain: string | null; code: unknown } }[] = []
+  const updater = Object.assign(new EventEmitter(), { setFeedURL() {}, checkForUpdates() {} })
+  const updates = betaUpdates(updater as unknown as AutoUpdater, {} as Dialog, '2.0.5', () => null, undefined,
+    (async () => new Response(JSON.stringify({ name: '2.0.6',
+      url: 'https://gethqapp.com/beta/HQ-2-Preview-2.0.6-arm64.zip' }))) as typeof fetch,
+    record => records.push(record))
+  await updates.check(false)
+  updater.emit('update-available')
+  updater.emit('error', Object.assign(new Error('fictional'), { domain: 'NSURLErrorDomain', code: -1005 }), 'fictional')
+  assert.deepEqual(records.map(r => [r.phase, r.error.domain, r.error.code]), [['downloading', 'NSURLErrorDomain', -1005]])
+})

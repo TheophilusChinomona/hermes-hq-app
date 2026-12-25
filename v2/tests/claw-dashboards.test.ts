@@ -178,3 +178,121 @@ test('Widget actions use only the main-process ticket, require confirmation and 
   view.close()
   await assert.rejects(view.invoke('data.read', { bindingId: 'old' }, approved), /disconnected/)
 })
+test('a dashboard draws every tab’s widgets as cards and never sends pending contents or tickets', async () => {
+  const a = workbench(
+    {
+      'sessions.list': list,
+      'board.get': () => ({
+        ...board,
+        widgets: [
+          { ...widget, sizeW: 12, sizeH: 6 },
+          {
+            name: 'stock',
+            tabId: 'prints',
+            props: { blocks: [{ type: 'text', title: 'Stock', text: 'Forty' }] },
+          },
+          { name: 'job', tabId: 'prints', pluginKind: 'session:progress' },
+          {
+            ...widget,
+            name: 'locked',
+            grantState: 'pending',
+            props: { blocks: [{ type: 'text', text: 'Secret stock' }] },
+          },
+        ],
+      }),
+      'board.update': () => ({ ok: true }),
+      'progressCard.get': () => ({ card: { sessionKey, steps: [{ step: 'Print', status: 'in_progress' }] } }),
+    },
+    { gateway: () => 'wss://gateway.test', frame: async () => 'hq-plugin://claw/x' },
+  )
+  const view = await a.visit(await a.open('dashboards'), 'Open dashboard')
+  const cards = view.groups.flatMap((g) => (g.widget ? [g.widget] : []))
+  assert.deepEqual(
+    cards.map((c) => [c.tab, c.width, !!c.live, c.state]),
+    [
+      ['ink', 12, true, undefined],
+      ['prints', 6, false, undefined],
+      ['prints', 6, false, undefined],
+      ['ink', 6, false, 'Waiting'],
+    ],
+  )
+  assert.equal(cards[1].body[0].body, 'Forty')
+  assert.ok(cards[2].progress && JSON.stringify(cards[2].body).includes('Print'))
+  assert.deepEqual(
+    view.dashboard!.tabs.map((t) => t.title),
+    ['Ink', 'Prints'],
+  )
+  assert.ok(JSON.stringify(view.dashboard!.progress).includes('Print'))
+  assert.doesNotMatch(JSON.stringify(view), /gateway-private-ticket|Secret stock/)
+  // The same widget keeps its frame across a refresh. A new revision starts again.
+  const again = (await a.service.run({ profile: 'main', action: 'refresh', page: view.id })).panel!
+  assert.equal(again.groups.find((g) => g.widget)!.widget!.id, cards[0].id)
+  assert.equal(new Set(cards.map((c) => c.key)).size, 4)
+  a.service.clear()
+})
+test('an inline widget keeps its ticket in main, asks before acting and closes with the account', async () => {
+  const opened: WidgetView[] = [],
+    closed: string[] = [],
+    asked: string[] = []
+  const current = { ...widget }
+  let allow = false
+  const a = workbench(
+    {
+      'sessions.list': list,
+      'board.get': () => ({ ...board, widgets: [current] }),
+      'board.data.read': () => ({ value: 2, token: 'never' }),
+      'board.action': () => ({ ok: true }),
+      'board.event': () => ({ ok: true }),
+    },
+    {
+      gateway: () => 'wss://gateway.test',
+      frame: async (view, id) => {
+        opened.push(view)
+        return 'hq-plugin://claw/' + id
+      },
+      unframe: (id) => void closed.push(id),
+      confirmWidget: async (name, title) => {
+        asked.push(name + ' ' + title)
+        if (!allow) throw Error('Declined.')
+      },
+    },
+  )
+  const profile = 'main'
+  const view = await a.visit(await a.open('dashboards'), 'Open dashboard')
+  const id = view.groups.find((g) => g.widget)!.widget!.id
+  const open = (page: string, name = id) => a.service.frame({ profile, action: 'open', page, widget: name })
+  await assert.rejects(open(view.id, 'other'), /changed/)
+  await assert.rejects(
+    a.service.frame({ profile: 'maple', action: 'open', page: view.id, widget: id }),
+    /changed/,
+  )
+  const { frame, url } = await open(view.id)
+  assert.equal(url, 'hq-plugin://claw/' + frame)
+  const ask = (method: string, params: unknown = {}, who = profile) =>
+    a.service.frame({ profile: who, action: 'ask', frame: frame!, method, params })
+  assert.deepEqual(await ask('data.read', { bindingId: 'ink', ticket: 'forged' }), {
+    ok: true,
+    result: { value: 2, token: '[redacted]' },
+  })
+  assert.deepEqual(a.sent('board.data.read'), [{ ticket: widget.viewTicket, bindingId: 'ink' }])
+  assert.deepEqual(await ask('config.patch'), { ok: false })
+  assert.deepEqual(await ask('data.read', { bindingId: 'x'.repeat(70000) }), { ok: false })
+  await assert.rejects(ask('data.read', {}, 'maple'), /closed/)
+  assert.deepEqual(await ask('action.run', { action: 'print' }), { ok: false })
+  assert.equal(a.sent('board.action').length, 0)
+  allow = true
+  assert.deepEqual(await ask('action.run', { action: 'print' }), { ok: true, result: { ok: true } })
+  assert.deepEqual(asked, ['orders Run print', 'orders Run print'])
+  // Refreshing the page leaves the frame running. Read-only mode stops writes only.
+  await a.service.run({ profile, action: 'refresh', page: view.id })
+  a.state.writable = false
+  assert.equal((await ask('data.read', { bindingId: 'ink' })).ok, true)
+  assert.equal((await ask('state.emit', { payload: 1 })).ok, false)
+  assert.equal(a.sent('board.event').length, 0)
+  a.state.epoch = 'second'
+  assert.equal((await ask('data.read', { bindingId: 'ink' })).ok, false)
+  a.service.clear()
+  assert.deepEqual(closed, [frame])
+  assert.ok(opened[0].signal.aborted)
+  await assert.rejects(ask('data.read'), /closed/)
+})

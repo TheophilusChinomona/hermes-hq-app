@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { constants, rmSync } from 'node:fs'
+import { constants, existsSync, rmSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, open, readdir, rm, type FileHandle } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import type { Files } from './files'
 import { ShareChoices, type ShareRoute } from './shareChats'
-import { sameChat, type ShareChat } from '../src/shared/macShare'
+import { sameChat, shareSteps, type ShareChat, type ShareStep } from '../src/shared/macShare'
 import type { SharedItems, SharedFile, ShareInput, ShareOps } from '../src/shared/macShare'
 import { record, safeName } from '../src/shared/identity'
 import { defaultAttachmentMB, megabyte } from '../src/shared/attachmentLimit'
@@ -14,6 +14,8 @@ const fileLimit = defaultAttachmentMB * megabyte
 const expired = 'These items are no longer available. Share them again.'
 const invalid = 'Could not read the shared items. Share text, links or up to 10 files.'
 const reviewLifetime = 15 * 60 * 1000
+// The share sheet stops waiting after a minute. A send that has not begun by then never begins.
+const sendWindow = 45_000
 export class DuplicateShare extends Error {
   constructor(readonly pending: boolean) {
     super('These items are already being shared.')
@@ -22,7 +24,13 @@ export class DuplicateShare extends Error {
 export function shareTicket(path: string) {
   return /^HQBot-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.hqshare$/i.exec(basename(path))?.[1]
 }
+/** The sheet's Send. The name keeps HQ in the background while the document is read. */
+export function shareSendTicket(path: string) {
+  return /^HQBot-Send-([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\.hqshare$/i.exec(basename(path))?.[1]
+}
 type Item = SharedItems & {
+  /** Set for the sheet's own Send: its one-use destination, when it is too late to begin, and the document it takes back on Cancel. */
+  direct?: { choice: string; route: ShareRoute; until: number; document: string; ready?: boolean }
   source: string
   folder: string
   gateway: string
@@ -33,11 +41,13 @@ type Item = SharedItems & {
 }
 type Host = {
   root: string
-  files: Pick<Files, 'checkSize' | 'pick'>
+  files: Pick<Files, 'checkSize' | 'pick' | 'cleaned'>
   writable: () => boolean
   move: (gateway: string) => void
   owner?: (profile: string) => string | undefined
   chats?: (profile: string) => Promise<ShareChat[]>
+  /** The system's own small picture of a file, as a data URL. */
+  thumbnail?: (path: string) => Promise<string>
 }
 
 function decode(header: Buffer, size: number) {
@@ -112,7 +122,7 @@ async function unpack(path: string, folder: string) {
     const end = await source.stat()
     if (end.size !== info.size || end.ctimeMs !== info.ctimeMs || end.mtimeMs !== info.mtimeMs)
       throw Error(invalid)
-    return items
+    return { ...items, saved: info.mtimeMs }
   } finally {
     await source.close()
   }
@@ -142,6 +152,8 @@ export class MacShares {
   constructor(
     root: string,
     private changed: (gateway: string) => void,
+    private asked: (gateway: string, ticket: string) => void = () => {},
+    private report: (source: string, step: ShareStep) => void = () => {},
   ) {
     this.folder = join(root, 'Incoming Shares')
   }
@@ -177,7 +189,8 @@ export class MacShares {
     }
   }
   async receive(path: string, gateway: string, resolve?: (route: ShareRoute) => boolean) {
-    const key = shareTicket(path)?.toLowerCase()
+    const sending = shareSendTicket(path)
+    const key = (sending ?? shareTicket(path))?.toLowerCase()
     if (!key || this.closed) throw Error(invalid)
     if (this.pending.has(key)) throw new DuplicateShare(true)
     for (const [id, until] of this.received) if (until <= Date.now()) this.received.delete(id)
@@ -191,23 +204,27 @@ export class MacShares {
       await this.initialize()
       if (this.closed || request.cancelled) throw Error(expired)
       dir = await mkdtemp(join(this.folder, 'item-'))
-      const { choice, ...items } = await unpack(path, dir)
+      const { choice, saved, ...items } = await unpack(path, dir)
       if (this.closed || request.cancelled) throw Error(expired)
       const row: Item = { gateway, source: key, ticket: randomUUID(), folder: dir, ...items }
       if (choice) {
         const route = this.choices.take(choice)
         if (!resolve?.(route)) throw Error(expired)
-        const { profile, chat, owner } = route
+        const { profile, chat, owner, fresh } = route
         row.gateway = route.gateway
-        row.target = { profile, chat }
+        row.target = { profile, chat, ...(fresh && { fresh }) }
         this.owners.set(row, { profile, owner })
+        if (sending) row.direct = { choice, route, document: path, until: Math.min(saved, Date.now()) + sendWindow }
       }
+      // Only a destination the sheet was given can be sent to. Anything else needs a review here.
+      if (sending && !row.direct) throw Error(expired)
       this.queue.push(row)
       this.received.set(key, Date.now() + reviewLifetime)
       if (this.received.size > 512) this.received.delete(this.received.keys().next().value!)
       dir = undefined
       this.expire(row)
-      this.changed(row.gateway)
+      if (row.direct) this.asked(row.gateway, row.ticket)
+      else this.changed(row.gateway)
       return row.ticket
     } catch {
       if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
@@ -231,7 +248,9 @@ export class MacShares {
     clearTimeout(item.timer)
     this.queue = this.queue.filter((entry) => entry !== item)
     void rm(item.folder, { recursive: true, force: true }).catch(() => {})
-    this.changed(item.gateway)
+    if (!item.direct) return this.changed(item.gateway)
+    // Taken away before anything was sent, or while its answer was still open.
+    this.report(item.source, item.claimed ? 'uncertain' : 'failed')
   }
   forget(gateway: string) {
     this.choices.forget(gateway)
@@ -251,14 +270,18 @@ export class MacShares {
     this.queue = []
   }
   async run(gateway: string, input: ShareInput, host: Host): Promise<ShareOps['macShare'][1]> {
-    const row = this.queue.find(item => item.gateway === gateway &&
-      (!item.claimed || (input.action === 'finish' && item.ticket === input.ticket)))
+    const row = this.queue.find(item => item.gateway === gateway && (item.direct ? 'ticket' in input && item.ticket === input.ticket :
+      (!item.claimed || (input.action === 'finish' && item.ticket === input.ticket))))
     if (input.action === 'peek') {
       if (!row) return {}
       const { ticket, message, files } = row
       return { items: structuredClone({ ticket, message, files, ...(row.target && { target: row.target }) }) }
     }
+    if (input.action === 'pins') return {}
+    if (input.action === 'thumbnail') return row?.ticket === input.ticket ? this.thumbnail(row, input.key, host) : {}
     if (!row || row.ticket !== input.ticket || row.busy) throw Error(expired)
+    if (row.direct) return this.send(row, row.direct, input, host)
+    if (input.action === 'direct' || input.action === 'report') throw Error(expired)
     if (input.action === 'finish') {
       this.remove(row)
       return {}
@@ -272,6 +295,13 @@ export class MacShares {
       // another Send for the same share. Chat recovery owns that decision.
       row.claimed = true
       return {}
+    }
+    if (input.action === 'recent') {
+      const owner = host.owner?.(input.profile)
+      if (!owner || !host.chats || !host.writable()) throw Error(expired)
+      const chats = await host.chats(input.profile).catch(() => { throw Error('Unable to load recent chats.') })
+      if (host.owner?.(input.profile) !== owner || !this.queue.includes(row)) throw Error(expired)
+      return { chats }
     }
     if (input.action === 'chats') {
       const owner = host.owner?.(input.profile)
@@ -335,6 +365,60 @@ export class MacShares {
       row.busy = false
     }
   }
+  /** A picture of one staged file. The system reads it by its ending, so it gets a short-lived named copy. */
+  private async thumbnail(row: Item, key: string, host: Host) {
+    const file = row.files.find((entry) => entry.key === key)
+    if (!file || !host.thumbnail) return {}
+    const copy = join(row.folder, 'preview-' + randomUUID() + extname(file.name).slice(0, 17))
+    try {
+      await copyFile(join(row.folder, file.key), copy, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+      const thumbnail = await host.thumbnail(copy)
+      return this.queue.includes(row) && thumbnail.length < 400_000 ? { thumbnail } : {}
+    } catch {
+      return {} // The row keeps its icon.
+    } finally {
+      await rm(copy, { force: true }).catch(() => {})
+    }
+  }
+  /** One send for the share sheet. The window sends exactly what was shared, where the sheet said, once and in time. */
+  private async send(row: Item, direct: NonNullable<Item['direct']>, input: ShareInput, host: Host): Promise<ShareOps['macShare'][1]> {
+    const { profile, chat } = row.target!
+    const current = () => this.queue.includes(row) && !this.closed && host.writable() &&
+      this.owners.get(row)?.owner === host.owner?.(profile) && Date.now() < direct.until
+    if (input.action === 'report') {
+      const { step } = input
+      if (!shareSteps.includes(step) || step === 'sending') throw Error(expired)
+      // Once it is claimed, only an answer from the gateway can say that it was not sent.
+      if (step === 'sent' && !row.claimed) throw Error(expired)
+      clearTimeout(row.timer)
+      this.queue = this.queue.filter((entry) => entry !== row)
+      void rm(row.folder, { recursive: true, force: true }).catch(() => {})
+      if (step === 'busy' || step === 'failed') this.choices.restore(direct.choice, direct.route)
+      this.report(row.source, step)
+      return {}
+    }
+    if (row.claimed || !current()) throw Error(expired)
+    if (input.action === 'direct') {
+      const { ticket, message, files, target } = row
+      return { items: structuredClone({ ticket, message, files, target }) }
+    }
+    if (input.action === 'prepare') {
+      row.busy = true
+      try {
+        for (const item of row.files) host.files.checkSize(item.bytes)
+        if (chat && !(await host.chats?.(profile))?.some((entry) => sameChat(entry, chat))) throw Error(expired)
+        const files = await adoptShare(row.folder, row.files, { ...host, writable: current })
+        direct.ready = true
+        return { files }
+      } finally {
+        row.busy = false
+      }
+    }
+    if (input.action !== 'claim' || !direct.ready || !existsSync(direct.document)) throw Error(expired)
+    row.claimed = true
+    this.report(row.source, 'sending')
+    return {}
+  }
 }
 
 // Only a reviewed draft or authenticated App Intent can promote files into
@@ -357,7 +441,7 @@ async function adoptShare(
       await copyFile(join(folder, item.key), target, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
       const file = await host.files.pick(target)
       if (file.bytes !== item.bytes) throw Error(expired)
-      result.push(file)
+      result.push(await host.files.cleaned(file))
     }
     if (!host.writable()) throw Error(expired)
     return result

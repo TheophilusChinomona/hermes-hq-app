@@ -1,5 +1,6 @@
 import { shortcutKey, shortcutTarget, type ShortcutChoice, type ShortcutRequest } from './shared/macShortcuts'
-import { canOpenWork } from './shared/availability'
+import { canOpenAgent, canOpenWork, isOpenClaw } from './shared/availability'
+import { uiText } from './shared/localization'
 import { get } from './store'
 import { millis } from './shared/identity'
 
@@ -20,11 +21,68 @@ export async function jobChoices(
   return (await jobs(profile)).map((job) => ({ id: jobKey(q, profile, job), name: job.name, detail }))
 }
 
+/** OpenClaw lists every agent's jobs at once, and runs one without touching its schedule. */
+export async function clawJobChoices(
+  q: ShortcutRequest,
+  bots: { id: string; name: string }[],
+  gateway: string,
+): Promise<ShortcutChoice[]> {
+  if (!bots.length || !canOpenAgent(get().host, 'system', 'jobs')) return []
+  const { choices = [] } = await window.hq.call('clawJob', { action: 'choices', profile: bots[0].id })
+  return choices.flatMap(({ id, profile, name }) => {
+    const bot = bots.find((row) => row.id === profile)
+    return bot ? [{ id: shortcutKey(q, 'job', profile, id), name, detail: gateway + ' · ' + bot.name }] : []
+  })
+}
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    signal.addEventListener('abort', done, { once: true })
+  })
+async function runClawJob(q: ShortcutRequest, check: (profile?: string) => void, signal: AbortSignal) {
+  const { profile, id } = shortcutTarget(q, 'job', q.args.job)
+  check(profile)
+  const wait = q.args.wait === true
+  const run = await window.hq.call('clawJob', { action: 'run', profile, id, wait })
+  if (!wait) return {}
+  const later = Error(
+    uiText('“{name}” started. Check Run History in HQ for the result.').replace(
+      '{name}',
+      () => run.name || id,
+    ),
+  )
+  const started = run.started ?? Date.now()
+  const end = Math.min(q.expires - 3500, Date.now() + 110000)
+  while (run.readable && Date.now() < end) {
+    check(profile)
+    const { runs } = await window.hq.call('clawJob', { action: 'runs', profile, id }).catch(() => {
+      throw later
+    })
+    // Never return an unrelated result when two runs overlap.
+    const fresh = (runs ?? []).filter((row) =>
+      run.runId ? row.runId === run.runId : !run.seen?.includes(row.key) && row.started >= started - 2000,
+    )
+    if (fresh.length > 1) throw later
+    if (fresh[0] && !fresh[0].active) {
+      check(profile)
+      return { text: fresh[0].text }
+    }
+    await pause(2500, signal)
+  }
+  throw later
+}
+
 export async function runShortcutJob(
   q: ShortcutRequest,
   check: (profile?: string) => void,
   signal: AbortSignal,
 ) {
+  if (isOpenClaw(get().host)) return runClawJob(q, check, signal)
   const { profile } = shortcutTarget(q, 'job', q.args.job)
   check(profile)
   if (!canOpenWork(get().host, 'jobs')) throw Error('Open the gateway that owns this job.')
@@ -65,15 +123,7 @@ export async function runShortcutJob(
       }
       return { text: run.preview || run.state }
     }
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', done)
-        resolve()
-      }
-      const timer = setTimeout(done, 2500)
-      signal.addEventListener('abort', done, { once: true })
-    })
+    await pause(2500, signal)
   }
   return {}
 }

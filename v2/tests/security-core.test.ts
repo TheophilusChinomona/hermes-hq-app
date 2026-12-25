@@ -230,6 +230,11 @@ test('synced local .html and image tiles require grant, chat validation, or nati
   await assert.rejects(ops.tileVersions({ profile: 'atlas', id: pins[0].id, action: 'list' }), /Select/)
   assert.equal(confirmCalls, 3)
 
+  // A version kept in the background never asks, reads or writes until the tile is allowed.
+  const kept = await ops.tileVersions({ profile: 'atlas', id: pins[0].id, action: 'keep', kind: 'outside' })
+  assert.equal(kept.cancelled, true)
+  assert.equal(confirmCalls, 3)
+
   // Private path and symlink fail before confirmation is even asked.
   const before = confirmCalls
   await assert.rejects(ops.tilePreview({ profile: 'atlas', id: pins[2].id }), /cannot be opened/)

@@ -79,7 +79,7 @@ test('Ask Every Time keeps an unassigned first message local until a Bot is chos
   await openSessions(page)
   const composer = page.locator('#composer')
   await expect(page.getByRole('button', { name: 'Choose a Bot', exact: true })).toBeVisible()
-  await expect(page.locator('#session-list')).toContainText('No matching chats.')
+  await expect(page.locator('#session-list')).toContainText('No chats yet')
   await capture(page, 'new-ask')
   await composer.fill('Plan a book signing')
   await composer.press('Enter')

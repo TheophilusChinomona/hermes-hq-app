@@ -198,3 +198,32 @@ test('only the same installed target remains suppressed across restarts, without
   rows[0].update_available = true
   assert.equal((await summary())[0].updatable, true)
 })
+
+test('repository installs can stay off, replace a copy and pin one commit, and every option is reviewed', async () => {
+  const sha = 'a'.repeat(40)
+  let already = true
+  const { manage, confirm, calls } = setup([], (q) => {
+    if (q.action === 'inspect') return { ok: true, agent: true, sha, agent_name: 'Notes' }
+    if (already && !q.force) throw Object.assign(Error('notes'), { code: 4090 })
+    return { ok: true }
+  })
+  const inspect = (options?: object, catalog = false) =>
+    manage({ profile, action: 'inspect', source: catalog ? 'notes' : 'studio/notes', catalog, options })
+  const plain = await inspect()
+  assert.equal((await confirm(plain.token)).description, 'studio/notes is already installed. Turn on Replace If Already Installed to install it again.')
+  assert.deepEqual(calls.at(-1), { identifier: 'studio/notes', action: 'install', enable: true, inspected_sha: sha })
+  const review = await inspect({ enable: false, force: true, ref: sha })
+  assert.deepEqual(calls.at(-1), { action: 'inspect', identifier: 'studio/notes', ref: sha })
+  assert.match(review.description, /switched off/)
+  assert.match(review.lines.join(' '), /Pinned to this commit.*Replaces the installed copy/)
+  assert.equal((await confirm(review.token)).outcome, 'done')
+  assert.deepEqual(calls.at(-1), { identifier: 'studio/notes', ref: sha, action: 'install', enable: false, force: true, inspected_sha: sha })
+  assert.equal((await inspect({ ref: 'b'.repeat(40) })).outcome, 'blocked')
+  await assert.rejects(inspect({ ref: 'main' }), /40-character/)
+  await assert.rejects(inspect({ enable: 'no' }), /options/)
+  already = false
+  // A catalog install is always the reviewed version, switched on.
+  const listed = await inspect({ enable: false, force: true, ref: sha }, true)
+  await confirm(listed.token)
+  assert.deepEqual(calls.at(-1), { catalog_name: 'notes', action: 'install', enable: true, inspected_sha: sha })
+})

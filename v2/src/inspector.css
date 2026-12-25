@@ -309,6 +309,11 @@ input.editable {
   overflow-wrap: anywhere;
   overflow: auto;
 }
+.exit-code {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
 .tool-value pre:focus-visible {
   outline: 2px solid var(--blue);
   outline-offset: -2px;
@@ -481,6 +486,9 @@ input.editable {
   content: '·';
   margin-right: 4px;
 }
+.manage-status .attention {
+  color: var(--usage-warning);
+}
 .manage-identity > .description {
   margin-top: 6px;
   font-size: var(--type-control);
@@ -488,6 +496,8 @@ input.editable {
 }
 .manage-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: var(--gap-compact);
   margin-top: 18px;
@@ -722,7 +732,7 @@ input.editable {
     grid-column: 1 / -1;
   }
 }
-@container manage (max-width: 450px) {
+@container manage (max-width: 500px) {
   .manage-tabs {
     gap: 8px;
     justify-content: space-between;

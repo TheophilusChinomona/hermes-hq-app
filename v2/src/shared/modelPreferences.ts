@@ -1,14 +1,21 @@
 import { record,string } from './identity'
 import type { AdvancedPreferences } from './sync'
+import type { Thread } from './types'
 import type { ModelOptionProvider } from '../../vendor/hermes/gateway-contract.generated'
 export type ApprovalMode='manual'|'smart'|'off'
 export type ChatControls={mode?:ApprovalMode; fullAccess?:boolean;fast?:boolean;canFast?:boolean}
-export type ModelChange={profile:string;sid:string;generation:number;revision:number}&(
+export type ModelChange={profile:string;sid:string;generation:number;revision:number;
+  /** Chosen while the chat was busy. It is for the next reply, so the chat may have moved on since. */
+  waiting?:boolean}&(
   | {action:'model';model:string;provider:string;effort?:string;confirm?:string}
   | {action:'reset'}
   | {action:'access'|'fast';expected:boolean;on:boolean;reviewed?:boolean;command?:string}
   | {action:'approvals';expected:ApprovalMode;mode:ApprovalMode;reviewed:boolean})
-export type ControlResult={warning?:string;token?:string;model?:string;provider?:string;controls?:ChatControls}
+/** `deferred`: used from the next reply. `carry`: the gateway couldn't keep it, so the next message has to bring it. */
+export type ControlResult={deferred?:boolean;carry?:boolean;warning?:string;token?:string;model?:string;provider?:string;controls?:ChatControls}
+/** A reply, a queue or a question is in the way, so a chat setting is for the next reply. */
+export const settingWaits=(t?:Pick<Thread,'sid'|'running'|'submitting'|'prompts'|'queued'>)=>
+  !!t?.sid&&(t.running||!!t.submitting||t.prompts.length>0||t.queued.length>0)
 export const modes:ApprovalMode[]=['manual','smart','off']
 export function approvalMode(v:unknown){return modes.find(mode=>mode===v)}
 export const modelKeys={
@@ -75,6 +82,11 @@ export function rememberModel(settings:AdvancedPreferences,choice:SavedModel,pat
   if(saved.effort!==undefined||saved.fast!==undefined)presets[key]=saved
   return {...settings,[modelKeys.presets]:presets,
     [modelKeys.recent]:[choice,...recent.filter(m=>favoriteKey(modelKey(m.provider,m.id))!==favoriteKey(key))].slice(0,3)}
+}
+/** What Copy Price puts on the clipboard. Nothing for a model with no price listed. */
+export function priceLine(provider:ModelOptionProvider|undefined,id:string,name:string){
+  const text=modelPrice(provider,id)
+  return text==='Price unavailable'||text==='Checking price…'?undefined:name+': '+text
 }
 export function modelPrice(provider:ModelOptionProvider|undefined,id:string){
   const price=provider?.pricing?.[id]

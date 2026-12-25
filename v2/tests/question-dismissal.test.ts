@@ -8,7 +8,13 @@ import { supplementDisplay } from '../electron/displayHistory'
 import { cardChoices, cardMessage } from '../src/shared/cardActions'
 import { cardsFor, questionCallSources, questionId, reviewDetails } from '../src/shared/chatCards'
 import { toMessages } from '../src/shared/messages'
-import { outcome, pendingClarifyCall, promptReview, visibleQuestions } from '../src/shared/questions'
+import {
+  losesAnswers,
+  outcome,
+  pendingClarifyCall,
+  promptReview,
+  visibleQuestions,
+} from '../src/shared/questions'
 import type { Question } from '../src/shared/types'
 
 const profile = 'jasper',
@@ -224,4 +230,20 @@ test('the phone and Mac share a stable physical question digest, bounded to the 
   assert.ok(applyDismissals(thread, known).rows.at(-1)?.questionDismissed)
   assert.equal(applyDismissals({ ...thread, profile: 'other' }, known).rows, rows)
   assert.equal(applyDismissals({ ...thread, storedId: 'other' }, known).rows, rows)
+})
+
+test('dismissing asks first only when several questions already hold an answer', () => {
+  const q = {
+    questions: [
+      { qid: 'a', question: 'Color?' },
+      { qid: 'b', question: 'Day?' },
+    ],
+  }
+  const empty = { answers: {}, picks: {} }
+  assert.equal(losesAnswers(q, empty), false)
+  assert.equal(losesAnswers(q, { answers: { a: '  ' }, picks: { b: [] } }), false)
+  assert.equal(losesAnswers(q, { answers: { b: 'Friday' }, picks: {} }), true)
+  assert.equal(losesAnswers(q, { answers: {}, picks: { a: ['Blue'] } }), true)
+  assert.equal(losesAnswers({ ...q, locked: { a: 'Blue' } }, empty), true)
+  assert.equal(losesAnswers({ questions: [q.questions[0]] }, { answers: { a: 'Blue' }, picks: {} }), false)
 })

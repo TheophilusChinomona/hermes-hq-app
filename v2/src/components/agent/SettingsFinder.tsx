@@ -120,7 +120,7 @@ export function SettingsFinder({
         name: isRemote(host) ? 'Search gateway settings' : 'Search Hermes settings',
         detail: bot + ' · “' + term + '”',
         icon: Search,
-        open: () => show(fieldRoute(term, host)),
+        open: () => show(fieldRoute(term)),
       })
     return results
   }, [term, text, prefs, host, bot, groups, directory, visit, chat, openList, fields])

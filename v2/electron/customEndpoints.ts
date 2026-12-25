@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
+import { endpointHostAllowed, unencryptedEndpoint } from '../src/shared/providerPresets'
 import type { GatewayHttp } from './gatewayHttp'
 
 const root = '/api/providers/custom-endpoints'
@@ -36,6 +37,8 @@ type Edit = Service & {
   key?: string
   removeKey?: boolean
   routing?: Routing
+  /** The person accepted that this address isn't encrypted. */
+  cleartext?: boolean
   test: boolean
 }
 type Change = Service & { before: Endpoint; action: 'activate' | 'delete' }
@@ -52,12 +55,11 @@ function address(raw: string, displayOnly = false) {
     throw Error('Enter a full endpoint URL without credentials or query parameters.')
   }
   if (
-    (!displayOnly && url.protocol !== 'https:' &&
-      !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) ||
+    (!displayOnly && !endpointHostAllowed(url)) ||
     url.username ||
     url.password
   )
-    throw Error('Use HTTPS or local HTTP without credentials or query parameters.')
+    throw Error('Use HTTPS for a public address. HTTP works only on a private or home network.')
   return url.href.replace(/\/+$/, '')
 }
 
@@ -152,10 +154,11 @@ export function endpoints(http: GatewayHttp, { profile }: Service, owner?: Owner
   return connection(http, profile, owner).list()
 }
 
-function match(all: Endpoint[], before: Endpoint) {
+/** `legacy`: a public http address another app saved. It can be moved or removed here, never used. */
+function match(all: Endpoint[], before: Endpoint, legacy = false) {
   const row = all.find((e) => e.id === before.id)
   if (!row || !isDeepStrictEqual(row, before)) throw Error(changed)
-  if (!row.url || !['providers', 'custom_providers'].includes(row.source))
+  if (!(row.url || (legacy && row.legacyAddress)) || !['providers', 'custom_providers'].includes(row.source))
     throw Error('Choose a saved provider endpoint.')
   return row
 }
@@ -178,7 +181,7 @@ export function changeEndpoint(http: GatewayHttp, q: Change, owner?: Owner) {
   const { profile, before, action } = q
   const { request, list } = connection(http, profile, owner)
   return update(http, profile, async () => {
-    const row = match(await list(), before)
+    const row = match(await list(), before, action === 'delete')
     if (!['activate', 'delete'].includes(action) || !/^[@a-zA-Z0-9_][@a-zA-Z0-9._:-]{0,199}$/.test(row.id))
       throw Error('Choose a saved provider endpoint.')
     if (action === 'activate' && (row.isDefault || !row.model)) throw Error(changed)
@@ -217,6 +220,9 @@ export async function editEndpoint(http: GatewayHttp, q: Edit, owner?: Owner) {
     (typeof key !== 'string' || key.length > 16000 || /[\x00-\x1f]/.test(key) || (key && !key.trim()))
   )
     throw Error('Enter a valid credential.')
+  // Nothing goes to a new address over plain http until the person has seen the warning.
+  if (unencryptedEndpoint(url) && before?.url !== url && q.cleartext !== true)
+    throw Error('Review the unencrypted address before continuing.')
   const { request, list } = connection(http, profile, owner)
   const name = e.name.trim()
   const model = e.model.trim()
@@ -237,13 +243,15 @@ export async function editEndpoint(http: GatewayHttp, q: Edit, owner?: Owner) {
     model_details: detail ? [detail] : undefined,
   }
   if (test) {
-    const result = await request({ profile, path: root + '/validate', method: 'POST', body })
+    // A changed address is checked as a new endpoint, so the gateway can't pair it with the saved key.
+    const same = !!e.id && (await list()).some((row) => row.id === e.id && row.url === url)
+    const result = await request({ profile, path: root + '/validate', method: 'POST', body: same ? body : { ...body, id: '' } })
     if (result.ok !== true) throw Error('No models discovered. Check the URL, access and API key.')
     const models = Array.isArray(result.models)
       ? result.models.filter((m): m is string => safe(m) && !!m).slice(0, 1000)
       : []
     const resolved = result.resolved_base_url ? address(string(result.resolved_base_url)) : url
-    if (new URL(resolved).origin !== new URL(url).origin || (e.id && resolved !== url))
+    if (new URL(resolved).origin !== new URL(url).origin || (same && resolved !== url))
       throw Error('Discovery returned another address. Review it as a new endpoint.')
     const details = (Array.isArray(result.model_details) ? result.model_details.slice(0, 1000) : [])
       .flatMap((v) => {
@@ -263,9 +271,11 @@ export async function editEndpoint(http: GatewayHttp, q: Edit, owner?: Owner) {
     )
       throw Error(changed)
     if (before) {
-      const row = match(all, before)
+      const row = match(all, before, true)
       if (removeKey && !row.canClearKey) throw Error('Choose another default before removing this key.')
-      if (url !== row.url) throw Error('Add a new endpoint to use another URL with a separate credential.')
+      // An omitted key keeps the saved one. It belongs to the old address and never follows to a new one.
+      if (url !== row.url && row.keySet && !key?.trim() && !removeKey)
+        throw Error('Enter the key again for the new address, or remove the saved key.')
     } else {
       const slug = name
         .replace(/[^a-zA-Z0-9_-]+/g, '-')

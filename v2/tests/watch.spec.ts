@@ -1,4 +1,4 @@
-import { escapeViewer, openViewer } from './support/viewer'
+import { escapeViewer, ignoreCover, openViewer } from './support/viewer'
 import type {WebSocket} from 'ws'
 import {expect,test,jasper} from './support/fixture'
 import {services} from './support/services'
@@ -60,6 +60,7 @@ test('watch the selected Bot, take over, answer a page dialog and lose the lease
  await page.locator('#browser-toggle').click()
  await page.getByRole('button',{name:'Browser options'}).click()
  const child=await openViewer(app,page,'watchBrowser',()=>page.getByRole('menuitem',{name:'Watch Jasper’s browser'}).press('Enter'))
+ await ignoreCover(app,child)
  const dialog=child.getByRole('dialog',{name:'Watch Jasper’s browser'})
  await expect(dialog).toContainText('studio.test',{timeout:20000})
  await expect(dialog).not.toContainText('wrong.test')
@@ -160,3 +161,32 @@ test('watch the selected Bot, take over, answer a page dialog and lose the lease
  await expect(page.locator('#composer')).toHaveValue('Keep my draft')
 })
 
+
+test('a gateway without the browser add-on offers the main Bot a setup draft and sends nothing',async({hq:{app,page,server}},info)=>{
+ let health:Record<string,unknown>|undefined
+ services(server,({path})=>health&&path===base+'/health'?health:404)
+ await jasper(page)
+ const open=()=>openViewer(app,page,'watchBrowser',async()=>{
+   await page.locator('#browser-toggle').click()
+   await page.getByRole('button',{name:'Browser options'}).click()
+   await page.getByRole('menuitem',{name:'Watch Jasper’s browser'}).press('Enter')
+ })
+ const child=await open()
+ const dialog=child.getByRole('dialog',{name:'Watch Jasper’s browser'})
+ await expect(dialog.getByRole('heading',{name:'Watch Your Bots Browse'})).toBeVisible({timeout:20000})
+ await child.screenshot({path:info.outputPath('missing.png'),scale:'css'})
+ health={installed:true,protocol:1,version:'3.1.0'}
+ await dialog.getByRole('button',{name:'Reconnect'}).click()
+ await expect(dialog.getByRole('heading',{name:'Update Browser Watching'})).toBeVisible({timeout:20000})
+ await expect(dialog.getByRole('button',{name:/^Ask .+ to Install It$/})).toBeVisible()
+ health={installed:false,protocol:3,version:'3.7.0',drift:['browser tools unavailable (ImportError)']}
+ await dialog.getByRole('button',{name:'Reconnect'}).click()
+ await expect(dialog).toContainText('changed something the browser add-on needs: browser tools unavailable. Add-on')
+ await expect(dialog.getByRole('button',{name:/^Ask .+ to Update It$/})).toBeVisible()
+ await child.screenshot({path:info.outputPath('off.png'),scale:'css'})
+ health=undefined
+ await dialog.getByRole('button',{name:'Reconnect'}).click()
+ await dialog.getByRole('button',{name:/^Ask .+ to Install It$/}).click()
+ await expect(page.locator('#composer')).toHaveValue(/^Please install Hermes HQ's browser plugin[\s\S]+from my Mac/)
+ expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
+})

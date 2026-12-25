@@ -35,8 +35,8 @@ enum SharePicker {
               let running, SecCodeCheckValidity(running, [], requirement) == errSecSuccess,
               try owner() == pid else { throw MacFailure.denied }
         guard let choices = request["choices"] as? [MacFields] else { return }
-        let data = try JSONSerialization.data(withJSONObject: choices)
-        guard data.count <= 250000 else { throw MacFailure.large }
+        let data = try JSONSerialization.data(withJSONObject: ["choices": choices, "faces": request["faces"] as? [String: String] ?? [:]])
+        guard data.count <= 2_000_000 else { throw MacFailure.large }
         try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: data)
     }
 }

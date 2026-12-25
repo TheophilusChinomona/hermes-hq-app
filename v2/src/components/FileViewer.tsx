@@ -1,13 +1,13 @@
 import { uiText } from '../shared/localization'
 import {DetachButton,useUtilityEdits} from '../utilityWindows'
-import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {ChevronLeft,ChevronRight,File,FolderOpen,Download,Share,MessagesSquare} from 'lucide-react'
+import {lazy,Suspense,useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {ChevronLeft,ChevronRight,FolderOpen,Download,Share,MessagesSquare} from 'lucide-react'
 import type {Attachment,FilePreview,FolderRef} from '../shared/types'
 import {errorText} from '../shared/identity'
 import {isOpenClaw,isRemote} from '../shared/availability'
 import {blank,type PhotoEdits} from '../shared/photoMarkup'
-import {addFiles,get,modal,navigate,openWebLink,selectBot,setDraft,startDraft,toast,useHQ} from '../store'
-import {Button,Dialog,Feedback,copy} from './ui'
+import {addFiles,get,modal,navigate,openWebLink,selectBot,setDraft,startDraft,set,toast,update,useHQ} from '../store'
+import {Button,Dialog,Feedback,Spinner,copy} from './ui'
 import {formatBytes} from './Message'
 import {NoteReader} from './NoteReader'
 import {TablePreview,WorkbookPreview} from './TablePreview'
@@ -15,8 +15,17 @@ import {PhotoMarkup} from './PhotoMarkup'
 import {MediaPlayer,releasePreview} from './MediaPlayer'
 import {inspectAttachment} from './inspectAttachment'
 import {PinControl,HideArtifact} from './ArtifactPins'
+import {usePageAsking} from './pageAsking'
+import {askMessage} from '../shared/pageAsk'
 import {GeneratedPage,type PagePoint} from './GeneratedPage'
+import {DocumentPreview} from './DocumentPreview'
+import {isPicture} from '../shared/pictures'
+import {arriving,cancelTransfer,follow,newTransfer,useTransfers} from '../transfers'
+import {TransferWords} from './TransferWords'
+import {checkGone,markFound} from '../artifactGone'
 import './fileViewer.css'
+
+const PdfPreview=lazy(()=>import('./PdfPreview'))
 
 type Input=Attachment & {folderRef?:FolderRef}
 type Source=ReturnType<typeof get>['fileSource']
@@ -52,17 +61,30 @@ export function fileViewerNotice(opts: {
 function usePreview(file:Input,pin:NonNullable<Source>['pin']){
   const [tick,bump]=useState(0)
   const [result,show]=useState<{file:Input;tick:number;value?:Opened;error?:string}>()
+  const held=useRef<Opened>(undefined)
+  const [transfer,start]=useState('')
+  const progress=useTransfers(s=>s.rows.find(row=>row.id===transfer))
   useEffect(()=>{
-    let active=true,preview:Opened|undefined
-    inspectAttachment(file,pin).then(value=>{
+    let active=true
+    const id=newTransfer()
+    start(id)
+    follow(id,id=>inspectAttachment(file,pin,undefined,id)).then(value=>{
+      if(!value){if(active)show({file,tick,error:uiText('Cancelled')});return}
       if(!active)return releasePreview(value)
-      preview=value
+      held.current=value
       show({file,tick,value})
     },e=>{if(active)show({file,tick,error:errorText(e)})})
-    return ()=>{active=false;releasePreview(preview)}
+    return ()=>{active=false;cancelTransfer(id);releasePreview(held.current);held.current=undefined}
   },[file,pin,tick])
   const pending=result?.file!==file||result.tick!==tick
-  return {loading:pending,value:pending?undefined:result.value,error:pending?undefined:result.error,reload:()=>bump(v=>v+1)}
+  return {progress:pending&&progress&&arriving(progress)?progress:undefined,loading:pending,value:pending?undefined:result.value,error:pending?undefined:result.error,reload:()=>bump(v=>v+1),
+    // A newer copy of the same file, shown without closing the page first.
+    replace:(value:Opened)=>{
+      if(!held.current)return releasePreview(value)
+      releasePreview(held.current)
+      held.current=value
+      show({file,tick,value})
+    }}
 }
 
 export function FileViewer(){
@@ -78,7 +100,7 @@ export function FileViewer(){
   const remote=useHQ(s=>isRemote(s.host))
   const claw=useHQ(s=>isOpenClaw(s.host))
   const readOnly=useHQ(s=>s.host?.readOnly)
-  const [index,page]=useState(()=>first.mime.startsWith('image/')?photos.findIndex(f=>f===first||f.id===first.id):-1)
+  const [index,page]=useState(()=>isPicture(first)?photos.findIndex(f=>f===first||f.id===first.id):-1)
   const file:Input=photos[index]??first
   const gallery=index>=0&&photos.length>1
   const pin=origin?.pin
@@ -99,6 +121,12 @@ export function FileViewer(){
     if(form?.contains(document.activeElement))form.scrollIntoView({block:'nearest'})
   },[draftChanged])
   const resource=usePreview(file,pin)
+  useEffect(()=>{
+    // Files keeps what is gone apart from the rest. Opening it again looks once more.
+    if(!origin?.identity||pin||link||file.missing)return
+    if(resource.value)markFound(origin.identity)
+    else if(resource.error&&file.path)void checkGone(origin.identity,file.indexed??{profile:origin.profile,sid:origin.sid||'',path:file.path})
+  },[resource.value,resource.error])
   const [linked,readNote]=useState<Opened>()
   const [exporting,save]=useState(false)
   useUtilityEdits(draftChanged||exporting)
@@ -110,7 +138,7 @@ export function FileViewer(){
     if(!token||exporting)return
     save(true)
     try{
-      if(await window.hq.call('fileExport',{token,share})&&!share)toast('Saved a copy.')
+      if(await follow(newTransfer(),transfer=>window.hq.call('fileExport',{token,share,transfer}),linked?.name||file.name)&&!share)toast('Saved a copy.')
     }catch(e){toast(e)}finally{save(false)}
   }
   const path=v?.path||file.path
@@ -120,6 +148,16 @@ export function FileViewer(){
     (!profile.startsWith('room:')||!!thread.roomFiles)
   const newDraft=!window.hq?.utility&&thread?.profile!==profile&&!!otherBot&&!readOnly&&!inReply
   const canAsk=(canDraft||newDraft)&&!file.roomFile&&!profile.startsWith('room:')&&!link
+  const online=useHQ(s=>s.status==='online')
+  const pages=usePageAsking({file,pin,profile,chat:canDraft?key:undefined,page:generated&&!linked,shown:resource.value,replace:resource.replace})
+  const canSend=canAsk&&online&&!window.hq?.utility
+  async function sendNow(){
+    const words=question.trim()
+    if(!canSend||changingPage||pages.sending||!words||!path)return
+    const {text,request}=askMessage({question:words,file:linked?.name||file.name,path:claw?undefined:path,page:generated,point})
+    // OpenClaw has one text for the bubble and the Bot.
+    if(await pages.ask(text,claw?undefined:{request})){write(old=>old.trim()===words?'':old);select(point?.version?{version:point.version}:undefined)}
+  }
   function eligible(){
     const s=get(),t=s.threads[key]
     if(s.modal!=='file'||s.viewer!==viewer||!t||t.sid!==viewer.sid||t.profile!==profile||t.readonly||t.archived||t.submitting||
@@ -131,22 +169,27 @@ export function FileViewer(){
     setDraft([t.draft,note].filter(Boolean).join('\n\n'),key)
     if(!keepOpen)navigate('chat')
   }
+  const drafted=(t?:typeof thread)=>!!t?.files.some(f=>f.id===file.id&&!f.missing)
   async function attach(name:string,data:ArrayBuffer,note:string){
     eligible()
     const copy=await window.hq.call('stage',{name,mime:'image/png',data})
     eligible()
     if(currentGallery.current.index!==index||currentGallery.current.notes!==notes)
       throw Error('The photo changed. Review the edits and add the copy again.')
-    await addFiles([copy],key)
+    // A photo still in the draft is swapped in its place. Any other one keeps its original.
+    const replacing=drafted(get().threads[key])
+    if(replacing)update(key,old=>({...old,files:old.files.map(f=>f.id===file.id?copy:f)}))
+    else await addFiles([copy],key)
     if(!get().threads[key]?.files.some(f=>f.id===copy.id))return
     // Attaching one photo must not implicitly discard or attach its neighbors.
     const next=photos.findIndex((_,i)=>i!==index&&edited(notes[i]))
     finish(gallery?JSON.stringify(copy.name)+'\n'+note:note,next>=0)
     if(next>=0){
+      if(replacing)set({viewer:{...viewer,photos:photos.map(f=>f.id===file.id?copy:f)}})
       mark(old=>({...old,[index]:blank}))
       askDiscard(false)
       page(next)
-      toast('Copy added to the draft. Review the remaining edits.')
+      toast(replacing?uiText('Markup applied. Review the remaining edits.'):'Copy added to the draft. Review the remaining edits.')
     }
   }
   function ask(){
@@ -225,28 +268,34 @@ export function FileViewer(){
         {!linked&&!file.taskFile&&!file.roomFile&&!file.folderRef&&!draftChanged&&<PinControl key={file.id} profile={profile} file={file} thread={thread} sid={origin?.sid} pin={pin}/>}
       </div>}
       </div>
-      <Feedback {...resource}/>
+      {resource.progress?<div className="progress" role="status"><Spinner/><TransferWords row={resource.progress}/>
+        <button className="secondary" onClick={()=>cancelTransfer(resource.progress!.id)}>{uiText("Cancel")}</button></div>:<Feedback {...resource}/>}
       {v?.truncated&&<p className="hint">{uiText("Preview shortened. Save a copy for the complete file.")}</p>}
       {v?.type==='image'&&v.data&&<PhotoMarkup key={file.id} source={v.data} name={file.name} edits={edits}
-        update={next=>mark(old=>({...old,[index]:next}))} attach={canDraft?attach:undefined}/>}
+        update={next=>mark(old=>({...old,[index]:next}))} attach={canDraft?attach:undefined} replaces={drafted(thread)}/>}
       {(v?.type==='video'||v?.type==='audio')&&<MediaPlayer file={file} preview={v}/>}
+      {v?.type==='pdf'&&v.data&&<Suspense fallback={<Feedback loading/>}><PdfPreview data={v.data} name={file.name}/></Suspense>}
       {v?.type==='workbook'&&v.data&&<WorkbookPreview data={v.data}/>}
       {isNote&&resource.value&&<NoteReader root={resource.value} dirty={draftChanged} changed={readNote}
         busy={changingPage} wait={changePage}/>}
       {!isNote&&v?.type==='text'&&(generated?
         <GeneratedPage file={file} source={v.data||''} profile={profile} select={select} point={point} pin={pin}
           dirty={!!question.trim()} busy={changingPage} wait={changePage}
+          fresh={pages.fresh} apply={pages.apply} talk={canSend&&!claw?pages.talk:undefined}
           reload={resource.reload} enabled={canAsk} sourceId={v.sourceId} versions={!claw&&(!remote||!!v.sourceId)&&!file.folderRef&&!file.roomFile&&!!path}/>:
         <TablePreview name={file.name} text={v.data||''}/>)}
       {blockedNotice && <p className="hint" role="status">{blockedNotice}</p>}
-      {canAsk&&path&&v&&v.type!=='image'&&<form className="file-question" ref={questionForm} onSubmit={e=>{e.preventDefault();ask()}}>
+      {canAsk&&path&&v&&v.type!=='image'&&<form className="file-question" ref={questionForm} onSubmit={e=>{e.preventDefault();if(canSend)void sendNow();else ask()}}>
         <label>{generated?(point?.selector?uiText("Comment on selection"):uiText("Ask about this page")):uiText("Ask about this file")}
           <input className="field" disabled={changingPage} placeholder={newDraft?'Ask '+otherBot.name+' in a new draft':uiText("Add a question to the current chat")} onFocus={()=>questionForm.current?.scrollIntoView({block:'nearest'})} value={question} onChange={e=>write(e.target.value)}/>
         </label>
-        <button className="secondary" disabled={changingPage||!question.trim()}>{newDraft?'Add to '+otherBot.name+' draft':uiText("Add to draft")}</button>
+        <button type={canSend?'button':'submit'} className="secondary" disabled={changingPage||pages.sending||!question.trim()} onClick={canSend?ask:undefined}>{newDraft?'Add to '+otherBot.name+' draft':uiText("Add to draft")}</button>
+        {canSend&&<button className="primary" disabled={changingPage||pages.sending||!question.trim()}>{uiText("Send")}</button>}
       </form>}
+      {pages.note&&<p className="hint" role="status">{pages.note}</p>}
+      {pages.dialog}
       {link&&path&&<button className="secondary" onClick={()=>openWebLink(path)}>{uiText("Open link")}</button>}
-      {!link&&v?.type==='other'&&<div className="unsupported"><File size={48}/><span>{remote?'Preview unavailable. Save a copy to open this item.':'Preview unavailable. Open this item in Finder.'}</span></div>}
+      {!link&&v?.type==='other'&&<DocumentPreview token={v.sourceId} name={file.name} remote={remote}/>}
     </div>
   </Dialog>
 }

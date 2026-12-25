@@ -1,15 +1,16 @@
-import type { ClawRow, ClawTool } from '../../src/shared/clawTools'
+import type { ClawNeed as Need, ClawRow } from '../../src/shared/clawTools'
 import { record } from '../../src/shared/identity'
-import { at, date, label, parts, rows, text, type Data } from './fields'
+import { at, dated, label, parts, rows, text, type Data } from './fields'
 import { row, type Page } from './page'
 import { approvalFamilies, decisionInfo, decisionRows, prefix } from './decision'
 import { jobList, jobTitle, scheduleWords } from './cron'
 
-type Need = { title: string; detail: string; open: ClawTool; tone: 'wait' | 'bad' }
 const waiting = (d: Data) =>
   (!d.status || d.status === 'pending') &&
   (typeof d.expiresAtMs !== 'number' || d.expiresAtMs > Date.now())
 const count = (n: number, one: string, many: string) => (n === 1 ? one : n + ' ' + many)
+
+const many = (n: number) => (n > 1 ? { count: n } : {})
 
 // Match HermesKit's OpenClawAttention. A read that is not allowed or fails adds
 // nothing. Requests someone is waiting on come first, then access, then faults.
@@ -39,6 +40,7 @@ export async function needs(p: Page): Promise<Need[]> {
       detail: approvals[0].command || approvals[0].title,
       open: 'decisions',
       tone: 'wait',
+      ...many(approvals.length),
     })
   const questions = rows(asked?.questions ?? asked?.items)
     .map((d) => (typeof d.question === 'object' ? record(d.question) : d))
@@ -49,6 +51,7 @@ export async function needs(p: Page): Promise<Need[]> {
       detail: label(rows(questions[0].questions)[0], 'question', 'header'),
       open: 'questions',
       tone: 'wait',
+      ...many(questions.length),
     })
   // One new phone can ask twice, as a device and as a node. Count it once.
   const asking = new Map<string, string>()
@@ -63,6 +66,7 @@ export async function needs(p: Page): Promise<Need[]> {
       detail: [...asking.values()].join(', '),
       open: 'pairing',
       tone: 'wait',
+      ...many(asking.size),
     })
   const faulty = new Set<string>()
   for (const issue of rows(channels?.statusIssues)) {
@@ -86,6 +90,7 @@ export async function needs(p: Page): Promise<Need[]> {
       detail: text(at(failed[0], 'latest', 'error')) || text(failed[0].target),
       open: 'systems',
       tone: 'bad',
+      ...many(failed.length),
     })
   return found
 }
@@ -103,7 +108,7 @@ export async function nextJobs(p: Page): Promise<ClawRow[]> {
     .sort((a, b) => a.next - b.next)
     .slice(0, 3)
     .map(({ job, next }) => ({
-      ...row(jobTitle(job), parts('Next ' + date(next), scheduleWords(job.schedule))),
+      ...row(jobTitle(job), parts(dated('Next', next), scheduleWords(job.schedule))),
       open: 'schedules' as const,
     }))
 }

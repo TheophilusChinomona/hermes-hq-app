@@ -329,8 +329,10 @@ export function primary(names: string[], name: string) {
 function routeBrief(row: RouteMap['options'][number], old: Row, patch: Row) {
   const text = row.instructions?.trim() ?? ''
   if (text !== clean(old.instructions, 8000)) {
-    ensure(text.length <= 8000 && !/[\0-\x08\x0b-\x1f]/.test(text) && maskSecrets(text) === text,
-      'Shorten the standing instructions and remove any keys.')
+    ensure(
+      text.length <= 8000 && !/[\0-\x08\x0b-\x1f]/.test(text) && maskSecrets(text) === text,
+      'Shorten the standing instructions and remove any keys.',
+    )
     if (text) patch.instructions = text
     else delete patch.instructions
   }

@@ -1,6 +1,7 @@
 import {record,string} from '../src/shared/identity'
 import {checkFields,validateSettings,validDeckId,pluginName,
  type CheckItem,type CheckStatus,type CheckOverview,type CheckRequest,type CheckValue} from '../src/shared/checkins'
+import {notInstalled,type CheckLive} from '../src/shared/proactivity'
 import type {GatewayHttp} from './gatewayHttp'
 import {GatewayHttpError} from './gatewayHttp'
 
@@ -39,8 +40,37 @@ export function checkStatus(raw:unknown):CheckStatus{
   budget:Number.isSafeInteger(limit)?Number(limit):undefined,metric:page?'suggestions':'nudges',
   used:page?int(b.offers_used_today,int(b.offers_used_24h)):int(b.messages_used_today,int(b.messages_used_24h)),
   problem:slot?disabled?'This gateway cannot schedule check-ins.':'The '+slot+' schedule needs attention.':'',
+  live:liveStatus(r,settings),
   retry:!disabled && slot?({brief:'checkin_time',morning:'checkin_time',midday:'midday_time',evening:'evening_time',radar:'live_radar_hours'} as Record<string,string>)[slot]:undefined
  }
+}
+// A timer that is on and that Hermes would not set. Nothing is meant to run while it only keeps track.
+function scheduleTrouble(r:Record<string,unknown>,settings:Record<string,CheckValue>){
+ if(!settings.enabled||settings.autonomy_mode==='observe')return
+ const said=record(r.schedule_trouble)
+ if(words(said.kind)||words(said.job))return {job:words(said.job)||'morning',kind:words(said.kind)||'refused'}
+ const jobs=[['morning',settings.morning_checkin,r.brief_job],['midday',settings.midday_checkin,r.midday_job],
+  ['evening',settings.evening_lookahead,r.evening_job],['radar',Number(settings.live_radar_hours)>0&&settings.scout_tools_enabled,r.radar_job]]
+ for(const [state,kind] of [['unavailable','unsupported'],['degraded','refused']]){
+  const job=jobs.find(([,on,value])=>on&&words(value).toLowerCase()===state)
+  if(job)return {job:String(job[0]),kind}
+ }
+}
+function liveStatus(r:Record<string,unknown>,settings:Record<string,CheckValue>):CheckLive{
+ const counts=record(r.counts)
+ return {
+  tasks:int(counts.pending_tasks),finds:int(counts.waiting_offers,int(counts.pending_offers)),open:int(counts.open_loops),
+  checking:words(record(r.last_checkin).outcome).toLowerCase()==='running',quiet:r.quiet_hours_active===true,
+  saysNext:Object.hasOwn(r,'next_checkin'),read:words(record(r.last_check??r.last_sweep).at)||undefined,
+  trouble:scheduleTrouble(r,settings),firstScan:r.first_scan_started===true||undefined,
+ }
+}
+// Short facts about a row for the Favorites card. A draft or a plan stays on the gateway.
+function rowInfo(kind:CheckItem['kind'],row:Record<string,unknown>){
+ const fields=kind==='task'?{icon:row.icon,source:row.source,pitch:row.pitch}:
+  kind==='offer'?{category:row.category,why:row.why,summary:row.summary}:
+  {kind:row.kind,who:row.counterparty,owner:row.owner,detail:row.detail}
+ return Object.fromEntries(Object.entries(fields).map(([key,value])=>[key,words(value)]).filter(([,value])=>value))
 }
 function rowsOfStrings(value:unknown){return Array.isArray(value)?value.filter(x=>typeof x==='string').slice(0,300):[]}
 export function checkOverview(payload:unknown):CheckOverview{
@@ -56,10 +86,13 @@ export function checkOverview(payload:unknown):CheckOverview{
    if(kind==='offer'&&(['ideas','checkin'].includes(string(row.delivered_to))||row.delivered_to==='chat'&&!row.said_at))continue
    seen.add(kind+'|'+id)
    items.push({kind,id,title,detail:words(row.why)||words(row.summary)||words(row.pitch)||words(row.detail),
-    due:words(row.due_at),draft:!!words(row.draft_content),sent:row.delivered_to==='chat',urgent:int(row.tier)>=2})
+    due:words(row.due_at),draft:!!words(row.draft_content),sent:row.delivered_to==='chat',urgent:int(row.tier)>=2,
+    tier:int(row.tier,1),info:rowInfo(kind,row)})
   }
  }
- return {status:checkStatus(r.status??r),items:items.sort((a,b)=>Number(b.urgent)-Number(a.urgent)),
+ const status=checkStatus(r.status??r)
+ if(status.live)status.live.listsTasks=Array.isArray(r.deck_tasks)
+ return {status,items:items.sort((a,b)=>Number(b.urgent)-Number(a.urgent)),
   history:rows(r.checkins).filter(h=>words(h.id)).slice(0,100).map(h=>({
    id:words(h.id),when:words(h.finished_at??h.started_at),slot:words(h.slot)||'manual',
    outcome:words(h.outcome),count:rowsOfStrings(h.card_ids).length
@@ -75,7 +108,11 @@ export function checkins(http:GatewayHttp,profiles:()=>string[]){
     try{return checkOverview(await request('overview'))}
     catch(e){
       if(!(e instanceof GatewayHttpError&&e.status===404))throw e
-      return checkOverview(await request('status'))
+      try{return checkOverview(await request('status'))}
+      catch(missing){
+       if(missing instanceof GatewayHttpError&&missing.status===404)throw Error(notInstalled)
+       throw missing
+      }
     }
    }
    if(q.action==='overview')return load()
@@ -115,6 +152,8 @@ export function checkins(http:GatewayHttp,profiles:()=>string[]){
       const ok=key==='paused_until'?next.status.paused===(value==='tomorrow'):JSON.stringify(next.status.settings[key])===JSON.stringify(value)
       if(!ok)throw Error('The gateway did not confirm every setting. Refresh to review the result.')
      }
+     if(q.action==='change'&&next.status.live)
+      next.status.live.firstScan=reply.first_scan_started===true||record(reply.status).first_scan_started===true||undefined
      return next
    }finally{busy.delete(profile)}
  }

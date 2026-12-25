@@ -9,6 +9,7 @@ test('voice settings show what pays for a live call and which speech service eac
     stt: {},
     voice: { gpt_live: { auth: 'auto' } },
   }
+  let geminiKey = false
   const calls = services(server, (q) => {
     if (q.path === '/api/audio/voice-live/status')
       return {
@@ -18,7 +19,9 @@ test('voice settings show what pays for a live call and which speech service eac
             available: true, auth: config.voice.gpt_live.auth, voice: 'cedar',
             credentials: { subscription: false, api_key: true, nous: true },
           },
-          'gemini-live': { available: false, reason: 'Add a Gemini API key.', credentials: { subscription: false, api_key: false } },
+          'gemini-live': geminiKey
+            ? { available: true, credentials: { subscription: false, api_key: true } }
+            : { available: false, reason: 'Add a Gemini API key.', credentials: { subscription: false, api_key: false } },
         },
       }
     if (q.path === '/api/tools/toolsets/stt/config')
@@ -56,9 +59,18 @@ test('voice settings show what pays for a live call and which speech service eac
   await expect(page.getByText('Next call uses: OpenAI API key.')).toBeVisible()
   await payment.selectOption('nous')
   await expect(page.getByText('Next call uses: Nous credits. It does not switch to another source.')).toBeVisible()
+  // An engine this gateway cannot start says why and cannot be chosen until that is fixed.
+  const gemini = page.getByLabel('Voice chat engine').locator('option[value="gemini-live"]')
+  await expect(gemini).toHaveText('Gemini Live · Not available: Add a Gemini API key.')
+  await expect(gemini).toBeDisabled()
+  geminiKey = true
+  await page.keyboard.press('Escape')
+  await click('Settings')
+  await click('Voice & microphone')
   await page.getByLabel('Voice chat engine').selectOption('gemini-live')
-  await expect(page.getByText('Add a Gemini API key.')).toBeVisible()
-  await expect(page.getByLabel('Gemini Live voice')).toHaveValue('Kore')
+  await expect(
+    page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('button', { name: 'Gemini Live voice, Kore', exact: true }),
+  ).toBeVisible()
   await expect(payment).toHaveCount(0)
   expect(calls.filter((q) => q.method === 'PUT').every((q) => q.profile === 'jasper')).toBe(true)
 })

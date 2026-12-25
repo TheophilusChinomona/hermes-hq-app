@@ -1,13 +1,16 @@
 import { userText, type UserContext } from './userText'
+import { mixedQueue } from './mixedQueue'
 import { record, string } from './identity'
 import { voiceRecordMessage } from './voiceRecord'
 import { decisionMark, publicAnswer, requestText, responseText, scheduled, restatement, wakeup } from './conversationText'
 import type { Message } from './types'
 import { assistantText, displayText, hiddenBody, hiddenMessage, typedRequest } from './displayContent'
 import { mediaWords } from './mediaText'
+import { withoutPhoneNote } from './phoneNote'
 import { backgroundResult, deliveryTarget, processNotice } from './backgroundText'
 import { injectedBotRow } from './botExchanges'
 import { declaredPresentation, provenanceFooter, wakeNotice } from './internalNotice'
+import { workTitle } from './chatActivity'
 export { contentText } from './displayContent'
 export {reactionList} from './reactions'
 import {displayMetadata} from './reactions'
@@ -83,7 +86,10 @@ export function fallbackNotice(data:Record<string,unknown>, preferred?:string): 
   if (!actual || actual===original)return
   const provider=safeLabel(d.provider||data.fallback_provider)
   const detail=safeLabel(d.reason||data.fallback_reason||d.detail)
-  return {title:[(original ? original+' → ':'Using ')+actual,provider].filter(Boolean).join(' · '), detail: detail||undefined}
+  const title=[(original ? original+' → ':'Using ')+actual,provider].filter(Boolean).join(' · ')
+  return {title, detail: detail||undefined, ...(detail ? {notice:{
+    primary:original||'primary', fallback:actual, reason:detail, fallbackProvider:provider||undefined, raw:title+'\n'+detail,
+  }} : {})}
 }
 
 export function recoveryKind(message:string):Message['recovery'] {
@@ -126,11 +132,21 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
   const presentation = speaker === 'assistant' ? undefined : declaredPresentation(string(row.display_kind), meta, raw)
   const kind = presentation === 'user' ? '' : string(row.display_kind)
   if (hiddenMessage(row)) return
+  // An exact original ask is stronger than a marker-shaped body. In particular,
+  // a person can quote a complete drain or completion notice as an example.
+  if (speaker === 'user' && (meta.typed_ask ?? row.typed_ask) === raw &&
+      ['', 'normal', 'user', 'message', 'steer'].includes(kind) &&
+      (raw.startsWith('[User message]\n') || processNotice(raw)))
+    return {role:'user',text:raw,protectedTurn:true,...sourceContext(raw,meta)}
   if (presentation === 'user' && row.display_kind) raw = raw.replace(provenanceFooter, '')
+  const mixed = mixedQueue(row, raw, context)
+  if (mixed) return {role:'user',text:mixed.words,protectedTurn:true,...sourceContext(raw,meta)}
   const exchange = injectedBotRow({...row, display_metadata:meta}, raw)
   if (exchange !== undefined) return exchange ?? undefined
   const label = safeLabel(meta.display_text)
   const notice = (text: string): Visible => ({ role: 'note', text, protectedTurn: true })
+  // A phone keeps its note about calls in the stored message.
+  if (speaker === 'user') raw = withoutPhoneNote(raw) ?? raw
   const text = raw.replace(/\r\n/g, '\n').trim()
   if (kind === 'content_refused') return notice('Message withheld by the safety filter.')
   if (kind === 'failed_turn') {
@@ -173,7 +189,7 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
   }
   if (kind==='model_fallback') {
     const summary=fallbackNotice(meta)
-    return summary?{...notice(summary.detail||summary.title),update:{kind:'notice',title:summary.title}}:label?notice(label):undefined
+    return summary?{...notice(summary.detail||summary.title),update:{kind:'notice',title:summary.title},fallback:summary}:label?notice(label):undefined
   }
   if (kind === 'skill_invocation') {
     const cmd = requestText(text) || label
@@ -217,17 +233,17 @@ export function visibleRow(row: Record<string, unknown>, raw: string, context?: 
     const woken = presentation === 'notice' ? wakeNotice(ask) : undefined
     const subprocess = !woken && (kind === 'process_complete' || ask.startsWith('[IMPORTANT:'))
     const n = Number(meta.task_count) || Number(/—\s*(\d+)\s+subagent/i.exec(ask)?.[1])
-    // Older process reports give an exit status even when the bot has
-    // already explained it. Keep that outcome in the group summary. A
-    // gateway warning or an explicit failure stays open on its own.
+    // A gateway warning or an explicit failure remains a visible grouping
+    // barrier, not a request to expand raw output when the chat opens.
     const heading = ask.split('\n', 1)[0]
     const attention = meta.failed === true ||
       (typeof meta.exit_code === 'number' && meta.exit_code !== 0) ||
       /\b(?:failed|killed|crashed|timed out|non.zero exit)\b/i.test(label + ' ' + heading) ||
       /^--- [✗⚠] TASK /m.test(ask)
     const failed = attention || (subprocess && /\bexit code -?[1-9]/i.test(heading))
+    const task = subprocess ? workTitle(meta.command || /^Command:[ \t]*([^\r\n]+)/m.exec(ask)?.[1]) : undefined
     const title = woken ? woken.title : subprocess
-      ? (failed ? 'Background task failed' : 'Background task finished')
+      ? (failed ? 'Background task failed' : 'Background task finished') + (task ? ' · ' + task : '')
       : label || (n ? n + ' helper' + (n === 1 ? '' : 's') + ' finished'
         : kind === 'internal_notification' || presentation === 'notice' ? 'Background update' : attention ? 'Helper failed' : 'Helpers finished')
     const body = woken ? woken.body : backgroundResult(ask)

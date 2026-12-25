@@ -130,6 +130,24 @@ test('replayed answers stay locked through minimize and per-question submission'
   await page.reload()
   await expect(page.locator('.chat-update').filter({hasText:'Monday'})).toHaveCount(1)
 })
+test('dismissing several questions asks first once something is answered', async ({ hq: { page, server } }, info) => {
+  await jasper(page)
+  server.sockets.get('jasper')!.send(JSON.stringify({ jsonrpc: '2.0', id: 'trip', method: 'clarify', params: { session_id: sid,
+    reason: 'The studio needs both details.', questions: [
+      { qid: 'day', question: 'Day?' }, { qid: 'color', question: 'Color?', choices: ['Blue', 'Green'] }] } }))
+  const card = page.getByRole('group', { name: 'Hermes request' })
+  await card.getByRole('button', { name: 'Blue' }).click()
+  await card.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  const confirm = page.getByRole('dialog', { name: 'Dismiss All Questions?' })
+  await expect(confirm).toContainText('Unsent answers will be discarded. Saved answers will stay in place.')
+  await page.screenshot({ path: info.outputPath('dismiss-questions.png'), scale: 'css' })
+  await confirm.getByRole('button', { name: 'Cancel' }).click()
+  await expect(card.getByRole('button', { name: 'Blue' })).toHaveAttribute('aria-pressed', 'true')
+  expect(server.calls.some((c) => c.method === 'clarify.respond')).toBe(false)
+  await card.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await confirm.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  await expect(card).toHaveCount(0)
+})
 })
 test('one-time codes and declined vault logins never enter ordinary chat or offline storage', async ({hq:{page,server}})=>{
   await jasper(page)

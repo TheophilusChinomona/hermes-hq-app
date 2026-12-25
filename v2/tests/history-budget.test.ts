@@ -36,3 +36,13 @@ test('fifty chats shrink cold plain history while retaining subscriptions, offli
   assert.equal(trimHistory({ ...state, threads: trimmed }, () => false), undefined)
   assert.equal(trimHistory({ ...state, status: 'offline' }, () => false), undefined)
 })
+
+test('an accepted admission and its recovery copy are not reproducible cold history', () => {
+  const state = fixture()
+  const thread = state.threads['1']
+  thread.rows[0] = { ...thread.rows[0], role: 'user', text: 'Continue', run: 'admission',
+    sent: { owner: 'fictional-owner', sid: '1', generation: 0, until: 300000 } }
+  const trimmed = trimHistory(state, () => false, 400000)!
+  assert.equal(trimmed['1'], thread)
+  assert.equal(trimmed['2'].cachedAt, 400000)
+})

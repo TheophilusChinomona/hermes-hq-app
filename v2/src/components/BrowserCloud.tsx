@@ -1,7 +1,10 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useState } from 'react'
 import type { CloudEdit, CloudState } from '../../electron/cloudBrowser'
 import { useHQ } from '../store'
+import { openAddOns } from '../addOns'
+import { BrowserSetup } from './BrowserSetup'
 import { errorText } from '../shared/identity'
 import { Feedback, Row, Section, useResource } from './ui'
 export function BrowserCloud({ changed }: { changed: () => void }) {
@@ -97,7 +100,24 @@ export function BrowserCloud({ changed }: { changed: () => void }) {
             ))}
         </>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{errorWords(error)}</p>}
     </Section>
   )
+}
+/** The cloud browser's key and which Bots use it, in Settings. Without the add-on it says how to get it. */
+export function CloudBrowserSettings({ profile }: { profile: string }) {
+  const data = useResource(() => window.hq.call('watchConfig', { profile }), [profile], true)
+  if (!data.value) return <Section title={uiText('Cloud Browser')}><Feedback {...data} /></Section>
+  if (data.value.setup && data.value.setup !== 'ready')
+    return <Section title={uiText('Cloud Browser')}><BrowserSetup data={data.value} /></Section>
+  if (!data.value.cloud)
+    return (
+      <Section title={uiText('Cloud Browser')}>
+        <Row className="gateway-description" detail={uiText('Update the browser add-on on this gateway to use your own Browser Use account.')}
+          right={<button type="button" className="secondary" onClick={() => void openAddOns()}>{uiText('Check for Updates')}</button>}>
+          Browser Use Cloud
+        </Row>
+      </Section>
+    )
+  return <BrowserCloud changed={data.reload} />
 }

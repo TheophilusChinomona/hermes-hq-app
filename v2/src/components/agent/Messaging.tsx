@@ -25,6 +25,7 @@ import {
 import { Button, copy, Feedback, Row, Section, Select, Spinner, useResource } from '../ui'
 import { AgentSearch } from './Config'
 import { Refresh, useAction } from './Workspace'
+import { GatewayRestart, useGatewayRestart } from './GatewayRestart'
 import type { FeatureProps } from './AgentHub'
 
 export function Pairing({ bot, go, invalidate }: FeatureProps) {
@@ -176,6 +177,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
   const profile = bot.id
   const source = useResource(() => window.hq.call('agentWebhooks', { profile }), [profile])
   const [saved, receive] = useState<WebhookList>()
+  const restart = useGatewayRestart(profile, () => { receive(undefined); source.reload() })
   const [edit, start] = useState<{ mode: EditMode; row?: Webhook }>()
   const [name, rename] = useState('')
   const [query, type] = useState('')
@@ -325,6 +327,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
       </p>
       <Feedback {...source} />
       {action.feedback}
+      <GatewayRestart state={restart} />
       {data &&
         (edit ? (
           <div className="agent-form">
@@ -547,6 +550,7 @@ export function Webhooks({ bot, go, protect, invalidate }: FeatureProps) {
                     name: 'webhooks', confirm: 'webhooks', action: 'receiver', revision: data.revision,
                   } })
                   receive(next)
+                  if (next.restart) restart.need({ text: uiText('Webhooks are enabled, but the gateway still needs a restart before the receiver can come online.') })
                   invalidate()
                 })}>{uiText("Turn On Webhooks")}</button>}>{uiText("Receive signed events")}</Row>}
             </Section>

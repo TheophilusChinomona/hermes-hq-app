@@ -12,8 +12,6 @@ export type LiveAccess = {
   held: Partial<Record<Exclude<LivePayment, 'auto'>, boolean>>
   /** The configured GPT-Live model. Empty means automatic. */
   model?: string
-  voice?: string
-  picked?: boolean
   gemini?: GeminiSettings
 }
 export type LiveAccessOps = {

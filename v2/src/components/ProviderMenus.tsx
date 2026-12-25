@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {useState} from 'react'
 import {Trash2} from 'lucide-react'
 import {get,pref,toast,useHQ} from '../store'
@@ -78,6 +79,6 @@ export function ProviderMenus({providers,current,onDone,catalogOnly}:{catalogOnl
        <button type="button" className="secondary" disabled={!model.trim()} onClick={add}>{uiText("Add to menu")}</button>
      </div>}
    </>}
-   {error&&<div role="alert" className="error">{error}</div>}
+   {error&&<div role="alert" className="error">{errorWords(error)}</div>}
  </form>
 }

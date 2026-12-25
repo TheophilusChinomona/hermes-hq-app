@@ -1,10 +1,11 @@
 import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { railAvailable } from '../shared/rail'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { flushSync } from 'react-dom'
 import { desktopAction } from '../desktopKeys'
-import { searchText } from '../shared/searchText'
+import { searchText, startRow } from '../shared/searchText'
 import { keycap, menuMatches, type PaletteCommand } from '../shared/menuSearch'
 import { openSearchHit, previousSearch, returnToSearch, canReturnToSearch, clearSearch } from '../searchReturn'
 import { useFieldIndex } from './agent/useFieldIndex'
@@ -12,10 +13,14 @@ import { viewingActions } from './chatViewing'
 import { appProviders, retiredTools, marketplaceGroup, openRail, providerDetail, railItem } from '../rail'
 import { clawPinLabels, clawPlaces, clawSearchText, type ClawSection } from '../shared/clawSections'
 import {gatewayTools} from '../shared/gatewayTools'
+import {pluginPageId,pluginRows} from '../shared/pluginPages'
+import {usePluginPages} from '../pluginPages'
 import {sessionPage} from '../sessionPage'
 import {mergeHistory, ordinaryChat} from '../shared/sessionVisibility'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DIRECTORY_CONCURRENCY, collect, useGatewayScope } from './sessionDirectory'
+import { queryScope } from './ChatDirectory'
+import { moreChats } from '../shared/moreChats'
 import { currentReadEpoch, readCached, writeCached } from '../sessionReads'
 import { threadList } from '../threadViews'
 import {
@@ -57,17 +62,21 @@ import {
 } from '../store'
 import { noteSeen } from '../sideThreads'
 import { workRoute } from '../shared/gatewayActions'
-import { isOpenClaw, isRemote } from '../shared/availability'
+import { canOpenAgent, isOpenClaw, isRemote } from '../shared/availability'
 import { configurationResults, fieldRoute, gatewayResults, preferenceResults } from '../settingsSearch'
 import { matchWords } from '../shared/agent'
-import { storedId, millis, errorText, sessionCount } from '../shared/identity'
+import { lastMessage, matchesBotSearch, matchesSearch } from '../shared/botSearch'
+import { keyFor, storedId, millis, errorText, sessionCount } from '../shared/identity'
 import { short } from '../shared/messages'
 import { cleanPreviewText } from '../hq/bot-preview'
 import type { Bot } from '../shared/types'
-import { Button, Dialog, Spinner } from './ui'
+import { Button, Dialog, highlightWords, Spinner } from './ui'
+import { useOtherBots } from './useOtherBots'
+import { open as openElsewhere } from './GatewayRoster'
 import { navigationIcons, pinIcon } from './NavigationIcon'
 import { configurationIcon, preferenceIcons } from './SettingsIcons'
-import { inWindow } from '../shared/rail'
+import { filesPlaces, inWindow } from '../shared/rail'
+import { filesDetails } from '../filesPlaces'
 import { nativeEntries, openGateways, openNative, workspaceAliases } from '../native'
 import { messageWords } from '../shared/voiceMemo'
 import { workPages, destinations } from '../workspace'
@@ -85,6 +94,8 @@ type Hit = {
   action: () => void
   unread?: boolean
   keys?: string
+  /** Named exactly by the words typed, in any of the ways this list knows it. */
+  exact?: boolean
 }
 type Found = { profile: string; row: CanonicalSessionListRow }
 // Keep the local palette above both the history updates and the keyboard
@@ -99,6 +110,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
     prefs = useHQ((s) => s.prefs)
   const owner = useGatewayScope()
   const [query, type] = useState(() => profile ? get().sessionQuery || '' : previousSearch(owner)?.query ?? '')
+  usePluginPages(!profile && !!query.trim())
   const [menu, setMenu] = useState<PaletteCommand[]>([])
   useEffect(() => {
     if (profile || host?.platform !== 'darwin') return
@@ -121,15 +133,31 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   const search = useMemo(() => ({ owner, q, wire, profileId, ids }), [owner, q, wire, profileId, roster])
   const sideUnread = useHQ(s => s.sideUnread)
   const linkedBots = useHQ(s => s.linkedBots)
+  const others = useOtherBots(!profile)
   const hits: Hit[] = []
   const target = workProfile()
   const fields = useFieldIndex(target, !profile && !openClaw && q.length > 1)
   const botName = bots.find((b) => b.id === target)?.name || '@' + target
   const botSettings = 'Settings · ' + botName
   if (!profile) {
+    // A word in a Bot’s last message finds it too, below everything found by name.
+    const recent: Hit[] = []
     for (const b of bots) {
       if (b.hidden && !q) continue
-      if (!searchText([b.name, '@' + b.id, b.description, b.section].join(' ')).includes(q)) continue
+      if (!matchesSearch([b.name, b.members ? '' : b.id, b.description, b.section], q)) {
+        const last = q.length > 1 && matchesBotSearch(b, q, b.section) ? lastMessage(b) : ''
+        // An open chat lists the same words under Messages.
+        if (last && !(get().threads[keyFor(b.id)]?.rows.length && searchText(last).includes(q))) recent.push({
+          key: JSON.stringify(['last', b.id]),
+          section: 'Last messages',
+          icon: <GroupFace bot={b} size={28} />,
+          name: b.name,
+          detail: short(last, 120),
+          unread: hasUnread(b, prefs) || sideUnread.has(b.id),
+          action: () => void selectBot(b.id),
+        })
+        continue
+      }
       hits.push({
         section: 'Bots',
         icon: <GroupFace bot={b} size={28} />,
@@ -171,12 +199,42 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
               key: JSON.stringify(['linked', action, source.id, bot.profile]),
               section: 'Linked Bots',
               name: label + ' · ' + bot.name,
-              detail: 'Opens in ' + source.name + ' · @' + bot.profile,
+              detail: source.name + ' · @' + bot.profile,
               icon: <LinkedFace bot={bot} size={28} />,
               action: () => openLinkedProfile({ id: source.id, profile: bot.profile }, action),
             })
           }
         }
+      }
+    }
+    // Bots of other gateways that this window already hears from. Their chats stay in their own window.
+    if (q) for (const section of others) {
+      const links = new Set(linkedBots?.find(source => source.id === section.id)?.bots.map(bot => bot.profile))
+      for (const bot of section.bots) {
+        if (links.has(bot.profile)) continue
+        if (q.length > 1 && bot.preview && !matchWords([bot.name, '@' + bot.profile, section.name].join(' '), q) &&
+            matchesSearch([bot.preview], q)) {
+          hits.push({
+            key: JSON.stringify(['last-elsewhere', section.id, bot.profile]),
+            section: 'Last messages',
+            icon: <LinkedFace bot={bot} size={28} />,
+            name: bot.name + ' · ' + section.name,
+            detail: short(bot.preview, 120),
+            unread: !!bot.attention || bot.unread > 0,
+            action: () => { modal(); void openElsewhere(section.id, bot.profile, bot.attention) },
+          })
+          continue
+        }
+        if (!matchWords([bot.name, bot.room ? '' : '@' + bot.profile, section.name].join(' '), q)) continue
+        hits.push({
+          key: JSON.stringify(['elsewhere', section.id, bot.profile]),
+          section: 'Other gateways',
+          name: bot.name,
+          detail: section.name + (bot.room ? '' : ' · @' + bot.profile),
+          icon: <LinkedFace bot={bot} size={28} />,
+          unread: !!bot.attention || bot.unread > 0,
+          action: () => { modal(); void openElsewhere(section.id, bot.profile, bot.attention) },
+        })
       }
     }
     if (q) {
@@ -306,6 +364,14 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
             action: () => openRail(id),
           })
       }
+      for (const id of filesPlaces) {
+        if (!railAvailable(id, host)) continue
+        const { label, icon } = railItem(id)
+        const Icon = pinIcon(id, icon)
+        if (matchWords([label, uiText(label), id, filesDetails[id]].join(' '), q))
+          hits.push({ section: 'Workspace', name: label, detail: filesDetails[id],
+            icon: <Icon size={20} />, action: () => openRail(id) })
+      }
       const { heading, items: markets } = marketplaceGroup(host)
       // A query that names a place's own description goes there first, so “Nous Research” still
       // opens Skills & Plugins while “Nous Research connectors” opens Connect Apps.
@@ -394,7 +460,18 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
           icon: <BookOpen size={21} />,
           action: () => modal('hq2Guide'),
         },
-        { section: 'Actions', name: 'New Bot', icon: <Plus />, action: () => modal('new') },
+        openClaw
+          ? { section: 'Actions', name: 'New Agent', pinLabel: 'New Bot', aliases: 'New Bot create agent add bot profile', icon: <Plus />,
+              action: () => { openAgent('system', 'agentManager', target); set({ startForm: 'agent' }) } }
+          : { section: 'Actions', name: 'New Bot', aliases: 'New Agent create bot profile', icon: <Plus />, action: () => modal('new') },
+        ...(!host?.readOnly && railAvailable('board', host) ? [{
+          section: 'Actions', name: 'New Kanban Task', aliases: 'new kanban card add task', icon: <Plus />,
+          action: () => guardWorkspace(() => {
+            navigate('board')
+            // Refused, for example while recording. The form must not wait for a later visit.
+            if (get().workspace?.page === 'board') set({ startForm: 'card' })
+          }),
+        }] : []),
         { section: 'Actions', name: 'New chat', icon: <MessageCircle />, action: newChat },
         {
           section: 'Actions',
@@ -419,7 +496,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         },
       ]
       hits.push(
-        ...actions.filter((a) => (!openClaw || !['New Bot','New group chat'].includes(a.name)) &&
+        ...actions.filter((a) => (!openClaw || a.name !== 'New group chat' && (a.name !== 'New Agent' || !host?.readOnly && canOpenAgent(host, 'system', 'agentManager'))) &&
           (searchText(a.name).includes(q) || searchText(a.aliases ?? '').includes(q))),
       )
       if(!openClaw)for(const id of gatewayTools){
@@ -431,12 +508,20 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         if(matchWords([name,label,uiText(label),id,workspaceAliases[id]].join(' '),q))hits.push({
           section:'Gateway tools',name,detail:'Open in this window',icon:<Icon size={20}/>,action:()=>openRail(id)})
       }
+      if (!openClaw) for (const page of pluginRows(host?.pluginPages)) {
+        const id = pluginPageId(page.name), Icon = pinIcon(id, railItem(id).icon)
+        if (matchWords([page.label, page.name, 'plugin page'].join(' '), q)) hits.push({
+          section: 'Plugin Pages', name: page.label,
+          detail: page.profiles.map(id => bots.find(b => b.id === id)?.name ?? id).join(', '), icon: <Icon size={20} />,
+          // The page opens in a window of its own, so the palette closes itself.
+          action: () => { modal(); openRail(id) } })
+      }
       for (const item of menuMatches(menu, q, {
         chat: !noChat && !workspace, readOnly: !!host?.readOnly, side: !!get().threads[get().key]?.requested,
       })) {
         const name = item.label.replace(/…$/, '')
         const keys = keycap(item.accelerator)
-        const existing = hits.find(hit => !hit.fieldKey && !['Bots', 'Linked Bots'].includes(hit.section)
+        const existing = hits.find(hit => !hit.fieldKey && !['Bots', 'Linked Bots', 'Last messages'].includes(hit.section)
           && (searchText(hit.name) === searchText(name) || searchText(uiText(hit.name)) === searchText(name)))
         const run = () => {
           flushSync(() => modal())
@@ -458,7 +543,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
       let exact = pinHit >= 0 ? pinHit : hits.findIndex((hit) =>
         q === 'settings' || q === uiText('Settings')
           ? hit.name === 'General' && hit.section !== 'Bots'
-          : searchText(hit.name) === q || (isInterfaceHit(hit) && searchText(uiText(hit.name)) === q) || searchText(hit.fieldKey ?? '') === q,
+          : searchText(hit.name) === q || (isInterfaceHit(hit) && (searchText(uiText(hit.name)) === q || searchText(hit.name).replaceAll(' ', '') === q)) || searchText(hit.fieldKey ?? '') === q,
       )
       if (exact < 0 && openClaw) {
         const label = q.replace(/^open ?claw\s+/, '')
@@ -467,6 +552,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         if (exact < 0) exact = hits.findIndex((hit) => searchText(hit.pinLabel ?? '') === label)
       }
       if (exact > 0) hits.unshift(...hits.splice(exact, 1))
+      if (exact >= 0) hits[0] = { ...hits[0], exact: true }
       for (const { name, entry, detail } of gatewayResults(q, host)) {
         const connection: Hit = {
           section: entry ? 'Gateways' : 'Workspace',
@@ -506,10 +592,17 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         }
       }
     }
-    hits.push(...linkedActions)
+    hits.push(...recent, ...linkedActions)
   }
   return <SearchMatches local={hits} {...{ search, profile, query, type, bots, botSettings, remote, openClaw }} />
 })
+
+// Sessions searches every bot's chats, so the same words carry on there with nothing left out.
+function openSessions(text: string) {
+  const { host, gatewayTabs } = get()
+  set({ directoryQuery: { gateway: queryScope(host, gatewayTabs?.id), text } })
+  navigate('sessions', workProfile())
+}
 
 type SearchRequest = { owner: string; q: string; wire: string; profileId?: string; ids: string[] }
 type Palette = {
@@ -579,7 +672,7 @@ function SearchMatches(props: Palette) {
   return <SearchHistory {...props} local={matches} />
 }
 
-type History = { search: SearchRequest; rows: Found[]; busy: boolean; cursor?: string; error?: string }
+type History = { search: SearchRequest; rows: Found[]; busy: boolean; cursor?: string; error?: string; all?: string }
 
 function SearchHistory(props: Palette) {
   const { search, bots, profile, local, remote, openClaw, botSettings, query } = props
@@ -602,13 +695,13 @@ function SearchHistory(props: Palette) {
       return
     }
     const cacheKey = 'search.history:' + JSON.stringify([profileId ?? '', wire, search.ids])
-    const cached = readCached<{ rows: Found[]; cursor?: string }>(search.owner, cacheKey, {
+    const cached = readCached<{ rows: Found[]; cursor?: string; all?: string }>(search.owner, cacheKey, {
       maxAgeMs: 10_000,
       profile: profileId,
       domain: 'search',
     })
     if (cached) {
-      show({ search, rows: cached.value.rows, cursor: cached.value.cursor, busy: cached.stale })
+      show({ search, rows: cached.value.rows, cursor: cached.value.cursor, all: cached.value.all, busy: cached.stale })
       if (!cached.stale) return
     }
     const read = new AbortController()
@@ -626,6 +719,7 @@ function SearchHistory(props: Palette) {
           const rows = q ? data.sessions : data.sessions.filter(ordinaryChat)
           return {
             matches: (profileId ? rows : rows.slice(0, 5)).map(row => ({ row, profile: id })),
+            total: rows.length,
             cursor: data.next_cursor || undefined,
           }
         } catch (e) {
@@ -635,11 +729,12 @@ function SearchHistory(props: Palette) {
       }, signal, ({ results, failures }, done) => {
         const rows = [...results.values()].flatMap(r => r.matches)
         const cursor = profileId ? results.get(profileId)?.cursor : undefined
+        const all = profileId ? undefined : moreChats(rows.length, [...results.values()])
         if (done && !failures.length && !error) {
-          writeCached(search.owner, cacheKey, { rows, cursor }, { profile: profileId, domain: 'search', startedEpoch })
+          writeCached(search.owner, cacheKey, { rows, cursor, all }, { profile: profileId, domain: 'search', startedEpoch })
         }
         show({
-          search, busy: !done, rows, cursor,
+          search, busy: !done, rows, cursor, all,
           error: !profileId && failures.length ? 'Some Bots couldn’t load their history.' : error,
         })
       }, { concurrency: DIRECTORY_CONCURRENCY, prioritize: get().active })
@@ -728,7 +823,14 @@ function SearchHistory(props: Palette) {
     const hit = chatHit(found)
     if (hit && (!hit.key || !linked.has(hit.key))) hits.push(hit)
   }
-  const route = fieldRoute(query.trim(), get().host)
+  if (current?.all && !profile) hits.push({
+    key: 'all-chats',
+    section: 'Chats',
+    name: uiText('Show All %@').replace('%@', () => current.all!),
+    icon: <navigationIcons.history size={20} />,
+    action: () => openSessions(query.trim()),
+  })
+  const route = fieldRoute(query.trim())
   if (!profile && !openClaw && q.length > 1 && (hits.length || /[._]/.test(q)))
     hits.push({
       key: 'settings-search',
@@ -777,10 +879,30 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
     if (profile) return hit.action()
     openSearchHit({ owner: search.owner, query, key: keys[index] }, hit.action, hit.section !== 'Commands')
   }, [hits, keys, profile, query, search.owner])
-  const selected = selection?.search === search ? Math.max(0, keys.indexOf(selection.key)) : 0
+  const chosen = selection?.search === search
+  const start = useMemo(() => startRow(hits, q), [hits, q])
+  const selected = chosen ? Math.max(0, keys.indexOf(selection.key)) : start
+  // Return can come before the chats do. It waits for them, then opens the first result.
+  const [held, hold] = useState<SearchRequest>()
+  const waiting = held === search && busy
+  useEffect(() => {
+    if (held !== search || busy) return
+    hold(undefined)
+    choose(selected)
+  }, [held, search, busy, choose, selected])
+  function submit() {
+    // A Bot or a message here with all of those words is what was meant. Anything looser waits for the chats.
+    const first = hits[start]
+    const certain = chosen || waiting || first?.exact || !!first && (['Bots', 'Linked Bots', 'Messages'].includes(first.section)
+      ? searchText(first.name).includes(q) : searchText(first.name) === q)
+    if (busy && !certain) return hold(search)
+    hold(undefined)
+    choose(selected)
+  }
   useEffect(() => {
     list.current?.querySelector('.highlighted')?.scrollIntoView({ block: 'nearest' })
   }, [selected, search])
+  const terms = useMemo(() => (q ? [...new Set(query.trim().split(/\s+/))] : []), [q, query])
   const placeholder = profile ? uiText('Search chats with %@').replace('%@', () => profile.name) : uiText('Search Bots, chats, settings...')
   return (
     <Dialog label={profile ? uiText("Chat history") : uiText("Search")} className="search-dialog">
@@ -806,10 +928,11 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') {
               e.preventDefault()
-              choose(selected)
+              submit()
             }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
+              hold(undefined)
               if (!hits.length) return
               const next = (selected + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length
               focus({ search, key: keys[next] })
@@ -820,9 +943,10 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
         {query && <Button plain icon={X} label={uiText("Clear search")} onClick={() => edit('')} />}
       </div>
       <div className="search-body" ref={list}>
+        <span className="sr-only" role="status">{waiting ? uiText('Opens the first result when the search is done.') : ''}</span>
         <div id="result-list" role="listbox" aria-label={uiText("Search results")}>
           {hits.map((hit, i) => (
-            <SearchRow key={keys[i]} hit={hit} choose={choose} i={i} selected={selected === i} heading={hits[i - 1]?.section !== hit.section} />
+            <SearchRow key={keys[i]} hit={hit} choose={choose} i={i} terms={terms} selected={selected === i} heading={hits[i - 1]?.section !== hit.section} />
           ))}
         </div>
         {!busy && !hits.length && !error && (
@@ -831,7 +955,7 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
             {query ? 'No results found' : uiText("No chats yet")}
             {!profile && !openClaw && q.length > 1 && (
               <button className="secondary" onClick={() => {
-                const route = fieldRoute(query.trim(), get().host)
+                const route = fieldRoute(query.trim())
                 openSearchHit({ owner: search.owner, query, key: 'settings-search' }, () => openAgent(route.page, route.query))
               }}>
                 {remote ? uiText("Search gateway settings") : uiText("Search Hermes settings")}
@@ -839,7 +963,7 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
             )}
           </div>
         )}
-        {error && <p className="error">{error}</p>}
+        {error && <p className="error">{errorWords(error)}</p>}
         {cursor && (
           <button className="earlier" disabled={busy} onClick={() => void more()}>
             {uiText("Load more chats")}
@@ -851,11 +975,11 @@ function SearchDialog({ search, profile, query, type, remote, openClaw, hits, pa
 }
 
 function isInterfaceHit(hit: Hit) {
-  return !['Bots', 'Linked Bots', 'Chats', 'Messages'].includes(hit.section) && !hit.fieldKey
+  return !['Bots', 'Linked Bots', 'Other gateways', 'Plugin Pages', 'Last messages', 'Chats', 'Messages'].includes(hit.section) && !hit.fieldKey
 }
 
-const SearchRow = memo(function SearchRow({ hit, i, selected, heading, choose }: {
-  hit: Hit; i: number; selected: boolean; heading: boolean; choose: (i: number) => void
+const SearchRow = memo(function SearchRow({ hit, i, selected, heading, choose, terms }: {
+  hit: Hit; terms: string[]; i: number; selected: boolean; heading: boolean; choose: (i: number) => void
 }) {
   return (
     <div role="presentation">
@@ -870,8 +994,8 @@ const SearchRow = memo(function SearchRow({ hit, i, selected, heading, choose }:
       >
         {hit.icon}
         <span>
-          <strong className="ellipsis">{isInterfaceHit(hit) ? uiText(hit.name) : hit.name}</strong>
-          {hit.detail && <small className="ellipsis">{hit.section === 'Workspace' || hit.section.startsWith('Settings · ') ? uiText(hit.detail) : hit.detail}</small>}
+          <strong className="ellipsis">{highlightWords(isInterfaceHit(hit) ? uiText(hit.name) : hit.name, terms)}</strong>
+          {hit.detail && <small className="ellipsis">{highlightWords(hit.section === 'Workspace' || hit.section.startsWith('Settings · ') ? uiText(hit.detail) : hit.detail, terms)}</small>}
         </span>
         {hit.keys && <kbd>{hit.keys}</kbd>}
         {hit.unread && <span className="result-dot" />}

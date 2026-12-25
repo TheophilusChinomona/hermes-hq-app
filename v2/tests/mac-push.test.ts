@@ -8,6 +8,7 @@ import { MacPush, type PushNative } from '../electron/macPush'
 import type { GatewayHttp, HttpRequest } from '../electron/gatewayHttp'
 import type { RestoredAlert } from '../electron/notificationRoutes'
 import type { GatewaySnapshot } from '../src/shared/gateways'
+import { callNotice } from '../src/shared/needNotices'
 import { allowsRead } from '../src/shared/readOnly'
 
 const topic = 'com.hqbot.preview2.mac'
@@ -63,6 +64,7 @@ function fixture(t: TestContext) {
     scope: account,
     generation: 'first',
     foreground: false,
+    macKinds: undefined as string[] | undefined,
     writable: true,
     supported: true,
     ask: false,
@@ -95,7 +97,8 @@ function fixture(t: TestContext) {
   const http: GatewayHttp = async (q) => {
     calls.push(q)
     if (os.fail && os.fail === q.method) throw Error('secret fixture transport detail')
-    return q.method ? { ok: true } : { ok: true, seal: true, macProjectNotify:true, macPushTopics: os.supported ? [topic] : [] }
+    return q.method ? { ok: true } : { ok: true, seal: true, macProjectNotify:true, macPushTopics: os.supported ? [topic] : [],
+      ...(os.macKinds ? { macKinds: os.macKinds } : {}) }
   }
   const create = (native: PushNative = os) =>
     new MacPush(
@@ -141,7 +144,7 @@ test('Mac push is opt-in, account scoped, sealed and covers only the matching ba
   assert.equal(sent.account, account)
   assert.equal(sent.previews, false)
   assert.deepEqual(sent.macProfiles, { jasper: 0, atlas: Number.MAX_SAFE_INTEGER })
-  assert.deepEqual(sent.kinds, { turnDone: true, approval: true, input: false, task: false, outside: false })
+  assert.deepEqual(sent.kinds, { turnDone: true, approval: true, input: false, task: true, outside: true })
   assert.equal(Buffer.from(sent.seal, 'base64').length, 32)
   const disk = readFileSync(save).toString()
   for (const word of [sent.seal, sent.token, 'jasper', 'studio']) assert(!disk.includes(word))
@@ -349,4 +352,77 @@ test('only a sealed device wake for the registered account requests a poll witho
   os.scope = 'another'
   assert.equal(center.deviceGateway(packet), undefined)
   assert.deepEqual(opened, [])
+})
+
+test('a mute quiets pushed replies but never an approval', async t => {
+  const { push, center, body, opened } = fixture(t)
+  push.presence(state)
+  await push.set(true)
+  assert(!center.activate(sealPacket(body().seal, { profile: 'atlas' })))
+  assert(center.activate(sealPacket(body().seal, { profile: 'atlas', kind: 'approval' })))
+  assert.equal(opened[0].route.category, 'approvals')
+  // The installed add-on drops every alert for a muted Bot, so this app sends its own.
+  assert(!push.covers({ profile: 'atlas', sid: 'chat-1', title: 'test', detail: 'fixture', category: 'approvals' }))
+})
+
+test('support is checked before a token is shared, and a closed gateway knows what push delivers', async (t) => {
+  const { push, center, os, edits } = fixture(t)
+  await assert.rejects(push.check(), /Connect to your gateway first/)
+  push.presence(state)
+  await tick()
+  assert.equal((await push.check()).supported, true)
+  os.supported = false
+  assert.equal((await push.check()).supported, false)
+  assert.equal(edits().length, 0)
+  assert.equal(os.starts, 0)
+  os.supported = true
+  const target = { gateway: 'studio', scope: account }
+  const notice = { profile: 'jasper', title: '', detail: '', category: 'replies' as const }
+  assert.equal(center.delivers(target, notice), false)
+  await push.set(true)
+  push.dispose()
+  assert.equal(center.delivers(target, notice), true)
+  assert.equal(center.delivers(target, { ...notice, category: 'questions' }), false)
+  assert.equal(center.delivers(target, { ...notice, profile: 'stranger' }), false)
+  assert.equal(center.delivers({ ...target, scope: 'b'.repeat(64) }, notice), false)
+  assert(allowsRead('macPush', { action: 'check' }))
+})
+
+test('a question only this Mac knows is never left to the gateway’s push', async (t) => {
+  const { push } = fixture(t)
+  push.presence({ ...state, alerts: { notifications: true, disabledAlerts: [] } })
+  await push.set(true)
+  const asked = { profile: 'jasper', sid: 'chat-1', title: '', detail: '', category: 'questions' as const }
+  assert(push.covers(asked))
+  const call = callNotice({ kind: 'callAsked', profile: 'jasper', sid: 'chat-1', call: 'call-1', question: { id: 'q1', text: 'Is Friday fine?' } } as Parameters<typeof callNotice>[0],
+    { notifications: true, showBody: true, muted: [], muteUntil: {}, disabledAlerts: [], approvalActions: true } as unknown as Parameters<typeof callNotice>[1])
+  assert(call?.sid && call.category === 'questions')
+  assert(!push.covers(call))
+})
+
+test('outside chats and task alerts reach a Mac only through an add-on that names them', async (t) => {
+  const { push, center, os, body, opened } = fixture(t)
+  const outside = { profile: 'jasper', sid: 'chat-1', title: '', detail: '', category: 'replies' as const, outside: true }
+  push.presence({ ...state, alerts: { notifications: true, disabledAlerts: ['tasks'], outside: false } })
+  await push.set(true)
+  assert.equal(body().kinds.outside, false)
+  assert.equal(body().kinds.task, false)
+  assert(!push.covers(outside) && push.covers({ ...outside, outside: false }))
+  const settled = sealPacket(body().seal, { kind: 'task', session: '', request: 'task-1' })
+  assert.equal(center.activate(settled), false)
+
+  push.presence({ ...state, alerts: { notifications: true, disabledAlerts: [] } })
+  await tick()
+  await push.set(true)
+  // This add-on accepts the choice but says nothing about sending it, so the open app still alerts.
+  assert(!push.covers(outside))
+  assert.equal(center.delivers({ gateway: 'studio', scope: account }, outside), false)
+  os.macKinds = ['outside', 'task', 'other']
+  await push.set(true)
+  assert(push.covers(outside))
+  const seal = () => body().seal
+  assert(center.activate(sealPacket(seal(), { kind: 'task', session: '', request: 'task-1' })))
+  assert.deepEqual(opened, [{ id: 'studio', route: { profile: 'jasper', task: 'task-1', category: 'tasks', generation: 'first' } }])
+  assert(!center.activate(sealPacket(seal(), { kind: 'task', session: 'chat-1', request: 'bad\nid' })))
+  assert(!center.activate(sealPacket(seal(), { kind: 'outside', request: 'task-1' })))
 })

@@ -1,4 +1,4 @@
-import type { Thread } from './types'
+import type { Message, Thread } from './types'
 
 export type TurnAction = 'rewind' | 'edit' | 'regenerate'
 
@@ -37,6 +37,17 @@ export function turnBoundary(thread: Thread, mid: string, action: TurnAction) {
     start,
     count: rows.slice(start).filter((m) => m.role === 'assistant' || m.role === 'user').length,
   }
+}
+
+const newest = new WeakMap<Message[], string | undefined>()
+/** The reply a finished chat ends on. Its rows are read once, however many bubbles ask. */
+export function newestReply({ rows, running }: Pick<Thread, 'rows'> & { running?: boolean }) {
+  if (running) return
+  if (!newest.has(rows)) {
+    const last = rows.findLast((m) => m.role === 'assistant' || m.role === 'user')
+    newest.set(rows, last?.role === 'assistant' && !last.pending && !last.update ? last.id : undefined)
+  }
+  return newest.get(rows)
 }
 
 export function turnBlocker(thread: Thread) {

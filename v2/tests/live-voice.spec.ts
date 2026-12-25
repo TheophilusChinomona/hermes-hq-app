@@ -66,20 +66,34 @@ for (const open of [false, true]) test('a real loopback WebRTC voice call review
   await dialog.getByLabel('Bot for voice requests').selectOption('scout')
   await expect(dialog).toContainText('Provider charges may apply')
   // The startup update check may finish while this dialog opens. It carries
-  // no call data. Even voice discovery must wait until Start is pressed.
+  // no call data, and Settings only reads the voices it shows and which
+  // engines the gateway can run. Bot rows look for the shared browser add-on
+  // under its new and old names, and About names the version the gateway runs. Even voice
+  // discovery must wait until Start is pressed.
   for (const call of rest) {
-    expect(call).toMatchObject({ method: 'GET', path: '/api/hermes/update/check', profile: 'default' })
+    expect(call.method).toBe('GET')
+    // Bot info asks once whether this gateway can choose a browser profile.
+    if (/^\/api\/plugins\/(hermes-hq|dispatch)-browser\/health$/.test(call.path)) continue
+    expect(['/api/hermes/update/check', '/api/status', '/api/config', '/api/audio/voice-live/status']).toContain(call.path)
     expect(call.body).toEqual({})
-    expect(call.query.toString()).toBe('')
+    if (call.path === '/api/config') expect([...call.query.keys()]).toEqual(['profile'])
+    else if (call.path === '/api/audio/voice-live/status') expect(call.query.get('profile') ?? call.profile).toBeTruthy()
+    else {
+      expect(call.profile).toBe('default')
+      expect(call.query.toString()).toBe('')
+    }
   }
   await page.screenshot({ path: info.outputPath('review.png') })
   const reviewAfter = dialog.getByRole('switch', {name: 'Review transcript after call'})
+  await expect(reviewAfter).toHaveAttribute('aria-checked', 'false')
+  await reviewAfter.click()
   await expect(reviewAfter).toHaveAttribute('aria-checked', 'true')
   await click('Start GPT-Live')
+  await click('Open call')
   try {
     await expect(dialog).toContainText('Listening', { timeout: 14000 })
     await expect.poll(() => page.evaluate(() => (globalThis as VoicePeer).wire?.readyState)).toBe('open')
-    expect(rest.find((q) => q.path.endsWith('/session'))?.body.history).toBeUndefined()
+    expect(JSON.stringify(rest.find((q) => q.path.endsWith('/session'))?.body.history)).not.toContain('Private draft')
     await click('Mute microphone')
     await expect(dialog).toContainText('Microphone muted')
     await click('Unmute microphone')
@@ -236,6 +250,7 @@ test('a real loopback WebRTC frameless_bidi call translates greeting, mute, tran
   const dialog = page.getByRole('dialog', { name: 'Live voice chat' })
   await dialog.getByLabel('Bot for voice requests').selectOption('scout')
   await click('Start GPT-Live')
+  await click('Open call')
   try {
     await expect(dialog).toContainText('Listening', { timeout: 14000 })
     await expect.poll(() => page.evaluate(() => (globalThis as VoicePeer).wire?.readyState)).toBe('open')
@@ -389,6 +404,7 @@ for (const inChat of [false, true]) test(inChat
   await click('Start voice chat')
   const dialog = page.getByRole('dialog', { name: 'Live voice chat' })
   await click('Start GPT-Live')
+  await click('Open call')
   try {
     await expect(dialog).toContainText('Listening', { timeout: 14000 })
     await expect.poll(() => page.evaluate(() => (globalThis as VoicePeer).wire?.readyState)).toBe('open')
@@ -396,7 +412,7 @@ for (const inChat of [false, true]) test(inChat
       { type: 'session.input_transcript.delta', delta: inChat ? 'hold the plan' : 'approval demo' },
       { type: 'session.delegation.created', delegation: { id: 'job-1' } },
     )
-    await click('Send to Jasper')
+    // A request for the chat the call started in is sent without a review.
     await expect.poll(() => calls('prompt.submit').length).toBe(1)
     if (inChat) {
       server.send('jasper', 'jasper-main', 'approval.request', {

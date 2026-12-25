@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Circle, CircleCheck, RefreshCw } from 'lucide-react'
@@ -70,7 +71,7 @@ export function CombinedTasks({ source, titleSlot }: { source: string; titleSlot
   const selectedList = view.startsWith('list:') ? navigation.sections?.find(section => 'list:' + section.id === view) : undefined
   const heading = selectedList?.name ?? viewTitle(view) ?? 'Choose a list'
   const online = sources.filter(row => snapshots[row.token]?.state === 'online').length
-  const nav = <TaskNavigation list={navigation} active={view} busy={false} pending={false} heading={wide ? undefined : heading}
+  const nav = <TaskNavigation list={navigation} dates={dates} active={view} busy={false} pending={false} heading={wide ? undefined : heading}
     switchView={select} launch={() => {}} />
   return <div className="combined-tasks">
     {titleSlot && createPortal(<>{wide ? <span>{heading}</span> : nav}
@@ -79,7 +80,7 @@ export function CombinedTasks({ source, titleSlot }: { source: string; titleSlot
       <p role="status">{online} of {sources.length} gateways · Read only</p>
       <input type="search" aria-label={uiText("Search combined tasks")} placeholder={uiText("Search tasks")} value={query} onChange={e => search(e.target.value)} />
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{errorWords(error)}</p>}
     <div className="tasks-layout">
       {wide && nav}
       <div className="combined-tasks-results">

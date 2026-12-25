@@ -259,8 +259,9 @@ function profile(agentId: string) {
     if (!agent) throw Error('This agent is no longer available.')
     const model = text(at(agent, 'model', 'primary')) || text(agent.model)
     p.group('Agent', [
-      row(
-        parts(at(agent, 'identity', 'emoji'), nameOf(agent)),
+      {
+        ...row(
+        nameOf(agent),
         parts('@' + agentId, agentId === primary ? 'Default' : '', model, agent.agentRuntime),
         p.link(
           'Identity and files',
@@ -281,7 +282,9 @@ function profile(agentId: string) {
           'Change the shared model settings for @' + agentId + '.',
           (v: Values) => changeModel(p, agent, v.model, v.runtime),
         ),
-      ),
+        ),
+        bot: agentId,
+      },
     ])
     await p.part('Gateway photo', () => imageControls(p, agent))
     if (
@@ -340,17 +343,14 @@ export async function agentManager(p: Page) {
   const { agents, primary } = await roster(p)
   p.group('Gateway agents', [
     p.can('agents.create', 'admin') && row('New agent', 'Create a Bot on this OpenClaw gateway.', create(p)),
-    ...agents.map((a) =>
-      row(
+    ...agents.map((a) => ({
+      ...row(
         nameOf(a),
-        parts(
-          '@' + text(a.id),
-          a.id === primary ? 'Default' : '',
-          a.id === p.profile ? 'Selected' : '',
-          at(a, 'model', 'primary') || a.model,
-        ),
+        parts('@' + text(a.id), at(a, 'model', 'primary') || a.model),
         p.link('Manage agent', profile(text(a.id))),
       ),
-    ),
+      bot: text(a.id),
+      status: a.id === primary ? { label: 'Default' } : a.id === p.profile ? { label: 'Selected' } : undefined,
+    })),
   ])
 }

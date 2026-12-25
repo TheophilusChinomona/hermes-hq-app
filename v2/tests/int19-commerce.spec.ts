@@ -70,6 +70,16 @@ const hotel = (i: number) => ({
 const button = (scope: Locator, name: string) => scope.getByRole('button', { name, exact: true })
 const sends = (server: Fixture) => server.calls.filter((c) => c.method === 'prompt.submit')
 const submitted = (server: Fixture) => sends(server).map((c) => c.params.text as string)
+// Several offers read as a short list. Each one opens a page with its card.
+async function openOffer(page: Page, index: number) {
+  const sheet = page.locator('.offer-page')
+  if (await sheet.count()) await sheet.getByRole('button', { name: 'Close dialog' }).press('Enter')
+  await expect(sheet).toHaveCount(0)
+  await page.locator('.offer-row').nth(index).press('Enter')
+  const card = sheet.locator('.result-card')
+  await expect(card).toHaveCount(1)
+  return card
+}
 const returned = (server: Fixture) => expect.poll(() => server.active.has('jasper-main')).toBe(false)
 async function recordLinks(app: ElectronApplication) {
   const links = await app.evaluateHandle(({ shell }) => {
@@ -127,12 +137,12 @@ test('compare products, select a supplied variant, back out and prepare checkout
   await expect(compare).toContainText('No elastic')
   await expect(compare).toContainText('Lake Paper')
   await expect(compare).toContainText('Plum / Ochre')
-  const cards = page.locator('.result-card.shopping')
-  const card = cards.first()
-  await expect(button(cards.last(), 'Buy')).toHaveCount(0)
-  await expect(button(cards.last(), 'Watch price')).toHaveCount(0)
-  await expect(button(cards.last(), 'Notify when available')).toBeVisible()
-  await card.locator('summary').press('Enter')
+  await expect(page.locator('.offer-row')).toHaveCount(2)
+  const pond = await openOffer(page, 1)
+  await expect(button(pond, 'Notify when available')).toBeVisible()
+  await expect(button(pond, 'Buy')).toHaveCount(0)
+  await expect(button(pond, 'Watch price')).toHaveCount(0)
+  const card = await openOffer(page, 0)
   await expect(card).toContainText('Flat binding')
   await expect(card).toContainText('Lake Paper')
   const photos = card.getByRole('group', { name: /Photos of Reed notebook/ })
@@ -172,8 +182,12 @@ test('compare products, select a supplied variant, back out and prepare checkout
   await expect(button(card, 'Buy')).toHaveCount(0)
   server.threads.get('jasper-main')!.push(tool('order_card', quote(), 902))
   await page.reload()
+  await expect(page.locator('.offer-row').first()).toContainText('Order awaiting approval')
+  await openOffer(page, 0)
   await expect(card.locator('.result-receipt')).toHaveText('Order awaiting approval')
   await expect(button(card, 'Buy')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(card).toHaveCount(0)
   const order = page.locator('.result-card.order')
   await order.locator('summary').press('Enter')
   await expect(order).toContainText('Cover · Ochre')
@@ -182,6 +196,7 @@ test('compare products, select a supplied variant, back out and prepare checkout
   await button(order, 'Cancel order').click()
   await button(order.locator('form'), 'Cancel order').press('Enter')
   await expect(order.locator('.result-receipt')).toHaveText('Cancel the order')
+  await openOffer(page, 0)
   await expect(buy).toBeEnabled()
   expect(submitted(server)).toHaveLength(2)
   expect(submitted(server)[1]).toContain('Nothing should be charged.')
@@ -259,13 +274,17 @@ for (const kind of ['flight', 'hotel'] as const) {
       rows.push(tool(name, data()))
       await jasper(page)
       await resize(520, 500)
-      const cards = page.locator('.result-card.' + kind)
+      const cards = page.locator('.offer-row')
       await expect(cards).toHaveCount(3)
-      const first = cards.first()
-      await first.locator('summary').press('Enter')
+      if (kind === 'flight') {
+        await expect(cards.last()).toContainText('PNE → OAK')
+      } else {
+        await openOffer(page, 2)
+        await expect(page.locator('.offer-page')).toContainText('No free cancellation')
+      }
+      const first = await openOffer(page, 0)
       if (kind === 'flight') {
         await expect(first).toContainText('ELM → OAK')
-        await expect(cards.last()).toContainText('PNE → OAK')
         await expect(first).toContainText('07:20 +1')
         await expect(first).toContainText('Checked bags · Extra fee')
       } else {
@@ -274,7 +293,6 @@ for (const kind of ['flight', 'hotel'] as const) {
         await expect(first).toContainText('$80.00 per night')
         await expect(first).toContainText('$181.00 total')
         await expect(first).toContainText('Free cancellation until May 5')
-        await expect(cards.last()).toContainText('No free cancellation')
         await first.getByRole('button', { name: /View photo/ }).click()
         await first.getByRole('button', { name: /View map/ }).click()
         await expect.poll(opened).toEqual([hotel(1).image, 'https://maps.apple.com/?ll=41.5,-87.3'])
@@ -286,10 +304,10 @@ for (const kind of ['flight', 'hotel'] as const) {
       expect(sends(server)).toHaveLength(0)
       await button(first, 'Request booking').press('Enter')
       for (const i of [1, 2]) {
-        await expect(cards.nth(i - 1).locator('.result-receipt')).toBeVisible()
+        await expect(page.locator('.offer-page .result-receipt')).toBeVisible()
         await expect(page.getByText('Other trips', { exact: true })).toHaveCount(0)
         await returned(server)
-        const next = cards.nth(i)
+        const next = await openOffer(page, i)
         await button(next, 'Book instead').press('Enter')
         await expect(next.locator('form')).toContainText(
           kind === 'flight' ? flight(i).depart_time : hotel(i).name,
@@ -299,7 +317,7 @@ for (const kind of ['flight', 'hotel'] as const) {
           el.click()
         })
       }
-      await expect(cards.last().locator('.result-receipt')).toBeVisible()
+      await expect(page.locator('.offer-page .result-receipt')).toBeVisible()
       const messages = submitted(server)
       expect(messages).toHaveLength(3)
       expect(messages[0]).not.toContain('drop that one')
@@ -310,13 +328,14 @@ for (const kind of ['flight', 'hotel'] as const) {
         expect(message).toMatch(/Stop before payment.*Do not make a reservation/)
       await returned(server)
       await page.reload()
-      await expect(cards.last().locator('.result-receipt')).toBeVisible()
+      await openOffer(page, 2)
+      await expect(page.locator('.offer-page .result-receipt')).toBeVisible()
       await expect(page.locator('.user .bubble').last()).not.toContainText('Hermes HQ')
-      await expect(button(first, 'Book instead')).toBeVisible()
+      await expect(button(await openOffer(page, 0), 'Book instead')).toBeVisible()
       rows.push(tool(name, data(), 902))
       await page.reload()
       await expect(cards).toHaveCount(6)
-      await expect(button(cards.last(), 'Book')).toBeEnabled()
+      await expect(button(await openOffer(page, 5), 'Book')).toBeEnabled()
       await expect(page.getByText('Other trips', { exact: true })).toHaveCount(1)
       expect(sends(server)).toHaveLength(3)
     },
@@ -329,7 +348,7 @@ for (const kind of ['flight', 'hotel'] as const) {
       server.threads.get('jasper-main')!.push(tool('show_' + kind + 's', listing))
       await jasper(page)
       await resize(1440, 900)
-      const card = page.locator('.result-card.' + kind).first()
+      const card = await openOffer(page, 0)
       const watch = kind === 'flight' ? 'Watch fare' : 'Watch rate'
       await button(card, watch).press('Enter')
       if (listing.flights) listing.flights[0].price = 312
@@ -338,6 +357,7 @@ for (const kind of ['flight', 'hotel'] as const) {
       await expect(card.getByRole('alert')).toContainText('changed')
       expect(sends(server)).toHaveLength(0)
       await page.reload()
+      await openOffer(page, 0)
       await button(card, watch).press('Enter')
       if (listing.hotels) {
         await expect(card.locator('form')).toContainText('Refund terms conflict.')
@@ -352,6 +372,7 @@ for (const kind of ['flight', 'hotel'] as const) {
       expect(message).toContain('May 7')
       expect(message).toContain('Do not book.')
       await page.reload()
+      await openOffer(page, 0)
       await expect(card.locator('.result-receipt')).toContainText('Watch the price')
       await expect(button(card, watch)).toHaveCount(0)
       expect(sends(server)).toHaveLength(1)
@@ -423,11 +444,12 @@ test('duplicate product and travel identifiers remain inspectable without a subm
   await page.getByTitle('Jasper', { exact: true }).click()
   await expect(page.getByText(/Some offers share the same identifier/)).toHaveCount(3)
   for (const kind of ['shopping', 'hotel', 'flight']) {
-    const cards = page.locator('.result-card.' + kind)
-    await expect(cards).toHaveCount(2)
+    const start = { shopping: 0, hotel: 2, flight: 4 }[kind]!
     for (const i of [0, 1]) {
-      await expect(button(cards.nth(i), kind === 'shopping' ? 'Buy' : 'Book')).toBeDisabled()
-      await expect(cards.nth(i).getByRole('button', { name: /^Open / })).toBeEnabled()
+      const card = await openOffer(page, start + i)
+      await expect(card).toHaveClass(new RegExp(kind))
+      await expect(button(card, kind === 'shopping' ? 'Buy' : 'Book')).toBeDisabled()
+      await expect(card.getByRole('button', { name: /^Open / })).toBeEnabled()
     }
   }
   expect(sends(server)).toHaveLength(0)

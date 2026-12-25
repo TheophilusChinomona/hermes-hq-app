@@ -17,6 +17,8 @@ export async function nativeShortcuts(root: string, mode: 'all' | 'migration' = 
     'swiftc',
     '-target',
     (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx13.0',
+    '-module-name',
+    'HQMacIntentsTest',
     '-parse-as-library',
     ...sources,
     'tests/mac-shortcuts-native.swift',

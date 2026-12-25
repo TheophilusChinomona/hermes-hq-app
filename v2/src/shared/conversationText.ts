@@ -1,3 +1,5 @@
+import { goalShown } from './goalChat'
+import { phoneResultCard, phoneResultDisplay } from './phoneCards'
 import { liftClips } from './clips'
 import { voiceRecordMessage, voiceRecordTitle } from './voiceRecord'
 
@@ -128,20 +130,20 @@ const cardAnswer =
 
 export function decisionMark(value: string) {
   const m = cardAnswer.exec(value.trimStart())
-  if(!m)return
-  const [,kind,id,choice]=m
-  const patterns:Record<string,[RegExp,RegExp]>={
-    draft:[/^d-[a-f0-9]{8}$/, /^(send|skip)$/],
-    ask:[/^a-[a-f0-9]{8}$/, /^(other|[123](?: send)?)$/],
-    question:[/^q-[a-f0-9]{8}$/, /^answer$/],
-    order:[/^o-[a-f0-9]{8}$/, /^(pay|cancel)$/],
-    shopping:[/^p-[a-f0-9]{8}$/, /^(buy|watch (?:stock|price))$/],
-    travel:[/^[fh]-[a-f0-9]{8}$/, /^(book|watch price)$/],
-    alert:[/^n-[a-f0-9]{8}$/, /^(reply|investigate|follow_up|respond|action)$/],
-    proactive:[/^[A-Za-z0-9_-]{1,64}$/, /^(start|hide)$/],
+  if (!m) return
+  const [, kind, id, choice] = m
+  const patterns: Record<string, [RegExp, RegExp]> = {
+    draft: [/^d-[a-f0-9]{8}$/, /^(send|skip)$/],
+    ask: [/^a-[a-f0-9]{8}$/, /^(other|[123](?: send)?)$/],
+    question: [/^q-[a-f0-9]{8}$/, /^answer$/],
+    order: [/^o-[a-f0-9]{8}$/, /^(pay|cancel)$/],
+    shopping: [/^p-[a-f0-9]{8}$/, /^(buy|watch (?:stock|price))$/],
+    travel: [/^[fh]-[a-f0-9]{8}$/, /^(book|watch price)$/],
+    alert: [/^n-[a-f0-9]{8}$/, /^(reply|investigate|follow_up|respond|action)$/],
+    proactive: [/^[A-Za-z0-9_-]{1,64}$/, /^(start|hide)$/],
   }
-  if (!patterns[kind]?.[0].test(id) || !patterns[kind][1].test(choice))return
-  return {kind,id,choice}
+  if (!patterns[kind]?.[0].test(id) || !patterns[kind][1].test(choice)) return
+  return { kind, id, choice }
 }
 
 export function cardReceipt(text: string) {
@@ -171,8 +173,12 @@ export function cardReceipt(text: string) {
           : 'Cancel the order'
         : /^Approve this order in (Link|PayPal):/.test(body[0] || '')
           ? 'Sent to ' + body[0].split(':')[0].split(' ').at(-1) + ' for approval'
-          : 'Approve ' + (/, total (.*?)\. Pay exactly/.exec(body[0] || '')?.[1] ||
-              (/, estimated total (.*?)\. Place it only/.exec(body[0] || '')?.[1] ?? '').replace(/^(?=.)/, 'about ') ||
+          : 'Approve ' +
+            (/, total (.*?)\. Pay exactly/.exec(body[0] || '')?.[1] ||
+              (/, estimated total (.*?)\. Place it only/.exec(body[0] || '')?.[1] ?? '').replace(
+                /^(?=.)/,
+                'about ',
+              ) ||
               'the order')
     case 'shopping':
     case 'travel':
@@ -208,7 +214,7 @@ export function cardReceipt(text: string) {
 // Keep offsets into the source so callers can leave literal lines untouched.
 export function* requestLines(text: string, skipMarkup?: () => boolean) {
   let fence = ''
-  for (let start = 0; start < text.length; ) {
+  for (let start = 0; start < text.length;) {
     const newline = text.indexOf('\n', start)
     const end = newline < 0 ? text.length : newline
     const raw = text.slice(start, text[end - 1] === '\r' ? end - 1 : end)
@@ -290,7 +296,7 @@ function taskQuestion(text: string) {
   if (about > 0) {
     const question = text.slice(0, about).trimEnd()
     if (question === 'Help me with this: ask me which parts you should take, then start them.') {
-      const line = text.slice(about + '\n\nAbout my task “'.length).split('\n',1)[0]
+      const line = text.slice(about + '\n\nAbout my task “'.length).split('\n', 1)[0]
       if (line.endsWith('”')) return 'Help me with “' + line
     }
     return question
@@ -326,10 +332,18 @@ export function requestText(value: string) {
   return displayRequest(value, false)
 }
 
+/** The card answer a stored request carries, once its envelope is removed. */
+export function requestDecision(value: string) {
+  const raw = value.replace(/\r\n?/g, '\n').replace(origin, '').trim()
+  return decisionMark(withoutContext(raw.replace(steer, '$1'), false))
+}
+
 function displayRequest(value: string, preview: boolean) {
   const raw = value.replace(/\r\n?/g, '\n').replace(origin, '').replace(discordHint, '$1').trim()
   const voice = voiceRecordMessage(raw)
   if (voice) return preview ? voice.voiceTitle : voice.text
+  const call = preview ? phoneResultCard(raw) : undefined
+  if (call) return phoneResultDisplay(call)
   let s = withoutContext(raw.replace(steer, '$1'), preview)
   // If the note came after a steering envelope, it is only now possible to unwrap it.
   if (steer.test(s)) s = withoutContext(s.replace(steer, '$1'), preview)
@@ -342,22 +356,22 @@ function displayRequest(value: string, preview: boolean) {
   s = cardReceipt(s)
   const skill = skillRequest(s)
   if (skill) return skill
-  s = taskQuestion(s)
+  s = goalShown(taskQuestion(s))
   if (s.startsWith('[The user sent an image~')) {
     // Each description ends before the caption. Don't repeatedly backtrack
     // over unclosed descriptions when a provider returns a truncated record.
     let offset = 0
-    while (s.startsWith('[The user sent an image~',offset)) {
-      const close=/\](?=[ \t]*(?:\n|\[If you need a closer look|$))/g
-      close.lastIndex=offset+24
-      if(!close.exec(s))break
-      offset=close.lastIndex
-      while(offset<s.length && /\s/.test(s[offset]))offset++
-      if (s.startsWith('[If you need a closer look',offset)) {
-        const detail=s.indexOf(']',offset)
-        if (detail<0) break
-        offset=detail+1
-        while(offset<s.length && /\s/.test(s[offset]))offset++
+    while (s.startsWith('[The user sent an image~', offset)) {
+      const close = /\](?=[ \t]*(?:\n|\[If you need a closer look|$))/g
+      close.lastIndex = offset + 24
+      if (!close.exec(s)) break
+      offset = close.lastIndex
+      while (offset < s.length && /\s/.test(s[offset])) offset++
+      if (s.startsWith('[If you need a closer look', offset)) {
+        const detail = s.indexOf(']', offset)
+        if (detail < 0) break
+        offset = detail + 1
+        while (offset < s.length && /\s/.test(s[offset])) offset++
       }
     }
     s = s.slice(offset) || 'Photo'
@@ -391,18 +405,31 @@ export function scheduled(value: string) {
   return { title, body: silentAnswer(body) ? '' : body, questions }
 }
 
-export function restatement(value:string) {
-  const match=/^[ \t]*\[STILL IN PROGRESS\s*[—–-][^\]\n]*\bcompaction\b[^\]\n]*\][ \t]*\r?\n?/m.exec(value)
-  if(!match)return
-  return {before: value.slice(0,match.index).trim(), request:requestText(value.slice(match.index+match[0].length))}
+export function restatement(value: string) {
+  const match = /^[ \t]*\[STILL IN PROGRESS\s*[—–-][^\]\n]*\bcompaction\b[^\]\n]*\][ \t]*\r?\n?/m.exec(value)
+  if (!match) return
+  return {
+    before: value.slice(0, match.index).trim(),
+    request: requestText(value.slice(match.index + match[0].length)),
+  }
 }
-export function wakeup(value:string) {
-  const bracket=/^\[(?:(?:Scheduled|Automatic)\s+(?:wake|wakeup|check|run|trigger)(?::\s*([^\]\n]{1,120}))?|(Loop\s+wakeup)(?:\s+#(\d+))?(?::\s*([^\]\n]{1,120}))?)\][ \t]*(?:\r?\n|$)/i.exec(value)
-  const plain=/^(?:(?:Scheduled|Automatic)\s+)?([^\n(.]{2,80}?)(?:\s*\([^)\n]{3,80}\))?[.:]?\s+This is an automatic (?:check|wake|wakeup|run|trigger)\b[^\n.]*\bnot a message from\b[^\n.]*[.!]?[ \t\r\n]*/i.exec(value)
-  const head=bracket??plain
-  if(!head)return
-  const title=(head[1]||head[4]||(head[2]?'Loop wakeup'+(head[3]?' #'+head[3]:''):'Scheduled check')).trim()
-  return {title,body:responseText(value.slice(head[0].length)).trim()}
+export function wakeup(value: string) {
+  const bracket =
+    /^\[(?:(?:Scheduled|Automatic)\s+(?:wake|wakeup|check|run|trigger)(?::\s*([^\]\n]{1,120}))?|(Loop\s+wakeup)(?:\s+#(\d+))?(?::\s*([^\]\n]{1,120}))?)\][ \t]*(?:\r?\n|$)/i.exec(
+      value,
+    )
+  const plain =
+    /^(?:(?:Scheduled|Automatic)\s+)?([^\n(.]{2,80}?)(?:\s*\([^)\n]{3,80}\))?[.:]?\s+This is an automatic (?:check|wake|wakeup|run|trigger)\b[^\n.]*\bnot a message from\b[^\n.]*[.!]?[ \t\r\n]*/i.exec(
+      value,
+    )
+  const head = bracket ?? plain
+  if (!head) return
+  const title = (
+    head[1] ||
+    head[4] ||
+    (head[2] ? 'Loop wakeup' + (head[3] ? ' #' + head[3] : '') : 'Scheduled check')
+  ).trim()
+  return { title, body: responseText(value.slice(head[0].length)).trim() }
 }
 
 export function humanPreview(raw: string) {

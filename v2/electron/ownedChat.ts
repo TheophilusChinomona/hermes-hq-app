@@ -10,7 +10,7 @@ const changed = 'The task or group chat could not be confirmed. Nothing was sent
 // and persist both the name and visibility in one revision-checked operation.
 // Never retry a timed-out or otherwise ambiguous creation.
 export async function createOwnedChat(
-  client:Pick<GatewayClient,'request'>, profile:string, request:Request, check:()=>void,
+  client:Pick<GatewayClient,'request'>, profile:string, request:Request, check:()=>void, reopen=false,
 ) {
   let fresh:CanonicalSnapshot
   try {
@@ -41,9 +41,11 @@ export async function createOwnedChat(
         fresh.execution_generation!==empty.execution_generation || fresh.info?.title!==title) throw Error(changed)
   }
   check()
+  // A goal's title names one chat for good. A gateway that already has it answers with that chat.
+  const known=reopen && fresh.info?.title===request.title && fresh.info.profile_name===profile
   if (!fresh.session_id || (fresh.info?.profile_name && fresh.info.profile_name!==profile) ||
       (fresh.info?.title && fresh.info.title!==request.title) || fresh.info?.archived || (fresh.info && 'hidden' in fresh.info && fresh.info.hidden===false) ||
-      fresh.running || fresh.message_count!==0 || fresh.messages?.length || fresh.pending?.length ||
-      fresh.prompts?.length || fresh.open_requests?.length) throw Error(changed)
+      !known && (fresh.running || fresh.message_count!==0 || fresh.messages?.length || fresh.pending?.length ||
+      fresh.prompts?.length || fresh.open_requests?.length)) throw Error(changed)
   return fresh
 }

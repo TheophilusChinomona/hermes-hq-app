@@ -167,7 +167,8 @@
       },
       {
         "label": "Check before approving",
-        "text": "Read the requesting Bot, action, files and destination. If you only want one action and Allow once is offered, choose it. Deny an unexpected request. Open the original gateway for approvals from a linked Bot."
+        "mac": "Read the requesting Bot, action, files and destination. If you only want one action and Allow once is offered, choose it. Deny an unexpected request. A linked Hermes Bot asks in its chat, where you can choose Allow once or Deny. Open its own gateway for anything more.",
+        "mobile": "Read the requesting Bot, action, files and destination. If you only want one action and Allow once is offered, choose it. Deny an unexpected request. Open the original gateway for approvals from a linked Bot."
       },
       {
         "label": "While a reply is running",
@@ -191,7 +192,7 @@
       },
       {
         "label": "Pick the right list",
-        "mac": "On Local Hermes, More → Tasks is the shared to-do list. Kanban is a separate board. Memory opens notes. These pages are hidden in remote Hermes windows. OpenClaw has its own work tools, such as Workboard.",
+        "mac": "On Hermes, More → Tasks is the shared to-do list. Kanban is a separate board. Memory opens notes and appears on Local Hermes only. A remote gateway shows Tasks when its HQ Tasks add-on is installed. OpenClaw has its own work tools, such as Workboard.",
         "mobile": "On Hermes, More → Tasks opens the shared to-do list. Kanban keeps separate boards. OpenClaw has its own work tools, such as Workboard. The gateway and your access determine what you see."
       },
       {
@@ -224,7 +225,8 @@
       },
       {
         "label": "Keep accounts separate",
-        "text": "Sign-ins, unsent drafts and device permissions stay local. If you add Bots from another gateway, a linked Bot opens its main text chat. Switch to its own gateway for files, other conversations and approvals."
+        "mac": "Sign-ins, unsent drafts and device permissions stay local. If you add Bots from another gateway, a linked Bot opens its main chat and lists its other conversations. You can attach files and answer its Hermes requests there. Switch to its own gateway for work pages and Bot settings.",
+        "mobile": "Sign-ins, unsent drafts and device permissions stay local. If you add Bots from another gateway, a linked Bot opens its main text chat. Switch to its own gateway for files, other conversations and approvals."
       }
     ]
   },

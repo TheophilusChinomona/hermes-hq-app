@@ -55,6 +55,7 @@ export function useSuggestions(profile:string){
      if(get().status==='online')void refreshDeck(profile,true)
     },5100)
     else void refreshDeck(profile,true)
+    return action==='hide'?snapshot.states[id]==='hidden':!snapshot.states[id]
    }catch(e){toast(e)}
  }
  return {...state,choose,readOnly}

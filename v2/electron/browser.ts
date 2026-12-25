@@ -1,3 +1,4 @@
+import { say } from './dialogText'
 import { trimPages, trackEdits, idlePage, livePageLimit, resumeHistory, type PageActivity } from './browserBudget'
 import {SSHPreview} from './sshPreview'
 import {sshPreviewTarget} from '../src/shared/ssh'
@@ -28,6 +29,7 @@ type Tab = PageActivity & {
   view: WebContentsView
   detached?: BaseWindow
   failedURL?: string
+  marks?: boolean
 }
 
 // Persistent sign-ins are isolated by gateway and profile. A private workspace
@@ -225,6 +227,7 @@ export class ChatBrowser {
           title: error ? '' : web.getTitle(),
           detached:!!tab.detached,
           sharing:!!tab.sharing,
+          marks:!!tab.marks,
           document:tab.token?tab.document:undefined,
           loading: !error && web.isLoadingMainFrame(),
           back: history.canGoBack(),
@@ -261,7 +264,7 @@ export class ChatBrowser {
     }
     web.on('dom-ready',markDocument)
     web.on('did-navigate-in-page',(_e,_url,main)=>{if(main)markDocument()})
-    web.on('did-navigate', committed)
+    web.on('did-navigate', () => { tab.marks = false; committed() })
     web.on('did-navigate-in-page', committed)
     web.on('page-title-updated', update)
     web.on('did-stop-loading', () => { update(); this.scheduleTrim() })
@@ -351,6 +354,18 @@ export class ChatBrowser {
     tab.version++
     this.emit({kind:'browser',id:tab.id,sharing:enabled})
   }
+  private mark(tab:Tab,marks:boolean){
+    if(!!tab.marks===marks)return
+    tab.marks=marks
+    this.emit({kind:'browser',id:tab.id,marks})
+  }
+  // The outlines a Bot left on a shared page. Taking them away needs no sharing.
+  private async clearMarks(tab:Tab){
+    const web=tab.view.webContents,code=pageScript({action:'unpin'},web.getURL())
+    const result=await web.executeJavaScriptInIsolatedWorld(4802,[{code}]) as {success?:boolean}|undefined
+    if(!result?.success)throw Error('Couldn’t clear the highlights. Reload the page to remove them.')
+    if(this.tabs.get(tab.id)===tab)this.mark(tab,false)
+  }
   revokeLogin(profile?:string){this.logins.revoke(profile)}
   revoke(profile?:string){
     this.logins.revoke(profile)
@@ -375,7 +390,7 @@ export class ChatBrowser {
     const web=tab.view.webContents,win=this.getWindow()
     if(!action||frame.replayed){fail('Choose a supported action on the current page.');return}
     if(!win||!tab.sharing||this.busy.has(tab)||web.isDestroyed()){fail('Ask the user to share the visible page first.');return}
-    const version=tab.version
+    const version=tab.version,document=tab.document
     const url=web.getURL()
     const live=()=>this.active===tab&&tab.sharing&&tab.version===version&&
       this.getWindow()===win&&!win.isDestroyed()&&win.isVisible()&&!win.isMinimized()&&
@@ -390,10 +405,10 @@ export class ChatBrowser {
         const text=sanitizeApprovalText(q.text||'')
         const key=sanitizeApprovalText(q.key||'',64)
         const host=sanitizeApprovalText(new URL(url).host)
-        const detail=(q.action==='type'?'Type “'+text+'”'+(q.submit?' and submit':''):
-          q.action==='press'?'Press '+key:q.action)+(target?' on '+target:'')
-        const {response}=await dialog.showMessageBox(win,{type:'question',defaultId:0,cancelId:0,buttons:['Cancel','Allow once'],
-          message:'Allow this Bot to interact with '+host+'?',detail:detail+'\n\nThis may change the page or send information to this site.',noLink:true})
+        const step={click:'Click',type:q.submit?'Type “%@” and submit':'Type “%@”',press:'Press %@',hover:'Hover',back:'Go back',forward:'Go forward',reload:'Reload'}[q.action as 'click']
+        const detail=say(step,q.action==='type'?text:key)+(target?' · '+target:'')
+        const {response}=await dialog.showMessageBox(win,{type:'question',defaultId:0,cancelId:0,buttons:[say('Cancel'),say('Allow once')],
+          message:say('Allow this Bot to interact with %@?',host),detail:detail+'\n\n'+say('This may change the page or send information to this site.'),noLink:true})
         if(response!==1||Date.now()-start>40000||!live()){fail('The action was canceled or expired.');return}
       }
       if(q.action==='back'||q.action==='forward'||q.action==='reload'){
@@ -408,6 +423,8 @@ export class ChatBrowser {
       }
       if(q.action==='type'||q.action==='press')tab.edited=true
       const value=await web.executeJavaScriptInIsolatedWorld(4802,[{code:pageScript(q,url)}])
+      if((q.action==='pin'||q.action==='hold'||q.action==='unpin')&&(value as {success?:boolean}|undefined)?.success&&tab.document===document)
+        this.mark(tab,q.action!=='unpin')
       if(!live()){fail('The visible page changed.');return}
       respond(value)
     }catch{fail('Unable to complete this action on the current page.')}
@@ -575,6 +592,7 @@ export class ChatBrowser {
         break
       }
       case 'return':tab.detached?.close();break
+      case 'clearMarks':return this.clearMarks(tab)
       case 'hide':
         this.hide(tab)
         break

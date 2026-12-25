@@ -208,3 +208,55 @@ test('removal cancels in-flight and queued cookie requests, and reauthentication
   await assert.rejects(latest.authenticatedFetch('/api/status'), /sign-in changed/)
   assert.equal(requested.length,2)
 })
+
+test('a Cloudflare Access token can be added, changed and removed without signing in again', async (t) => {
+  const { open, file } = fixture(t)
+  const app = open()
+  const id = app.add(credentials, 'Studio')
+  const cloud = app.add({ ...credentials, base: 'https://otto.agents.nousresearch.com', userId: 'cloud' }, 'Cloud')
+  const access = { client: 'fixture-client', secret: 'fixture-secret' }
+  const row = () => app.list().gateways.find((g) => g.id === id)!
+  assert.equal(row().access, undefined)
+  const before = app.session(id)
+  await app.setAccess(id, access)
+  assert.equal(row().access, true)
+  assert.notEqual(app.session(id), before)
+  assert.deepEqual(app.session(id).access, access)
+  // The old connection stops, and the sign-in itself is unchanged.
+  await assert.rejects(before.authenticatedFetch('/api/status'), /sign-in changed/)
+  assert.equal(app.name(id), 'Studio')
+  assert.deepEqual(open().access(id), access)
+  assert(!readFileSync(file).includes('fixture-secret') && !JSON.stringify(app.list()).includes('fixture-'))
+  for (const bad of [{ client: '', secret: 'x' }, { client: 'a b', secret: 'x' }, { client: 'x', secret: 'a\r\nb' }])
+    await assert.rejects(app.setAccess(id, bad), /client ID and secret/)
+  await assert.rejects(app.setAccess(cloud, access), /doesn’t use/)
+  assert.deepEqual(app.access(id), access)
+  await app.setAccess(id, null)
+  await assert.rejects(app.setAccess(id, { client: 'x', secret: '' }), /client ID and secret/)
+  assert.equal(row().access, undefined)
+  assert.equal(open().session(id).access, undefined)
+})
+
+test('changing the Access token waits for a renewed sign-in to be saved', async (t) => {
+  const { open } = fixture(t)
+  const app = open()
+  const id = app.add({ ...credentials, obtainedAt: 1, expiresAt: 2 }, 'Studio')
+  let answer!: () => void
+  const waiting = new Promise<void>((resolve) => { answer = resolve })
+  t.mock.method(globalThis, 'fetch', async (url: string | URL) => {
+    if (!String(url).includes('/api/auth/me')) {
+      await waiting
+      return Response.json({ access_token: 'next-access', refresh_token: 'next-refresh', user_id: credentials.userId, provider: 'nous',
+        expires_at: Math.floor(Date.now() / 1000) + 3600 })
+    }
+    return Response.json({})
+  })
+  const request = app.session(id).authenticatedFetch('/api/auth/me').catch(() => {})
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  const change = app.setAccess(id, { client: 'fixture-client', secret: 'fixture-secret' })
+  answer()
+  await Promise.all([request, change])
+  const saved = (app as unknown as { saved: { accounts: { credentials: { refreshToken: string; access?: object } }[] } }).saved.accounts[0].credentials
+  assert.equal(saved.refreshToken, 'next-refresh')
+  assert(saved.access)
+})

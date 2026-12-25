@@ -318,3 +318,25 @@ test('Session settings thinkingLevel derives dynamic model options, omits unadve
   await dynamic.apply(page, 'Change thinking', { value: '3' })
   assert.equal(dynamic.sent('sessions.patch')[0].thinkingLevel, 'persistent')
 })
+test('session groups move up and down as one shared order, and stop when someone else changed them', async () => {
+  let groups = ['Art', 'Book', 'Paper'].map((name) => ({ name, id: name }))
+  const a = workbench({
+    'sessions.list': () => ({ sessions: [] }),
+    'sessions.groups.list': () => ({ groups }),
+    'sessions.groups.put': ({ names }) => {
+      groups = (names as string[]).map((name) => ({ name, id: name }))
+      return {}
+    },
+  })
+  const open = async () => a.visit(await a.open('sessionWorkspace'), 'Session groups')
+  const page = await open()
+  const labels = page.groups.find((g) => g.title === 'Shared groups')!.rows.map((r) => r.actions!.map((c) => c.label))
+  assert.deepEqual(labels, [['Move down'], ['Move up', 'Move down'], ['Move up']])
+  assert.ok(a.actions(page).filter((c) => /^Move/.test(c.label)).every((c) => c.tucked))
+  const next = await a.apply(page, 'Move down')
+  assert.deepEqual(a.sent('sessions.groups.put'), [{ names: ['Book', 'Art', 'Paper'] }])
+  groups = [...groups, { name: 'New', id: 'New' }]
+  await assert.rejects(a.apply(next, 'Move up'), /groups changed/)
+  assert.equal(a.sent('sessions.groups.put').length, 1)
+  a.service.clear()
+})

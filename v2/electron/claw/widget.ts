@@ -1,3 +1,4 @@
+import { say } from '../dialogText'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { record } from '../../src/shared/identity'
@@ -54,9 +55,12 @@ function validWidgetParams(value: unknown, depth = 0): boolean {
 }
 // A widget gets a capability for this window only. Its view ticket and gateway
 // credentials stay in main. No request from the frame selects an RPC method.
-export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
+// Inside HQ's page a widget is still readable while changes are off. Only its
+// actions stop, and it outlives the refreshes of the page that opened it.
+export function widgetView(p: Page, ref: BoardRef, widget: Data, inline = false): WidgetView {
   let closed = false
-  const valid = () => !closed && p.wire.valid() && p.writable()
+  const life = new AbortController()
+  const valid = () => !closed && p.wire.valid() && (inline || p.writable())
   const title = safe(widget.title || widget.name, 120)
   const frame = p.host.gateway && resolveFrame(p.host.gateway(), widget.frameUrl)
   if (!frame || !text(widget.viewTicket) || !readable(widget))
@@ -69,7 +73,7 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
   let attempts: number[] = []
   let busy = false
   const call = async (method: string, params: Data, grant: Grant = 'write') => {
-    if (!valid() || !wire.supports(method) || !wire.allows(grant, method))
+    if (!valid() || !wire.supports(method) || !wire.allows(grant, method) || (grant !== 'read' && !p.writable()))
       throw Error('Unavailable widget capability.')
     const result = await wire.request(method, params, 30000)
     if (!valid() || result.ok === false || result.applied === false) throw Error('Widget request failed.')
@@ -96,7 +100,7 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
     if (!valid()) throw Error('Gateway disconnected.')
     if (method === 'host.open') {
       const link = authorizationPage(d.url)
-      await confirm('Open link', link.host)
+      await confirm(say('Open link'), link.host)
       if (!valid()) throw Error('Gateway disconnected.')
       await p.host.open(link.url)
       return { ok: true }
@@ -138,7 +142,7 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
         if (!message || message.length > 8000 || safe(message, 8000) !== message)
           throw Error('Review this message in chat.')
         await call('board.prompt.authorize', { ticket })
-        await confirm('Send to ' + ref.sessionKey, message)
+        await confirm(say('Send to %@', ref.sessionKey), message)
         await refresh()
         await call('chat.send', { sessionKey: ref.sessionKey, message, idempotencyKey: randomUUID() })
         return { ok: true }
@@ -151,7 +155,7 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
         const display = pretty(params)
         if (!raw || raw.length > 8000 || display !== raw || safe(action) !== action)
           throw Error('Check this action on the gateway.')
-        await confirm('Run ' + action, display)
+        await confirm(say('Run %@', action), display)
         await refresh()
         return scrub(await call('board.action', { ticket, action, ...params }))
       }
@@ -164,10 +168,11 @@ export function widgetView(p: Page, ref: BoardRef, widget: Data): WidgetView {
     title,
     url: frame.href,
     valid,
-    signal: p.signal,
+    signal: inline ? life.signal : p.signal,
     invoke,
     close: () => {
       closed = true
+      life.abort()
     },
   }
 }

@@ -158,6 +158,11 @@ test('dismissing a batch keeps locked answers and absorbs the matching tool resu
   const card = page.getByRole('group', { name: 'Hermes request' })
   await card.getByRole('textbox').fill('Not saved')
   await card.getByRole('button', dismiss).click()
+  // The first answer is saved, so leaving the rest asks once.
+  const confirm = page.getByRole('dialog', { name: 'Dismiss All Questions?' })
+  await expect(confirm).toContainText('Saved answers will stay in place.')
+  expect(responses).toEqual([])
+  await confirm.getByRole('button', dismiss).click()
   await expect.poll(() => responses).toEqual([{}])
   await expect(card).toHaveCount(0)
   const result = JSON.stringify({
@@ -195,14 +200,14 @@ test('dismissing the last unanswered card clears Needs you even after reopening 
     await drawer.getByLabel('Filter all chats').selectOption('attention')
   }
   await attention()
-  await expect(drawer).toContainText('Jasper · Needs you')
+  await expect(drawer).toContainText('Needs you · Jasper')
   await page.keyboard.press('Escape')
   await page.locator('.result-card.ask').getByRole('button', dismiss).click()
   await expect(page.locator('.dismissed-question')).toHaveCount(1)
   await page.reload()
   await expect(page.locator('.dismissed-question')).toHaveCount(1)
   await attention()
-  await expect(drawer).toContainText('No matching chats.')
+  await expect(drawer).toContainText('Nothing needs your input')
 })
 
 test('a combined result keeps the dismissal and the submitted answer separate', async ({
@@ -249,7 +254,7 @@ test('a combined result keeps the dismissal and the submitted answer separate', 
   const drawer = otherChats(page)
   await drawer.getByRole('button', { name: 'All Bots', exact: true }).click()
   await drawer.getByLabel('Filter all chats').selectOption('attention')
-  await expect(drawer).toContainText('No matching chats.')
+  await expect(drawer).toContainText('Nothing needs your input')
   expect(server.calls.filter((c) => c.method === 'clarify.respond').map((c) => c.params.answer)).toEqual([
     '',
     'Noon',

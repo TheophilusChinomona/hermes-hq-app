@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useId, useRef, useState } from 'react'
 import { KeyRound } from 'lucide-react'
 import { errorText } from '../shared/identity'
@@ -267,7 +268,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
             )}
             {error && (
               <p ref={alert} role="alert" className="hint danger">
-                {error}
+                {errorWords(error)}
               </p>
             )}
           </form>

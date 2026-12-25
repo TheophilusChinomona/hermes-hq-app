@@ -4,6 +4,7 @@ import {
   MessageSquareText, Monitor, Clock, Quote, Command, Sparkles, LayoutDashboard, Folder, Menu,
   Briefcase, Calendar, Globe, Heart, House, MessageCircle, Star, WandSparkles, Sun, CodeXml,
   Flag, ShoppingCart, BookOpen, Plane, Car, Music, Camera, Mail, MapPin, Lightbulb, Pencil, List,
+  CirclePlus, Diff, SquareTerminal, Sunrise,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -28,6 +29,8 @@ const symbols: typeof pages = [
   ['cart.fill','Shopping',ShoppingCart], ['book.fill','Book',BookOpen], ['airplane','Travel',Plane],
   ['car.fill','Car',Car], ['music.note','Music',Music], ['camera.fill','Photo',Camera], ['envelope.fill','Mail',Mail],
   ['mappin','Location',MapPin], ['lightbulb.fill','Ideas',Lightbulb], ['pencil','Pencil',Pencil], ['list.bullet','List',List],
+  ['plus.circle.fill','Add',CirclePlus], ['apple.terminal.fill','Terminal',SquareTerminal], ['plus.forwardslash.minus','Changes',Diff],
+  ['sun.horizon','Sunrise',Sunrise],
 ]
 export const pageSymbols = pages.map(([key, title]): [string, string] => [key, title])
 export const workSymbols = symbols.map(([key, title]): [string, string] =>

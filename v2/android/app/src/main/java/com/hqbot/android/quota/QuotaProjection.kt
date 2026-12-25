@@ -191,14 +191,21 @@ private class Projection(private val now: Long) {
         }
     }
 
-    private fun staleNote(last: LastKnown): String {
+    private fun dated(last: LastKnown): List<Gauge> = if (last.expiresAt <= now) emptyList() else {
+        last.windows.filter { it.live(now) }.map {
+            it.copy(expiresAt = minOf(last.expiresAt, it.resetsAt ?: Long.MAX_VALUE))
+        }
+    }
+
+    private fun staleNote(last: LastKnown, why: Reason? = null, retries: Boolean = true): String {
         val minutes = ((now - last.asOf) / MINUTE).coerceAtLeast(0)
         val age = when {
             minutes < 1 -> "just now"
             minutes < 60 -> "${minutes}m ago"
             else -> "${minutes / 60}h ago"
         }
-        val reason = if (last.throttled) "refresh throttled" else "refresh failed"
+        if (!retries) return "Last read $age"
+        val reason = if (why == Reason.AfterReply) "updates with the next reply" else if (last.throttled) "refresh throttled" else "refresh failed"
         val retry = last.retryAt?.takeIf { it > now }?.let { " · retry " + untilReset(it, now) }.orEmpty()
         return "Last read $age · $reason$retry"
     }
@@ -224,8 +231,10 @@ private class Projection(private val now: Long) {
             append(live(plan.gauges), details, plan.name)
             return
         }
+        // A provider that never reports limits is named only while the chat uses it.
+        val why = row.reason?.takeIf { !row.custom && (current || it != Reason.Unsupported) }?.text
         if (base == null) {
-            append(emptyList(), notes)
+            append(emptyList(), notes.ifEmpty { listOfNotNull(why) })
             return
         }
         if (base.pooled) {
@@ -236,7 +245,10 @@ private class Projection(private val now: Long) {
                 val note = if (limited && login.windows.isEmpty()) {
                     "Used up" + login.resetsAt?.let { " · resets " + untilReset(it, now) }.orEmpty()
                 } else null
-                append(live(login.windows), details + listOfNotNull(note), login.label, "${row.id}.${login.id}")
+                val last = row.seen[login.id]?.takeIf { login.state == "unknown" && login.windows.isEmpty() }
+                val old = last?.let { live(dated(it)) }.orEmpty()
+                val age = if (last != null && old.isNotEmpty()) staleNote(last, retries = false) else null
+                append(live(login.windows) + old, details + listOfNotNull(note, age), login.label, "${row.id}.${login.id}")
             }
             return
         }
@@ -246,11 +258,7 @@ private class Projection(private val now: Long) {
         val validUntil = if (row.onDemand) picker?.expiresAt ?: readAt?.plus(SUPPLEMENT_LIFETIME) else null
         val windows = if (!usage.unavailable && (validUntil == null || validUntil > now)) live(usage.windows) else emptyList()
         val last = usage.lastKnown
-        val stale = if (windows.isEmpty() && last != null && last.expiresAt > now) {
-            last.windows.filter { it.live(now) }.map {
-                it.copy(expiresAt = minOf(last.expiresAt, it.resetsAt ?: Long.MAX_VALUE))
-            }
-        } else emptyList()
+        val stale = if (windows.isEmpty() && last != null) dated(last) else emptyList()
         if (windows.isEmpty() && stale.isEmpty() && usage.unavailable) {
             append(emptyList(), if (usage.showUnavailable) notes + "Usage temporarily unavailable" else notes)
             return
@@ -264,8 +272,9 @@ private class Projection(private val now: Long) {
             gauge.copy(title = title, style = usage.style)
         }
         val details = when {
-            stale.isNotEmpty() && last != null -> notes + staleNote(last)
+            stale.isNotEmpty() && last != null -> notes + staleNote(last, row.reason)
             gauges.isEmpty() && row.onDemand && usage.showUnavailable -> notes + "Refresh to check usage"
+            gauges.isEmpty() && !row.onDemand && notes.isEmpty() -> listOfNotNull(why)
             else -> notes
         }
         val shares = if (stale.isEmpty() && gauges.any { it.left < 1.0 }) usage.shares else emptyList()

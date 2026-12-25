@@ -1,4 +1,5 @@
 import { uiText } from '../../../shared/localization'
+import { errorWords } from '../../../shared/errorWords'
 import { useLayoutEffect, useState } from 'react'
 import { pretty } from '../../../shared/agent'
 import { errorText } from '../../../shared/identity'
@@ -255,7 +256,7 @@ export function MixtureEditor({ data, review, protect }: Editor<'mixture'>) {
           {!!title && <small>Model ID · {presetName(title)}</small>}
           {error && (
             <p role="alert" className="danger">
-              {error}
+              {errorWords(error)}
             </p>
           )}
           <div className="setup-actions">

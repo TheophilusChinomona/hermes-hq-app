@@ -1,9 +1,11 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent} from 'react'
-import {Download,Pencil,Redo2,Share,Trash2,Undo2,X,ZoomIn,ZoomOut} from 'lucide-react'
+import {Copy,Download,Pencil,Redo2,Share,Trash2,Undo2,X,ZoomIn,ZoomOut} from 'lucide-react'
 import {ink,tools,coordinate,revise,photoPrompt,photoSize,type PhotoEdits,type Ink,type Mark,type Point,type Tool} from '../shared/photoMarkup'
 import {errorText} from '../shared/identity'
-import {Button,Select} from './ui'
+import {Button,Menu,Select,type MenuPoint} from './ui'
+import {copyImage} from '../copyImage'
 import {useHQ} from '../store'
 
 function draw(canvas:HTMLCanvasElement,marks:Mark[]){
@@ -55,11 +57,16 @@ function draw(canvas:HTMLCanvasElement,marks:Mark[]){
 }
 
 type Props={source:string;name:string;edits:PhotoEdits;update:(v:PhotoEdits)=>void
-  attach?:(name:string,data:ArrayBuffer,note:string)=>Promise<void>}
-export function PhotoMarkup({source,name,edits,update,attach}:Props){
+  attach?:(name:string,data:ArrayBuffer,note:string)=>Promise<void>
+  /** The photo waits in the draft, so the marked one takes its place. */
+  replaces?:boolean}
+export function PhotoMarkup({source,name,edits,update,attach,replaces}:Props){
   const photo=useRef<HTMLImageElement>(null)
   const paper=useRef<HTMLCanvasElement>(null)
   const area=useRef<HTMLDivElement>(null)
+  const {marks}=edits
+  const [menu,context]=useState<MenuPoint>()
+  const copyPhoto=()=>{if(photo.current)void copyImage(photo.current,marks.length?paper.current:undefined)}
   const current=useRef<Mark|undefined>(undefined)
   const [dimensions,size]=useState<{width:number;height:number}>()
   const [fit,resize]=useState(0)
@@ -72,7 +79,6 @@ export function PhotoMarkup({source,name,edits,update,attach}:Props){
   const [status,report]=useState('')
   const [cursor,move]=useState<Point>()
   const apple=useHQ(s=>s.host?.platform==='darwin')
-  const {marks}=edits
   const pins=marks.filter(m=>m.tool==='Pin note')
   const focusPin=useRef<number|undefined>(undefined)
   useLayoutEffect(()=>{
@@ -155,6 +161,7 @@ export function PhotoMarkup({source,name,edits,update,attach}:Props){
       <button className="secondary" title={uiText("Fit to window")} aria-label={uiText("Fit to window")} onClick={()=>scale(1)}>{zoom===1?uiText("Fit"):Math.round(zoom*100)+'%'}</button>
       <Button icon={ZoomIn} plain disabled={zoom>=6} label={uiText("Zoom in")} onClick={()=>scale(Math.min(6,zoom+.5))}/>
       <button className="secondary" aria-pressed={markup} onClick={()=>edit(!markup)}><Pencil size={14}/>{uiText("Markup")}</button>
+      <Button plain icon={Copy} label={uiText("Copy image")} disabled={!dimensions} onClick={copyPhoto}/>
       <Button plain icon={Download} label={uiText("Save photo as PNG")} disabled={busy||!dimensions} onClick={()=>void exportCopy('save')}/>
       {apple&&<Button plain icon={Share} label={uiText("Share photo")} disabled={busy||!dimensions} onClick={()=>void exportCopy('share')}/>}
     </div>
@@ -165,7 +172,10 @@ export function PhotoMarkup({source,name,edits,update,attach}:Props){
       <Button plain label={uiText("Redo mark")} icon={Redo2} disabled={!edits.after.length} onClick={()=>change('redo')}/>
       <Button plain label={uiText("Clear markup")} icon={Trash2} disabled={!marks.length} onClick={()=>change([])}/>
     </div>}
-    <div className="photo-stage" ref={area}>
+    <div className="photo-stage" ref={area} onContextMenu={e=>{
+      e.preventDefault()
+      if(dimensions)context({x:e.clientX,y:e.clientY})
+    }}>
       <div className="photo-paper" style={{width:fit?fit*zoom:undefined}}>
         <img alt={name} ref={photo} src={source} draggable={false} onError={()=>fail('This photo could not be decoded.')}
           onLoad={e=>size(photoSize(e.currentTarget.naturalWidth,e.currentTarget.naturalHeight))}/>
@@ -205,9 +215,14 @@ export function PhotoMarkup({source,name,edits,update,attach}:Props){
       {attach&&<div className="file-tools">
         <input className="field" aria-label={uiText("Photo edit note")} maxLength={2000} placeholder={uiText("Add an edit note")} value={edits.note}
           onChange={e=>update({...edits,note:e.target.value})}/>
-        <button className="primary" disabled={busy||!dimensions||!marks.length&&!edits.note.trim()} onClick={()=>void exportCopy('attach')}>{uiText("Add copy to draft")}</button>
+        <button className="primary" disabled={busy||!dimensions||!marks.length&&!edits.note.trim()} onClick={()=>void exportCopy('attach')}>{replaces?uiText("Apply Markup"):uiText("Add copy to draft")}</button>
       </div>}
     </>}
-    {error&&<p role="alert">{error}</p>}{status&&<p role="status">{status}</p>}
+    {menu&&<Menu at={menu} close={()=>context(undefined)} items={[
+      {label:uiText("Copy image"),icon:Copy,action:copyPhoto},
+      {label:uiText("Save photo as PNG"),icon:Download,disabled:busy,action:()=>void exportCopy('save')},
+      ...(apple?[{label:uiText("Share photo"),icon:Share,disabled:busy,action:()=>void exportCopy('share')}]:[]),
+    ]}/>}
+    {error&&<p role="alert">{errorWords(error)}</p>}{status&&<p role="status">{status}</p>}
   </div>
 }

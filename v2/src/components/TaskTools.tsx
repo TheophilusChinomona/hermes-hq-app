@@ -1,9 +1,16 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
+import { watchTaskBrowser } from './chatViewing'
 import { taskPageData } from './remoteTaskPage'
-import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Clipboard, Share } from 'lucide-react'
+import { TaskChat } from './TaskChat'
+import { TaskPageView } from './TaskPageView'
+import { offersTaskPage } from '../shared/taskPageHtml'
+import { sendTaskPageUpdate } from '../taskThread'
+import { useEffect, useRef, useState, type HTMLAttributes } from 'react'
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronLeft, ChevronRight, Clipboard, Eye, Share } from 'lucide-react'
 import { get, selectBot, setDraft, shareText, toast, useHQ } from '../store'
 import { workSymbols } from './WorkSymbols'
+import { useIdeasLook, useIdeaUndo } from './TaskIdeasLook'
 import { TaskAttachments } from './TaskAttachments'
 import { errorText } from '../shared/identity'
 import type { Bot } from '../shared/types'
@@ -20,7 +27,7 @@ import { taskDay } from '../shared/taskViews'
 import { offsetDate, type Calendar } from '../shared/taskSchedule'
 import { Button, copy, Feedback, Row, Section, useResource } from './ui'
 
-export type ApplyTaskChange = (change: TaskChange, message: string) => Promise<boolean>
+export type ApplyTaskChange = (change: TaskChange, message: string, trouble?: string) => Promise<boolean>
 export type SubpageProps = {
   list: TaskList
   bots: Bot[]
@@ -31,7 +38,7 @@ export type SubpageProps = {
 }
 // A date input reports every keystroke. A half-typed month reads as empty and a half-typed year as
 // 0002, so hold what is being typed here and pass on only a finished date or a deliberate clear.
-function DateField({ value, change }: { value: string; change: (day: string) => void }) {
+export function DateField({ value, change, focus }: { value: string; change: (day: string) => void; focus?: boolean }) {
   const [typed, setTyped] = useState(value)
   const typing = useRef(false)
   useEffect(() => {
@@ -41,6 +48,7 @@ function DateField({ value, change }: { value: string; change: (day: string) => 
     <input
       type="date"
       className="field"
+      data-focus={focus || undefined}
       value={typed}
       onChange={(e) => {
         const day = e.target.value
@@ -61,11 +69,13 @@ export function TaskDates({
   list,
   dates,
   change,
+  openGoal,
 }: {
   value: Omit<TaskFields, 'status'>
   list: TaskList
   dates: Calendar
   change: (f: TaskFields) => void
+  openGoal: (id: string) => void
 }) {
   const [intervalInput, setIntervalInput] = useState<string>()
   const choices = [...(list.repeats ?? []), ...(list.customRepeat ? customIntervals : [])]
@@ -173,6 +183,7 @@ export function TaskDates({
         </label>
       </>}
       {list.settings?.goals && !!list.goals?.length && (
+        <div className="task-goal">
         <label>
           {uiText("Goal")}
           <select
@@ -188,6 +199,8 @@ export function TaskDates({
             ))}
           </select>
         </label>
+        {goal && <Button plain icon={ArrowUpRight} label={uiText("Open Goal")} onClick={() => openGoal(goal.id)} />}
+        </div>
       )}
       {goal && !!goal.milestones.length && (
         <label>
@@ -254,7 +267,9 @@ export function TaskWeek({
   chosen,
   select,
   tasks,
+  drop,
 }: {
+  drop?: (day: string) => HTMLAttributes<HTMLElement>
   dates: Calendar
   chosen: string
   select: (day: string) => void
@@ -298,6 +313,7 @@ export function TaskWeek({
               key={day}
               aria-label={name + ' ' + day + ', ' + total + (total === 1 ? ' task' : ' tasks')}
               aria-pressed={chosen === day}
+              {...drop?.(day)}
               onClick={() => select(day)}
             >
               <small>{name}</small>
@@ -311,25 +327,8 @@ export function TaskWeek({
   )
 }
 
-export function TaskResults({
-  files, document, linkDraft, setLink,
-  task,
-  profile,
-  disabled,
-}: {
-  task: HQTask
-  profile: string
-  disabled: boolean
-  files:boolean
-  document:(request:TaskDocumentInput)=>Promise<boolean>
-  linkDraft:string
-  setLink:(value:string)=>void
-}) {
-  const page = useResource(
-    () => window.hq.call('taskPage', { profile, id: task.id }).then(taskPageData),
-    [profile, task.id, task.rev],
-  )
-  const data = page.value
+// Asking the task's Bot to change its result opens the chat with the request started.
+function useRevision(task: HQTask, disabled: boolean, linkDraft: string) {
   const chat = task.chat
   const target = useHQBot(chat?.profile)
   const readOnly=useHQ(s=>s.host?.readOnly)
@@ -350,6 +349,81 @@ export function TaskResults({
   const revise=(title?:string)=>void prepare(
     'Please revise “'+(title||task.title)+'” (task '+task.id+').\n\nRequested changes\n',
   ).catch(toast)
+  return { chat, target, readOnly, revise }
+}
+
+export function TaskTalk({ task, disabled, linkDraft, talk }: {
+  task: HQTask
+  disabled: boolean
+  linkDraft: string
+  /** The Bot this task talks to, when its chat can be used here. */
+  talk?: Pick<React.ComponentProps<typeof TaskChat>, 'bot' | 'link' | 'ask' | 'asked'>
+}) {
+  const { chat, target, readOnly, revise } = useRevision(task, disabled, linkDraft)
+  const online = useHQ((s) => s.status === 'online')
+  const revisable = chat && target && !readOnly
+  const watch = talk && online && task.status !== 'done' ? watchTaskBrowser(talk.bot, chat?.session_id) : undefined
+  return talk ? (
+    <TaskChat {...talk} task={task} disabled={disabled} readOnly={!!readOnly}
+      hold={linkDraft ? uiText("Add or clear the link before sending.") : undefined}>
+      {(revisable || watch) && (
+        <div className="task-inline">
+          {revisable && <button type="button" className="secondary" disabled={disabled || !!linkDraft} onClick={()=>revise()}>
+            {uiText("Request changes")}
+          </button>}
+          {watch && <button type="button" className="secondary" onClick={() => watch.action()}>
+            <Eye size={14} /> {watch.label}
+          </button>}
+        </div>
+      )}
+    </TaskChat>
+  ) : chat ? (
+    <div className="task-inline">
+      <button
+        type="button"
+        className="secondary"
+        disabled={disabled || !target}
+        onClick={() => void selectBot(chat.profile, chat.session_id)}
+      >
+        {uiText("Continue task chat")}
+      </button>
+    </div>
+  ) : null
+}
+
+export function TaskResults({
+  files, document, linkDraft, setLink,
+  task,
+  profile,
+  disabled,
+  talk,
+}: {
+  task: HQTask
+  profile: string
+  disabled: boolean
+  /** The task's chat can be used here. */
+  talk: boolean
+  files:boolean
+  document:(request:TaskDocumentInput)=>Promise<boolean>
+  linkDraft:string
+  setLink:(value:string)=>void
+}) {
+  const offered = offersTaskPage(task)
+  const page = useResource(
+    async () => {
+      const names = Object.fromEntries(get().bots.filter(b => !b.members).slice(0, 100).map(b => [b.id, b.name]))
+      try {
+        const answer = await window.hq.call('taskPage', { profile, id: task.id, names })
+        return { ...taskPageData(answer), drawn: offered ? answer.remotePage : undefined }
+      } catch (error) {
+        throw offered ? Error(uiText("Couldn’t open the Task Page.") + ' ' + errorWords(errorText(error))) : error
+      }
+    },
+    [profile, task.id, task.rev, offered],
+    true,
+  )
+  const data = page.value
+  const { chat, target, readOnly, revise } = useRevision(task, disabled, linkDraft)
   const text = [
     task.title,
     task.notes,
@@ -367,41 +441,32 @@ export function TaskResults({
   ]
     .filter(Boolean)
     .join('\n')
+  const share = <>
+    <button type="button" className="secondary" onClick={() => void copy(text)}>
+      <Clipboard size={14} /> {uiText("Copy result")}
+    </button>
+    <button type="button" className="secondary" onClick={()=>void shareText(text).catch(toast)}>
+      <Share size={14}/> {uiText("Share result")}
+    </button>
+  </>
   return (
     <>
-      {chat && (
-        <div className="task-inline">
-          <button
-            type="button"
-            className="secondary"
-            disabled={disabled || !target}
-            onClick={() => void selectBot(chat.profile, chat.session_id)}
-          >
-            {uiText("Continue task chat")}
-          </button>
-          {!readOnly && <button type="button" className="secondary" disabled={disabled || !!linkDraft || !target} onClick={()=>revise()}>
-            {uiText("Request changes")}
-          </button>}
-          {!readOnly && task.status==='needs_you' && task.choices?.map(choice=>
-            <button type="button" key={choice} className="secondary" disabled={disabled || !!linkDraft || !target}
-              title={uiText("Prepare this reply in the task chat")} onClick={()=>void prepare(choice).catch(toast)}>{choice}</button>)}
-        </div>
-      )}
       <details className="task-panel">
         <summary>{uiText("Task page and deliverables")}</summary>
         <TaskAttachments task={task} profile={profile} files={files} disabled={disabled} document={document}
           linkDraft={linkDraft} setLink={setLink} revise={chat&&target&&!readOnly?revise:undefined}/>
-        {page.error || page.loading ? (
+        {page.error || !data ? (
           <Feedback {...page} />
+        ) : data.drawn ? (
+          <TaskPageView title={task.title} html={data.drawn}
+            update={chat && talk && !readOnly && !disabled && !linkDraft && !window.hq.utility && task.status !== 'done'
+              ? () => sendTaskPageUpdate(chat, task) : undefined}>
+            {share}
+          </TaskPageView>
         ) : (
           <>
             <div className="task-inline">
-              <button type="button" className="secondary" onClick={() => void copy(text)}>
-                <Clipboard size={14} /> {uiText("Copy result")}
-              </button>
-              <button type="button" className="secondary" onClick={()=>void shareText(text).catch(toast)}>
-                <Share size={14}/> {uiText("Share result")}
-              </button>
+              {share}
               <button
                 type="button"
                 className="secondary"
@@ -799,9 +864,12 @@ export function TaskLists({
     </form>
   )
 }
-export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
+export function Suggestions({ list, busy: saving, bots, apply, reload }: SubpageProps & { reload: () => void }) {
   const name = (id: string) => bots.find((b) => b.id === id)?.name || id
   const [undo, confirm] = useState('')
+  const look = useIdeasLook(!!list.ideas && list.settings?.ideas === true, reload)
+  const idea = useIdeaUndo(reload)
+  const looker = name(list.settings?.ideas_bot || 'default')
   const [checking, check] = useState(false)
   const [failure, fail] = useState<{ id: string; message: string }>()
   const busy = saving || checking
@@ -837,7 +905,8 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
   if (list.enabled === false) return <p className="tasks-empty">{uiText("Tasks is turned off in HQ.")}</p>
   return (
     <>
-      <Section title={uiText("Suggested tasks")}>
+      <Section title={uiText("Suggested tasks")} action={look.head}>
+        {look.error && <Row><span role="alert">{errorWords(look.error)}</span></Row>}
         {list.ideas?.length ? (
           list.ideas.map((i) => (
             <Row
@@ -850,6 +919,7 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
                       disabled={busy}
                       onClick={() =>
                         void apply({ kind: 'idea', id: i.id, action: 'dismiss' }, 'Suggestion dismissed')
+                          .then((done) => { if (done) idea.dismissed(i.id) })
                       }
                     >
                       {uiText("Dismiss")}
@@ -877,10 +947,14 @@ export function Suggestions({ list, busy: saving, bots, apply }: SubpageProps) {
           ))
         ) : (
           <Row>
-            {list.settings?.ideas ? uiText("No new suggestions.") : 'Enable daily suggestions in Task settings.'}
+            {list.settings?.ideas ? look.looking
+              ? uiText("%@ is looking now. New ideas show here in a minute or two.").replace('%@', () => looker)
+              : [uiText("No new suggestions."), look.at && uiText("%1$@ looks again at %2$@.").replace('%1$@', () => looker)
+                .replace('%2$@', look.at)].filter(Boolean).join(' ') : 'Enable daily suggestions in Task settings.'}
           </Row>
         )}
       </Section>
+      {idea.view}
       <Section title={uiText("Proposals from Bots")}>
         {list.offers?.length ? (
           list.offers.map((o) => (

@@ -410,7 +410,8 @@ test('QA04 Sessions asks for a project by default and can go directly to a draft
     await box.press('Enter')
   }
   const sessions=page.getByRole('main',{name:'Sessions'})
-  const create=sessions.getByRole('button',{name:'New chat',exact:true})
+  // A Bot with no chats yet also offers New chat in the empty list.
+  const create=sessions.locator('.sessions-new')
   await search('Sessions')
   await page.getByRole('button',{name:'Expand Sessions'}).click()
   await sessions.getByLabel('Workspace Bot').selectOption('jasper')

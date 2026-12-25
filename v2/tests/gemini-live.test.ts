@@ -428,6 +428,28 @@ test('a request for approval is read out once the voice is quiet, without secret
   }
 })
 
+test('the reply after a spoken question is said whole, and again when it was talked over', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 })
+  const c = setup(() => session({ greeting: '' }))
+  try {
+    await c.start()
+    const [socket] = c.sockets
+    const text = 'It stays dry on Sunday. ' + 'Bring a hat. '.repeat(150) + 'The end.'
+    await c.run({ action: 'say', text, result: true })
+    for (let i = 0; i < 10; i++) mock.timers.tick(500)
+    const [spoken] = texts(socket)
+    assert.equal(spoken.split('[Task result]').length, 3)
+    assert.match(spoken, /The end\.$/)
+    socket.frame({ serverContent: { interrupted: true } })
+    socket.frame({ serverContent: { ...speech(1), outputTranscription: { text: 'Go on.' }, turnComplete: true } })
+    for (let i = 0; i < 20; i++) mock.timers.tick(500)
+    assert.equal(texts(socket).filter((t) => t.includes('[Task result] It stays dry')).length, 2)
+  } finally {
+    await c.voice.close()
+    mock.timers.reset()
+  }
+})
+
 test('hanging up while Gemini connects leaves nothing open', async () => {
   const c = setup()
   const call = c.voice.run({ ...c.scope, action: 'start', engine: 'gemini-live', history })
@@ -458,7 +480,7 @@ test('a gateway without Gemini Live says so, and one that has it keeps each botâ
       : { engines: { 'gemini-live': { available: true, credentials: { subscription: false, api_key: true }, auth: 'api_key' } } }
   }
   const now = await liveAccess(http, { profile: 'otto', engine: 'gemini-live' })
-  assert.deepEqual(now!.gemini, { voice: 'Puck', model: '', search: true, pace: 'balanced' })
+  assert.deepEqual(now!.gemini, { model: '', search: true, pace: 'balanced' })
   assert.ok(!JSON.stringify(now).includes('private'))
   await saveLiveAccess(http, { profile: 'otto', engine: 'gemini-live', gemini: { search: false, pace: 'patient' } })
   assert.deepEqual(puts, [{ config: { voice: { gemini_live: { google_search: false, turn_detection: 'patient' } } } }])

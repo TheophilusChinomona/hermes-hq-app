@@ -31,11 +31,12 @@ export class RosterPhotos {
     })
   }
   /** A gateway without a window. Read each changed photo once, and never hold up the list for long. */
-  async read(id: string, grant: string, rows: Bot[], load: (profile: string) => Promise<unknown>) {
+  async read(id: string, grant: string, rows: Bot[], load: (profile: string) => Promise<unknown>, wait = this.wait) {
     const kept = this.bots(id, grant)
     const wanted = rows.filter((bot) => !bot.members && (bot.photo || bot.hasAvatar))
     const owners = new Set(wanted.map((bot) => bot.id))
-    for (const profile of kept.keys()) if (!owners.has(profile)) kept.delete(profile)
+    // Only its own window knows a group's photo, so that one stays while the window is closed.
+    for (const profile of kept.keys()) if (!owners.has(profile) && !profile.startsWith('room:')) kept.delete(profile)
     const queue = wanted.filter((bot) => {
       const old = kept.get(bot.id)
       return !old || !bot.avatarRevision || old.revision !== bot.avatarRevision
@@ -54,7 +55,7 @@ export class RosterPhotos {
       }
     }))
     let timer: ReturnType<typeof setTimeout> | undefined
-    await Promise.race([work, new Promise<void>((done) => { timer = setTimeout(done, this.wait) })])
+    await Promise.race([work, new Promise<void>((done) => { timer = setTimeout(done, Math.max(0, wait)) })])
     clearTimeout(timer)
     late = true
     return new Map([...kept].map(([profile, { image }]) => [profile, image]))

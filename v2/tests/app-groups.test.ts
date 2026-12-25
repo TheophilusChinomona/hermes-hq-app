@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os'
 import {GroupRepository} from '../electron/groupRepository'
 import {appRoom,entryId,envelopeFor,groupMeta,identity,parseMirror,pythonSize,roomRevision,roomId,type Entry} from '../electron/groupMirror'
 import {holdChanges,formatPrompt,responders,isPass} from '../electron/groupPrompt'
+import {AppGroups} from '../electron/appGroups'
+import {roomBot} from '../src/shared/identity'
 import type {Hermes} from '../electron/gateway'
 import type {CanonicalProfileRow as Profile} from '../vendor/hermes/gateway-contract.generated'
 
@@ -125,7 +127,7 @@ function fake(rows:Profile[]){
    return {applied:{ui_meta:true,ui_meta_revisions:r.ui_meta_revisions}}
  }}
  const repo=new GroupRepository({client:()=>primary} as unknown as Hermes,root,cipher,p=>owner+'/'+p,()=>true)
- return {repo,conflict:()=>{clash=true},deny:(p:string)=>{denied=p},switch:()=>{owner='other'},writes:()=>writes,close:()=>rmSync(root,{recursive:true,force:true})}
+ return {repo,groups:()=>new AppGroups({client:()=>primary,profiles:{rows:new Map(rows.map(r=>[r.name,r]))},rpc:async()=>{throw Error('Method not found')}} as unknown as Hermes,root+'/app',cipher,p=>owner+'/'+p,()=>true,()=>{}),conflict:()=>{clash=true},deny:(p:string)=>{denied=p},switch:()=>{owner='other'},writes:()=>writes,close:()=>rmSync(root,{recursive:true,force:true})}
 }
 test('a CAS conflict re-reads the mirror, keeps the other device’s message, never replays our send and rejects a replacement account',async t=>{
  const f=fake(roster(structuredClone(legacy)));t.after(f.close)
@@ -152,4 +154,96 @@ test('a failed profile update rolls back previous membership changes without rem
  assert.deepEqual(rows[1].ui_meta!['hermes-bots'],{groups:['Studio'],accent:'blue'})
  assert.deepEqual(rows[0].ui_meta![groupMeta],legacy)
  await assert.rejects(f.repo.change({id:room.id,expected:roomRevision(room)+1,modify:()=>undefined}),/changed/)
+})
+const picture=(size=400)=>'data:image/jpeg;base64,'+'A'.repeat(size)
+test('a group photo is written to and removed from the shared copy with every other field intact',async t=>{
+ const rows=roster(structuredClone(legacy))
+ const f=fake(rows);t.after(f.close)
+ const groups=f.groups()
+ const [room]=await groups.repo.pull()
+ const set=await groups.perform({action:'photo',id:room.id,image:picture()})
+ assert.equal(roomBot(set.room).image,picture())
+ assert.equal(set.photoHere,undefined)
+ const saved=()=>(rows[0].ui_meta![groupMeta] as any).rooms['name:Studio']
+ assert.equal(saved().image,picture())
+ assert.equal(saved().note,'keep')
+ assert.equal(saved().log.length,1)
+ assert.equal(saved().revision,5)
+ // A photo set on another device replaces this one on the next read.
+ saved().image=picture(8);saved().revision=6
+ assert.equal((await groups.repo.pull())[0].image,picture(8))
+ const gone=await groups.perform({action:'photo',id:room.id,image:null})
+ assert.equal(roomBot(gone.room).image,undefined)
+ assert.ok(!('image' in saved()))
+ for(const image of ['https://example.com/a.png','data:image/svg+xml;base64,AAAA',picture(24000),5] as string[])
+   await assert.rejects(groups.perform({action:'photo',id:room.id,image}),/smaller group photo/)
+})
+test('a photo with no space in the shared copy stays on this Mac until the group changes elsewhere',async t=>{
+ const full=structuredClone(legacy) as any
+ full.rooms.Large={revision:1,log:[],note:'n'.repeat(30000)}
+ const rows=roster(full)
+ const f=fake(rows);t.after(f.close)
+ const groups=f.groups()
+ const room=(await groups.repo.pull()).find(r=>r.name==='Studio')!
+ const set=await groups.perform({action:'photo',id:room.id,image:picture(20000)})
+ assert.equal(set.photoHere,true)
+ assert.equal(roomBot(set.room).image,picture(20000))
+ const saved=(rows[0].ui_meta![groupMeta] as any).rooms['name:Studio']
+ assert.equal(saved.image,undefined)
+ assert.equal(saved.log.length,1)
+ const again=()=>groups.repo.pull().then(all=>all.find(r=>r.name==='Studio')!.image)
+ assert.equal(await again(),picture(20000))
+ saved.revision++
+ assert.equal(await again(),undefined)
+})
+test('a photo gives way so a message in a nearly full group is still saved',()=>{
+ const mirror=parseMirror(roster(structuredClone(legacy)))
+ const room=appRoom('Book',[],'book')
+ room.image=picture(23000)
+ room.log=[message('one','é'.repeat(1200))]
+ mirror.raw.set('id:other',{name:'Other',note:'n'.repeat(20000)})
+ const stored=envelopeFor(mirror,undefined,room,7).rooms['id:book'] as any
+ assert.equal(stored.log.length,1)
+ assert.equal(stored.image,undefined)
+})
+test('one Bot joins or leaves a group within two and six members and can start its own',async t=>{
+ const rows=roster(structuredClone(legacy))
+ const f=fake(rows);t.after(f.close)
+ const groups=f.groups()
+ const [room]=await groups.repo.pull()
+ const joined=await groups.perform({action:'membership',id:room.id,profile:'default',member:true})
+ assert.deepEqual(roomBot(joined.room).members,['jasper','atlas','default'])
+ assert.deepEqual((rows[0].ui_meta!['hermes-bots'] as any).groups,['Studio'])
+ assert.equal((rows[0].ui_meta![groupMeta] as any).rooms['name:Studio'].log.length,1)
+ const left=await groups.perform({action:'membership',id:room.id,profile:'jasper',member:false})
+ assert.deepEqual(roomBot(left.room).members,['atlas','default'])
+ assert.deepEqual((rows[1].ui_meta!['hermes-bots'] as any),{groups:[],accent:'blue'})
+ await assert.rejects(groups.perform({action:'membership',id:room.id,profile:'atlas',member:false}),/at least 2/)
+ await assert.rejects(groups.perform({action:'membership',id:room.id,profile:'nobody',member:true}),/available Bot/)
+ const id='11111111-2222-3333-4444-555555555555'
+ await assert.rejects(groups.perform({action:'create',id,name:'Solo',members:['jasper']}),/two to six/)
+ const solo=await groups.perform({action:'create',id,name:'Solo',members:['jasper'],solo:true,image:picture()})
+ assert.deepEqual(roomBot(solo.room).members,['jasper'])
+ assert.equal(roomBot(solo.room).image,picture())
+ assert.deepEqual((rows[1].ui_meta!['hermes-bots'] as any).groups,['Solo'])
+})
+test('a message still goes out when other groups’ photos fill the shared copy, and they stay visible here',async t=>{
+ const full=structuredClone(legacy) as any
+ full.version=3
+ full.rooms={'name:Studio':{name:'Studio',revision:2,members:[{name:'jasper'},{name:'atlas'}],log:[message('first')]}}
+ for(const [name,at] of [['Quiet',10],['Busy',90]] as const)
+   full.rooms['id:'+name]={name,roomId:name,revision:3,members:[{name:'jasper'},{name:'atlas'}],image:picture(23500),log:[message(name,'x',at)],note:name}
+ full.deleted={}
+ const rows=roster(full)
+ const f=fake(rows);t.after(f.close)
+ const [room]=(await f.repo.pull()).filter(r=>r.name==='Studio')
+ const saved=await f.repo.append(room.id,identity(room),message('mine','a'.repeat(1100),130))
+ assert.equal(saved.log.at(-1)?.id,'mine')
+ const stored=(rows[0].ui_meta![groupMeta] as any).rooms
+ assert.equal(stored['id:Quiet'].image,undefined)
+ assert.equal(stored['id:Quiet'].note,'Quiet')
+ assert.equal(stored['id:Quiet'].revision,3)
+ assert.equal(stored['id:Busy'].image,picture(23500))
+ const here=await f.repo.pull()
+ assert.ok(here.every(r=>r.name==='Studio'||r.image===picture(23500)))
 })

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
+import { updateCommits, type UpdateReceipt, type UpdateStatus } from '../src/shared/hermesUpdate'
 import { GatewayHttpError, type GatewayHttp } from './gatewayHttp'
 const routes = {
   'gateway-restart': '/api/gateway/restart',
@@ -47,29 +48,36 @@ function activity(reply: Record<string, unknown>) {
   if (!Array.isArray(reply.active_work)) return undefined
   const rows = reply.active_work
   const total = Math.max(count(reply.count) ?? 0, rows.length)
-  const work = rows.slice(0, 100).map((value) => {
-    const row = record(value)
-    const label = typeof value === 'string' ? clean(value) : clean(row.label) || clean(row.title) ||
-      clean(row.kind) || 'Active work'
-    const profile = clean(row.profile)
-    const detail = row.waiting_for_user === true ? 'Waiting for an answer' : clean(row.current_tool)
-    const id = string(row.work_id) || string(row.id) || string(row.job_id) || string(row.session_id)
-    const identity = JSON.stringify([id, row.profile, row.kind, row.pid, row.job_id, row.session_id])
-    return { id, identity, label: [profile && '@' + profile, label, detail].filter(Boolean).join(' · ') }
-  }).sort((a, b) => a.identity.localeCompare(b.identity))
-  const identifiable = work.length === total && work.every((row) => !!row.id) &&
+  const work = rows
+    .slice(0, 100)
+    .map((value) => {
+      const row = record(value)
+      const label =
+        typeof value === 'string'
+          ? clean(value)
+          : clean(row.label) || clean(row.title) || clean(row.kind) || 'Active work'
+      const profile = clean(row.profile)
+      const detail = row.waiting_for_user === true ? 'Waiting for an answer' : clean(row.current_tool)
+      const id = string(row.work_id) || string(row.id) || string(row.job_id) || string(row.session_id)
+      const identity = JSON.stringify([id, row.profile, row.kind, row.pid, row.job_id, row.session_id])
+      return { id, identity, label: [profile && '@' + profile, label, detail].filter(Boolean).join(' · ') }
+    })
+    .sort((a, b) => a.identity.localeCompare(b.identity))
+  const identifiable =
+    work.length === total &&
+    work.every((row) => !!row.id) &&
     new Set(work.map((row) => row.identity)).size === total
   return {
     count: total,
     labels: work.map((row) => row.label),
-    revision: identifiable
-      ? createHash('sha256').update(JSON.stringify(work)).digest('hex')
-      : undefined,
+    revision: identifiable ? createHash('sha256').update(JSON.stringify(work)).digest('hex') : undefined,
   }
 }
 export async function updateActivity(http: GatewayHttp) {
   try {
-    return activity(await http({ profile: 'default', path: '/api/hermes/update/active-work', timeout: 15000 }))
+    return activity(
+      await http({ profile: 'default', path: '/api/hermes/update/active-work', timeout: 15000 }),
+    )
   } catch (error) {
     if (error instanceof GatewayHttpError && [404, 405].includes(error.status)) return undefined
     throw error
@@ -103,14 +111,19 @@ export async function checkUpdate(http: GatewayHttp, force = false, summary = fa
     available,
     known: typeof check.update_available === 'boolean' || typeof check.behind === 'number',
     canApply: offered && !activityFailed,
+    /** Hermes can update itself, but the list of active work could not be read. */
+    ...(activityFailed ? { offered: true } : {}),
     version: clean(check.current_version),
     target: clean(check.source_version),
     channel: channel(check.channel),
     selectable: check.channel_selectable === true && check.install_method === 'git',
     rollback: clean(check.rollback_to),
     method: clean(check.install_method),
+    // What to run on the gateway computer when Hermes can't update itself there.
+    command: clean(check.update_command),
+    commits: updateCommits(check.commits, clean),
     work,
-    message: activityFailed ? 'Could not check active work. Refresh before updating.' : clean(check.message),
+    message: activityFailed ? activityUnknown : clean(check.message),
   }
 }
 export async function lastUpdate(http: GatewayHttp) {
@@ -122,10 +135,92 @@ export async function lastUpdate(http: GatewayHttp) {
     throw error
   }
 }
+
+/** The version the gateway runs now. Nothing when it doesn't say. */
+export async function hermesVersion(http: GatewayHttp) {
+  return clean((await http({ profile: 'default', path: '/api/status', timeout: 10000 })).version) || undefined
+}
+function updateReceipt(value: unknown, full: unknown = value): UpdateReceipt | undefined {
+  const v = record(value)
+  if (!Object.keys(v).length) return
+  const text = (x: unknown) => clean(x) || undefined
+  const action = record(v.user_action)
+  const next = list(v.followups).find((row) => clean(row.step))
+  return {
+    outcome: clean(v.outcome).toLowerCase(),
+    preSha: text(v.pre_sha) ?? text(record(v.pre_update).sha),
+    postSha: text(v.post_sha) ?? text(record(v.post_update).sha),
+    version: text(v.post_version) ?? text(record(v.post_update).version),
+    ...(stopped(full) && { stop: stopped(full) }),
+    owed:
+      text(action.reason) ??
+      text(action.step) ??
+      text(v.user_action) ??
+      (next && (text(next.reason) ?? text(next.step))),
+  }
+}
+/** The last update's receipt. One from an earlier run, or one that contradicts how this run ended, is not its result. */
+export async function readReceipt(http: GatewayHttp, run?: { actionId?: string; code?: number }) {
+  const answer = await http({ profile: 'default', path: '/api/hermes/update/receipt', timeout: 10000 })
+  const raw = Object.keys(record(answer.summary)).length ? answer.summary : answer.receipt
+  // The summary leaves out why a run stopped, and the full receipt is shared by every run.
+  const full = record(answer.receipt)
+  const mine = !run?.actionId || actionId(full.action_id) === run.actionId
+  const receipt = updateReceipt(raw, mine ? full : undefined)
+  const id = actionId(record(raw).action_id)
+  if (run?.actionId && id && id !== run.actionId) return
+  if (run?.code && receipt && !/^(failed|interrupted|refused)$/.test(receipt.outcome)) return
+  return receipt
+}
+/** One answer about a running update, with its whole log. `lost`: the gateway answers, but not about this run. */
+export async function updateStatus(http: GatewayHttp, run: Pick<Run, 'pid' | 'actionId'>) {
+  const expected = actionId(run.actionId)
+  const r = await http({
+    profile: 'default',
+    path: '/api/actions/hermes-update/status',
+    query: { lines: '2000', ...(expected ? { action_id: expected } : {}) },
+    timeout: 10000,
+  })
+  const id = actionId(r.action_id)
+  const lines: string[] = Array.isArray(r.lines) ? r.lines.filter((v) => typeof v === 'string') : []
+  const begin = lines.findLastIndex((line) => line.startsWith('=== hermes-update started '))
+  const running = r.running === true
+  const active = running && r.cancelling !== true && r.cancelled !== true
+  const waiting = active && r.waiting_for_idle === true
+  const work = activity(r)
+  const receipt = record(r.receipt)
+  const mine = !id || receipt.action_id === undefined || actionId(receipt.action_id) === id
+  const status: UpdateStatus = {
+    running,
+    code: typeof r.exit_code === 'number' ? r.exit_code : undefined,
+    lines: maskSecrets(lines.slice(Math.max(0, begin)).join('\n'))
+      .split('\n')
+      .filter((line) => line.trim())
+      .map(clean),
+    receipt: mine ? updateReceipt(r.receipt) : undefined,
+    waiting,
+    remaining: waiting ? count(r.wait_remaining_s) : undefined,
+    canCancel: !!id && active && r.can_cancel === true,
+    cancelling: r.cancelling === true,
+    cancelled: r.cancelled === true,
+  }
+  return {
+    status,
+    id,
+    pid: processId(r.pid),
+    work,
+    canForce: !!id && waiting && !!work?.count && !!work.revision,
+    lost: expected ? id !== expected : !!run.pid && processId(r.pid) !== run.pid,
+  }
+}
 // The status summary leaves out why a run stopped. The full receipt says it, but is shared by every run.
-async function stopReason(http: GatewayHttp, id: string) {
+export async function stopReason(http: GatewayHttp, id: string) {
   try {
-    const { receipt: full } = await http({ profile: 'default', path: '/api/hermes/update/receipt', timeout: 10000 })
+    const { receipt: full } = await http({
+      profile: 'default',
+      path: '/api/hermes/update/receipt',
+      timeout: 10000,
+    })
     return actionId(record(full).action_id) === id ? stopped(full) : ''
   } catch {
     return ''
@@ -133,20 +228,42 @@ async function stopReason(http: GatewayHttp, id: string) {
 }
 export type Job = { profile: string; operation: Operation }
 export type Run = Job & { pid?: number; actionId?: string }
-const processId = (v: unknown) =>
-  typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined
-const actionId = (v: unknown) =>
-  typeof v === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(v) ? v : undefined
+const processId = (v: unknown) => (typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined)
+const actionId = (v: unknown) => (typeof v === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(v) ? v : undefined)
 function owner({ profile, operation }: Job) {
   if (typeof operation !== 'string' || !Object.hasOwn(routes, operation))
     throw Error('Choose a maintenance operation.')
   return operation === 'hermes-update' ? 'default' : profile
 }
-export async function runMaintenance(http: GatewayHttp, q: Job & { review?: string }) {
+/** Hermes answered, and won't update itself there. `command` is what to run instead. */
+export class UpdateRefusal extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly command: string,
+  ) {
+    super(message)
+  }
+}
+const activityUnknown = 'Could not check active work. Refresh before updating.'
+type Check = Awaited<ReturnType<typeof checkUpdate>>
+/** An update can be offered without the list of active work. Hermes waits for that work either way. */
+export const canOffer = (check: Check) =>
+  check.canApply || (check.available && check.message === activityUnknown)
+const sameUpdate = (check: Check, review?: string) => {
+  const facts = (c: Check) => JSON.stringify([c.version, c.target, c.rollback, c.channel, c.method])
+  try {
+    return canOffer(check) && facts(JSON.parse(review ?? '') as Check) === facts(check)
+  } catch {
+    return false
+  }
+}
+/** `anyWork`: Hermes waits for Bots, so work that came or went since the review doesn't change what was approved. */
+export async function runMaintenance(http: GatewayHttp, q: Job & { review?: string }, anyWork = false) {
   const profile = owner(q)
   if (q.operation === 'hermes-update') {
     const check = await checkUpdate(http, true)
-    if (!check.canApply || JSON.stringify(check) !== q.review)
+    if (anyWork ? !sameUpdate(check, q.review) : !check.canApply || JSON.stringify(check) !== q.review)
       throw Error('The available update changed. Review it again.')
   }
   const r = await http({
@@ -156,6 +273,12 @@ export async function runMaintenance(http: GatewayHttp, q: Job & { review?: stri
     body: q.operation === 'doctor' || q.operation === 'backup' ? {} : undefined,
     timeout: 30000,
   })
+  if (r.ok === false && q.operation === 'hermes-update')
+    throw new UpdateRefusal(
+      clean(r.message) || clean(r.error) || 'The gateway declined this request.',
+      string(r.error).slice(0, 80),
+      clean(r.update_command),
+    )
   if (r.ok === false) throw Error(clean(r.message) || 'The gateway declined this request.')
   if (r.name !== q.operation && !(r.name === undefined && r.ok === true))
     throw Error('The gateway did not confirm the operation. Check its status before retrying.')
@@ -166,8 +289,13 @@ export async function operationStatus(http: GatewayHttp, q: Run) {
   const update = q.operation === 'hermes-update'
   const expected = update ? actionId(q.actionId) : undefined
   if (update && q.actionId !== undefined && !expected) throw Error('Choose a valid update run.')
-  const unavailable = (reason: string) => ({
-    running: false, code: undefined, receipt: receipt(undefined), lines: [] as string[], reason,
+  const unavailable = (reason: string, lost = false) => ({
+    lost,
+    running: false,
+    code: undefined,
+    receipt: receipt(undefined),
+    lines: [] as string[],
+    reason,
     update: undefined,
   })
   let r
@@ -175,7 +303,7 @@ export async function operationStatus(http: GatewayHttp, q: Run) {
     r = await http({
       profile,
       path: '/api/actions/' + q.operation + '/status',
-      query: { lines: '30', ...(expected ? { action_id: expected } : {}) },
+      query: { lines: '2000', ...(expected ? { action_id: expected } : {}) },
       timeout: 10000,
     })
   } catch (error) {
@@ -187,7 +315,7 @@ export async function operationStatus(http: GatewayHttp, q: Run) {
   // Hermes reuses each action's log and PID slot across profiles. Never
   // present a later request's result as confirmation of the one we started.
   if (expected ? actionId(r.action_id) !== expected : q.pid && processId(r.pid) !== q.pid)
-    return unavailable('The gateway no longer identifies this run. Check its status on the host.')
+    return unavailable('The gateway no longer identifies this run. Check its status on the host.', true)
   const code = typeof r.exit_code === 'number' ? r.exit_code : undefined
   const lines: string[] = Array.isArray(r.lines) ? r.lines.filter((v) => typeof v === 'string') : []
   const begin = lines.findLastIndex((line) => line.startsWith('=== ' + q.operation + ' started '))
@@ -195,24 +323,36 @@ export async function operationStatus(http: GatewayHttp, q: Run) {
   const active = r.running === true && r.cancelling !== true && r.cancelled !== true
   const waiting = active && r.waiting_for_idle === true
   const work = update ? activity(r) : undefined
-  const result = receipt(update && id && record(r.receipt).action_id !== undefined &&
-    actionId(record(r.receipt).action_id) !== id ? undefined : r.receipt)
+  const result = receipt(
+    update && id && record(r.receipt).action_id !== undefined && actionId(record(r.receipt).action_id) !== id
+      ? undefined
+      : r.receipt,
+  )
   if (update && id && r.running !== true && r.cancelled !== true && code !== 0 && !result.stop)
     result.stop = await stopReason(http, id)
   return {
+    lost: false,
     running: r.running === true,
-    update: update ? {
-      id, waiting, work,
-      remaining: waiting ? count(r.wait_remaining_s) : undefined,
-      cancelling: r.cancelling === true,
-      cancelled: r.cancelled === true,
-      canCancel: !!id && active && r.can_cancel === true,
-      canForce: !!id && waiting && !!work?.count && !!work.revision,
-    } : undefined,
+    update: update
+      ? {
+          id,
+          waiting,
+          work,
+          remaining: waiting ? count(r.wait_remaining_s) : undefined,
+          cancelling: r.cancelling === true,
+          cancelled: r.cancelled === true,
+          canCancel: !!id && active && r.can_cancel === true,
+          canForce: !!id && waiting && !!work?.count && !!work.revision,
+        }
+      : undefined,
     code,
     reason: '',
     receipt: result,
-    lines: maskSecrets(lines.slice(Math.max(0, begin)).join('\n')).split('\n').filter(Boolean).slice(-30).map(clean),
+    lines: maskSecrets(lines.slice(Math.max(0, begin)).join('\n'))
+      .split('\n')
+      .filter(Boolean)
+      .slice(-2000)
+      .map(clean),
   }
 }
 
@@ -241,7 +381,11 @@ async function applyUpdateChange(http: GatewayHttp, q: UpdateChange) {
     if (!review.selectable || review.channel === requested || JSON.stringify(review) !== q.review)
       throw Error('The update channel changed. Review it again.')
     const reply = await http({
-      profile, path: '/api/hermes/update/channel', method: 'POST', body: { channel: requested }, timeout: 45000,
+      profile,
+      path: '/api/hermes/update/channel',
+      method: 'POST',
+      body: { channel: requested },
+      timeout: 45000,
     })
     if (reply.ok === false || channel(reply.channel) !== requested)
       throw Error('The gateway did not confirm the channel. Refresh before trying again.')
@@ -256,10 +400,17 @@ async function applyUpdateChange(http: GatewayHttp, q: UpdateChange) {
   if (q.action === 'cancel') {
     if (!state.canCancel) throw Error('This update can no longer be cancelled safely.')
     const reply = await http({
-      profile, path: '/api/hermes/update/cancel', method: 'POST', body: { action_id: id }, timeout: 30000,
+      profile,
+      path: '/api/hermes/update/cancel',
+      method: 'POST',
+      body: { action_id: id },
+      timeout: 30000,
     })
-    if (reply.ok !== true || reply.cancelled !== true ||
-        (reply.action_id !== undefined && actionId(reply.action_id) !== id))
+    if (
+      reply.ok !== true ||
+      reply.cancelled !== true ||
+      (reply.action_id !== undefined && actionId(reply.action_id) !== id)
+    )
       throw Error('Cancellation was not confirmed. Check the update status.')
     return { action: 'cancel' as const, pending: reply.pending_exit === true }
   }
@@ -268,10 +419,18 @@ async function applyUpdateChange(http: GatewayHttp, q: UpdateChange) {
   // This is never the initial update request. A capable gateway refuses
   // escalation after the named run stops waiting or is replaced.
   const reply = await http({
-    profile, path: '/api/hermes/update', method: 'POST',
-    body: { action_id: id, escalate: true, force: true }, timeout: 30000,
+    profile,
+    path: '/api/hermes/update',
+    method: 'POST',
+    body: { action_id: id, escalate: true, force: true },
+    timeout: 30000,
   })
-  if (reply.ok !== true || reply.forced !== true || actionId(reply.action_id) !== id || reply.name !== 'hermes-update')
+  if (
+    reply.ok !== true ||
+    reply.forced !== true ||
+    actionId(reply.action_id) !== id ||
+    reply.name !== 'hermes-update'
+  )
     throw Error('The gateway did not confirm stopping the work. Check update status.')
   return { action: 'force' as const }
 }

@@ -24,6 +24,52 @@ struct UsageWarmupTests {
         }
     }
 
+    private func noted(_ slug: String, _ note: String, usage: JSONValue? = nil, seen: JSONValue? = nil) -> ModelOptions {
+        var row: [String: JSONValue] = ["slug": .string(slug), "name": "Example provider", "authenticated": true,
+                                        "models": ["example-model"], "usage_note": .string(note),
+                                        "usage_pending": true]
+        if let usage { row["usage"] = usage }
+        if let seen { row["usage_seen"] = seen }
+        return ModelOptions(json: ["providers": [.object(row)]])
+    }
+
+    @Test func aProviderWithoutANumberSaysWhy() {
+        for (note, words) in [("rejected", "Key or sign-in rejected"), ("after_reply", "Shows after the next reply"),
+                              ("unreachable", "Couldn’t reach this provider"), ("failed", "Couldn’t read limits"),
+                              ("throttled", "Provider is limiting usage checks")] {
+            for slug in ["openrouter", "openai-codex", "anthropic"] {
+                let options = noted(slug, note)
+                #expect(UsageLimitsModel.blocks(options, currentProvider: "").first?.notes == [words])
+                #expect(!UsageCatchUp.needed(options))
+                #expect(!UsageLimitsModel.worthAskingAgain(options))
+                #expect(!SidebarUsage.hasPendingUsage(options.providers[0]))
+            }
+        }
+        let never = noted("zai", "unsupported")
+        #expect(UsageLimitsModel.blocks(never, currentProvider: "").isEmpty)
+        #expect(UsageLimitsModel.blocks(never, currentProvider: "zai").first?.notes == ["Doesn’t report limits"])
+        #expect(UsageLimitsModel.blocks(noted("zai", "something new"), currentProvider: "zai", settled: true).isEmpty)
+        let live = noted("openrouter", "failed", usage: ["windows": [["label": "Weekly", "used_percent": 40]]])
+        #expect(UsageLimitsModel.blocks(live, currentProvider: "").first?.notes.isEmpty == true)
+    }
+
+    @Test func oneOfSeveralLoginsShowsItsOlderReadingWithItsAge() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let accounts: JSONValue = ["accounts": [["id": "one", "label": "Work", "state": "unknown", "windows": []],
+                                                ["id": "two", "label": "Home", "state": "unknown", "windows": []]]]
+        let options = noted("anthropic", "after_reply", usage: accounts, seen: ["two": 7, "one": [
+            "as_of": .string(now.addingTimeInterval(-7200).ISO8601Format()),
+            "expires_at": .string(now.addingTimeInterval(3600).ISO8601Format()),
+            "windows": [["label": "Weekly", "used_percent": 40]]]])
+        let blocks = UsageLimitsModel.blocks(options, currentProvider: "", now: now)
+        #expect(blocks.map(\.notes) == [["Last read 2h ago"], [UsageLimitsModel.limitsUnavailable]])
+        #expect(blocks[0].gauges.first?.left == 0.6)
+        #expect(blocks[0].gauges.first?.stale == true)
+        // The login nobody could read isn't counted as used up.
+        #expect(SidebarUsage.rows(blocks).rows.first?.gauges.first?.left == 0.6)
+        #expect(UsageLimitsModel.blocks(options, currentProvider: "", now: now.addingTimeInterval(3600)).flatMap(\.gauges).isEmpty)
+    }
+
     @Test func unknownKeysClearPreviousGaugesEvenProvisionally() {
         let old = catalog("openrouter", usage: ["windows": [["label": "API key quota", "used_percent": 0]]])
         for usage: JSONValue? in [nil, .null, ["windows": [], "details": ["Credits balance: $12.34"]],

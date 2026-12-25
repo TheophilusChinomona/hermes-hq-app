@@ -95,6 +95,33 @@ test('a group request that needs a choice of jobs can only be denied from the gr
  assert.equal('elsewhere' in groupDecision(approval)!,false)
  assert.equal('elsewhere' in ask({kind:'command'}),false)
 })
+test('a job list on the group row prevents blanket approval and binds the reviewed decision',async()=>{
+ const jobs=[{index:1,name:'Morning brief',summary:'Monday'}]
+ const outer={...approval,jobs}
+ const review=groupDecision(outer)!
+ assert.equal(review.elsewhere,'jobs')
+ assert.equal(decisionAllowed(review,'once'),false)
+ assert.equal(decisionAllowed(review,'deny'),true)
+ for(const jobs of [true,[],[null]]){
+  const invalid=groupDecision({...approval,jobs})!
+  assert.equal(decisionAllowed(invalid,'once'),false)
+  assert.equal(decisionAllowed(invalid,'deny'),true)
+ }
+ assert.equal(decisionAllowed(groupDecision({...approval,jobs:null})!,'once'),true)
+ const onlyAllow=groupDecision({...outer,approval:{...approval.approval,choices:['once']}})!
+ assert.equal(decisionAllowed(onlyAllow,'deny'),false)
+ assert.equal(decisionAllowed(onlyAllow,'once'),false)
+ const {actions:svc,driver,calls}=actions()
+ driver.pending_actions=[outer]
+ await assert.rejects(svc.perform({id,action:'respond',choice:'once',review}),/changed/)
+ const both={...outer,approval:{...approval.approval,kind:'schedule',jobs}}
+ driver.pending_actions=[{...both,jobs:[{...jobs[0],summary:'Friday'}]}]
+ await assert.rejects(svc.perform({id,action:'respond',choice:'deny',review:groupDecision(both)!}),/changed/)
+ assert.equal(calls.some(c=>c.method==='groups.approve'),false)
+ driver.pending_actions=[outer]
+ await svc.perform({id,action:'respond',choice:'deny',review})
+ assert.deepEqual(calls.filter(c=>c.method==='groups.approve').map(c=>c.params.choice),['deny'])
+})
 test('a group request carries the facts and schedule title a chat shows, and a changed fact is a changed request',async()=>{
  const ask=(extra:object)=>({...approval,approval:{...approval.approval,...extra}})
  assert.equal(groupDecision(approval)!.facts,undefined)

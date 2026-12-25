@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import type RFB from '@novnc/novnc'
 import { ClipboardPaste, Eye, Hand, Monitor, RefreshCw, ZoomIn, ZoomOut, Keyboard } from 'lucide-react'
@@ -8,11 +9,15 @@ import { toast, get, modal } from '../store'
 import { ScreenKeyboard } from './ScreenKeyboard'
 import './display.css'
 import { useLiveTool } from '../liveTools'
+import { useKeepAwake } from '../keepAwake'
 import { Button, Dialog, Spinner } from './ui'
 
 import { cutText, displayText, sendChord } from '../shared/displayKeys'
 import { Gallery } from './DisplayHistory'
 import { DisplayChannel } from './DisplayChannel'
+import { ScreenNotes, useMacScreen } from './ScreenNotes'
+import { CloudScreen, useCloudScreen } from './CloudScreen'
+import { openScreenSetup } from '../screenSetup'
 
 export function Screen({ bot }: { bot: Bot }) {
   const viewport = useRef<HTMLDivElement>(null)
@@ -30,10 +35,14 @@ export function Screen({ bot }: { bot: Bot }) {
   const [ready, setReady] = useState(false),
     [error, fail] = useState(''),
     [busy, working] = useState(false)
+  const [mac, isMac] = useState(false)
+  const health = useMacScreen(bot.id, ready && mac)
+  const small = useCloudScreen(bot.id, !!error)
   useLiveTool('screen', !error, () => {
     channel.current?.close()
     if (get().modal === 'screen') modal()
   })
+  useKeepAwake('screen', ready)
   useEffect(() => {
     const wire = new DisplayChannel()
     channel.current = wire
@@ -47,6 +56,7 @@ export function Screen({ bot }: { bot: Bot }) {
     confirmForce(false)
     reviewPaste(undefined)
     lease.current = { mac: false }
+    isMac(false)
     working(false)
     const root = viewport.current!
     const closed = (message: string) => {
@@ -65,6 +75,7 @@ export function Screen({ bot }: { bot: Bot }) {
           confirmForce(false)
           lease.current = { mac: !!packet.mac, epoch: packet.epoch }
         }
+        isMac(!!packet.mac)
         assign(packet.owner)
         if (packet.owner !== 'you') keyboard(false)
         rfb.viewOnly = packet.owner !== 'you'
@@ -114,10 +125,10 @@ export function Screen({ bot }: { bot: Bot }) {
     scale(next)
     requestAnimationFrame(() => el.scrollTo(x, y))
   }
-  async function computer() {
-    if (!window.hq.utility) return modal('computer', bot.id)
+  async function computer(setup = false) {
+    if (!window.hq.utility) return setup ? openScreenSetup(bot.id) : modal('computer', bot.id)
     // Setup drafts and their attachments belong to the main window.
-    await window.hq.windowAction({ action: 'focusOwner', intent: { type: 'computer', profile: bot.id } })
+    await window.hq.windowAction({ action: 'focusOwner', intent: { type: 'computer', profile: bot.id, setup } })
     modal()
   }
   async function clipboard() {
@@ -189,10 +200,12 @@ export function Screen({ bot }: { bot: Bot }) {
         </div>
         {!ready && (
           <div className="screen-placeholder" role="status">
-            {error ? (
+            {error && small ? (
+              <CloudScreen name={bot.name} />
+            ) : error ? (
               <>
                 <Monitor size={32} />
-                <span>{error}</span>
+                <span>{errorWords(error)}</span>
                 <button className="secondary" onClick={() => showHistory(true)}>
                   {uiText("Latest screenshots")}
                 </button>
@@ -264,6 +277,7 @@ export function Screen({ bot }: { bot: Bot }) {
           </div>
         </Dialog>
       )}
+      {ready && mac && <ScreenNotes profile={bot.id} mac={health} setup={() => void computer(true).catch(toast)} />}
       {keys && owner === 'you' && ready && <ScreenKeyboard viewer={viewer} />}
       <div className="screen-controls">
         {owner === 'you' ? <Hand size={16} /> : <Eye size={16} />}
@@ -332,7 +346,7 @@ export function Screen({ bot }: { bot: Bot }) {
           onClick={() => reload((v) => v + 1)}
         />
         <button
-          disabled={busy || !ready || owner === 'another'}
+          disabled={busy || !ready || owner === 'another' || owner === 'bot' && health?.inputReady === false}
           className={owner === 'you' ? 'primary' : 'secondary'}
           onClick={() => void control()}
         >

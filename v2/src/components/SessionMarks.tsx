@@ -37,8 +37,10 @@ export function ChatColor({ id }: { id: string }) {
 // Match PhoneProjectHeader's UTF-8 hash so sorting or filtering never changes the folder.
 const folderTones = ['blue', 'indigo', 'orange', 'teal', 'purple']
 const utf8 = new TextEncoder()
-export function ProjectLook({ id }: { id: string }) {
-  const look = useHQ((s) => record(s.prefs.sessionPrefs.projectLooks)[id])
+// `look` is one that is still being chosen.
+export function ProjectLook({ id, look: draft }: { id: string; look?: Record<string, unknown> }) {
+  const saved = useHQ((s) => record(s.prefs.sessionPrefs.projectLooks)[id])
+  const look = draft ?? saved
   const { emoji, symbol, color } = record(look)
   if (string(emoji)) return <span className="project-mark">{string(emoji)}<ColorDot value={color} /></span>
   const ink = sessionColor(color)

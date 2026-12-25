@@ -10,11 +10,15 @@ import { PrivateRecord, type SecureCipher } from './privateRecord'
 
 const root = '/api/plugins/hermes-hq-push'
 const kinds = { turnDone: 'replies', approval: 'approvals', input: 'questions' } as const
+// An add-on names the kinds it can also send to a Mac. An older one sends neither.
+const extras = ['outside', 'task'] as const
+type Extra = (typeof extras)[number]
 const digest = (v: string | Buffer) => createHash('sha256').update(v).digest('hex')
 const kid = (key: string) => digest(Buffer.from(key, 'base64')).slice(0, 16)
 const bot = (value: string) => /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value)
 const macTopics = new Set(['com.hqbot.preview2.mac', 'com.hqbot.desktop'])
-const unavailable = 'This gateway needs a Mac push add-on configured for this app.'
+export const pushUnavailable = 'This gateway needs a Mac push add-on configured for this app.'
+const unavailable = pushUnavailable
 const unconfirmed = 'Push registration could not be confirmed. Local alerts are still available.'
 const removal = 'The gateway has not confirmed removal. It may still send alerts. Reconnect to try again.'
 const allowed = 'Allow notifications for this app in System Settings, then try again.'
@@ -23,7 +27,7 @@ type Rules = {
   projectNotify?: {profile:string; session:string}[]
   profiles: Record<string, number>
   generations: Record<string, string>
-  kinds: Record<keyof typeof kinds, boolean>
+  kinds: Record<keyof typeof kinds, boolean> & Partial<Record<Extra, boolean>>
 }
 type Subscription = Rules & {
   gateway: string
@@ -32,9 +36,13 @@ type Subscription = Rules & {
   device: string
   seal: string
   enabled: boolean
+  /** False until the gateway has answered. Older records have none and were confirmed. */
+  confirmed?: boolean
   profile: string
+  /** The extra kinds this gateway's add-on said it sends to a Mac. */
+  carries?: Extra[]
 }
-export type MacPushStatus = { opened: number; unreadable: number; enabled: boolean; active: boolean; pending: boolean; detail: string }
+export type MacPushStatus = { opened: number; unreadable: number; enabled: boolean; active: boolean; pending: boolean; detail: string; supported?: boolean }
 export type PushNative = {
   pushTopic(): string
   pushPermission(ask: boolean): Promise<'unavailable' | 'allowed' | 'ask' | 'denied'>
@@ -43,6 +51,7 @@ export type PushNative = {
   register(): Promise<string>
   unregister(): void
 }
+export type PushContext = Context
 type Context = {
   gateway: string
   scope: string
@@ -63,6 +72,7 @@ function valid(value: unknown): value is Subscription[] {
       macTopics.has(e.topic) &&
       bot(e.profile) &&
       typeof e.enabled === 'boolean' &&
+      (e.confirmed === undefined || typeof e.confirmed === 'boolean') &&
       /^[0-9a-f-]{36}$/.test(e.device) &&
       typeof e.seal === 'string' &&
       Buffer.from(e.seal, 'base64').length === 32 &&
@@ -77,7 +87,9 @@ function valid(value: unknown): value is Subscription[] {
           Object.hasOwn(e.generations, name) &&
           typeof e.generations[name] === 'string',
       ) &&
-      Object.keys(kinds).every((k) => typeof record(e.kinds)[k] === 'boolean'),
+      Object.keys(kinds).every((k) => typeof record(e.kinds)[k] === 'boolean') &&
+      extras.every((k) => ['boolean', 'undefined'].includes(typeof record(e.kinds)[k])) &&
+      (e.carries === undefined || (Array.isArray(e.carries) && e.carries.every((k) => extras.includes(k)))),
   )
 }
 function configuration(state: GatewaySnapshot, context: Context) {
@@ -99,13 +111,19 @@ function configuration(state: GatewaySnapshot, context: Context) {
     .map(({profile, session}) => ({profile, session})) : []
   const enabled = (c: Category) =>
     notifications === true && Array.isArray(disabledAlerts) && !disabledAlerts.includes(c)
+  const own = { turnDone: enabled('replies'), approval: enabled('approvals'), input: enabled('questions') }
+  const any = Object.values(own).some(Boolean)
   return {
     profiles: Object.fromEntries(profiles),
     projectNotify,
     generations: Object.fromEntries(generations),
-    kinds: { turnDone: enabled('replies'), approval: enabled('approvals'), input: enabled('questions') },
+    // The extra kinds join a registration. They never start or keep one alone.
+    kinds: { ...own, outside: any && state.alerts.outside !== false, task: any && enabled('tasks') },
   } satisfies Rules
 }
+/** An outside chat is covered only by an add-on that says it alerts a Mac about them. */
+const carried = (entry: Subscription, notice: Notice) =>
+  !notice.outside || (!!entry.kinds.outside && !!entry.carries?.includes('outside'))
 function decrypt(key: string, seal: Record<string, unknown>) {
   const raw = string(seal.box)
   if (seal.v !== 1 || !raw || raw.length > 6000 || seal.kid !== kid(key)) return
@@ -148,6 +166,40 @@ export class MacPush {
     return this.all().find(
       (e) => e.gateway === context.gateway && e.scope === context.scope && e.topic === this.topic,
     )
+  }
+  /** Whether Apple push already announces this for a gateway without a window. */
+  delivers(context: Pick<Context, 'gateway' | 'scope'>, notice: Notice) {
+    const entry = this.get(context)
+    return !!entry?.enabled && entry.confirmed !== false && !!notice.category && carried(entry, notice) && Object.hasOwn(entry.profiles, notice.profile) &&
+      Object.entries(kinds).some(([key, name]) => name === notice.category && entry.kinds[key as keyof typeof kinds])
+  }
+  /** The saved registration of one gateway, without its keys. */
+  registration(context: Pick<Context, 'gateway' | 'scope'>) {
+    const entry = this.get(context)
+    return entry && { enabled: entry.enabled, confirmed: entry.confirmed !== false }
+  }
+  /** Alerts clicked on this Mac, from every gateway. */
+  totals() {
+    let opened = 0, unreadable = 0
+    for (const counts of this.counts.values()) { opened += counts.opened; unreadable += counts.unreadable }
+    return { opened, unreadable }
+  }
+  private accepts(info: Record<string, unknown>) {
+    return info.ok === true && info.seal === true && Array.isArray(info.macPushTopics) &&
+      info.macPushTopics.includes(this.topic)
+  }
+  /** Whether a gateway has an add-on that can alert this app. Shares nothing with it. */
+  async supports(http: GatewayHttp, profiles: Record<string, number>) {
+    const names = Object.keys(profiles)
+    const profile = names.includes('default') ? 'default' : names[0]
+    if (!profile) throw Error('Connect to your gateway first.')
+    try {
+      return this.accepts(await http({ profile, path: root + '/status', timeout: 10000 }))
+    } catch (error) {
+      // No add-on answers with 404. Another failure says nothing about it.
+      if ((error as { status?: number }).status !== 404) throw error
+      return false
+    }
   }
   private save(entry: Subscription, erase = false) {
     const next = this.all().filter((e) => e.gateway !== entry.gateway)
@@ -253,15 +305,18 @@ export class MacPush {
       const profile = string(dispatch.profile),
         sid = string(dispatch.session)
       const kind = string(dispatch.kind) as keyof typeof kinds
+      // A task alert names its task, which can have no chat.
+      const task = string(dispatch.kind) === 'task' ? string(dispatch.request) : ''
+      if (/[\x00-\x1f\x7f]/.test(task) || task.length > 512) return false
       if (
-        !Object.hasOwn(kinds, kind) ||
+        !(Object.hasOwn(kinds, kind) || (string(dispatch.kind) === 'task' && task)) ||
         !entry.kinds[kind] ||
-        !sid ||
+        (!sid && !task) ||
         sid.length > 2048 ||
         /[\x00-\x1f\x7f]/.test(sid) ||
         !Object.hasOwn(entry.profiles, profile) ||
         (kind === 'turnDone' && entry.projectNotify?.some(m => m.profile === profile && m.session === sid)) ||
-        entry.profiles[profile] > now
+        (kind === 'turnDone' && entry.profiles[profile] > now)
       )
         return false
       const id = digest(string(seal.box))
@@ -271,9 +326,8 @@ export class MacPush {
       counts.opened++
       this.open(entry.gateway, {
         profile,
-        sid,
+        ...(task ? { task, category: 'tasks' } : { sid, category: kinds[kind] }),
         generation: entry.generations[profile],
-        category: kinds[kind],
       })
       return true
     } catch {
@@ -346,7 +400,7 @@ export class MacPush {
         if (before && intent === undefined) return this.remove(before, http)
         throw Error('Connect to your gateway first.')
       }
-      if (!alerts || (!before && !Object.values(rules.kinds).some(Boolean)))
+      if (!alerts || (!before && !Object.keys(kinds).some((kind) => rules.kinds[kind as keyof typeof kinds])))
         throw Error('Enable reply, approval or question alerts first.')
       const profile = Object.hasOwn(rules.profiles, 'default') ? 'default' : Object.keys(rules.profiles)[0]
       const verify = () => {
@@ -354,15 +408,11 @@ export class MacPush {
         if (!online || !context.writable() || preferences !== rules || !alerts) throw Error(changed)
       }
       verify()
-      const info = await http({ profile, path: root + '/status', timeout: 10000 })
+      const info = await http({ profile, path: root + '/status', timeout: 10000 }).catch((error) => {
+        throw (error as { status?: number }).status === 404 ? Error(unavailable) : error
+      })
       verify()
-      if (
-        info.ok !== true ||
-        info.seal !== true ||
-        !Array.isArray(info.macPushTopics) ||
-        !info.macPushTopics.includes(this.topic)
-      )
-        throw Error(unavailable)
+      if (!this.accepts(info)) throw Error(unavailable)
       if (rules.projectNotify?.length && (info.macProjectNotify !== true || rules.projectNotify.length > 2000)) {
         // An old add-on ignores unknown fields. Remove the stale subscription
         // instead of leaving it active with the previous, louder rules.
@@ -388,6 +438,8 @@ export class MacPush {
             ? before.seal
             : randomBytes(32).toString('base64'),
         enabled: true,
+        confirmed: before?.enabled ? before.confirmed !== false : false,
+        carries: Array.isArray(info.macKinds) ? extras.filter((kind) => (info.macKinds as unknown[]).includes(kind)) : [],
       }
       // Persist before PUT. If the connection drops after the gateway writes,
       // retry or removal always addresses the same registration.
@@ -407,11 +459,13 @@ export class MacPush {
           previews: false,
           macProfiles: rules.profiles,
           projectNotify: rules.projectNotify,
-          kinds: { ...rules.kinds, task: false, outside: false },
+          kinds: rules.kinds,
         },
       })
       verify()
       if (result.ok !== true) throw Error(unconfirmed)
+      entry.confirmed = true
+      this.save(entry)
       this.local(gateway, entry)
     }
     const update = (intent?: boolean) =>
@@ -445,6 +499,13 @@ export class MacPush {
     this.refreshers.set(gateway, refresh)
     return {
       state,
+      /** Ask before sharing a token whether this gateway can use one. */
+      check: async (): Promise<MacPushStatus> => {
+        check()
+        if (!online || !preferences) throw Error('Connect to your gateway first.')
+        const supported = await this.supports(http, preferences.profiles)
+        return { ...state(), supported }
+      },
       set: async (enabled: boolean) => {
         if (typeof enabled !== 'boolean') throw Error(changed)
         await update(enabled)
@@ -472,12 +533,15 @@ export class MacPush {
           !entry ||
           entry.scope !== scope ||
           notice.test ||
+          // A call, a browser or an update waits on this Mac. The gateway knows nothing to push.
+          notice.open ||
           !notice.category ||
           !notice.sid ||
           this.os.localPush()
         )
           return false
         return (
+          carried(entry, notice) &&
           Object.hasOwn(entry.profiles, notice.profile) &&
           entry.profiles[notice.profile] <= Date.now() &&
           Object.entries(kinds).some(

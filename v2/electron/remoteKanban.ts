@@ -1,5 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import type { AgentOps, BoardInfo, CardEstimate, TaskDetail, TaskInfo } from '../src/shared/agent'
+import type { CardProblem } from '../src/shared/kanbanCare'
 import type { ChatCard } from '../src/shared/kanbanCards'
 import { record, string } from '../src/shared/identity'
 import { maskSecrets } from '../src/shared/maskSecrets'
@@ -33,6 +34,25 @@ function boardTasks(payload: Row, archived: boolean): Row[] {
   return out
 }
 
+// The run under way, or when the card first started on an older gateway.
+const started = (task: Row) => num(task.current_run_started_at) || num(task.started_at) || null
+
+const actionKinds = ['reclaim', 'unblock', 'cli_hint'] as const
+export function cardProblems(value: unknown): CardProblem[] {
+  return rows(value).slice(0, 20).map((d) => ({
+    severity: d.severity === 'error' || d.severity === 'critical' ? 'error' as const : 'warning' as const,
+    title: safe(d.title, 200),
+    detail: safe(typeof d.detail === 'string' ? d.detail : d.detail == null ? '' : JSON.stringify(d.detail), 4000),
+    count: Math.max(1, Math.trunc(num(d.count, 1))),
+    actions: rows(d.actions).flatMap((action) => {
+      const kind = actionKinds.find((k) => k === action.kind)
+      if (!kind) return []
+      const command = safe(record(action.payload).command, 1000)
+      return [{ kind, label: safe(action.label, 120) || kind, ...(command && { command }) }]
+    }).slice(0, 6),
+  })).filter((d) => d.title || d.detail)
+}
+
 function projectTaskInfo(task: Row): TaskInfo {
   return {
     id: string(task.id),
@@ -42,9 +62,14 @@ function projectTaskInfo(task: Row): TaskInfo {
     assignee: string(task.assignee) || null,
     body: safe(task.body, 2200) || null,
     result: safe(task.result, 1000) || null,
+    ...(task.block_kind ? { blockKind: string(task.block_kind).slice(0, 40) } : {}),
+    ...(started(task) ? { startedAt: started(task) } : {}),
   }
 }
 
+// These move on their own while a card is open: its age, and the signs of life of the Bot working on it.
+const steady = ({ age: _age, last_heartbeat_at: _beat, claim_expires: _claim, ...task }: Row) => task
+const refusedMove = 'Hermes does not allow that move from the card’s current stage. Check what it depends on, or move it to Ready first.'
 const moveLanes = new Set(['ready', 'triage', 'todo', 'review'])
 const archiveLanes = new Set(['done', 'blocked', 'scheduled', 'review', 'ready', 'triage', 'todo'])
 
@@ -156,6 +181,17 @@ export function remoteKanban(
     await json(profile, '/dispatch', 'POST', board ? { board } : undefined, {}).catch(() => {})
   }
 
+  // The default Bot rarely changes. Read it at most once a minute, and say nothing when it cannot be read.
+  let settings: { identity: string; at: number; fallback?: string } | undefined
+  async function defaultBot(profile: string) {
+    const identity = ensureOwner(profile)
+    if (settings?.identity === identity && Date.now() - settings.at < 60_000) return settings.fallback
+    const raw = await json(profile, '/orchestration').catch(() => undefined)
+    const fallback = raw && string(raw.default_assignee).trim()
+    settings = { identity, at: Date.now(), fallback }
+    return fallback
+  }
+
   async function readBoardInfo(profile: string, choice: string | undefined, archived: boolean, offset: number): Promise<BoardInfo> {
     const identity = ensureOwner(profile)
     const listed = await json(profile, '/boards')
@@ -168,6 +204,7 @@ export function remoteKanban(
       ...(slug !== 'default' ? { board: slug } : {}),
       ...(archived ? { include_archived: 'true' } : {}),
     })
+    const fallback = await defaultBot(profile)
     const all = boardTasks(raw, archived)
     const page = all.slice(offset, offset + 500)
     const instance = digest(identity, 'board-instance', slug)
@@ -180,6 +217,7 @@ export function remoteKanban(
       writable: writable(),
       revision,
       more: all.length > offset + 500,
+      ...(fallback !== undefined && { fallback }),
     }
   }
 
@@ -190,6 +228,7 @@ export function remoteKanban(
     const logRes = await json(profile, `/tasks/${seg(tid)}/log`, 'GET', { ...(query ?? {}), tail: '20000' }).catch(
       () => ({ content: '' }),
     )
+    const fallback = await defaultBot(profile)
     const task = record(raw.task)
     const comments = rows(raw.comments)
     const events = rows(raw.events)
@@ -200,9 +239,9 @@ export function remoteKanban(
     const parentIds = new Set(Array.isArray(links.parents) ? links.parents.map(string) : [])
     const childIds = new Set(Array.isArray(links.children) ? links.children.map(string) : [])
     const revision = digest(identity, `task-rev:${board}:${tid}`, [
-      task,
+      steady(task),
       comments.length,
-      events.at(-1)?.id,
+      events.findLast((event) => event.kind !== 'heartbeat')?.id,
       attachments.map((a) => a.id),
       runs.length,
     ])
@@ -228,6 +267,18 @@ export function remoteKanban(
       restoreLane: priorLane(events, task),
       skills: Array.isArray(task.skills) ? task.skills.map(string).filter(Boolean) : [],
       goalMode: task.goal_mode === true,
+      problems: cardProblems(task.diagnostics),
+      lastError: safe(task.last_failure_error, 4000),
+      ...(task.block_kind ? { blockKind: string(task.block_kind).slice(0, 40) } : {}),
+      startedAt: started(task),
+      ...(num(task.created_at) > 0 && { createdAt: num(task.created_at) }),
+      ...(string(task.created_by) && { createdBy: safe(task.created_by, 80) }),
+      ...(num(task.completed_at) > 0 && { completedAt: num(task.completed_at) }),
+      ...(num(task.consecutive_failures) > 0 && { failures: Math.trunc(num(task.consecutive_failures)) }),
+      ...(string(task.model_override) && { model: safe(task.model_override, 120) }),
+      ...(string(task.reasoning_effort) && { effort: safe(task.reasoning_effort, 40) }),
+      ...(string(task.workspace_path) && { workspace: safe(task.workspace_path, 1000) }),
+      ...(fallback !== undefined && { fallback }),
       parents: linkTasks.filter((t) => parentIds.has(string(t.id))).map(projectTaskInfo),
       children: linkTasks.filter((t) => childIds.has(string(t.id))).map(projectTaskInfo),
       events: events.slice(-100).map((e) => ({
@@ -307,6 +358,10 @@ export function remoteKanban(
             body = q.create.body.trim()
           if (!title || title.length > 240 || body.length > 32000 || hasSecret(title) || hasSecret(body))
             throw Error('Choose a writable board and omit credentials.')
+          const parents = q.create.parents ?? []
+          if (!Array.isArray(parents) || parents.length > 40 || new Set(parents).size !== parents.length ||
+              parents.some((id) => typeof id !== 'string' || !validTaskId(id)))
+            throw Error('Check the selected dependencies.')
           const created = await json(
             q.profile,
             '/tasks',
@@ -320,7 +375,7 @@ export function remoteKanban(
               triage: q.create.lane !== 'ready',
               goal_mode: q.create.goalMode === true,
               skills: q.create.skills?.length ? q.create.skills : undefined,
-              parents: q.create.parents ?? [],
+              parents,
               idempotency_key: `hq-bot:${q.create.id}`,
             },
           )
@@ -362,8 +417,10 @@ export function remoteKanban(
         const activeAction =
           currentStatus !== 'archived' &&
           (c.action === 'comment' ||
+            c.action === 'delete' ||
             c.action === 'reclaim' ||
             c.action === 'attach' ||
+            (currentStatus === 'running' && ['assign', 'move', 'block', 'complete'].includes(c.action)) ||
             (currentStatus !== 'running' && !rawTask.claim_lock))
         if (!archivedAction && !activeAction)
           throw Error('This task is running or archived. Refresh after the worker finishes.')
@@ -375,6 +432,13 @@ export function remoteKanban(
             throw Error('Enter a short note without credentials.')
           return text
         }
+        // Hermes answers 409 for a stage it won't move to from here, and for a card that changed. Say which it was.
+        const setStatus = (body: Record<string, string>) =>
+          json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, body).catch(async (error: unknown) => {
+            const now = await readTaskDetail(q.profile, board, q.id).catch(() => undefined)
+            throw now?.detail.revision === detail.revision && error instanceof Error && /^The task changed/.test(error.message)
+              ? Error(refusedMove) : error
+          })
         if (c.action === 'comment') {
           const text = checkNote(c.text)
           await json(q.profile, `/tasks/${seg(q.id)}/comments`, 'POST', query, { body: text })
@@ -407,7 +471,7 @@ export function remoteKanban(
             current: () => (owner('default') ?? owner(q.profile)) === identity,
           })
         } else if (c.action === 'delete') {
-          if (currentStatus !== 'archived') throw Error('Archive this card before deleting it.')
+          if (currentStatus !== 'archived' && c.from !== currentStatus) throw Error('Archive this card before deleting it.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'DELETE', query)
           return { ...detail, status: 'deleted', filesLeft: false }
         } else if (c.action === 'edit') {
@@ -437,12 +501,16 @@ export function remoteKanban(
           })
           await nudge(q.profile, board)
         } else if (c.action === 'assign') {
-          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { assignee: c.assignee || '' })
+          // A running card is taken from its worker first, as on the iPhone.
+          if (currentStatus === 'running')
+            await json(q.profile, `/tasks/${seg(q.id)}/reassign`, 'POST', query, { profile: c.assignee || '', reclaim_first: true })
+          else await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { assignee: c.assignee || '' })
           await nudge(q.profile, board)
         } else if (c.action === 'move') {
           if (!moveLanes.has(c.lane) || c.lane === currentStatus) throw Error('Choose a different stage.')
-          if (currentStatus === 'review' && c.lane !== 'ready') throw Error('Return a review to Ready first.')
-          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: c.lane })
+          if (currentStatus === 'review' && c.lane === 'todo') throw Error('Return a review to Ready first.')
+          if (currentStatus === 'running' && c.lane === 'review') throw Error('Choose a different stage.')
+          await setStatus({ status: c.lane })
           await nudge(q.profile, board)
         } else if (c.action === 'requeue') {
           const text = checkNote(c.text)
@@ -450,17 +518,17 @@ export function remoteKanban(
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
           await nudge(q.profile, board)
         } else if (c.action === 'block') {
-          if (currentStatus !== 'ready') throw Error('Choose a ready task.')
+          if (currentStatus === 'blocked') throw Error('Choose a different stage.')
           const text = checkNote(c.text)
-          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'blocked', reason: text })
+          await setStatus({ status: 'blocked', block_reason: text })
         } else if (c.action === 'unblock') {
           if (currentStatus !== 'blocked' && currentStatus !== 'scheduled') throw Error('Choose a blocked task.')
           await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'ready' })
           await nudge(q.profile, board)
         } else if (c.action === 'complete') {
-          if (!['blocked', 'ready', 'review'].includes(currentStatus)) throw Error('Choose an unfinished task.')
+          if (currentStatus === 'done') throw Error('Choose an unfinished task.')
           const text = checkNote(c.text)
-          await json(q.profile, `/tasks/${seg(q.id)}`, 'PATCH', query, { status: 'done', result: text })
+          await setStatus({ status: 'done', result: text })
           await nudge(q.profile, board)
         } else if (c.action === 'archive') {
           if (!archiveLanes.has(currentStatus) || (currentStatus !== 'done' && c.from !== undefined && c.from !== currentStatus))

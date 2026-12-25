@@ -4,9 +4,10 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { BotTransfer, savedGateway, transferOffer } from '../electron/botTransfer'
 import type { Hermes } from '../electron/gateway'
 import type { GatewayHttp } from '../electron/gatewayHttp'
-import { readGatewayVersion } from '../electron/gatewayVersions'
 import { jobExtras } from '../electron/jobExtras'
 import { geminiModels, liveAccess, saveLiveAccess } from '../electron/liveAccess'
+import { liveVoiceChoice } from '../electron/liveVoiceChoice'
+import { hermesVersion } from '../electron/maintenance'
 import { remoteJob } from '../electron/remoteJobs'
 import type { AuthenticatedFetch } from '../electron/remoteTransport'
 import { safetyRules } from '../electron/safetyRules'
@@ -36,9 +37,7 @@ export async function checkHermesRelease(
   }
 
   await part('the version and update check', async () => {
-    const row = await readGatewayVersion('library', fetch)
-    assert.equal(row.problem, undefined)
-    assert.match(row.version ?? '', /^1\.1\./)
+    assert.match((await hermesVersion(api)) ?? '', /^1\.1\./)
   })
 
   await part('tool rules and safety settings', async () => {
@@ -84,8 +83,11 @@ export async function checkHermesRelease(
     assert.equal(paid?.model, 'gpt-live-1.2')
     const gemini = await liveAccess(api, { profile, engine: 'gemini-live' })
     assert.ok(gemini?.gemini, 'Gemini Live should be offered')
-    const saved = await saveLiveAccess(api, { profile, engine: 'gemini-live', gemini: { voice: 'Puck', pace: 'patient', search: true } })
-    assert.deepEqual({ ...saved?.gemini, model: '' }, { voice: 'Puck', pace: 'patient', search: true, model: '' })
+    const saved = await saveLiveAccess(api, { profile, engine: 'gemini-live', gemini: { pace: 'patient', search: true } })
+    assert.deepEqual({ ...saved?.gemini, model: '' }, { pace: 'patient', search: true, model: '' })
+    const voice = liveVoiceChoice(api, owner)
+    await voice({ profile, engine: 'gemini-live', voice: 'Puck' })
+    assert.equal((await voice({ profile, engine: 'gemini-live' })).voice, 'Puck')
     assert.deepEqual(await geminiModels(api, { profile }), [], 'No key is saved here')
   })
 

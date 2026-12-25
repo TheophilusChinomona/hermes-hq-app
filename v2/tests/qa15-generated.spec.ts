@@ -261,11 +261,19 @@ test('page snapshots are inert and inline video is scoped to its chat and explic
   await page.getByRole('button', { name: 'Close page preview' }).press('Enter')
   await expect(snapshot).toHaveCount(0)
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-  await page.getByRole('button', { name: 'Preview video in chat' }).press('Enter')
-  const player = page.locator('.inline-attachment-content video')
+  // A video waits for Play, and one press starts it right in the reply.
+  const card = page.locator('.video-card')
+  await expect(card.locator('video, .video-card-poster, .video-card-length')).toHaveCount(0)
+  await expect(card.locator('.video-card-open small')).toHaveText('WEBM')
+  await card.getByRole('button', { name: 'Play video', exact: true }).press('Enter')
+  const player = card.locator('video')
   await expect
-    .poll(() => player.evaluate((e: HTMLVideoElement) => [e.videoWidth, e.videoHeight, e.paused, e.controls]))
-    .toEqual([192, 108, true, true])
+    .poll(() =>
+      player.evaluate((e: HTMLVideoElement) => [e.videoWidth, e.videoHeight, e.played.length, e.controls]),
+    )
+    .toEqual([192, 108, 1, true])
+  await player.evaluate((e: HTMLVideoElement) => e.pause())
+  await expect(card.locator('.video-card-open small')).toHaveText(/^WEBM · 0:\d\d · \d+ KB$/)
   await player.scrollIntoViewIfNeeded()
   await page.screenshot({ path: info.outputPath('inline-video-dark.png'), scale: 'css' })
   const url = await player.evaluate((e: HTMLVideoElement) => e.src)
@@ -294,6 +302,20 @@ test('page snapshots are inert and inline video is scoped to its chat and explic
   await page.locator('.bot-button[data-profile="jasper"]').click()
   await expect(input).toHaveValue('Keep this draft')
   await expect(page.locator('.inline-attachment-content')).toHaveCount(0)
+  // Back in the chat, the card keeps its picture and length without reading the video again.
+  await expect(card.locator('video')).toHaveCount(0)
+  await expect(card.locator('.video-card-length')).toHaveText(/^0:\d\d$/)
+  await expect
+    .poll(() =>
+      card.locator('.video-card-poster').evaluate((e: HTMLImageElement) => [e.naturalWidth, e.naturalHeight]),
+    )
+    .toEqual([192, 108])
+  await page.screenshot({ path: info.outputPath('video-card-dark.png'), scale: 'css' })
+  await card.getByRole('button', { name: /^Open video in player/ }).press('Enter')
+  const viewer = page.getByRole('dialog', { name: 'Finish.webm' })
+  await expect(viewer.locator('video')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
   expect(requests).toEqual([])
   expect(server.calls.filter((c) => c.method === 'prompt.submit')).toEqual([])
 })

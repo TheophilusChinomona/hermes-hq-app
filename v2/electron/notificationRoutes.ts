@@ -9,7 +9,9 @@ import {
   noticeKey,
   fingerprint,
   type Category,
+  noticeTargets,
   type Notice,
+  type NoticeTarget,
   type ClearNotices,
 } from '../src/shared/notifications'
 
@@ -21,6 +23,9 @@ type Target = {
   sid?: string
   task?: string
   delivery?: boolean
+  mail?: boolean
+  open?: NoticeTarget
+  item?: string
   category: Category
 }
 type Entry = Target & {
@@ -58,6 +63,9 @@ function valid(value: unknown): value is Entry[] {
         (e.sid === undefined || stringField(e.sid, 2048)) &&
         (e.task === undefined || stringField(e.task)) &&
         (e.delivery === undefined || typeof e.delivery === 'boolean') &&
+        (e.mail === undefined || typeof e.mail === 'boolean') &&
+        (e.open === undefined || noticeTargets.includes(e.open)) &&
+        (e.item === undefined || stringField(e.item)) &&
         Object.hasOwn(categories, e.category) &&
         Number.isSafeInteger(e.at) &&
         Number.isSafeInteger(e.expires) &&
@@ -65,7 +73,7 @@ function valid(value: unknown): value is Entry[] {
     )
   )
 }
-export type RestoredAlert = Pick<Target, 'profile' | 'sid' | 'task' | 'delivery' | 'generation' | 'category'>
+export type RestoredAlert = Pick<Target, 'profile' | 'sid' | 'task' | 'delivery' | 'mail' | 'open' | 'item' | 'generation' | 'category'>
 type Context = { gateway: string; scope: string; generation: (profile: string) => string }
 export type AlertRouteBook = ReturnType<NotificationRoutes['bind']>
 
@@ -169,6 +177,9 @@ export class NotificationRoutes {
           sid: n.sid,
           task: n.task,
           delivery: n.delivery,
+          mail: n.mail,
+          ...(n.open ? { open: n.open } : {}),
+          ...(n.item ? { item: n.item } : {}),
           category: noticeCategory(n),
           eventId: n.eventId ? digest(n.eventId) : undefined,
           id: 'hq.notice.' + randomUUID(),
@@ -200,10 +211,11 @@ export class NotificationRoutes {
     const row = this.rows.find((r) => r.id === id)
     if (!row) return false
     this.drop((r) => r === row)
-    const { gateway, scope, profile, sid, category, task, delivery, generation, expires } = row
+    const { gateway, scope, profile, sid, category, task, delivery, mail, open, item, generation, expires } = row
     if (expires <= Date.now()) return false
     try {
-      return this.open(gateway, scope, { profile, sid, category, task, delivery, generation })
+      return this.open(gateway, scope, { profile, sid, category, task, delivery, mail, generation,
+        ...(open ? { open } : {}), ...(item ? { item } : {}) })
     } catch {
       return false
     }

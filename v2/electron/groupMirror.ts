@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto'
 import {record,string} from '../src/shared/identity'
+import {sharedGroupPhoto} from '../src/shared/appGroups'
 import type {CanonicalProfileRow as Profile,Room,RoomEvent} from '../vendor/hermes/gateway-contract.generated'
 
 export const groupMeta='hermes-bots-groups'
@@ -102,8 +103,7 @@ export function parseMirror(rows:Profile[]):Mirror{
    room.holdDetection=v.holdDetection!==false
    room.revision=counter(v.revision)
    room.omitted=counter(v.omitted)
-   const image=string(v.image)
-   if(image.length<=24000&&/^data:image\/(?:webp|jpeg|png);base64,[a-zA-Z0-9+/=]+$/.test(image))room.image=image
+   if(sharedGroupPhoto(v.image))room.image=v.image
    const entries=(Array.isArray(v.log)?v.log:[]).map(readEntry).filter((e):e is Entry=>!!e)
    if(Array.isArray(v.log)&&entries.length!==v.log.length)mirror.editable=false
    room.log=combineLog([],entries)
@@ -186,7 +186,7 @@ export function envelopeFor(mirror:Mirror,before:AppRoom|undefined,room:AppRoom|
    if(deleted.has(v.key)&&v.key.startsWith('id:'))throw Error(roomChanged)
    deleted.delete(v.key)
    const members=v.members.map(m=>({...m}))
-   return {...v.raw,name:v.name,...(v.roomId?{roomId:v.roomId}:{}),revision:rev,holdDetection:v.holdDetection,
+   return {...v.raw,...(v.image?{image:v.image}:{}),name:v.name,...(v.roomId?{roomId:v.roomId}:{}),revision:rev,holdDetection:v.holdDetection,
       members,omitted:Math.max(v.omitted,v.log.length-log.length),log:log.map(e=>{
         const text=truncate(e.text,1200)
         return {...e,text,...(text!==e.text?{truncated:true}:{})}
@@ -202,12 +202,27 @@ export function envelopeFor(mirror:Mirror,before:AppRoom|undefined,room:AppRoom|
    log.shift()
    rooms.set(room.key,exportRoom(room,log))
  }
+ // Photos give way before a conversation does, the quietest group's first, as on the iPhone. A device that already has
+ // the photo of another group keeps showing it, because nothing else changed there.
+ const lastAt=(v:AppRoom)=>v.log.at(-1)?.at??0
+ const photos=room?[...mirror.rooms.values()].filter(v=>v.key!==room.key&&v.id!==room.id&&v.image).concat(room.image?[room]:[])
+   .sort((a,b)=>lastAt(a)-lastAt(b)):[]
+ while(room&&photos.length&&pythonSize(build())>48000){
+   const quiet=photos.shift()!
+   if(quiet===room){
+     const {image:_photo,...raw}=room.raw
+     rooms.set(room.key,exportRoom({...room,raw,image:undefined},log))
+   }else{
+     const {image:_photo,...raw}=record(rooms.get(quiet.key))
+     rooms.set(quiet.key,raw)
+   }
+ }
  if(pythonSize(build())>48000)
    throw Error('The shared group history is full. Other groups were left unchanged.')
  return build()
 }
-export function roomDescriptor(room:AppRoom):Room&{appPhoto?:string}{
- return {room_id:room.id,name:room.name,appPhoto:room.image,authority_gateway_id:'this-app',authority_epoch:1,revision:roomRevision(room),
+export function roomDescriptor(room:AppRoom):Room&{appPhoto?:string;appKey?:string}{
+ return {room_id:room.id,name:room.name,appPhoto:room.image,appKey:room.key,authority_gateway_id:'this-app',authority_epoch:1,revision:roomRevision(room),
    created_at:(room.log[0]?.at??0)/1000,updated_at:(room.log.at(-1)?.at??0)/1000,latest_seq:room.log.length,
    members:room.members.map(s=>({member_id:seatId(s),profile:canDrive(s)?s.name:null,display_name:string(s.title)||s.name,
     handle:handle(s),target:canDrive(s)?{kind:'local',profile:s.name}:{kind:'peer'}}))}

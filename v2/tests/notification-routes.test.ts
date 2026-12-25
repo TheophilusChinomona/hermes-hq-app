@@ -73,6 +73,33 @@ test('Mac relaunch uses only a saved opaque id and never restores a notification
   assert(!('decision' in s.paths[0].route))
   first.forget(ctx.gateway)
 })
+test('an alert for a browser, call or update still opens its place after a relaunch', (t) => {
+  const s = sample(t),
+    first = s.create()
+  const book = first.bind(ctx)
+  const call = book.remember({ ...notice, category: 'questions', open: 'call', item: 'call-1' })
+  const update = book.remember({
+    profile: 'default',
+    title: 'Private',
+    detail: 'Private',
+    category: 'work',
+    open: 'update',
+  })
+  assert(call && update)
+  assert.doesNotMatch(s.read(), /Private/)
+  const next = s.create()
+  next.load()
+  assert(next.activate(call))
+  assert(next.activate(update))
+  assert.deepEqual(
+    s.paths.map(({ route }) => [route.open, route.item]),
+    [
+      ['call', 'call-1'],
+      ['update', undefined],
+    ],
+  )
+  first.forget(ctx.gateway)
+})
 test('restored clicks are one-use and clearing a Bot does not withdraw a namesake on another account', (t) => {
   const s = sample(t),
     routes = s.create()

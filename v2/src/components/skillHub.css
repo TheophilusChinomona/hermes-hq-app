@@ -1,0 +1,11 @@
+.skill-updates {
+  margin-block: 6px 12px;
+}
+.skill-uninstall {
+  display: grid;
+  gap: 10px;
+  padding: 12px 13px;
+}
+.skill-uninstall .agent-actions {
+  margin: 0;
+}

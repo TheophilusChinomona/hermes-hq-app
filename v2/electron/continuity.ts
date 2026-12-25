@@ -83,6 +83,12 @@ export class Continuity {
     const attachments=this.drafts.read()
     if(attachments)this.drafts.save(attachments.filter(row=>row.profile!==profile))
   }
+  /** The files of every saved draft, and which of them belong to a Bot that is here now. */
+  draftFiles(){
+    const rows=this.drafts.read()??[]
+    return rows.flatMap(row=>row.files.map(({file,fingerprint})=>({id:file.id,profile:row.profile,name:file.name,fingerprint,
+      bytes:file.bytes,here:draftKeyOK(row.key,row.profile)&&this.owner(row)===row.owner})))
+  }
   private owner({profile,key}:DraftRef) {
     if (!draftKeyOK(key,profile)) throw Error('Choose a valid chat.')
     const root=this.home(profile.startsWith('room:')?'default':profile)

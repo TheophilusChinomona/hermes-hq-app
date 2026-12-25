@@ -1,9 +1,22 @@
 import { uiText } from '../shared/localization'
-import { useRef, useState } from 'react'
+import { errorWords } from '../shared/errorWords'
+import { useRef, useState, type CSSProperties } from 'react'
+import { Plus } from 'lucide-react'
 import { get, pref, useHQ } from '../store'
 import { patterns, wallpaper, type Place, type Wallpapers } from '../shared/wallpaper'
-import { choosePicture, forgetPicture } from '../wallpaper'
+import { backdropGroup, backdropGroups, backdropLabel, canBlur, type Backdrop, type BackdropGroup } from '../shared/backdrops'
+import { backdropLayers, choosePicture, forgetPicture, useContourLines } from '../wallpaper'
 import { Row, Section, Select, Toggle, useMedia } from './ui'
+
+function Tile({ preset, color, chosen }: { preset?: Backdrop; color?: string; chosen?: boolean }) {
+  const layers = (dark: boolean) => (preset || color ? backdropLayers({ preset, color }, dark, 'tile') : undefined)
+  return (
+    <span aria-hidden="true" data-pattern={preset ?? 'custom'} data-chosen={chosen || undefined}
+      style={{ '--tile-light': layers(false), '--tile-dark': layers(true) } as CSSProperties}>
+      {!preset && !color && <Plus size={16} />}
+    </span>
+  )
+}
 
 export function Background({ place }: { place: Place }) {
   const prefs = useHQ((s) => s.prefs)
@@ -14,20 +27,27 @@ export function Background({ place }: { place: Place }) {
   const reduce = useMedia('(prefers-reduced-transparency: reduce)')
   const app = place === 'app'
   const title = app ? 'App background' : 'Chat background'
-  const { kind, dim, blur, follow } = wallpaper(prefs, place)
+  const lines = useContourLines() && !app
+  const { kind, dim, blur, follow, preset, color } = wallpaper(prefs, place, lines)
+  const own = follow ? undefined : preset
+  const [group, browse] = useState<BackdropGroup>()
+  const shown = group ?? (color && !follow ? 'solids' : backdropGroup(own) ?? 'classic')
   const cards = settings?.cards ?? 'tinted'
   const active = kind !== 'plain'
   const change = (patch: Wallpapers) => pref({ wallpapers: { ...get().prefs.wallpapers, ...patch } })
   const adjust = (patch: { dim?: number; blur?: boolean }) =>
     change({ [place]: { ...get().prefs.wallpapers?.[place], ...patch } })
-  function select(pattern: string) {
+  function select(pattern: string, picture: { preset?: Backdrop; color?: string } = {}) {
+    // The lines are a look of their own. The saved background waits for the other look.
+    if (pattern === 'lines') return change({ lookLines: true })
     forgetPicture(place)
     fail('')
     const { wallpapers, chatStyle } = get().prefs
-    if (app) change({ app: { ...wallpapers?.app, pattern, photo: undefined } })
+    const none = { photo: undefined, preset: undefined, color: undefined }
+    if (app) change({ app: { ...wallpapers?.app, ...none, ...picture, pattern } })
     else
       pref({
-        wallpapers: { ...wallpapers, follow: false, chat: { ...wallpapers?.chat, photo: undefined } },
+        wallpapers: { ...wallpapers, follow: false, lookLines: false, chat: { ...wallpapers?.chat, ...none, ...picture } },
         chatStyle: { ...chatStyle, background: pattern },
       })
   }
@@ -50,7 +70,7 @@ export function Background({ place }: { place: Place }) {
   return (
     <Section title={<span id={place + '-background-title'}>{uiText(title)}</span>}>
       <div className="chat-backgrounds" role="radiogroup" aria-labelledby={place + '-background-title'}>
-        {patterns.map(([id, label]) => (
+        {[...patterns, ...(lines ? [['lines', 'Contour Lines'] as const] : [])].map(([id, label]) => (
           <label key={id}>
             <input
               type="radio"
@@ -68,14 +88,47 @@ export function Background({ place }: { place: Place }) {
           </label>
         ))}
       </div>
-      {!app && (
+      <Row
+        right={
+          <Select
+            label={uiText(app ? 'App wallpapers' : 'Chat wallpapers')}
+            value={shown}
+            options={backdropGroups.map(([id, label]) => [id, uiText(label)])}
+            change={(id) => browse(id as BackdropGroup)}
+          />
+        }
+      >
+        {uiText('Wallpapers')}
+      </Row>
+      <div className="chat-backgrounds wall-gallery" role="radiogroup" aria-label={uiText(app ? 'App wallpapers' : 'Chat wallpapers')}>
+        {backdropGroups.find(([id]) => id === shown)![2].map(([id, label]) => (
+          <label key={id}>
+            <input type="radio" name={place + '-wallpaper'} value={id} checked={id === own}
+              data-setting-focus={id === own ? title : undefined}
+              onClick={() => { if (follow && id === preset) select('plain', { preset: id }) }}
+              onChange={() => select('plain', { preset: id })} />
+            <Tile preset={id} />
+            {uiText(label)}
+          </label>
+        ))}
+        {shown === 'solids' && (
+          <label>
+            <input type="color" aria-label={uiText(app ? 'Custom app background color' : 'Custom chat background color')}
+              value={(follow ? undefined : color) ?? '#7a8f6a'}
+              onChange={(event) => select('plain', { color: event.currentTarget.value.toUpperCase() })} />
+            <Tile color={follow ? undefined : color} chosen={!!color && !follow} />
+            {uiText('Custom')}
+          </label>
+        )}
+      </div>
+      {!app && kind !== 'lines' && (
         <Row
           right={
             <Toggle
               label={uiText("Use App Background")}
               on={follow}
               disabled={busy}
-              change={(follow) => change({ follow })}
+              change={(follow) => change({ follow, ...(lines && { lookLines: false }) })}
             />
           }
         >
@@ -84,7 +137,7 @@ export function Background({ place }: { place: Place }) {
       )}
       <Row
         leading={preview}
-        detail={follow ? uiText("Using the app background") : uiText("Only on this device")}
+        detail={kind === 'lines' ? uiText('Faint contour lines behind every OpenClaw chat') : follow ? uiText("Using the app background") : uiText("Only on this device")}
         right={
           <button
             className="secondary"
@@ -97,7 +150,8 @@ export function Background({ place }: { place: Place }) {
           </button>
         }
       >
-        {kind === 'photo' ? uiText("Photo") : uiText(patterns.find(([id]) => id === kind)?.[1] ?? '')}
+        {kind === 'photo' ? uiText("Photo") : kind === 'lines' ? uiText('Contour Lines') : preset ? uiText(backdropLabel(preset))
+          : color ? uiText('Custom Color') : uiText(patterns.find(([id]) => id === kind)?.[1] ?? '')}
       </Row>
       <input
         hidden
@@ -112,12 +166,12 @@ export function Background({ place }: { place: Place }) {
       />
       {error && (
         <p role="alert" className="error">
-          {error}
+          {errorWords(error)}
         </p>
       )}
       {active && (
         <>
-          <Row
+          {kind !== 'lines' && <Row
             right={
               <input
                 type="range"
@@ -131,8 +185,8 @@ export function Background({ place }: { place: Place }) {
             }
           >
             Dim · {dim}%
-          </Row>
-          {kind === 'photo' && (
+          </Row>}
+          {(kind === 'photo' || canBlur(preset)) && (
             <Row
               right={
                 <Toggle label={'Blur ' + title.toLowerCase()} on={blur} change={(blur) => adjust({ blur })} />

@@ -789,6 +789,15 @@ test('review chat attachments, workspace, memory, safety and retention in a sing
     await expect(field).toBeVisible()
     await expect(field.locator('input, select, button').first()).toBeEnabled()
   }
+  // The snapshot limit follows its switch, as on iPhone.
+  await search.fill('checkpoints.enabled')
+  const checkpoints = dialog.locator('[data-key="checkpoints.enabled"]').getByRole('switch')
+  if (await checkpoints.getAttribute('aria-checked') !== 'true') {
+    await search.fill('checkpoints.max_snapshots')
+    await expect(dialog.locator('[data-key="checkpoints.max_snapshots"] .config-edit')).toHaveAttribute('inert')
+    await search.fill('checkpoints.enabled')
+    await checkpoints.click()
+  }
   for (const [key, next] of [
     ['memory.memory_char_limit', '2600'],
     ['compression.threshold', '0.65'],
@@ -851,6 +860,7 @@ test('maintenance reviews the selected Bot’s audit and archive and follows its
   }, address.port)
   const writes = () => app.evaluate(() => (globalThis as ReceiptDemo).maintenancePosts)
   await jasper(page)
+  await page.evaluate(() => { navigator.clipboard.writeText = async (text) => { document.body.dataset.copied = text } })
   await page.locator('#composer').fill('Draft for Jasper')
   await accountAction(page, 'Advanced Bot settings')
   await tab(page, 'System & setup')
@@ -879,6 +889,9 @@ test('maintenance reviews the selected Bot’s audit and archive and follows its
     await expect(log).toContainText('[redacted]')
     await expect(log).not.toContainText('sample-only')
     await expect(log).not.toContainText('Atlas')
+    await button(page, 'Copy output').click()
+    await expect.poll(() => page.evaluate(() => document.body.dataset.copied)).toBe('=== ' + operation + ' started today ===\npassword=[redacted]')
+    await expect(button(page, 'Save output…')).toBeVisible()
     expect(await writes()).toEqual([...before, operation])
     expect(await dialog.locator('.agent-scroll').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThan(2)
   }

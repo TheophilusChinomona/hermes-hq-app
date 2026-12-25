@@ -8,12 +8,16 @@ export const shortcutCommands = [
   'ask',
   'addTask',
   'getTasks',
+  'taskLists',
+  'taskDetails',
   'completeTask',
   'runJob',
 ] as const
 export type ShortcutCommand = (typeof shortcutCommands)[number]
 export type ShortcutChoice = { id: string; name: string; detail: string }
-export type ShortcutResult = { preferred?: string; text?: string; values?: string[]; choices?: ShortcutChoice[] }
+/** A task as a reminder, for Siri. */
+export type ShortcutTask = { id: string; title: string; notes: string; tags: string[]; due?: string; created?: string; finished?: string; done: boolean; flagged: boolean }
+export type ShortcutResult = { preferred?: string; text?: string; values?: string[]; choices?: ShortcutChoice[]; tasks?: ShortcutTask[] }
 export type ShortcutRequest = {
   ticket: string
   expires: number
@@ -33,7 +37,7 @@ export type ShortcutEvent =
   { kind: 'macShortcut'; request: ShortcutRequest } | { kind: 'shortcutCancelled'; ticket: string }
 
 export function shortcutWrites(command: ShortcutCommand) {
-  return !['favorites', 'open', 'getTasks', 'bots', 'jobs', 'projects'].includes(command)
+  return !['favorites', 'open', 'getTasks', 'taskLists', 'taskDetails', 'bots', 'jobs', 'projects'].includes(command)
 }
 
 // IDs appear in Shortcuts and therefore contain no credential, path, or

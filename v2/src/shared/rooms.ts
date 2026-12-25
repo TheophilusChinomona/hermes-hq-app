@@ -66,10 +66,11 @@ export function groupDecision(raw:unknown):GroupDecision|undefined{
  const opts=p.choices??row.choices
  if(opts!=null&&(!Array.isArray(opts)||!opts.length||opts.some(c=>typeof c!=='string'||!c)))return
  const choices:string[]=Array.isArray(opts)?opts:[]
- // Rooms report jobs and an unread kind the same way a chat does. `kind` on the row itself is the action.
- const card=approvalCard({...p,description:p.description??row.description,approval_kind:p.approval_kind??p.kind})
- const elsewhere=kind!=='approval'?undefined:card.jobs?'jobs':card.unclear?'unclear':undefined
- const facts=Object.fromEntries([...factKeys.map(key=>[key,p[key]]),['approval_kind',p.approval_kind??p.kind]].filter(([,value])=>value!=null))
+ // groups.approve cannot name selected jobs. Keep both representations in the
+ // review so a changed outer list invalidates even an unchanged nested card.
+ const card=approvalCard({...p,jobs:p.jobs??row.jobs,description:p.description??row.description,approval_kind:p.approval_kind??p.kind})
+ const elsewhere=kind!=='approval'?undefined:card.jobs?'jobs':card.unclear||row.jobs!=null?'unclear':undefined
+ const facts=Object.fromEntries([...factKeys.map(key=>[key,p[key]]),['outerJobs',row.jobs],['approval_kind',p.approval_kind??p.kind]].filter(([,value])=>value!=null))
  const end=p.expires_at??p.deadline_at??row.expires_at??row.deadline_at
  const expires=end==null?undefined:millis(end)||(typeof end==='string'?Date.parse(end)||0:0)
  return {kind,task,member,generation,request,run:string(row.run_id??p.run_id),session:string(row.session_id??p.session_id),title:string(p.title??row.title),

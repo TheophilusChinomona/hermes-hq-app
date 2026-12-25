@@ -110,6 +110,62 @@ async function models(app: ElectronApplication, studio: Fixture) {
     }
   }, base)
 }
+test('provider account allowances follow Usage Bars without inventing limits for keys', async ({
+  hq: { page, app },
+}) => {
+  const studio = new Fixture()
+  try {
+    const answer = studio.answer.bind(studio)
+    studio.answer = (profile, method, params) => method === 'model.options' && profile === 'jasper'
+      ? { providers: [{ slug: 'fixture', name: 'Studio', models: ['demo'], usage: { accounts: [
+          { id: 'quota', label: 'Plan login', state: 'ready', windows: [{ label: 'Weekly', used_percent: 20 }] },
+          { id: 'key', label: 'API key', state: 'unknown', windows: [] },
+        ] } }] }
+      : answer(profile, method, params)
+    await models(app, studio)
+    await app.evaluate(({}, base) => {
+      const next = globalThis.fetch
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        if (url.origin === base && url.pathname === '/api/credentials/pool')
+          return Response.json({ providers: [{ provider: 'fixture', entries: [
+            { id: 'quota', index: 1, label: 'Plan login', last_status: 'ready' },
+            { id: 'key', index: 2, label: 'API key', last_status: 'ready' },
+          ] }] })
+        return next(input, init)
+      }
+    }, base)
+    await jasper(page)
+    await page.evaluate(address => window.hq.call('gatewayAdd', { address, name: 'Studio' }), base)
+    await expect.poll(() => app.windows().length).toBe(2)
+    const remote = app.windows().find(window => window !== page)!
+    await jasper(remote)
+    for (const direction of ['used', 'left'] as const) {
+      await button(remote, 'Settings').click()
+      const settings = remote.getByRole('dialog', { name: 'Settings', exact: true })
+      await settings.getByRole('button', { name: 'Appearance', exact: true }).click()
+      await settings.getByLabel('Usage Bars', { exact: true }).selectOption(direction)
+      await remote.keyboard.press('Escape')
+      await button(remote, 'Search').click()
+      const search = remote.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
+      await search.fill('Provider accounts')
+      await search.press('Enter')
+      const account = remote.locator('.row').filter({ hasText: 'Plan login' })
+      const amount = direction === 'left' ? 80 : 20
+      await expect(account).toContainText(amount + '% ' + direction)
+      await expect(account.getByRole('meter')).toHaveJSProperty('value', amount)
+      await expect(account.getByRole('meter')).toHaveAttribute('aria-valuetext', amount + '% ' + direction)
+      const key = remote.locator('.row').filter({ hasText: /^API key/ })
+      await expect(key).toBeVisible()
+      await expect(key.getByRole('meter')).toHaveCount(0)
+      await remote.keyboard.press('Escape')
+    }
+  } finally {
+    for (const socket of studio.gateway.clients) socket.terminate()
+    studio.gateway.close()
+  }
+})
+
 test('connected model editors review, verify and reload choices for the selected Bot only', async ({
   hq: { page, app },
 }) => {
@@ -172,11 +228,12 @@ test('connected model editors review, verify and reload choices for the selected
     await click('Submit code')
     await expect(remote.getByText('Signed in. Account list refreshed.')).toBeVisible()
     await open('Custom endpoints')
-    await remote.getByText('Add custom endpoint',{exact:true}).click()
+    await remote.getByText('Add Provider…',{exact:true}).click()
+    await remote.getByText('Other service…',{exact:true}).click()
     await expect(field('Base URL')).toBeVisible()
     await expect(field('API key')).toHaveAttribute('type','password')
     await click('Cancel')
-    await expect(remote.getByText('Add custom endpoint',{exact:true})).toBeVisible()
+    await expect(remote.getByText('Add Provider…',{exact:true})).toBeVisible()
     await open('Helper models')
     await label('Vision').click()
     await field('Helper model').selectOption({ label: 'review · fixture' })

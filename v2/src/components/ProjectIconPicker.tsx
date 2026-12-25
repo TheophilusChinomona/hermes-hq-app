@@ -9,9 +9,20 @@ import { colors, ProjectLook, sessionColor } from './SessionMarks'
 import { saveView } from './SessionView'
 import { Dialog, Row, Select } from './ui'
 
-function useProjectIcon(id: string) {
-  const look = record(useHQ((s) => record(s.prefs.sessionPrefs.projectLooks)[id]))
+// A project that is not made yet keeps its look with the form.
+export type LookDraft = { look: Record<string, unknown>; change: (look: Record<string, unknown>) => void }
+
+/** Saves the look chosen before the project existed. */
+export function saveNewLook(key: string, look: Record<string, unknown>) {
+  const chosen = Object.fromEntries(Object.entries(look).filter(([, value]) => value !== undefined))
+  if (Object.keys(chosen).length) saveView({ projectLooks: { ...record(get().prefs.sessionPrefs.projectLooks), [key]: chosen } })
+}
+
+function useProjectIcon(id: string, draft?: LookDraft) {
+  const saved = useHQ((s) => record(s.prefs.sessionPrefs.projectLooks)[id])
+  const look = draft?.look ?? record(saved)
   function update(change: Record<string, unknown>) {
+    if (draft) return draft.change({ ...draft.look, ...change })
     const looks = record(get().prefs.sessionPrefs.projectLooks)
     saveView({ projectLooks: { ...looks, [id]: { ...record(looks[id]), ...change } } })
   }
@@ -28,8 +39,8 @@ function useProjectIcon(id: string) {
   }
 }
 
-function ProjectColor({ id }: { id: string }) {
-  const { color, changeColor } = useProjectIcon(id)
+function ProjectColor({ id, draft }: { id: string; draft?: LookDraft }) {
+  const { color, changeColor } = useProjectIcon(id, draft)
   return (
     <Select label={uiText("Project color")} value={typeof color === 'number' ? String(color) : ''}
       options={[['', uiText("No color")], ...colors.map((c, i) => [String(i), c] as [string, string])]}
@@ -37,8 +48,8 @@ function ProjectColor({ id }: { id: string }) {
   )
 }
 
-function CustomEmoji({ id }: { id: string }) {
-  const { emoji, changeIcon } = useProjectIcon(id)
+function CustomEmoji({ id, draft }: { id: string; draft?: LookDraft }) {
+  const { emoji, changeIcon } = useProjectIcon(id, draft)
   return (
     <Row right={
       <input className="field project-emoji" aria-label={uiText("Custom project emoji")} size={4} maxLength={64}
@@ -87,17 +98,17 @@ function Choices({ label, items, selected, render, choose, styles = false }: {
 
 type Project = { id: string; name: string }
 
-function ProjectIconPicker({ id, name, close }: Project & { close: () => void }) {
-  const icon = useProjectIcon(id)
+export function ProjectIconPicker({ id, name, draft, close }: Project & { draft?: LookDraft; close: () => void }) {
+  const icon = useProjectIcon(id, draft)
   const selected = icon.emoji || icon.symbol
   const [style, browse] = useState<ProjectStyle>(icon.style)
   return (
     <Dialog header label={uiText("Project icon")} className="project-icon-picker" onClose={close}>
       <div className="dialog-body">
         <div className="project-icon-preview">
-          <ProjectLook id={id} />
+          <ProjectLook id={id} look={draft?.look} />
           <strong className="ellipsis" title={name}>{name}</strong>
-          <ProjectColor id={id} />
+          <ProjectColor id={id} draft={draft} />
           <button type="button" className="secondary" disabled={!selected}
             onClick={() => icon.changeIcon('', style)}>{uiText("Use folder")}</button>
         </div>
@@ -112,7 +123,7 @@ function ProjectIconPicker({ id, name, close }: Project & { close: () => void })
             render={(name) => <ProjectGlyph name={name} />}
             choose={(name) => icon.changeIcon(name === selected ? '' : name, style)} />
         </div>
-        {style === 'Emoji' && <CustomEmoji id={id} />}
+        {style === 'Emoji' && <CustomEmoji id={id} draft={draft} />}
       </div>
     </Dialog>
   )
@@ -130,6 +141,15 @@ export function ProjectIconButton({ id, name, row = false }: Project & { row?: b
       </button>
     )}
     {open && <ProjectIconPicker id={id} name={name} close={() => show(false)} />}
+  </>
+}
+
+/** The look of a project that is about to be made. */
+export function NewProjectLook({ name, draft }: { name: string; draft: LookDraft }) {
+  const [open, show] = useState(false)
+  return <>
+    <Row leading={<ProjectLook id="" look={draft.look} />} action={() => show(true)}>{uiText("Icon and color…")}</Row>
+    {open && <ProjectIconPicker id="" name={name.trim() || uiText("New project")} draft={draft} close={() => show(false)} />}
   </>
 }
 

@@ -7,7 +7,7 @@ import {gatewayFilePath,type RemoteFiles} from './remoteFiles'
 
 const expired='Choose this Bot’s working folder again.'
 const outside='This folder is outside a Git repository.'
-function pathStyle(root:string){return /^[A-Za-z]:[\\/]|^\\\\/.test(root)?win32:posix}
+export function pathStyle(root:string){return /^[A-Za-z]:[\\/]|^\\\\/.test(root)?win32:posix}
 function parts(path:string){
   if(path==='')return []
   if(typeof path!=='string'||path.includes('\\')||!safeArtifactPath(path)||path.split('/').some(name=>!name||name==='.'||name==='..'||name.toLowerCase()==='.git'||name.includes(':')))

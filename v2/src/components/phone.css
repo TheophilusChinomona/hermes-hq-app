@@ -138,3 +138,97 @@
   font-weight: 500;
   font-size: var(--type-body);
 }
+.phone-timer {
+  margin-inline-start: auto;
+  color: var(--text);
+  font-size: var(--type-heading);
+  font-variant-numeric: tabular-nums;
+}
+.phone-status {
+  flex-wrap: wrap;
+}
+.phone-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--gap-compact);
+}
+.phone-end > span {
+  color: var(--text);
+}
+.phone-transcript-frame {
+  position: relative;
+}
+.phone-newest {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  translate: -50%;
+  box-shadow: var(--shadow);
+}
+.phone-words {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.phone-result-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 14px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-group);
+}
+.phone-result-card:hover {
+  background: var(--hover);
+}
+.phone-result-card > svg {
+  flex: none;
+  color: var(--quiet);
+}
+.phone-result-words {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+}
+.phone-result-words > * {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.phone-result-words small {
+  color: var(--muted);
+  white-space: pre-line;
+}
+.phone-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  color: var(--muted);
+  background: var(--soft);
+}
+.phone-mark[data-mark='success'] {
+  color: var(--positive);
+}
+.phone-mark:is([data-mark='voicemail'], [data-mark='missed']) {
+  color: var(--more-orange);
+}
+.phone-mark[data-mark='failed'] {
+  color: var(--danger);
+}
+.phone-step {
+  flex: none;
+  width: 17px;
+  text-align: center;
+  color: var(--accent-ink);
+}

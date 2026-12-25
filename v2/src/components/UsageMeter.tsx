@@ -8,6 +8,7 @@ import { providerMark } from '../shared/header-model'
 import { primaryWindow, type ProviderLimits } from '../shared/usageLimits'
 import { ProviderMark } from './ProviderMark'
 import { Button } from './ui'
+import { allowanceId, ResetReminder, useResetReminders } from './ResetReminder'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 
 const resetDate = new Intl.DateTimeFormat(undefined, {
@@ -101,7 +102,7 @@ function Rings({ groups }: { groups: ProviderLimits[] }) {
         <ProviderMark
           brand={providerMark(group.slug)}
           size={drawn.length > 1 ? 13 : 16}
-          fallback={<span className="limit-initials">{Array.from(group.name).slice(0, 2).join('')}</span>}
+          fallback={<span className="limit-initials" data-initials={Array.from(group.name).slice(0, 2).join('')} />}
         />
       )}
     </>
@@ -318,8 +319,8 @@ function UsageOverview({
 function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window: Allowance; now: number }) {
   const [exact, setExact] = useState(false)
   const { left, resetsAt } = w
-  const used = allowance(left, group.precision, 'used').text
   const direction = useUsageDirection()
+  const amount = allowance(left, group.precision, direction).text
   const detail = direction === 'used' ? w.usedDetail ?? w.detail : w.detail
   const ResetIcon = exact ? CalendarDays : Clock3
   const reading = (
@@ -334,14 +335,19 @@ function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window
             </span>
           </time>
         )}
-        <span>{used}</span>
+        <span>{amount}</span>
       </span>
       {detail && <span className="limit-meta">{detail}</span>}
     </>
   )
   const attributes = { className: 'limit-allowance', 'data-tone': tone(group, left) }
-  if (resetsAt == null) return <div {...attributes}>{reading}</div>
+  if (resetsAt == null) return (
+    <div {...attributes} role="group" aria-label={[windowName(w), amount, detail].filter(Boolean).join(' ')}>
+      {reading}
+    </div>
+  )
   return (
+    <div className="limit-row">
     <button
       {...attributes}
       type="button"
@@ -352,11 +358,14 @@ function AllowanceRow({ group, window: w, now }: { group: ProviderLimits; window
     >
       {reading}
     </button>
+    <ResetReminder group={group} window={w} name={name(group)} low={tone(group, left) !== 'normal'} now={now} />
+    </div>
   )
 }
 
 function Allowances({ group, now }: { group: ProviderLimits; now: number }) {
   const windows = keyed(group.windows, (w) => [w.label, !!w.modelOnly, !!w.expiresAt])
+  useResetReminders(group.windows.map((w) => allowanceId(group, w)))
   if (!windows.length) return null
   return (
     <div className="limit-allowances" role="group" aria-label={uiText("Allowance windows")}>
@@ -414,21 +423,20 @@ export function ProviderDetails({
       {group.windows.map((w, i) => {
         const reset = w.resetsAt != null ? 'Resets ' + resetDate.format(w.resetsAt) : ''
         const reading = allowance(w.left, group.precision, direction)
-        const other = allowance(w.left, group.precision, direction === 'used' ? 'left' : 'used').text
         const detail = direction === 'used' ? w.usedDetail ?? w.detail : w.detail
         return (
           <div className="limit-window" key={i} data-tone={tone(group, w.left)}>
             <span className="limit-label">{windowName(w)}</span>
             <progress value={reading.fill} max={100} aria-label={w.label + (direction === 'used' ? ' used' : ' remaining')}
-              aria-valuetext={reading.text} title={other} />
+              aria-valuetext={reading.text} title={reading.text} />
             {w.resetsAt != null && (
               <time title={reset} aria-label={reset} dateTime={new Date(w.resetsAt).toISOString()}>
                 {timeLeft(w.resetsAt, now)}
               </time>
             )}
             <strong>{reading.text}</strong>
-            {detailed && (
-              <div className="limit-meta">{[other, detail, reset].filter(Boolean).join(' · ')}</div>
+            {detailed && (detail || reset) && (
+              <div className="limit-meta">{[detail, reset].filter(Boolean).join(' · ')}</div>
             )}
           </div>
         )

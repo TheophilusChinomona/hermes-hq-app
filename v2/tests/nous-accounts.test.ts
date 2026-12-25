@@ -86,7 +86,8 @@ test('Nous changes preserve undiscovered rules, respect admin tags and verify me
   const q = { ...owner, action: 'tools' as const, revision: view.revision, changes: { read: false } }
   await assert.rejects(svc.run({ ...q, changes: { remove: true } }), /organization/)
   state.revision = 'two'
-  await assert.rejects(svc.run(q), /changed/)
+  // A newer version comes back for the person to choose. Nothing is written over it.
+  assert.equal((await svc.run(q)).conflict?.revision, (await read()).revision)
   assert.deepEqual(writes, [])
   await svc.run({ ...q, revision: (await read()).revision })
   assert.deepEqual(writes, [

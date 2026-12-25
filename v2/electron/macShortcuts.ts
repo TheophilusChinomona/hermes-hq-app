@@ -19,6 +19,8 @@ export type ShortcutWindow = {
   scope: string
   generations: () => Record<string, string>
   writable: () => boolean
+  /** Whether this window's gateway offers Tasks. */
+  tasks?: () => boolean
   emit: (event: ShortcutEvent) => void
   prepare: (path: string, message: string, valid: () => boolean) => Promise<Attachment[]>
 }
@@ -46,6 +48,7 @@ export class MacShortcuts {
   constructor(
     private select: (foreground: boolean, scope?: string) => ShortcutWindow | undefined,
     private windows?: () => ShortcutWindow[],
+    private continued?: (conversation: string) => void,
   ) {}
   start(native?: MacBridge) {
     if (!native || this.closed || this.native) return
@@ -62,6 +65,10 @@ export class MacShortcuts {
             if ((row.group?.ticket ?? row.request.ticket) === item.cancel) this.detach(row, true)
           continue
         }
+        if (typeof item.conversation === 'string') {
+          try { this.continued?.(item.conversation) } catch { /* A chat that is gone opens nothing. */ }
+          continue
+        }
         const ticket = string(item.ticket)
         if (!/^[a-f0-9-]{36}$/i.test(ticket)) continue
         const now = Date.now()
@@ -76,10 +83,15 @@ export class MacShortcuts {
           const command = string(item.command) as ShortcutCommand | 'gateways'
           const args = record(item.args)
           if (command === 'gateways') {
-            const choices = this.windows?.().map(w => ({
+            const open = this.windows?.() ?? []
+            const choices = open.map(w => ({
               id: w.scope, name: w.name?.() || 'Local Hermes', detail: w.scope.slice(0, 8),
-            })) ?? []
-            void this.answer(ticket, { choices })
+            }))
+            // Siri never asks which gateway. The window used last answers for tasks, or another that has them.
+            const recent = open.length ? this.select(false) : undefined
+            const able = [...(recent ? [recent] : []), ...open].filter(w => w.tasks?.())
+            const preferred = (able.find(w => w.writable()) ?? able[0])?.scope
+            void this.answer(ticket, { choices, ...(preferred && { preferred }) })
             continue
           }
           if (!shortcutCommands.includes(command) || this.pending.size >= 64) throw Error(check)
@@ -152,11 +164,15 @@ export class MacShortcuts {
       const { archive, ...args } = q.args
       q.args = args
       if (archive !== undefined) {
-        if (typeof archive !== 'string' || q.command !== 'ask') throw Error(check)
-        const { profile } = shortcutTarget(q, 'bot', args.bot)
+        if (typeof archive !== 'string' || (q.command !== 'ask' && q.command !== 'addTask')) throw Error(check)
+        const profile = q.command === 'ask' ? shortcutTarget(q, 'bot', args.bot).profile : 'default'
         const valid = () =>
           this.active(row) && target.writable() && target.generations()[profile] === q.generations[profile]
-        q.files = await target.prepare(archive, string(args.message), valid)
+        try { q.files = await target.prepare(archive, string(args.message), valid) } catch (error) {
+          // A reminder is still worth keeping when its photos can't be read.
+          if (q.command !== 'addTask' || !valid()) throw error
+          args.left = Math.max(1, Number(args.left) || 0)
+        }
         if (!valid()) throw Error(check)
       }
       if (!this.active(row)) throw Error(check)

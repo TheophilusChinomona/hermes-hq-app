@@ -125,7 +125,7 @@ test('Device Access reviews separate grants, drafts and redacted outcomes in a s
   await expect(toggle('Email addresses')).toBeChecked()
   await page.screenshot({ path: info.outputPath('light.png') })
   await click('Save access')
-  await expect(panel.getByRole('button', { name: 'Email drafts', exact: true })).toBeVisible()
+  await expect(panel.getByRole('button', { name: 'Email & text drafts', exact: true })).toBeVisible()
   const grants = (await calls())[0]
   expect(grants).toMatchObject({
     method: 'PUT',
@@ -138,12 +138,12 @@ test('Device Access reviews separate grants, drafts and redacted outcomes in a s
   await expect(panel).toContainText('Answered')
   await expect(panel).not.toContainText(/Dana|example.test/)
   await click('Device Access')
-  await click('Email drafts')
+  await click('Email & text drafts')
   await toggle('Prepare email drafts').click()
   await click('Save access')
-  await expect(panel).toContainText('Review email drafts')
+  await expect(panel).toContainText('Review drafts')
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
-  await panel.getByRole('button', { name: /Review email drafts/ }).click()
+  await panel.getByRole('button', { name: /Review drafts/ }).click()
   await expect(panel).toContainText('dana@example.test')
   await expect(panel).toContainText('studio+press@example.test')
   await expect(panel).toContainText('Studio date')
@@ -240,4 +240,73 @@ test('Device Access opens from Settings and its pin, and cancelled choices never
       ),
     ),
   ).toEqual([])
+})
+
+test('A Bot’s timer, alarm and text draft wait in Device Access for their owner', async ({ hq: { page, app, resize } }, info) => {
+  test.skip(process.platform !== 'darwin')
+  page.setDefaultTimeout(7000)
+  type Demo = typeof globalThis & { asks: Record<string, unknown>[]; answers: Record<string, any>[]; saved: Record<string, any>[] }
+  await app.evaluate(({ systemPreferences }) => {
+    systemPreferences.canPromptTouchID = () => true
+    systemPreferences.promptTouchID = async () => {}
+    const demo = globalThis as Demo
+    Object.assign(demo, { asks: [], answers: [], saved: [] })
+    const next = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (!url.pathname.startsWith('/api/plugins/hermes-hq-push/device-access/')) return next(input, init)
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      if (init?.method === 'PUT') {
+        demo.saved.push(body.access)
+        return Response.json({ ok: true, access: body.access })
+      }
+      if (url.pathname.endsWith('/pending')) return Response.json({ requests: demo.asks.splice(0) })
+      if (url.pathname.includes('/results/')) demo.answers.push(body)
+      return Response.json({ ok: true, accepted: true })
+    }
+  })
+  await jasper(page)
+  await resize(520, 500)
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
+  await page.getByRole('button', { name: 'Search', exact: true }).click()
+  const search = page.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
+  await search.fill('Device Access')
+  await search.press('Enter')
+  const panel = page.getByRole('dialog', { name: 'Settings' })
+  const click = (name: string) => panel.getByRole('button', { name, exact: true }).click()
+  await click('Alarms & timers')
+  await panel.getByRole('switch').first().click()
+  await click('Save access')
+  await click('Email & text drafts')
+  await panel.getByRole('switch', { name: 'Prepare text message drafts', exact: true }).click()
+  await click('Save access')
+  await expect.poll(() => app.evaluate(() => (globalThis as Demo).saved.at(-1))).toMatchObject({ alarms: { set: true }, drafts: { email: false, text: true } })
+  await app.evaluate(() => {
+    const created = Date.now() / 1000
+    const ask = (id: string, op: string, args: unknown) => ({ id: id.repeat(32), profile: 'jasper', op, args, created })
+    ;(globalThis as Demo).asks.push(
+      ask('3', 'alarms.timer', { seconds: 3600, label: 'Tea' }),
+      ask('4', 'alarms.set', { time: '07:30', repeat: ['weekdays'], label: 'Studio' }),
+      ask('5', 'drafts.create', { kind: 'text', to: ['555-0142'], body: 'Running late' }),
+    )
+  })
+  await click('Check for requests')
+  await expect.poll(() => app.evaluate(() => (globalThis as Demo).answers.length)).toBe(3)
+  await click('Alarms & timers')
+  const row = (name: string) => panel.locator('.row').filter({ hasText: name })
+  await expect(row('Tea')).toContainText('jasper')
+  await expect(row('07:30 · Studio')).toBeVisible()
+  expect(await panel.locator('.agent-scroll, .settings-body').first().evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThan(2)
+  await row('Tea').scrollIntoViewIfNeeded()
+  await page.screenshot({ path: info.outputPath('alarms.png') })
+  await row('Tea').getByRole('button', { name: 'Cancel' }).click()
+  await expect(row('Tea')).toHaveCount(0)
+  await expect(row('07:30 · Studio')).toBeVisible()
+  await click('Device Access')
+  await panel.getByRole('button', { name: /Review drafts/ }).click()
+  await expect(panel).toContainText('Running late')
+  await page.screenshot({ path: info.outputPath('text.png') })
+  await click('Review in Messages')
+  const composed = () => app.evaluate(() => (globalThis as any).macAttempts.find((v: any) => v.action === 'compose')?.draft)
+  await expect.poll(composed).toMatchObject({ kind: 'text', to: ['555-0142'], body: 'Running late' })
 })

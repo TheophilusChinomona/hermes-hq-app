@@ -15,6 +15,8 @@ type Result = {
   owner?: string
   username?: string
   expires?: number
+  /** Saved, and the gateway did not restart by itself. */
+  restart?: boolean
 }
 type Pending = { id: string; profile: string; expires: number; ready?: boolean; applying?: boolean }
 const root = '/api/messaging/telegram/onboarding/'
@@ -102,9 +104,11 @@ export function channelSetup(http: GatewayHttp) {
       if (r.ok !== true) throw Error('Check whether Telegram connected before trying again.')
       pairs.delete(q.ticket)
       return {
-        message: r.needs_restart
-          ? 'Telegram saved. Restart the gateway to connect.'
-          : 'Telegram saved. Check the channel after the gateway restarts.',
+        restart: r.needs_restart === true && r.restart_started !== true,
+        message:
+          r.needs_restart && !r.restart_started
+            ? 'Telegram saved. Restart the gateway to connect.'
+            : 'Telegram saved. Check the channel after the gateway restarts.',
       }
     } finally {
       pending.applying = false

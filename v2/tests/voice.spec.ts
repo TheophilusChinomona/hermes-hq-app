@@ -25,6 +25,7 @@ test('voice chat stops all tracks on mute and hang up, dictation stops on chat s
   await jasper(page)
   await fakeInput(page)
   await page.getByRole('button', { name: 'Start voice chat' }).click()
+  await page.getByRole('button', { name: 'Open call', exact: true }).click()
   const doc = page.locator('html')
   await expect(page.locator('.voice-dialog')).toContainText('Listening')
   await expect(doc).toHaveAttribute('data-live', '1')
@@ -81,7 +82,7 @@ test.describe('Voice message persistence', () => {
     await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
     await page.keyboard.press('Enter')
     await expect(page.locator('html')).toHaveAttribute('data-live', '0')
-    await expect(dialog.getByRole('button', { name: 'Send memo' })).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Send memo' })).toBeVisible()
     await expect(dialog.getByRole('button', { name: 'Add to draft' })).toBeFocused()
     await dialog.getByRole('button', { name: 'Type transcript' }).click()
     await dialog.getByLabel('Transcript', { exact: true }).fill('I prefer the darker finish.')
@@ -313,7 +314,37 @@ test('a held memo cancels to the left and locks upward without a surprise send',
   )
 })
 
-test('release sends one memo only in an empty chat and leaves an existing draft for review', async ({
+test('an unsent recording survives quitting until it is discarded', async ({ hq }) => {
+  await jasper(hq.page)
+  await fakeInput(hq.page)
+  const dialog = await openMemo(hq.page)
+  await hq.page.keyboard.press('Space')
+  await expect(dialog.locator('time')).toHaveText(/0:0[1-9]/)
+  await dialog.getByRole('button', { name: 'Stop recording' }).click()
+  await dialog.getByRole('button', { name: 'Type transcript' }).click()
+  await dialog.getByLabel('Transcript', { exact: true }).fill('Bring the blue one.')
+  await hq.page.keyboard.press('Escape')
+  await expect
+    .poll(() => hq.page.evaluate(async () => (await window.hq.call('memoTakes', { action: 'list' }))[0]?.transcript))
+    .toBe('Bring the blue one.')
+
+  const next = await hq.relaunch()
+  await next.page.locator('.bot-button[data-profile="jasper"]').click()
+  const review = next.page.getByRole('button', { name: 'Review unsent recording' })
+  await review.click()
+  const saved = next.page.getByRole('dialog', { name: 'Voice memo' })
+  await expect(saved.getByRole('textbox', { name: 'Transcript' })).toHaveValue('Bring the blue one.')
+  await expect
+    .poll(() => saved.locator('audio').evaluate((audio: HTMLAudioElement) => audio.duration))
+    .toBeGreaterThan(0.5)
+  expect(next.server.calls.filter((c) => c.method === 'prompt.submit')).toHaveLength(0)
+  await saved.getByRole('button', { name: 'Discard' }).click()
+  await next.page.keyboard.press('Escape')
+  await expect(review).toHaveCount(0)
+  await expect.poll(() => next.page.evaluate(() => window.hq.call('memoTakes', { action: 'list' }))).toEqual([])
+})
+
+test('release sends one memo, and the words and files of the draft go with it in one message', async ({
   hq: { page, server, app },
 }) => {
   await isolateTestPointer(app, page)
@@ -344,14 +375,29 @@ test('release sends one memo only in an empty chat and leaves an existing draft 
   await expect(sent.locator('audio, details, .memo-playback')).toHaveCount(0)
   const caption = page.locator('#composer')
   await caption.fill('Keep these words.')
+  await page.evaluate(() => {
+    const data = new DataTransfer()
+    data.items.add(new File(['Oak and brass'], 'samples.txt', { type: 'text/plain' }))
+    document.querySelector('#composer')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })
+  await expect(page.locator('.attachment-tray')).toContainText('samples.txt')
+  await expect(await hold()).toBeHidden()
+  await expect.poll(sends).toHaveLength(2)
+  const text = String(sends()[1].params.text)
+  expect(text).toMatch(/^MEDIA:"[^"]+\.wav"\n\nVoice memo transcript: /)
+  expect(text).toContain('Keep these words.')
+  await expect(caption).toHaveValue('')
+  await expect(page.locator('.attachment-tray')).toHaveCount(0)
+  expect(server.calls.filter((c) => c.method === 'file.attach')).toHaveLength(3)
+  // A chat command is never sent with a memo.
+  await expect(page.locator('.assistant .bubble').last()).toHaveText(/Received your voice memo/)
+  await expect(page.getByRole('button', { name: 'Stop reply' })).toHaveCount(0)
+  await caption.fill('/status')
+  await page.keyboard.press('Escape')
   const dialog = await hold()
   await expect(dialog.locator('audio')).toBeVisible()
   await expect(dialog.getByRole('button', { name: 'Send memo' })).toHaveCount(0)
-  await dialog.getByRole('button', { name: 'Add to draft' }).click()
-  await expect(caption).toHaveValue('Keep these words.')
-  await expect(page.locator('.attachment-tray .memo-playback')).toBeVisible()
-  expect(sends()).toHaveLength(1)
-  expect(server.calls.filter((c) => c.method === 'file.attach')).toHaveLength(1)
+  expect(sends()).toHaveLength(2)
 })
 
 test('cancel a pending memo permission and do not capture after it arrives', async ({
@@ -375,7 +421,13 @@ test('Talk pauses without recording, reads one question and only submits an answ
 }, info) => {
   await jasper(page)
   const words = ['clarify demo', 'after lunch', 'approval demo']
-  services(server, (q) => (q.path === '/api/audio/transcribe' ? { transcript: words.shift() } : 404))
+  services(server, (q) =>
+    q.path === '/api/audio/transcribe'
+      ? { transcript: words.shift() }
+      : q.path === '/api/config'
+        ? { voice: { barge_in: false } }
+        : 404,
+  )
   await page.evaluate(() => {
     const p = JSON.parse(localStorage.getItem('hq.settings')!)
     p.gatewayTranscription = true
@@ -394,6 +446,7 @@ test('Talk pauses without recording, reads one question and only submits an answ
   })
   const root = page.locator('html')
   await page.getByRole('button', { name: 'Start voice chat' }).click()
+  await page.getByRole('button', { name: 'Open call', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Voice chat' })
   const button = (name: string) => dialog.getByRole('button', { name, exact: true })
   const finish = async () => {
@@ -408,14 +461,14 @@ test('Talk pauses without recording, reads one question and only submits an answ
     await button('Finish speaking').click()
   }
   await expect(root).toHaveAttribute('data-live', '1')
-  await button('Pause and minimize call').press('Enter')
-  await expect(root).toHaveAttribute('data-live', '0')
-  const mini = page.getByRole('group', { name: 'Paused voice chat' })
-  await expect(mini.getByText('Resume call')).toBeFocused()
+  await button('Minimize call').press('Enter')
+  const mini = page.getByRole('group', { name: 'Voice chat', exact: true })
+  await expect(mini).toContainText('Listening')
+  await expect(root).toHaveAttribute('data-live', '1')
   await page.locator('#composer').fill('My draft')
   await expect(page.locator('#composer')).toHaveValue('My draft')
-  await page.screenshot({ path: info.outputPath('paused-voice.png'), scale: 'css' })
-  await mini.getByText('Resume call').press('Enter')
+  await page.screenshot({ path: info.outputPath('voice-elsewhere.png'), scale: 'css' })
+  await mini.getByRole('button', { name: 'Open call' }).press('Enter')
   await finish()
   await expect(dialog).toContainText('Which day?')
   await expect(root).toHaveAttribute('data-live', '0')
@@ -470,6 +523,7 @@ test('Talk from Favorites respects a draft, speech corrections and a standalone 
   const turns = ['Har miss, stop the job.', 'Hey Hermes, stop listening!']
   const calls = services(server, (q) => {
     if (q.path === '/api/audio/voice-live/status') return { engines: { demo: { available: true } } }
+    if (q.path === '/api/config') return { voice: { barge_in: false } }
     if (q.path !== '/api/audio/transcribe') return 404
     return { transcript: turns.shift() }
   })
@@ -511,6 +565,7 @@ test('Talk from Favorites respects a draft, speech corrections and a standalone 
     .getByRole('main', { name: 'Favorites' })
     .getByRole('button', { name: 'Talk to Jasper', exact: true })
     .click()
+  await page.getByRole('button', { name: 'Open call', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Voice chat' })
   await expect(dialog).toContainText('Listening')
   await dialog.getByRole('button', { name: 'Turn off speaker' }).click()

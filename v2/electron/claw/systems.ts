@@ -1,16 +1,12 @@
 import { record } from '../../src/shared/identity'
 import { optionalConfig, patch } from './config'
-import { at, date, label, parts, rows, safe, strings, text, type Data } from './fields'
-import { row, screen, type Page } from './page'
+import { at, chip, count, date, dated, label, parts, rows, sentence, size, strings, text, type Data } from './fields'
+import { row, screen, worded, type Page } from './page'
 
 export const envParams = { includeDesktopSetup: true, includePreparedDetails: true }
 export const environmentName = (d: Data) => label(d, 'displayName', 'label', 'name', 'id')
-export const bytes = (n: unknown) => {
-  if (typeof n !== 'number' || n < 0 || !Number.isFinite(n)) return ''
-  const order = Math.min(4, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024)))
-  return Number((n / 1024 ** order).toFixed(1)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][order]
-}
-const duration = (n: unknown) => {
+export const bytes = size
+export const duration = (n: unknown) => {
   if (typeof n !== 'number' || n < 0) return ''
   const minutes = Math.floor(n / 60000)
   return [Math.floor(minutes / 1440) + 'd', (Math.floor(minutes / 60) % 24) + 'h', (minutes % 60) + 'm']
@@ -21,7 +17,7 @@ function ratio(total: unknown, free: unknown) {
   if (typeof total !== 'number' || total <= 0 || typeof free !== 'number' || free < 0 || free > total) return
   return 100 * (1 - free / total)
 }
-function meters(p: Page, key: string, d: Data) {
+export function meters(p: Page, key: string, d: Data) {
   const total = d.memoryTotalBytes ?? d.memTotal
   const free = d.memoryFreeBytes ?? d.memFree
   const loads = d.loadAverage ?? d.loadAvg
@@ -41,6 +37,7 @@ function meters(p: Page, key: string, d: Data) {
     if (p.samples.has(id) || p.samples.size < 256) p.samples.set(id, points)
     return {
       ...row(name, parts(value + suffix, description)),
+      ...(suffix === '%' && { meter: value }),
       chart: points.length > 1 ? { points, line: true } : undefined,
     }
   }
@@ -49,7 +46,7 @@ function meters(p: Page, key: string, d: Data) {
       'CPU',
       cpu,
       parts(
-        d.cpuCount ? d.cpuCount + ' cores' : '',
+        d.cpuCount ? count(d.cpuCount, 'core') : '',
         load.length ? 'Load ' + load.map((n) => n.toFixed(2)).join(' / ') : '',
       ),
     ),
@@ -84,37 +81,39 @@ async function backups(p: Page) {
         ? targets.map((t) => {
             const last = record(t.latest)
             const stored = bytes(at(last, 'location', 'storedBytes') ?? last.storedBytes)
-            return row(
+            return {
+              ...row(
               parts(t.target, t.namespace),
               parts(
-                t.kind,
-                last.status,
+                sentence(t.kind),
                 date(last.createdAt),
                 last.pushFailed ? 'Push failed' : '',
                 last.error,
                 bytes(last.bytes),
                 stored ? stored + ' stored' : '',
                 at(t, 'latestOk', 'createdAt')
-                  ? 'Last successful backup ' + date(at(t, 'latestOk', 'createdAt'))
+                  ? dated('Last successful backup', at(t, 'latestOk', 'createdAt'))
                   : '',
               ),
-            )
+              ),
+              status: chip(last.status),
+            }
           })
         : [row('No backup targets')],
     )
     p.group(
       'Backup schedules',
-      rows(snapshot.schedules).map((s) =>
-        row(
+      rows(snapshot.schedules).map((s) => ({
+        ...row(
           parts(s.target, s.namespace),
           parts(
-            s.mode,
-            s.enabled ? 'Enabled' : 'Disabled',
+            sentence(s.mode),
             s.everyMs ? 'Every ' + duration(s.everyMs) : '',
-            s.nextRunAtMs ? 'Next ' + date(s.nextRunAtMs) : '',
+            dated('Next', s.nextRunAtMs),
           ),
         ),
-      ),
+        status: chip(s.enabled ? 'on' : 'off'),
+      })),
     )
   })
   await p.part('Storage locations', async () => {
@@ -159,20 +158,29 @@ function machine(type: 'node' | 'worker', id: string) {
     }
     const stats = record(device.hostStats ?? at(device, 'worker', 'hostStats'))
     p.group(node ? 'Paired node' : 'Worker', [
-      row(
-        environmentName(device) || id,
-        parts(
-          device.platform,
-          device.version,
-          node ? (device.connected ? 'Connected' : 'Offline') : device.status,
-          id,
-          date(stats.updatedAtMs),
+      {
+        ...row(
+          environmentName(device) || id,
+          parts(device.platform, device.version, id, date(stats.updatedAtMs)),
         ),
-      ),
+        status: chip(node ? (device.connected ? 'connected' : 'offline') : device.status),
+      },
       ...meters(p, id, stats),
       row('Capabilities', strings(device.capabilities ?? device.caps).join(', ') || 'None reported'),
       !!strings(device.commands).length && row('Commands', strings(device.commands).join(', ')),
     ])
+    await p.part('Related sessions', async () => {
+      const response = node ? await p.optional('environments.list', envParams) : data
+      if (!response) return
+      const bound = rows(response.environments).find((d) => d.id === (node ? 'node:' + id : id))
+      const attached = at(bound, 'worker', 'attachedSessionIds')
+      const count = Array.isArray(attached) ? attached.length : 0
+      const detail = worded('Related sessions', [
+        count ? ['Attached sessions: %@', String(count)] : ['No related sessions in the loaded list.'],
+        ['Bindings from the loaded session list. A binding is not proof that a turn executed here.'],
+      ])
+      p.group('Related sessions', [{ ...detail, ours: true }], true)
+    })
   })
 }
 export async function systems(p: Page) {
@@ -205,7 +213,7 @@ export async function systems(p: Page) {
       p.group('Desktop', [
         row(
           setup.enabled ? 'Desktop access on' : 'Desktop access off',
-          parts(local.platform, setup.state),
+          parts(local.platform, sentence(setup.state)),
           !setup.enabled &&
             patch(
               p,
@@ -224,13 +232,14 @@ export async function systems(p: Page) {
       'Workers',
       list
         .filter((d) => d.type === 'worker' && text(d.id))
-        .map((d) =>
-          row(
+        .map((d) => ({
+          ...row(
             environmentName(d),
-            parts(d.status, d.platform),
+            text(d.platform),
             p.link('Worker details', machine('worker', text(d.id))),
           ),
-        ),
+          status: chip(d.status),
+        })),
     )
   })
   await p.part('Nodes', async () => {
@@ -242,18 +251,19 @@ export async function systems(p: Page) {
         list.length
           ? list.map(
               (d) =>
-                !!text(d.nodeId) &&
-                row(
-                  label(d, 'displayName', 'nodeId'),
-                  parts(
-                    d.connected ? 'Connected' : 'Offline',
-                    d.platform,
-                    at(d, 'hostStats', 'cpuPercent') !== undefined
-                      ? 'CPU ' + safe(at(d, 'hostStats', 'cpuPercent')) + '%'
-                      : '',
+                !!text(d.nodeId) && {
+                  ...row(
+                    label(d, 'displayName', 'nodeId'),
+                    parts(
+                      d.platform,
+                      typeof at(d, 'hostStats', 'cpuPercent') === 'number'
+                        ? 'CPU ' + Math.round(Number(at(d, 'hostStats', 'cpuPercent'))) + '%'
+                        : '',
+                    ),
+                    p.link('Node details', machine('node', text(d.nodeId))),
                   ),
-                  p.link('Node details', machine('node', text(d.nodeId))),
-                ),
+                  status: chip(d.connected ? 'connected' : 'offline'),
+                },
             )
           : [row('No paired nodes')],
       )

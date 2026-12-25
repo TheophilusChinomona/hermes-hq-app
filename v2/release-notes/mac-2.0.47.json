@@ -1,0 +1,32 @@
+{
+  "build": "2.0.47",
+  "platform": "mac",
+  "version": "2.0.47",
+  "date": "2026-12-24",
+  "summary": "HQ 2 for Mac catches up with the iPhone app: approvals, tasks, calls, desktop widgets and OpenClaw.",
+  "new": [
+    {"title": "Approvals from every gateway", "detail": "The Approvals card in Favorites also answers requests from your other connected gateways, and names any it could not check."},
+    {"title": "Last messages on other gateways", "detail": "The Bots list shows and searches the last message of Bots on your other saved gateways."},
+    {"title": "Task Pages and task menus", "detail": "Open a page that shows where a task stands and what it needs from you. Right-click a task to schedule, assign, move or duplicate it."},
+    {"title": "Desktop widgets", "detail": "Add your tasks or a tile to the Mac desktop, in several sizes."},
+    {"title": "Voice choices", "detail": "Pick the voice engine and voice for calls, or have replies read aloud, from the voice button in a chat."},
+    {"title": "OpenClaw", "detail": "Talk hands-free, see chats in your groups, and open more OpenClaw pages, such as Workboard columns and Diagnostics."},
+    {"title": "Camera", "detail": "Take a photo with your Mac camera and send it in a chat."}
+  ],
+  "improved": [
+    {"title": "Hermes 1.1.0", "detail": "Works with the latest Hermes version."},
+    {"title": "Usage meters", "detail": "A meter keeps its last reading while new numbers load, and says why when a provider has none."},
+    {"title": "Pinned tabs", "detail": "Pinned tabs stay at the front of the tab strip."},
+    {"title": "Tasks views", "detail": "The list of views stays beside an open task, with a clear way back."}
+  ],
+  "fixed": [
+    {"title": "Bot photos", "detail": "Bots on other gateways show their own photos instead of default faces."},
+    {"title": "Bots order and filter", "detail": "Switching to a Bot on another gateway keeps your list order and filter."}
+  ],
+  "test": [
+    "With two gateways connected, answer an approval from each on the Approvals card in Favorites.",
+    "Add a Tasks widget to your desktop, then change a task and check that the widget follows.",
+    "In a chat, click + beside the message box, choose Camera, allow access and send a photo.",
+    "Start a voice chat, then pick another voice engine from the voice button menu."
+  ]
+}

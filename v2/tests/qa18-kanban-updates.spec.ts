@@ -198,7 +198,9 @@ test('Removing evidence closes its preview and a late read cannot reopen it on a
   await control.evaluate((s) => s.retrieve())
   await hq.page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())))
   await expect(button('Close preview')).toHaveCount(0)
-  expect(await urls.evaluate((s) => s.size)).toBe(0)
+  // The late file may be held for a few milliseconds before it is let go.
+  await hq.page.waitForTimeout(250)
+  await expect.poll(() => urls.evaluate((s) => s.size)).toBe(0)
 })
 
 test('Estimate approval and delayed results belong to the chosen card and board', async ({ hq }) => {

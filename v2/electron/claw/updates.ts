@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
-import { at, date, label, parts, pick, pretty, rows, safe, text, toggle, type Data } from './fields'
+import { at, chip, count, date, label, parts, pick, pretty, rows, safe, sentence, text, toggle, type Data } from './fields'
 import { body, row, screen, type Page } from './page'
 import { optionalConfig, patch } from './config'
 import { about } from './status'
@@ -92,23 +92,22 @@ function runView(runId: string, latest: boolean) {
     const status = label(run, 'status', 'phase')
     if (['pending', 'updating', 'running', 'started', 'queued'].includes(status)) p.refreshAfter = 4000
     p.group('Update run', [
-      row(
-        status || 'Update',
+      { ...row(
+        text(at(run, 'target', 'version')) || 'Update',
         parts(
           runId,
-          run.phase,
-          run.mode,
+          run.phase !== status && sentence(run.phase),
+          sentence(run.mode),
           date(run.startedAtMs ?? run.createdAtMs),
-          at(run, 'target', 'version'),
           run.reason ?? run.error,
         ),
         latest && failed(run) && report(p, runId),
-      ),
+      ), status: chip(status) },
       !!run.verification && body('Verification', pretty(run.verification)),
     ])
     p.group(
       'Steps',
-      rows(run.steps).map((step) => row(label(step, 'step', 'name'), parts(step.status, step.detail))),
+      rows(run.steps).map((step) => ({ ...row(sentence(label(step, 'step', 'name')), text(step.detail)), status: chip(step.status) })),
     )
   })
 }
@@ -145,10 +144,10 @@ async function overview(p: Page) {
     row(
       runtime ? 'Running ' + runtime : 'Gateway updates',
       parts(
-        kind,
-        channel,
+        sentence(channel) + ' releases',
         auto ? 'Automatic updates on' : 'Automatic updates off',
-        at(schedule, 'install', 'git', 'status'),
+        kind && 'Installed with ' + kind,
+        sentence(at(schedule, 'install', 'git', 'status')),
       ),
       p.operation(
         'Check for updates',
@@ -190,7 +189,7 @@ async function overview(p: Page) {
     !!status.updateAvailable &&
       row(
         'Update available',
-        parts(release, available.commitsBehind ? text(available.commitsBehind) + ' commits behind' : ''),
+        parts(release, available.commitsBehind ? count(available.commitsBehind, 'commit') + ' behind' : ''),
         p.edit(
           'Run update',
           'update.run',
@@ -216,7 +215,7 @@ async function overview(p: Page) {
     !!campaign.state &&
       row(
         'Scheduled update',
-        parts(campaign.state, date(campaign.applyAtMs)),
+        parts(sentence(campaign.state), date(campaign.applyAtMs)),
         defer &&
           p.edit('Hold update', 'update.hold', [], 'Defer this scheduled gateway update.', async () => {
             const newCampaign = at(await p.call('update.status', {}, 'admin'), 'schedule', 'campaign')
@@ -243,12 +242,12 @@ export async function updates(p: Page) {
         'Recent runs',
         runs.map((r, i) => {
           const id = idOf(r)
-          return row(
-            parts(label(r, 'status', 'phase'), at(r, 'target', 'version') ?? r.targetVersion) || id,
-            parts(id, r.reason ?? r.error, date(r.startedAtMs ?? r.createdAtMs)),
+          return { ...row(
+            text(at(r, 'target', 'version') ?? r.targetVersion) || 'Update',
+            parts(r.reason ?? r.error, date(r.startedAtMs ?? r.createdAtMs)),
             p.can('update.runs.get', 'admin') && p.link('Inspect run', runView(id, i === 0)),
             i === 0 && failed(r) && report(p, id),
-          )
+          ), status: chip(label(r, 'status', 'phase')) }
         }),
       )
     })

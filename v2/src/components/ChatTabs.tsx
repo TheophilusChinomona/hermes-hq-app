@@ -16,6 +16,7 @@ import type {Bot,Thread} from '../shared/types'
 import {dismissTab,rememberTabs,selectTabs,tabOrder,type ChatTab,type TabOrder} from '../shared/chatTabs'
 import {changeSession,sessionListMarks,type SessionRow,type SideAction} from '../sessionActions'
 import {useSessionChanges} from '../sessionChanges'
+import {fileSpring} from '../fileSpring'
 import {anchor,Menu,type Action,type MenuPoint} from './ui'
 import './ChatTabs.css'
 
@@ -143,20 +144,20 @@ export const ChatTabs=memo(function ChatTabs({bot,sid}:{bot:Bot;sid?:string}){
    return [
     {label:tab.pinned?uiText("Unpin chat"):uiText("Pin chat"),icon:tab.pinned?PinOff:Pin,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.pinned?'unpin':'pin')},
     {label:tab.unread?uiText("Mark as read"):uiText("Mark as unread"),icon:tab.unread?MailOpen:Mail,disabled:!canChange||tab.working||tab.needs,action:()=>change(tab.unread?'read':'unread')},
-    {label:uiText("Archive chat"),divider:true,icon:Archive,disabled:!canChange||tab.working||tab.needs||current===id,action:()=>change('archive')},
+    {label:uiText("Archive chat"),divider:true,icon:Archive,disabled:!canChange||tab.working||tab.needs,action:()=>change('archive')},
     {label:uiText("Remove from tabs"),icon:MinusCircle,divider:true,disabled:tab.working||tab.needs||tab.pinned||tab.unread||current===id,
       action:()=>{dismissTab(order,id);refresh(n=>n+1)}}
    ]
  }
  return <div className="chat-tabs" role="group" aria-label={'Chat tabs for '+bot.name} onKeyDown={move}>
-    <button className="chat-tab main-tab" data-chat="" title={tabTitle(mainTab)} aria-current={onMain} onClick={()=>switchTo()}>
+    <button className="chat-tab main-tab" data-chat="" title={tabTitle(mainTab)} {...fileSpring({profile},()=>selectBot(profile))} aria-current={onMain} onClick={()=>switchTo()}>
       <BotMark size={15}/><Dot tab={mainTab}/><span className="ellipsis">{uiText("Bot Chat")}</span>
     </button>
     <div className="chat-track" ref={track} onWheel={e=>{
       const el=e.currentTarget
       if(!e.deltaX&&el.scrollWidth>el.clientWidth)el.scrollLeft+=e.deltaY
     }}>
-      {tabs.map(tab=><button key={tab.id} data-chat={tab.id} className="chat-tab" title={tabTitle(tab)}
+      {tabs.map(tab=><button key={tab.id} data-chat={tab.id} {...fileSpring({profile,sid:tab.id},()=>selectBot(profile,tab.id))} className="chat-tab" title={tabTitle(tab)}
         aria-haspopup="menu" aria-expanded={menu?.id===tab.id} aria-current={current===tab.id}
         onContextMenu={e=>context(e,tab.id)}
         onKeyDown={e=>{if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){

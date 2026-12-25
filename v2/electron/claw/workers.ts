@@ -3,12 +3,15 @@ import { record } from '../../src/shared/identity'
 import { optionalConfig, patch } from './config'
 import {
   at,
+  chip,
   date,
+  dated,
   integer,
   label,
   numberField,
   parts,
   rows,
+  some,
   strings,
   text,
   textField,
@@ -56,16 +59,15 @@ async function images(p: Page) {
           },
           { danger },
         )
-      return row(
+      return { ...row(
         title,
         parts(
-          retiring ? 'Retiring' : d.state,
           d.held ? 'In use' : '',
           d.pinned ? 'Pinned' : '',
-          d.allocationCount ? d.allocationCount + ' allocations' : '',
+          some(d.allocationCount, 'allocation'),
           d.profileId,
           date(d.createdAtMs),
-          d.lastDemandAtMs ? 'Last used ' + date(d.lastDemandAtMs) : '',
+          dated('Last used', d.lastDemandAtMs),
           d.baseCommit,
           text(at(d, 'runtimeIdentity', 'nodeBootstrapSha256')).slice(0, 12),
           at(d, 'capture', 'phase'),
@@ -93,7 +95,7 @@ async function images(p: Page) {
         !!id &&
           !locked &&
           change('Delete image', 'crabbox.images.delete', { checkpointId: id }, 'Delete this snapshot', true),
-      )
+      ), status: chip(retiring ? 'Retiring' : d.state) }
     }),
     !list.length && row('No images'),
   ])

@@ -303,6 +303,25 @@ test('More only reads supported updates and discards results after a gateway cha
   await assert.rejects(read(), /gateway, account or selection changed/)
 })
 
+test('More lists what waits for a person and discards the list after a gateway change', async () => {
+  const a = workbench({
+    'question.list': () => ({ questions: [{ id: 'q1', status: 'pending', questions: [{ question: 'Which paper?' }] }] }),
+    'channels.status': () => ({ channelLabels: { chat: 'Studio chat' }, statusIssues: [{ channel: 'chat', message: 'Signed out' }] }),
+  })
+  assert.deepEqual(await a.service.attention(a.profile), [
+    { title: 'Question to answer', detail: 'Which paper?', open: 'questions', tone: 'wait' },
+    { title: 'Studio chat isn’t working', detail: 'Signed out', open: 'channelManager', tone: 'bad' },
+  ])
+  a.methods['question.list'] = () => ({ questions: ['q1', 'q2'].map((id) => ({ id, status: 'pending', questions: [{ question: 'Which paper?' }] })) })
+  assert.deepEqual((await a.service.attention(a.profile))[0],
+    { title: '2 questions to answer', detail: 'Which paper?', open: 'questions', tone: 'wait', count: 2 })
+  a.methods['question.list'] = () => {
+    a.state.epoch = 'second'
+    return { questions: [] }
+  }
+  await assert.rejects(a.service.attention(a.profile), /gateway, account or selection changed/)
+})
+
 test('updates are pinned to the reviewed checkout, failure reports require the latest run and an exact preview', async () => {
   let sha = 'abc',
     latest = 'one',

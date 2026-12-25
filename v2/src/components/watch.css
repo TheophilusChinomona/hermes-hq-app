@@ -72,3 +72,4 @@
   justify-content:flex-end;
   gap:8px;
 }
+.watch-help { padding: var(--inset-row); user-select: text; overflow-wrap: anywhere; }

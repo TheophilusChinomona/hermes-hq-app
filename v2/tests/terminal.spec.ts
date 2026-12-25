@@ -73,7 +73,21 @@ test('Terminal separates consent, keeps two tabs through a reconnect, reviews pa
    expect(['default','jasper']).toContain(call.profile)
  }
  expect(new Set(discovery.map(q=>q.profile)).size).toBe(discovery.length)
- const terminalRequests=requests.filter(q=>q.path!==brainStatus)
+ // Bot info asks once whether this gateway can choose a browser profile.
+ const browserHealth=['/api/plugins/hermes-hq-browser/health','/api/plugins/dispatch-browser/health']
+ const browser=requests.filter(q=>browserHealth.includes(q.path))
+ expect(browser.every(q=>q.method==='GET'&&q.profile==='default')).toBe(true)
+ expect(new Set(browser.map(q=>q.path)).size).toBe(browser.length)
+ // More asks for the plugin pages of the Bots in use only once it stays open. Passing through it is
+ // usually too quick for that, and a slow Mac asks each Bot once.
+ const pages=requests.filter(q=>q.path==='/api/dashboard/plugins')
+ expect(pages.every(q=>q.method==='GET'&&['default','jasper'].includes(q.profile))).toBe(true)
+ expect(new Set(pages.map(q=>q.profile)).size).toBe(pages.length)
+ // Read Replies Aloud follows the gateway's own voice setting, read once for each Bot on screen.
+ const voice=requests.filter(q=>q.path==='/api/config')
+ expect(voice.every(q=>q.method==='GET'&&['default','jasper'].includes(q.profile))).toBe(true)
+ expect(new Set(voice.map(q=>q.profile)).size).toBe(voice.length)
+ const terminalRequests=requests.filter(q=>q.path!==brainStatus&&![...browser,...pages,...voice].includes(q))
  expect(terminalRequests.map(q=>[q.profile,q.method,q.path])).toEqual([
    ['jasper','GET','/api/plugins/hermes-hq-push/status'],
    ['default','GET','/api/hermes/update/check'],

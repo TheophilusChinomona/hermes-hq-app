@@ -1,13 +1,17 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record } from '../../src/shared/identity'
+import type { ClawRow } from '../../src/shared/clawTools'
 import {
   at,
+  count,
   date,
+  dated,
   label,
   longField,
   parts,
   pretty,
   rows,
+  sentence,
   strings,
   text,
   textField,
@@ -42,7 +46,11 @@ async function pairing(p: Page) {
           const { channel, accountId, requestId } = item
           if (!channel || !accountId || !requestId) return false
           const sender = label(item, 'senderId', 'requestId')
-          const account = parts(item.channelLabel || channel, item.accountLabel, accountId)
+          const account = parts(
+            item.channelLabel || sentence(channel),
+            item.accountLabel,
+            accountId !== 'default' ? accountId : '',
+          )
           const decision = (approve: boolean) => {
             const method = 'channels.pairing.' + (approve ? 'approve' : 'dismiss')
             return p.edit(
@@ -123,7 +131,7 @@ async function pairing(p: Page) {
               item.senderLabel,
               account,
               date(item.createdAt),
-              item.expiresAt ? 'Expires ' + date(item.expiresAt) : '',
+              dated('Expires', item.expiresAt),
               Object.values(record(item.metadata)).map(text).join(' · '),
             ),
             decision(true),
@@ -133,6 +141,14 @@ async function pairing(p: Page) {
       : [row('No pending requests')],
   )
 }
+const reached = (d: Data): ClawRow['status'] =>
+  d.lastError ? { label: 'Problem', tone: 'bad' }
+    : d.enabled === false ? { label: 'Off' }
+    : d.connected ? { label: 'Connected', tone: 'good' }
+    : d.running ? { label: 'Running', tone: 'good' }
+    : d.linked ? { label: 'Linked', tone: 'good' }
+    : d.configured ? { label: 'Stopped', tone: 'wait' }
+    : { label: 'Not set up' }
 const state = (d: Data) =>
   parts(
     d.enabled === false
@@ -254,7 +270,7 @@ function issues(p: Page, d: Data, id?: string) {
     'Connection issues',
     rows(d.statusIssues)
       .filter((item) => !id || item.channel === id)
-      .map((item) => row(parts(item.channel, item.accountId, item.kind), parts(item.message, item.fix))),
+      .map((item) => row(parts(title(d, text(item.channel)), item.accountId, sentence(item.kind)), parts(item.message, item.fix))),
   )
 }
 function configView(channel: string) {
@@ -396,15 +412,17 @@ export async function channelManager(p: Page) {
           const name = title(data, channel)
           const accounts = getAccounts(data, channel)
           const summary = record(record(data.channels)[channel])
-          return row(
+          const current = { ...accounts[0], ...summary }
+          return { ...row(
             name,
             parts(
-              state({ ...accounts[0], ...summary }),
-              accounts.length ? accounts.length + ' accounts' : '',
+              accounts.length ? count(accounts.length, 'account') : '',
               record(data.channelDetailLabels)[channel],
+              current.healthState && !['ok', 'healthy', 'connected'].includes(text(current.healthState)) ? sentence(current.healthState) : '',
+              current.lastError,
             ),
             p.link('Manage ' + name, channelPage(channel, name)),
-          )
+          ), status: reached(current) }
         }),
       )
     })

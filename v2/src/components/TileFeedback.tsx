@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { get, startDraft } from '../store'
@@ -70,7 +71,7 @@ export function TileFeedback({
         maxLength={1500}
         onChange={(e) => write(e.target.value)}
       />
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{errorWords(error)}</p>}
       <div className="tile-actions">
         <button
           className="secondary"

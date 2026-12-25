@@ -57,6 +57,20 @@ test('Spawn Tree groups helpers by owning chat without sending a message', async
   await expect(dialog).toContainText('Adjust margins')
   await dialog.getByLabel('Monitor Bots').selectOption('jasper')
   await expect(dialog).toContainText('Printer setup')
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async (text) => {
+      document.body.dataset.copied = text
+    }
+  })
+  const helper = dialog.getByRole('button', { name: /Adjust margins/ })
+  await helper.click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: 'Open Chat' })).toBeVisible()
+  await page.getByRole('menuitem', { name: 'Copy Task' }).click()
+  await expect.poll(() => page.evaluate(() => document.body.dataset.copied)).toBe('Adjust margins')
+  await helper.press('Shift+F10')
+  await expect(page.getByRole('menuitem', { name: 'Copy Task' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeVisible()
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
 })
 
@@ -67,7 +81,9 @@ test('Marketplace inspects a selected skill before requesting installation', asy
   await app.evaluate(() => {
     const next = globalThis.fetch
     globalThis.fetch = async (input, init) =>
-      ['hermesagent.com', 'nousresearch.github.io', 'hermes-agent.nousresearch.com'].includes(new URL(input instanceof Request ? input.url : input).hostname)
+      ['hermesagent.com', 'nousresearch.github.io', 'hermes-agent.nousresearch.com'].includes(
+        new URL(input instanceof Request ? input.url : input).hostname,
+      )
         ? Response.json([])
         : next(input, init)
   })

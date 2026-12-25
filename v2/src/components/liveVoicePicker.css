@@ -1,0 +1,28 @@
+.live-voice-dialog {
+  width: min(430px, calc(100vw - 24px));
+  max-height: min(640px, calc(100dvh - 48px));
+}
+.live-voice-choice {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--gap-standard);
+  min-width: 0;
+}
+.live-voice-choice input {
+  accent-color: var(--accent);
+  flex: none;
+}
+.live-voice-question {
+  width: min(360px, calc(100vw - 48px));
+  padding: var(--inset-panel);
+  gap: var(--gap-standard);
+  text-align: center;
+}
+.live-voice-question h2 {
+  font-size: var(--type-panel-title);
+}
+.live-voice-question p {
+  color: var(--muted);
+  font-size: var(--type-control);
+}

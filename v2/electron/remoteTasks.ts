@@ -6,6 +6,8 @@ import { normalizeTask, normalizeTaskList, serializeTaskFields, type TaskList, t
 import { GatewayHttpError, type GatewayBytes, type GatewayHttp } from './gatewayHttp'
 import type { Profiles } from './profiles'
 import type { StoreChatLink } from './taskChat'
+import type { ReminderRow } from './macTasks'
+import { pageNames } from './taskPageNames'
 import { taskChange as validateTaskChange } from './taskChanges'
 import type { StoreDocument, StoreDocumentResponse } from './taskDocuments'
 
@@ -221,7 +223,7 @@ export function remoteTasks(
         .map((t) => ({ id: t.id, title: previews ? t.title : '', due: t.due, alert: t.alert }))
     },
 
-    taskPage: async ({ profile, id }) => {
+    taskPage: async ({ profile, id, names }) => {
       if (!validPageId(id)) throw Error('Select a task or goal.')
       const list = await loadList(profile)
       if (id.startsWith('goal:')) {
@@ -232,13 +234,15 @@ export function remoteTasks(
           const identity = ensureOwner(profile)
           const current = () => !denied && ensureOwner(profile) === identity
           const html = await bytes({ profile: 'default', includeDefaultProfile: true, current,
-            path: base + '/goals/' + seg(goal.id) + '/page', query: { names: '{}' } }, 2 * 1024 * 1024)
+            path: base + '/goals/' + seg(goal.id) + '/page', query: { names: JSON.stringify(pageNames(names, id => profiles.known(id))) } }, 2 * 1024 * 1024)
             .catch(error => {
               if (!current()) throw Error('The connection changed. Reopen this goal.')
+              // An add-on that draws no pages still has the lead's words.
+              if (error instanceof GatewayHttpError && error.status === 404) return
               return failure(error, false)
             })
           if (!current()) throw Error('The connection changed. Reopen this goal.')
-          return { ...page, html: html.toString('utf8') }
+          return html ? { ...page, html: html.toString('utf8') } : page
         }
         return page
       }
@@ -249,7 +253,8 @@ export function remoteTasks(
       const identity = ensureOwner(profile)
       const current = () => !denied && owner('default') === identity && snapshot?.list === list
       const html = await bytes({ profile: 'default', includeDefaultProfile: true, current,
-        path: base + '/tasks/' + seg(id) + '/page' }, 2 * 1024 * 1024).catch(error => {
+        path: base + '/tasks/' + seg(id) + '/page',
+        query: { names: JSON.stringify(pageNames(names, id => profiles.known(id))) } }, 2 * 1024 * 1024).catch(error => {
           if (!current()) throw Error('The connection changed. Reopen this task.')
           return failure(error, false)
         })
@@ -278,7 +283,7 @@ export function remoteTasks(
     taskCreate: ({ profile, fields, timezone }) =>
       serialized(async () => {
         const clean = validatedFields(fields)
-        if (!clean.title || clean.status || clean.keep_open)
+        if (!clean.title || clean.status || clean.keep_open || clean.keep)
           throw Error('Enter a title for the new task.')
         if (clean.who === 'me' && clean.steps)
           clean.steps = clean.steps.map((s) => ({ ...s, who: 'me' as const }))
@@ -290,7 +295,9 @@ export function remoteTasks(
       serialized(async () => {
         if (typeof id !== 'string' || !id || id.length > 128 || !Number.isSafeInteger(rev) || rev < 0)
           throw Error('Refresh the task before making changes.')
-        const clean = validatedFields(fields)
+        const { keep, ...clean } = validatedFields(fields)
+        // Keep sends the revision alone. The gateway notes the task as touched.
+        if (keep) return normalizeTask(await request(profile, `/tasks/${seg(id)}`, 'PATCH', { rev }))
         const previous = 'who' in clean || 'bot' in clean
           ? (await loadList(profile)).tasks.find(t => t.id === id && t.rev === rev) : undefined
         if (('who' in clean || 'bot' in clean) && !previous) throw Error('This task changed in HQ. Refresh Tasks.')
@@ -332,6 +339,21 @@ export function remoteTasks(
           }
           return loadList(profile)
         }
+        if (change.kind === 'goalAnswer') {
+          await request(profile, `/goals/${seg(change.task.id)}`, 'PATCH', { rev: change.task.rev, ...change.fields })
+          return loadList(profile)
+        }
+        if (change.kind === 'deleteGoal') {
+          try {
+            await request(profile, `/goals/${seg(change.id)}`, 'DELETE')
+          } catch (error) {
+            // Already deleted on another device. The fresh list below confirms it.
+            if (!(error instanceof GatewayHttpError && error.status === 404)) throw error
+          }
+          const list = await loadList(profile)
+          if (list.goals?.some((g) => g.id === change.id)) throw Error('Update the HQ Tasks add-on to delete goals.')
+          return list
+        }
         if (change.kind === 'section') {
           const list = await loadList(profile)
           if (list.rev !== change.rev) throw Error('Tasks changed in HQ. Refresh before changing a list.')
@@ -345,6 +367,17 @@ export function remoteTasks(
             sections[index] = { ...sections[index], ...change.section }
           }
           await request(profile, '/tasks/sections', 'PUT', { sections: sections.map(({ checked_at, ...section }) => section) })
+          return loadList(profile)
+        }
+        if (change.kind === 'sectionOrder') {
+          const list = await loadList(profile)
+          const known = new Map((list.sections ?? []).map((s) => [s.id, s]))
+          if (list.rev !== change.rev || known.size !== change.ids.length || change.ids.some((id) => !known.has(id)))
+            throw Error('Tasks changed in HQ. Refresh before changing a list.')
+          await request(profile, '/tasks/sections', 'PUT', { sections: change.ids.map((id) => {
+            const { checked_at, ...section } = known.get(id)!
+            return section
+          }) })
           return loadList(profile)
         }
         if (change.kind === 'delete' || change.kind === 'batch') {
@@ -470,8 +503,52 @@ export function remoteTasks(
       return { list: await loadList(req.profile) }
     })
 
+  // The iPhone's import, one task at a time: a reminder already on this gateway is never copied twice,
+  // so a second try after a lost connection only adds what is missing.
+  const reminders = async (rows?: ReminderRow[]) => {
+    const read = async () => {
+      const raw = await request('default', '/tasks')
+      if (!Array.isArray(raw.tasks)) throw Error('Refresh Tasks to try again.')
+      const known = raw.tasks.map(item => record(record(item).source))
+        .filter(source => source.kind === 'reminders').map(source => string(source.reminder_id)).filter(Boolean)
+      return { known: [...new Set(known)].sort(), repeats: Array.isArray(raw.repeats)
+        ? raw.repeats.filter((key): key is string => typeof key === 'string') : [...repeatRules] as string[] }
+    }
+    if (!rows) return { ...await read(), added: 0 }
+    return serialized(async () => {
+      if (!Array.isArray(rows) || rows.length < 1 || rows.length > 50) throw Error('Review the selected reminders again.')
+      const { known, repeats } = await read()
+      const seen = new Set(known)
+      let added = 0
+      for (const { id, fields } of rows) {
+        if (!id || id.length > 200 || !fields.title || (fields.repeat && !repeats.includes(fields.repeat)))
+          throw Error('Review these reminders again.')
+        if (seen.has(id)) continue
+        const clean = validatedFields({
+          title: fields.title,
+          ...(fields.notes && { notes: fields.notes }),
+          ...(fields.due && { due: fields.due }),
+          ...(fields.repeat && { repeat: fields.repeat }),
+        })
+        try {
+          // A timed repeat keeps the calendar it was made in, as any task added here does.
+          const calendar = record((await schedule('default', clean, Intl.DateTimeFormat().resolvedOptions().timeZone)).source)
+          await request('default', '/tasks', 'POST', { ...clean, who: 'me', prep: false,
+            source: { ...calendar, kind: 'reminders', reminder_id: id } })
+        } catch (error) {
+          if (!added) throw error
+          throw Error('Imported ' + added + ' of ' + rows.length + '. Review the rest and try again. ' +
+            (error instanceof Error ? error.message : ''))
+        }
+        seen.add(id)
+        added++
+      }
+      return { known: [], repeats, added }
+    })
+  }
+
   return {
-    ops, chatLink, documentStore, invalidate,
+    ops, chatLink, documentStore, invalidate, reminders,
     // Read the gateway directly. The outbox can flush pending edits on a normal workspace read.
     async readSnapshot() {
       try { return await loadList('default') }

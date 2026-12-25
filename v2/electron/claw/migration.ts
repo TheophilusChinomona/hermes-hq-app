@@ -4,10 +4,13 @@ import { record } from '../../src/shared/identity'
 import {
   at,
   checklist,
+  chip,
+  count,
   label,
   parts,
   rows,
   selected,
+  some,
   strings,
   text,
   textField,
@@ -50,11 +53,11 @@ function outcome(data: Data) {
   return screen('Import report', (page) => {
     page.group('Import report', [
       row(
-        text(summary.migrated ?? 0) + ' migrated',
+        count(summary.migrated, 'file') + ' imported',
         parts(
-          text(summary.conflicts ?? 0) + ' conflicts',
-          text(summary.skipped ?? 0) + ' skipped',
-          text(summary.errors ?? 0) + ' errors',
+          some(summary.conflicts, 'conflict'),
+          Number(summary.skipped) > 0 ? text(summary.skipped) + ' skipped' : '',
+          some(summary.errors, 'error'),
         ),
       ),
       !!data.reportDir && row('Report directory', text(data.reportDir)),
@@ -64,16 +67,15 @@ function outcome(data: Data) {
     page.group(
       'Files',
       rows(data.items).map((d) =>
-        row(
+        ({ ...row(
           fileTitle(d),
           parts(
-            d.status,
             d.message ?? d.reason,
             at(d, 'details', 'backupPath'),
             at(d, 'details', 'recoveryPath'),
             at(d, 'details', 'recoveryRecordPath'),
           ),
-        ),
+        ), status: chip(d.status) }),
       ),
     )
   })
@@ -299,7 +301,7 @@ export async function memoryImport(p: Page) {
     p.group('Import memory', [
       row(
         'Import from other tools',
-        'Preview the gateway’s sources and select collections or individual files for ' + p.profile + '.',
+        'Preview what the gateway finds, then choose the collections or files to bring in.',
         p.link('Preview import', (v) => planView(v.overwrite === 'true'), [
           toggle(
             'overwrite',

@@ -15,17 +15,24 @@ import {
   clawCategories,
   clawGroups,
   coveredView,
+  clawTitle,
+  clawWorkSection,
   type ClawSection,
 } from '../../shared/clawSections'
-import { Feedback, Row, Section, Select, useResource } from '../ui'
+import { RefreshCw } from 'lucide-react'
+import { ClawHead } from './ClawHead'
+import { Button, Feedback, Row, Section, Select, useResource } from '../ui'
 export function ClawSections({
   profile,
   initial,
+  work = false,
   protect,
   go,
 }: {
   profile: string
   initial?: string
+  // In the main window, beside the chat. Setting up an agent or the gateway stays in Settings.
+  work?: boolean
   protect: FeatureProps['protect']
   go: FeatureProps['go']
 }) {
@@ -88,42 +95,40 @@ export function ClawSections({
     (r) => !filter || (r.name + ' ' + r.detail).toLowerCase().includes(filter),
   )
   const choose = (s: ClawSection) => {
+    if (work && !clawWorkSection(s)) return go('system', s)
     type('')
     search(undefined)
     target(undefined)
     pick(s)
     go('system', s)
   }
-  const selector = (
-    <Row
-      right={
-        <Select
-          label={uiText("OpenClaw section")}
-          value={activeSection}
-          options={Object.entries(clawSections).filter(([key]) => listed(key as ClawSection) || key === activeSection)}
-          group={(id) => clawCategories[id as ClawSection]}
-          disabled={editing}
-          change={(v) => choose(v as ClawSection)}
-        />
-      }
-    >
-      {uiText("View")}
-    </Row>
+  const place = (key: ClawSection) => !work || !!clawWorkSection(key)
+  const picker = (
+    <Select
+      label={uiText("OpenClaw section")}
+      value={activeSection}
+      options={Object.entries(clawSections)
+        .filter(([key]) => (listed(key as ClawSection) && place(key as ClawSection)) || key === activeSection)
+        .map(([key, name]): [string, string] => [key, uiText(work ? clawTitle(key as ClawSection) : name)])}
+      group={(id) => uiText(clawCategories[id as ClawSection])}
+      disabled={editing}
+      change={(v) => choose(v as ClawSection)}
+    />
   )
   if (!allowed.length)
     return (
-      <Section title={'OpenClaw · @' + profile}>
+      <Section>
         <Row>{uiText("No OpenClaw sections are available on this connection.")}</Row>
       </Section>
     )
   if (isClawTool(activeSection))
     return (
       <>
-        <Section title={'OpenClaw · @' + profile}>
-          {selector}
-        </Section>
         {activeSection === 'usageReport' ? (
-          <ClawUsageReport profile={profile} />
+          <>
+            <ClawHead section={activeSection} picker={picker} />
+            <ClawUsageReport profile={profile} />
+          </>
         ) : (
           <ClawPanelView
             key={profile + ':' + activeSection}
@@ -133,6 +138,7 @@ export function ClawSections({
             lock={lock}
             go={(next) => available(next) && choose(next)}
             protect={protect}
+            picker={picker}
           />
         )}
         {activeSection === 'status' && (
@@ -158,15 +164,10 @@ export function ClawSections({
     )
   return (
     <>
-      <Section
-        title={'OpenClaw · @' + profile}
-        action={
-          <button className="secondary" onClick={response.reload} disabled={response.loading}>
-            {uiText("Refresh")}
-          </button>
-        }
-      >
-        {selector}
+      <ClawHead section={activeSection} picker={picker}>
+        <Button plain icon={RefreshCw} size={15} label={uiText("Refresh")} onClick={response.reload} disabled={response.loading} />
+      </ClawHead>
+      <Section>
         {relatedClawTools[activeSection]?.filter(available).map((key) => (
           <Row key={key} action={() => choose(key)}>
             {clawSections[key]}

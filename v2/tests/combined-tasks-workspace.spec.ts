@@ -81,7 +81,7 @@ test('Combined Tasks isolates owners, reads a closed gateway, routes detail and 
     const detail = remote.getByRole('main', { name: 'Tasks', exact: true })
     await expect(detail.getByLabel('Task title', { exact: true })).toHaveValue('Review the exhibit labels')
     await detail.getByText('Task page and deliverables', { exact: true }).click()
-    await expect(detail.getByText('Archive task page')).toBeVisible()
+    await expect(detail.frameLocator('iframe').getByText('Archive task page')).toBeVisible()
     await remote.screenshot({ path: info.outputPath('owner-detail.png'), scale: 'css' })
     await expect(page.locator('#composer')).toHaveValue('Keep the local review draft')
     // Return to the combined list, with no writes to either gateway.

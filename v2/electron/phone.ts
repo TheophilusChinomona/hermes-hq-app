@@ -4,12 +4,14 @@ import { record } from '../src/shared/identity'
 import {
   activeCall,
   reviewPhonePlan,
+  type PhoneCall,
   type PhoneChoices,
   type PhoneInput,
   type PhoneResponse,
   type PhonePlan,
   type PhoneScope,
 } from '../src/shared/phone'
+import { phoneResultMessage, resultDue } from '../src/shared/phoneResults'
 import { PrivateRecord, type SecureCipher } from './privateRecord'
 import {
   destinationList,
@@ -89,6 +91,8 @@ export class Phone {
   private watcher?: { id: string; timer: NodeJS.Timeout }
   private endOnConnect = new Set<string>()
   private dialing = new Set<string>()
+  /** Told while a placed call is being followed, so this Mac does not sleep through its questions. */
+  live: (active: boolean) => void = () => {}
   private unsaved?: StoredCall
   constructor(
     private file: Pick<PrivateRecord<Data>, 'check' | 'read' | 'write'>,
@@ -97,7 +101,17 @@ export class Phone {
     private portal: () => Promise<void>,
     private writable: () => boolean,
     private client = (key: string) => new samplehost(key),
+    /** A live call's assistant started or stopped waiting for the person. */
+    private asked: (call: PhoneCall) => void = () => {},
   ) {}
+  private asking?: string
+  private tellQuestion(call: PhoneCall) {
+    const question = activeCall(call.state) ? call.question?.id : undefined
+    const next = question && JSON.stringify([call.id, question])
+    if (next === this.asking) return
+    this.asking = next
+    if (!this.closed) this.asked(next ? call : { ...call, question: undefined })
+  }
   // Supervision belongs to one gateway window. Resume it on roster load
   // even when another chat, a dashboard or Settings opens first.
   resume() {
@@ -106,6 +120,15 @@ export class Phone {
       this.watch(this.read())
     } catch {
       // A locked Keychain can be retried on the next roster or phone read.
+    }
+  }
+  /** Phone calls can be placed from this chat's Bot now. */
+  ready(profile: string) {
+    try {
+      return this.writable() && !!this.owner(profile) && !!this.file.read()?.account?.setup
+    } catch {
+      // A locked Keychain cannot place a call either.
+      return false
     }
   }
   assertIdle(profile: string) {
@@ -123,6 +146,7 @@ export class Phone {
   }
   close() {
     this.closed = true
+    this.live(false)
     this.reviews.clear()
     clearTimeout(this.watcher?.timer)
     this.watcher = undefined
@@ -130,6 +154,7 @@ export class Phone {
   // The intent must be durable before dialing or guiding. Once the provider
   // has a call, a failed write must never discard its handle or block End.
   private saveCall(data: Data, row: StoredCall) {
+    this.tellQuestion(row.call)
     try {
       this.file.write(saveRows(data))
       this.unsaved = undefined
@@ -173,10 +198,33 @@ export class Phone {
     return {
       connected: !!data.account,
       setup: data.account?.setup,
+      sendResults: data.account?.sendResults !== false,
       active: !!row,
       current: active && { profile: active.profile, sid: active.sid, id: active.id },
       ...(this.unsaved ? { notice: storageWarning } : {}),
     }
+  }
+  /** Turning sending off also cancels every result that has not gone out. Turning it on covers future calls. */
+  private share(data: Data, on: boolean): PhoneResponse {
+    if (typeof on !== 'boolean') throw Error('Unknown phone request.')
+    if (!data.account) throw Error('Connect samplehost in Phone calls first.')
+    data.account.sendResults = on ? undefined : false
+    if (!on) for (const { call } of data.records) if (call.result === 'waiting') call.result = 'off'
+    this.file.write(saveRows(data))
+    if (!on && this.unsaved?.call.result === 'waiting') this.unsaved.call.result = 'off'
+    return this.info(data)
+  }
+  /** Hands a finished call's result to its chat. It is saved as sent first, so it goes out at most once. */
+  private claim(data: Data, row: StoredCall): PhoneResponse {
+    const { call } = row
+    const over = row.settledAt ?? call.ended ?? call.updated
+    const ready =
+      !!data.account && !this.unsaved && !!row.control && call.result === 'waiting' && !activeCall(call.state) &&
+      resultDue(call, { over, changed: row.changedAt, conversation: !!row.conversation }, Date.now())
+    if (!ready) return { ...this.info(data), call }
+    call.result = 'sent'
+    this.file.write(saveRows(data))
+    return { ...this.info(data), call, message: phoneResultMessage(call) }
   }
   private owns(row: StoredCall) {
     const { profile } = row.call
@@ -207,6 +255,7 @@ export class Phone {
   // restart. Keep the provider's time limit backed up in the main process.
   private watch(data: Data) {
     if (this.closed) return
+    this.live(data.records.some((r) => !!r.control && activeCall(r.call.state) && this.owns(r)))
     const credential = data.account && digest(data.account.key)
     const row = data.records.find((r) => needsCheck(r) && r.credential === credential && this.owns(r))
     if (this.watcher?.id === row?.call.id) return
@@ -316,7 +365,10 @@ export class Phone {
     const active = activeCall(current.call.state)
     Object.assign(current, saved)
     if (active) this.saveCall(latest, current)
-    else this.file.write(saveRows(latest))
+    else {
+      this.tellQuestion(current.call)
+      this.file.write(saveRows(latest))
+    }
     this.watch(latest)
     if (
       current.call.state === 'ending' &&
@@ -402,6 +454,16 @@ export class Phone {
       return this.stop(row, data, 'owner')
     }
     guard()
+    // These are one local write each, so they also work while a dial or a review is under way.
+    if (q.action === 'sharing') return this.share(data, q.on)
+    if (q.action === 'claim' && row) return this.claim(data, row)
+    if (q.action === 'unsent' && row) {
+      if (row.call.result === 'sent') {
+        row.call.result = 'failed'
+        this.file.write(saveRows(data))
+      }
+      return { ...info, call: row.call }
+    }
     if (this.pending) throw Error('Wait for the current phone request to finish.')
     this.pending = true
     try {
@@ -455,12 +517,16 @@ export class Phone {
           row.call.ended = Date.now()
           row.call.detail = 'You confirmed the call is no longer active in samplehost.'
           row.call.unconfirmed = false
+          // Nobody followed this call, so it has no result to send.
+          row.call.result = 'off'
         } else if (q.action === 'reported' && !activeCall(row.call.state)) row.call.reported = true
         else throw Error('This action is unavailable for the selected call.')
         const current = this.read()
         const found = current.records.find((r) => r.call.id === row.call.id)
         if (!found) throw Error(stale)
+        const result = row.call.result === 'off' ? 'off' : found.call.result
         Object.assign(found, row)
+        found.call.result = result
         this.file.write(saveRows(current))
         return { ...this.info(current), call: row.call }
       }
@@ -496,6 +562,8 @@ export class Phone {
         if (this.info(current).active || digest(account) !== digest(current.account ?? null))
           throw Error(stale)
         current.account = undefined
+        // A later account must not send what this one left behind.
+        for (const { call } of current.records) if (call.result === 'waiting') call.result = 'off'
         this.file.write(current)
         return this.info(current)
       }
@@ -526,6 +594,9 @@ export class Phone {
               'Call ' + (plan.name ? plan.name + ' · ' : '') + plan.to,
               'From ' + saved.from + ' · ' + saved.label + (saved.owner ? ' for ' + saved.owner : ''),
               ...(plan.callingOwner ? ['Calling you directly.'] : []),
+              account.sendResults === false || plan.sendResult === false
+                ? 'HQ won’t send this call’s results to chat. You can find them in Call History.'
+                : 'Your bot will receive the outcome, answers and transcript.',
               'Purpose · ' + plan.purpose,
               ...(plan.shareNames ? ['Share names with samplehost · ' + [plan.calleeName, plan.botName].filter(Boolean).join(' · ')] : []),
               ...(plan.chatContext ? ['Share chat context with samplehost · ' + plan.chatContext] : []),
@@ -576,7 +647,7 @@ export class Phone {
         check()
         const updated = await plan.apply(check)
         const current = this.read()
-        current.account = updated
+        current.account = { ...updated, ...(account.sendResults === false && { sendResults: false }) }
         this.file.write(current)
         return { ...this.info(current), notice: 'Phone setup verified.' }
       }
@@ -586,7 +657,7 @@ export class Phone {
       const id = randomUUID(),
         now = Date.now()
       // The context and Bot identity belong only to this one approved dial.
-      const { chatContext, calleeName, botName, shareContext, shareNames, ...history } = review.plan
+      const { chatContext, calleeName, botName, shareContext, shareNames, sendResult, ...history } = review.plan
       const stored: StoredCall = {
         root,
         credential: digest(account.key),
@@ -600,6 +671,7 @@ export class Phone {
           created: now,
           updated: now,
           state: 'dialing',
+          result: sendResult === false || account.sendResults === false ? 'off' : 'waiting',
           transcript: [],
         },
       }
@@ -637,6 +709,8 @@ export class Phone {
         }
         const intent = current.records.find((r) => r.call.id === id)
         if (!intent) throw Error(stale)
+        // Sending can be turned off while the provider answers. A call that was never placed has no result.
+        if (!stored.control || intent.call.result === 'off') stored.call.result = 'off'
         Object.assign(intent, stored)
         if (stored.control && this.endOnConnect.has(id)) return await this.stop(intent, current, 'owner')
         this.saveCall(current, intent)

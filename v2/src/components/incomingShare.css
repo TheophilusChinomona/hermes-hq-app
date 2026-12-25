@@ -29,6 +29,42 @@
 .incoming-share [role='alert'] {
   color: var(--danger);
 }
+.share-places {
+  display: grid;
+  gap: var(--gap-compact);
+}
+.share-list {
+  max-height: 236px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: var(--gap-standard);
+}
+.share-list > .hint {
+  text-align: center;
+}
+.share-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  color: var(--muted);
+  background: var(--hover);
+  border-radius: var(--radius-field);
+}
+.share-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.incoming-share .share-privacy {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  padding: var(--inset-row);
+}
 .incoming-count {
   margin-right: auto;
   font-size: var(--type-control);

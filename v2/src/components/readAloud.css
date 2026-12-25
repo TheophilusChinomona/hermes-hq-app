@@ -1,0 +1,50 @@
+.read-strip {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  flex: none;
+  height: 34px;
+  padding-inline-start: 14px;
+  border-radius: var(--radius-pill);
+  font-size: var(--type-control);
+  color: var(--text);
+  background: color-mix(in srgb, var(--pop) 80%, transparent);
+  backdrop-filter: blur(22px) saturate(140%);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 8px var(--shade);
+  animation: enter-up var(--motion-menu) var(--ease-snap);
+}
+.read-strip svg {
+  color: var(--accent-ink);
+}
+.read-strip button {
+  height: 100%;
+  padding-inline: 10px 14px;
+  border-radius: var(--radius-pill);
+  font-weight: 550;
+}
+.reading-mark {
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-start: -9px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent-ink);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reading-mark {
+    animation: reading-pulse 1.4s ease-in-out infinite;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .read-strip {
+    background: var(--pop);
+    backdrop-filter: none;
+  }
+}
+@keyframes reading-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}

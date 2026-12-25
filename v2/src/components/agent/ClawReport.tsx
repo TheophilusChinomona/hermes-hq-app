@@ -31,8 +31,9 @@ export function ReportTable({ table }: { table: NonNullable<ClawRow['table']> })
 }
 export function ReportChart({ chart, title }: { chart: NonNullable<ClawRow['chart']>; title: string }) {
   const { points, line } = chart
-  const [selected, set] = useState(0)
-  const index = Math.min(points.length - 1, selected)
+  // The newest point, until someone picks another.
+  const [selected, set] = useState<number>()
+  const index = Math.min(points.length - 1, selected ?? points.length - 1)
   if (!points.length) return null
   const values = points.map((p) => p.value)
   const min = Math.min(0, ...values),
@@ -45,18 +46,25 @@ export function ReportChart({ chart, title }: { chart: NonNullable<ClawRow['char
     <div className="claw-report claw-report-chart">
       <svg viewBox="0 0 500 120" aria-hidden="true">
         <line x1={0} x2={500} y1={y(0)} y2={y(0)} stroke="var(--stroke)" />
-        {line && (
-          <polyline
-            fill="none"
-            stroke="var(--muted)"
-            strokeWidth={2}
-            points={points.map((p, i) => x(i) + ',' + y(p.value)).join(' ')}
-          />
+        {line && points.length > 1 && (
+          <>
+            <polygon
+              fill="color-mix(in srgb, var(--blue) 12%, transparent)"
+              points={[x(0) + ',' + y(0), ...points.map((p, i) => x(i) + ',' + y(p.value)), x(points.length - 1) + ',' + y(0)].join(' ')}
+            />
+            <polyline
+              fill="none"
+              stroke="var(--blue)"
+              strokeWidth={2}
+              strokeLinejoin="round"
+              points={points.map((p, i) => x(i) + ',' + y(p.value)).join(' ')}
+            />
+          </>
         )}
         {points.map((p, i) => {
-          const fill = i === index ? 'var(--accent-ink)' : 'var(--muted)'
+          const fill = i === index ? 'var(--blue)' : 'var(--mark)'
           return line ? (
-            <circle key={i} cx={x(i)} cy={y(p.value)} r={i === index ? 6 : 3} fill={fill} />
+            (i === index || points.length <= 24) && <circle key={i} cx={x(i)} cy={y(p.value)} r={i === index ? 5 : 2.5} fill="var(--blue)" />
           ) : (
             <rect
               key={i}

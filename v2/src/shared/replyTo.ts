@@ -15,6 +15,13 @@ export function replyTarget(quoted: Message | undefined): ReplyTo | undefined {
   if (!quoted || !row || !excerpt || hasLayout(quoted) || (quoted.role !== 'assistant' && quoted.role !== 'user')) return
   return { author: quoted.role, excerpt, row_id: Number(row) }
 }
+/** A reply target saved or passed on by another part of the app. Anything else is dropped. */
+export function validReply(value: unknown): ReplyTo | undefined {
+  const { author, excerpt, row_id } = record(value)
+  if ((author !== 'assistant' && author !== 'user') || typeof excerpt !== 'string' || !excerpt.trim() ||
+      excerpt.length > 2000 || !Number.isSafeInteger(row_id) || Number(row_id) < 1) return
+  return { author, excerpt, row_id: Number(row_id) }
+}
 export const quoteMarkdown = (reply: ReplyTo) => '> ' + reply.excerpt.replace(/\n/g, '\n> ') + '\n\n'
 export const replyRow = (reply: ReplyTo): Pick<Message, 'replyContext'> => ({
   replyContext: { id: String(reply.row_id), text: reply.excerpt.slice(0, 240) },

@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -107,7 +108,7 @@ export function NoteReader({root,dirty,changed,busy,wait}:Props){
       <button className="secondary" disabled={busy} onClick={()=>toggle(!raw)}>{raw?uiText("Show note"):uiText("Show text")}</button>
       <button className="secondary" onClick={()=>void copy(current.data||'')}>{uiText("Copy note")}</button>
     </div>
-    {problem&&<p className="error" role="alert">{problem}</p>}
+    {problem&&<p className="error" role="alert">{errorWords(problem)}</p>}
     {raw?<pre>{current.data}</pre>:<article className="markdown" ref={content}>
       <Markdown skipHtml remarkPlugins={[remarkGfm]} components={{
         a:({href,children})=>href?<button className="link" disabled={busy||blocked(href)}

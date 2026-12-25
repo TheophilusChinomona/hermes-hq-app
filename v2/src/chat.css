@@ -275,6 +275,45 @@
 .user-content {
   white-space: pre-wrap;
 }
+.typed-markdown {
+  white-space: normal;
+}
+.memo-indicator + .typed-markdown,
+.memo-indicator + .typed-markdown > p:first-child {
+  display: inline;
+}
+.typed-markdown > :not(:first-child) {
+  margin-top: 9px;
+}
+.typed-markdown p {
+  white-space: pre-wrap;
+}
+.typed-markdown strong {
+  font-weight: 600;
+}
+.typed-markdown a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.typed-markdown blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 3px solid currentColor;
+}
+.typed-markdown code {
+  font-family: var(--mono);
+  font-size: 0.91em;
+}
+.typed-markdown :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: var(--shade-soft);
+  overflow-wrap: anywhere;
+}
+.typed-markdown .code-block {
+  color: var(--text);
+}
 .user-content > .memo-indicator {
   margin-inline-end: var(--gap-standard);
   vertical-align: -0.16em;
@@ -357,6 +396,13 @@
   width: 27px;
   min-width: 27px;
   height: 27px;
+}
+.message-actions .turn-time {
+  padding-inline: 4px 6px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .delivery {
   max-width: 80%;
@@ -582,7 +628,8 @@ summary {
   font-size: var(--type-caption);
 }
 .tool-group pre,
-.prompt pre {
+.prompt pre,
+.always-allow pre {
   max-height: 280px;
   overflow: auto;
   white-space: pre-wrap;
@@ -732,7 +779,8 @@ button.working-indicator:hover,
 .user-content .sent-link {max-width:100%;display:flex;justify-content:flex-start;gap:5px;font-size:var(--type-control);text-decoration:underline;text-underline-offset:3px;color:inherit}
 .sent-link svg{flex:none}
 .link-form{display:grid;gap:var(--gap-standard)}
-.composer:focus-within {
+.composer:focus-within,
+.selection-quote-bar:focus-within {
   border-color: color-mix(in srgb, var(--text) 14%, transparent);
 }
 .compose-bar {
@@ -938,6 +986,7 @@ button.working-indicator:hover,
 .prompt-options,
 .prompt form,
 .queue > div,
+.queue > header,
 .prompt-target {
   display: flex;
   gap: var(--gap-compact);
@@ -978,7 +1027,8 @@ button.working-indicator:hover,
   color: var(--muted);
   font-size: var(--type-control);
 }
-.queue > div > span {
+.queue > div > span,
+.queue > header > span {
   min-width: 0;
   flex: 1;
 }
@@ -1058,11 +1108,17 @@ button.working-indicator:hover,
   background: var(--danger);
   animation: pulse 0.8s infinite alternate;
 }
+/* The newest reply's extra buttons need the room beside a full-width bubble. */
+@container chat (max-width:860px) {
+  .message-actions > .newest-only {
+    display: none;
+  }
+}
 @container chat (max-width:720px) {
   .bubble-line {
     max-width: 86%;
   }
-  .message-actions .icon-button:not(:last-child) {
+  .message-actions > :not([data-message-menu]) {
     display: none;
   }
   .bubble {
@@ -1342,9 +1398,64 @@ button.working-indicator:hover,
 .chat-notices .icon-button {
   margin-left: auto;
 }
+.chat-notices > .preview-suggestion {
+  align-items: center;
+  padding: 2px 6px 2px 10px;
+}
+.photo-status {
+  display: block;
+  font-size: var(--type-caption);
+}
+.preview-suggestion + .preview-suggestion {
+  margin-top: 4px;
+}
+.preview-suggestion > button:first-child {
+  display: flex;
+  flex: 1;
+  justify-content: flex-start;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+  min-height: var(--control-compact);
+  text-align: left;
+}
+.preview-suggestion svg,
+.verification-code svg {
+  flex: none;
+}
+.verification-code {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  margin-bottom: 8px;
+  padding: 4px 6px 4px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+}
+.verification-code:focus-within {
+  border-color: var(--strong);
+}
+.verification-code input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--control-compact);
+  background: none;
+  border: 0;
+  outline: none;
+}
 .chat-notices summary {
   cursor: pointer;
   list-style: revert;
+}
+/* The box scrolls when it is short, so its button must fit without a scroll. */
+.chat-notices:has(.locked-chat) {
+  max-height: none;
+}
+.notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-standard);
 }
 .chat-notices p {
   padding: 6px 0;
@@ -1431,6 +1542,7 @@ button.working-indicator:hover,
 .question-prompt .request-toolbar {color:var(--muted); margin-bottom:var(--gap-compact);}
 .question-prompt h3 {font-size:var(--type-message); line-height:1.4; font-weight:550; white-space:pre-wrap;}
 .question-context {font-size:var(--type-body); line-height:1.45; white-space:pre-wrap; color:var(--muted); margin-bottom:var(--gap-compact);}
+.question-context.markdown {white-space:normal; user-select:text; overflow-wrap:anywhere;}
 .question-prompt .question-form .link {color:var(--blue); font-size:var(--type-control);}
 .question-prompt .prompt-options small {margin-left:4px;}
 .prompt .locked-answer {margin:var(--gap-compact) 0; color:var(--muted);}
@@ -1442,6 +1554,9 @@ button.working-indicator:hover,
 .device-request .prompt-options {position:sticky; bottom:-14px; margin-block:0 -14px; padding-block:var(--gap-compact) 14px; background:inherit}
 
 .room-info .dialog-body { overflow-wrap:anywhere }
+.group-photo { display:flex; align-items:center; gap:var(--gap-compact); margin-bottom:var(--gap-compact) }
+.add-to-group-new { display:flex; align-items:center; gap:var(--gap-compact); margin-block:var(--gap-compact) }
+.add-to-group-new .field { flex:1; min-width:0; margin:0 }
 .room-info .group-context { min-width:0; border:0; padding:0; margin:var(--inset-panel) 0; }
 .room-info .group-tools { display:flex; flex-wrap:wrap; gap:var(--gap-compact); align-items:center; justify-content:space-between; margin-top:var(--gap-compact) }
 .room-info .group-tools button { white-space:normal; overflow-wrap:anywhere; max-width:100% }
@@ -1520,4 +1635,58 @@ button.working-indicator:hover,
   font-size: var(--type-control);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Solid page backing keeps transcript glyphs out of the nonmodal reply field. */
+.selection-quote-bar {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gap-compact);
+  width: min(300px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  padding: 3px 6px 3px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: 17px;
+  background: var(--pop);
+  color: var(--text);
+  box-shadow: var(--composer-shadow);
+}
+.selection-quote-bar:has(.send) { width: min(380px, calc(100vw - 32px)); }
+.selection-quote-bar textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  max-height: 118px;
+  resize: none;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--type-control);
+  line-height: 1.4;
+  padding: 5px 0;
+  overflow-y: auto;
+}
+.selection-quote-bar textarea::placeholder { color: var(--muted); }
+.selection-quote-action {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: var(--radius-small);
+  font-size: var(--type-control);
+  white-space: nowrap;
+}
+.selection-quote-action:hover { background: var(--hover); }
+.selection-quote-bar .send { background: var(--accent); color: var(--on-accent); border-radius: 50%; width: var(--control-compact); min-width: var(--control-compact); height: var(--control-compact); }
+::highlight(hq-selection-quote) { background: color-mix(in srgb, var(--blue) 24%, var(--pane)); color: var(--text); }
+.user-content blockquote {
+  margin: 0;
+  padding-left: 10px;
+  border-left: 2px solid currentColor;
+  white-space: pre-wrap;
 }

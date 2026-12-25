@@ -32,7 +32,8 @@ export class OpenClawProfiles {
       ...metadata,
       head: saved ?? (metadata.shape ? undefined : bot.head),
       usesDefaultFace: !saved && !metadata.shape && bot.usesDefaultFace,
-      ...(bot.primary ? { pinned: true, hidden: false } : {}),
+      // The primary agent starts pinned until its owner decides otherwise.
+      ...(bot.primary ? { pinned: edit?.pinned ?? true } : {}),
     }
   }
 

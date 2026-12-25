@@ -98,6 +98,8 @@ export class Fixture {
   )
   sockets = new Map<string, WebSocket>()
   active = new Map<string, string>()
+  /** Chats waiting for a person, by stored id. */
+  waiting = new Set<string>()
   rooms: Data[] = []
   roomLogs = new Map<string, Data[]>()
   roomDrivers=new Map<string,Data>()
@@ -108,11 +110,17 @@ export class Fixture {
   titles = new Map<string, string>()
   liveSessions = new Set<string>()
   pendingQuestions = new Map<string, Data>()
+  /** Server requests still open in a chat. Every resume lists them again under the same id. */
+  openRequests = new Map<string, Data[]>()
   archivedSessions = new Set<string>()
   hostedAvailable=true
   hiddenGroupSessions=new Set<string>()
   loseGroupReceipt=false
   queueReceipts=new Map<string,Data>()
+  /** Chats that Hermes no longer accepts messages in. */
+  locked = new Set<string>()
+  /** The next answer arrives after its question timed out. */
+  lateClarify = false
   queueCancellation='cancelled'
   groupReply?: (profile:string,text:string,sid:string)=>string|undefined
   projectChatSupport=true
@@ -160,11 +168,11 @@ export class Fixture {
         deliver: 'bot-chat',
         last_run_at: '2026-12-11T14:00:00Z',
         next_run_at: [
-          '2026-12-14T14:00:00Z',
-          '2026-12-18T16:30:00Z',
+          '2036-12-14T14:00:00Z',
+          '2036-12-18T16:30:00Z',
           null,
-          '2026-12-18T23:00:00Z',
-          '2027-01-02T00:00:00Z',
+          '2036-12-18T23:00:00Z',
+          '2037-01-02T00:00:00Z',
         ][i],
       })),
     ],
@@ -239,8 +247,10 @@ export class Fixture {
       last_sequence: this.seq.get(id) || 0,
       subscription_id: 'sub-' + id,
       revision: this.sessionRevisions.get(id) ?? 1,
+      ...(this.openRequests.has(id) ? { open_requests: this.openRequests.get(id) } : {}),
       prompts: this.pendingQuestions.has(id) ? [this.pendingQuestions.get(id)] : [],
-      pending:[...this.queueReceipts.values()].filter(q=>q.ref.session_id===id),
+      pending:[...this.queueReceipts.values()].filter(q=>q.ref.session_id===id).concat(
+        this.active.has(id) ? { admission_id: this.active.get(id), status: 'started', text: '', ref: { session_id: id } } : []),
       info: {
         ...this.projectFolders.get(id),
         profile_name: profile,
@@ -352,6 +362,15 @@ export class Fixture {
           next_cursor: !live && end < sessions.length ? String(end) : null,
         }
       }
+      case 'session.active_list':
+        // One Hermes answers for every Bot's chats.
+        return {
+          sessions: [...new Set([...this.active.keys(), ...this.waiting, ...this.liveSessions])].map((id) => ({
+            id: 'live-' + id, session_key: id, title: this.titles.get(id) ?? '', current: false,
+            status: this.waiting.has(id) || (this.liveSessions.has(id) && (this.pendingQuestions.has(id) || this.openRequests.get(id)?.length)) ? 'waiting'
+              : this.active.has(id) ? 'working' : 'idle',
+          })),
+        }
       case 'session.transcript': {
         const rows = this.threads.get(sid) ?? []
         const end = p.cursor ? Number(p.cursor) : rows.length
@@ -452,15 +471,20 @@ export class Fixture {
           }
           throw Error('Connection lost while sending.')
         }
+        if (this.locked.has(sid)) throw Object.assign(new Error('profile_mismatch'), { code: 4001 })
         if (this.failNext) {
           this.failNext = false
           throw new Error('Please try again')
         }
+        if (p.interrupt_admission_id && p.interrupt_admission_id === this.active.get(sid)) {
+          this.send(profile, sid, 'message.complete', { text: '', status: 'interrupted' })
+          this.active.delete(sid)
+        }
         const list = this.threads.get(sid)!
         const id = 'run-' + p.input_id
-        list.push(row('user', p.text, list.length))
+        list.push({ ...row('user', p.text, list.length), admission_id: id, input_id: p.input_id, ...(p.display_kind && { display_kind: p.display_kind }) })
         if (p.queued) {
-          this.queueReceipts.set(id,{admission_id:id,status:'queued',input_id:p.input_id,text:p.text,ref:{session_id:sid},controls:['replace','steer']})
+          this.queueReceipts.set(id,{admission_id:id,status:'queued',input_id:p.input_id,text:p.text,ref:{session_id:sid},controls:p.attachments?.length||p.text.includes('@file:')?[]:['replace','steer']})
           this.send(profile, sid, 'session.info', {
             running: true,
             pending: [...this.queueReceipts.values()].filter((q) => q.ref.session_id === sid),
@@ -541,6 +565,7 @@ export class Fixture {
         return { ok: true }
       case 'prompt.replace_queued': {
         const admission_id = 'revised-' + p.submission_id
+        const known = this.queueReceipts.delete(p.admission_id)
         const updated = {
           admission_id,
           status: 'queued',
@@ -549,8 +574,10 @@ export class Fixture {
         }
         this.send(profile, sid, 'session.info', {
           running: true,
-          pending: [{ ...updated, text: p.text, controls: ['replace', 'steer'] }],
+          pending: known ? [...this.queueReceipts.values()].filter(q => q.ref.session_id === sid)
+            .concat({ ...updated, text: p.text, controls: ['replace', 'steer'] }) : [{ ...updated, text: p.text, controls: ['replace', 'steer'] }],
         })
+        if (known) this.queueReceipts.set(admission_id, { ...updated, text: p.text, controls: ['replace', 'steer'] })
         return updated
       }
       case 'prompt.cancel': {
@@ -564,6 +591,12 @@ export class Fixture {
       case 'clarify.lock':
         return {status:'ok',remaining:p.question_id==='second'?['third']:[]}
       case 'clarify.respond':
+        if (this.lateClarify) {
+          this.lateClarify = false
+          this.send(profile, sid, 'clarify.settled', { prompt_id: p.prompt_id })
+          throw new Error('This question is no longer open.')
+        }
+      // falls through
       case 'approval.respond':
         this.complete(profile, 'Decision received.', sid)
         return { status: 'resolved', prompt_id: p.prompt_id }
@@ -688,9 +721,10 @@ export class Fixture {
         return { accepted: true, driver_started: true }
       }
       case 'cron.manage': {
-        const jobs = this.jobs.get(profile) || []
-        this.jobs.set(profile, jobs)
-        if (p.action === 'list') return { success: true, jobs, gateway_running: true }
+        const owner = typeof p.profile === 'string' ? p.profile : profile
+        const jobs = this.jobs.get(owner) || []
+        this.jobs.set(owner, jobs)
+        if (p.action === 'list') return { success: true, jobs, gateway_running: true, ...(p.profile ? { scoped: owner } : {}) }
         if (p.action === 'add')
           jobs.push({
             ...p,
@@ -1140,6 +1174,11 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
           document.querySelector('.bot-text small')?.textContent?.includes('All set'),
         )
       }
+      // The voice introduction and tips have their own tests.
+      await page.evaluate(() => {
+        localStorage.setItem('hq.voiceLessons', JSON.stringify(['intro', 'talk', 'nowHold', 'holdToRecord']))
+        window.dispatchEvent(new StorageEvent('storage', { key: 'hq.voiceLessons' }))
+      })
       const relaunch = async () => {
         if (running !== app) throw Error('Use the latest fixture session.')
         await app.close()
@@ -1174,6 +1213,26 @@ export async function isolateTestPointer(app: ElectronApplication, page: Page) {
   } finally {
     await win.dispose()
   }
+  // macOS still reports where its own cursor is when another app's window comes or goes. No button is down in that
+  // report, so it never belongs to a press the test is holding.
+  const guard = () => {
+    const root = globalThis as { pointerGuard?: boolean }
+    if (root.pointerGuard) return
+    root.pointerGuard = true
+    let held = false
+    window.addEventListener('pointerdown', () => (held = true), true)
+    for (const name of ['pointerup', 'pointercancel']) window.addEventListener(name, () => (held = false), true)
+    for (const name of ['pointermove', 'mousemove'])
+      window.addEventListener(
+        name,
+        (event) => {
+          if (held && !(event as MouseEvent).buttons) event.stopImmediatePropagation()
+        },
+        true,
+      )
+  }
+  await page.addInitScript(guard)
+  await page.evaluate(guard)
 }
 
 export async function jasper(page: Page) {

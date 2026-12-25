@@ -1,39 +1,73 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import type {SessionOffer,SessionCommand} from '../shared/gatewaySessions'
 import {LinkedFace} from './LinkedBots'
 import {Menu,useResource,type MenuPoint} from './ui'
 import { isTaskRow } from '../shared/taskChatIndex'
 import { PageActionField } from './PageActionField'
+import { MarkAllFeedback } from './MarkAllFeedback'
+import { groupSummary, ProjectGroupTitle, projectTarget, useProjectGroupActions, useSessionProjects } from './SavedProjects'
+import { folderKeys, homeProject, placedProjects, projectCount, projectFinder, savedProjects, type ProjectRowStatus, type SavedProject } from '../shared/sessionProjects'
+import { useProjectSearch } from './projectSearch'
+import { matchesInProject } from '../shared/projectMatches'
 import { chatWorking } from '../shared/kanbanCards'
 import { threadMeta } from '../threadViews'
 import { MutedBot } from './BotMute'
 import { draftInList, listDraftTitle } from '../sessionMetadata'
+import { useUndelivered } from '../undelivered'
 import {ProjectReview} from './ProjectReview'
+import {CodingNote,ProjectBotFilter,ProjectChats,ProjectStatusBar,ProjectSwitcher,isCoding,sectionLabel,useProjectPageMenu} from './ProjectPage'
+import {pullLine} from './PullMark'
+import {folderNote,usePullMarks,usePullReads,usePulls,recheckPulls} from '../pullRequests'
+import {drawsPullMark,type PullStatus} from '../shared/pullStatus'
+import {mergeTitle,pullRequestWords} from '../shared/projectRequests'
+import {confirmRequest} from '../chatRequest'
+import {useCodingHistory} from './CodingHistory'
+import {ProjectFolder} from './ProjectFolder'
+import {HomeSettings} from './ProjectOptions'
+import {homeConversations} from '../shared/homeChats'
+import {PlatformMark} from './PlatformMark'
+import {OtherAppsPage,OtherAppsRow} from './OtherApps'
+import {EmptyChats} from './EmptyChats'
+import {useOpenFirst} from './openFirst'
+import {chatOriginApp,inOtherApps,otherApps} from '../shared/chatSource'
+import {dateSection,firstWeekday,listDay,recentSection} from '../shared/sessionDates'
+import {liveLine} from '../liveLine'
+import {codingHealth,failingChecks,readyToMerge} from '../shared/codingPipeline'
+import {projectPage,projectSort,type ProjectFilter} from '../shared/projectPage'
 import { ProjectIconButton } from './ProjectIconPicker'
 import {orderedGroups,useSessionFilters,sessionFolder,sessionOrder,statusOf,details,metrics} from './SessionView'
 import {useChatMenu,isLegacyColorUnambiguous,resolveSessionColorKey} from './SessionMenu'
 import { ChatColor, ProjectLook } from './SessionMarks'
+import { clawGrouping, clawSections, listedSource, waitsInSnoozed } from '../shared/clawSessionList'
+import { clawFrom, ClawSections, useClawLine, useClawSections, useWake } from './ClawSessionSections'
+import { forkParents } from '../clawParents'
 import {archivedPage,sessionIndex,sessionPage} from '../sessionPage'
+import { useFreshWaiting } from '../liveWaiting'
+import {canReorder,useChatDrag} from './chatDrag'
+import {useFilteredStart} from '../filteredStart'
+import {manualGroup} from '../shared/chatOrder'
 import {searchRank,sessionMatchesText} from '../shared/sessionSearch'
-import {primaryChat,visibleSource,mergeSession,ordinaryChat,sessionOrderKey} from '../shared/sessionVisibility'
-import {protectedChat} from '../shared/sessionReview'
-import {memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
-import {LoaderCircle,BellOff,Pin,PinOff,Check,Undo2,ChevronLeft,ChevronDown,MessageSquare,Plus,RefreshCw,Search,Star} from 'lucide-react'
+import {primaryChat,mergeSession,ordinaryChat,sessionOrderKey} from '../shared/sessionVisibility'
+import {Fragment,memo,useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react'
+import {House,GitMerge,History,Wrench,LoaderCircle,Archive,ArrowUpDown,CircleX,RotateCcw,BellOff,Ellipsis,Pin,PinOff,Check,Undo2,ChevronLeft,ChevronDown,MessageSquare,Plus,RefreshCw,Search,Star} from 'lucide-react'
 import type {ProjectInfo} from '../../vendor/hermes/gateway-contract.generated'
 import {record,string,keyFor,storedId,millis} from '../shared/identity'
 import {cleanPreviewText} from '../hq/bot-preview'
 import {short} from '../shared/messages'
-import {projectAutoDone,projectConversations,projectInRecent,projectKey,treeChats} from '../shared/projectChats'
+import {projectAutoDone,projectConversations,projectInRecent,projectKey,projectListRow,savedDone,treeChats,withoutSavedDone} from '../shared/projectChats'
 import {searchText} from '../shared/searchText'
 import {stringList, type AdvancedPreferences} from '../shared/sync'
 import type {Bot, HostInfo} from '../shared/types'
-import {get,hasUnread,openAgent,pref,selectBot,set,startDraft,toast,toggle,useHQ} from '../store'
-import {sessionListMarks,changeSession,currentNavigationGeneration,nextNavigationGeneration,type SessionRow} from '../sessionActions'
+import {get,hasUnread,newChatFor,openSessionDraft,openAgent,pref,selectBot,set,startDraft,toast,toggle,useHQ} from '../store'
+import {hasSessionDraft,sessionListMarks,changeSession,currentNavigationGeneration,nextNavigationGeneration,type SessionRow} from '../sessionActions'
 import {useSessionChanges} from '../sessionChanges'
 import {gatewayScope,pairKey,shallowEqualRecords} from '../sessionReads'
-import {keyboardContext,Button,Feedback,highlightMatch,Row,Section,Select} from './ui'
+import { SavedCopy, savedSince } from './SavedCopy'
+import {anchor,keyboardContext,Button,Feedback,highlightMatch,Row,Section,Select} from './ui'
 import {Face,faceSize} from './Face'
 import {shortcutAction,useAttention} from './BotChats'
+import {fileSpring} from '../fileSpring'
 import {
   PROJECTS_TTL_MS,
   SESSIONS_TTL_MS,
@@ -71,16 +105,22 @@ export function SessionWorking({label = 'Working'}: {label?: 'Running' | 'Workin
   return <span className="session-working"><LoaderCircle className="spin" size={12} aria-hidden="true"/>{uiText(label)}</span>
 }
 
+export function NotDelivered() {
+  return <span className="session-lost">{uiText('Not delivered')}</span>
+}
+
 export function sessionDetail(row: Pick<SessionRow, 'preview' | 'last_reply'>, title: string, metadata: React.ReactNode) {
   const preview = sessionPreview(row)
   if (!preview || preview === title) return metadata
   return <><span className="session-preview ellipsis">{preview}</span>{metadata}</>
 }
 
-export function useDayKey(format: Intl.DateTimeFormat) {
-  const [day, setDay] = useState(() => format.format(Date.now()))
+// `sections` follows the combined gateway list's days, which change at 4 AM.
+export function useDayKey(format: Intl.DateTimeFormat, sections = false) {
+  const read = () => sections ? listDay(Date.now(), time => format.format(time)) : format.format(Date.now())
+  const [day, setDay] = useState(read)
   useEffect(() => {
-    const update = () => setDay(format.format(Date.now()))
+    const update = () => setDay(read())
     update()
     const timer = setInterval(update, 60_000)
     window.addEventListener('focus', update)
@@ -92,7 +132,7 @@ export function useDayKey(format: Intl.DateTimeFormat) {
   return day
 }
 
-const queryScope = (host?: HostInfo, tab?: string) =>
+export const queryScope = (host?: HostInfo, tab?: string) =>
   host
     ? JSON.stringify([
         tab,
@@ -106,24 +146,45 @@ const queryScope = (host?: HostInfo, tab?: string) =>
 
 const ownerKey = (item:SessionOffer) => JSON.stringify([item.gateway,item.bot.profile])
 
-export function WorkspaceChats({visible}:{visible:boolean}) {
+export function WorkspaceChats({visible,onUnread}:{visible:boolean;onUnread?:(count:number)=>void}) {
   const shared = useHQ(s=>s.gatewayTabs?.enabled)
-  return shared ? <MergedSessions visible={visible}/> : <AllChats workspace visible={visible}/>
+  return shared ? <SharedChats visible={visible}/> : <AllChats workspace visible={visible} onUnread={onUnread}/>
 }
 
-function MergedSessions({visible}:{visible:boolean}) {
+// An OpenClaw gateway keeps its own list with its groups and row actions, as on the iPhone, where only Hermes gateways
+// share one. Here the same menu leads to every gateway's chats and back.
+function SharedChats({visible}:{visible:boolean}) {
+  const own = useHQ(s=>s.host?.engine==='openclaw' ? s.gatewayTabs!.id : undefined)
+  const gateways = useHQ(s=>s.gatewayTabs!.gateways)
+  const [picked,scope] = useState<string>()
+  const gateway = picked==='*' || gateways.some(g=>g.id===picked) ? picked! : own ?? '*'
+  const picker = <Select label={uiText("Filter chats by gateway")} value={gateway} change={scope}
+    options={[['*',uiText('All Gateways')],...gateways.map(g=>[g.id,g.name] as [string,string])]}/>
+  return own!==undefined && gateway===own ? <AllChats key={own} workspace visible={visible} gateways={picker}/>
+    : <MergedSessions visible={visible} selected={gateway} picker={picker}/>
+}
+
+const clawRow = (item:SessionOffer) => ({id:item.sid,session_id:item.sid,source:null,claw:item.claw}) as unknown as SessionRow
+const byTime = (a:SessionOffer, b:SessionOffer) => b.time-a.time
+function MergedSessions({visible,selected,picker}:{visible:boolean; selected:string; picker:React.ReactNode}) {
   const tabs = useHQ(s=>s.gatewayTabs)!
   const readOnly = useHQ(s=>s.host?.readOnly)
   const faces = useHQ(s=>s.prefs.sessionFaces!==false)
+  const p = useHQ(s=>s.prefs.sessionPrefs)
+  const flat = useHQ(s=>s.prefs.flatSessions)
+  const shown = details(p,flat)
   const searchScope = useHQ(s=>queryScope(s.host,s.gatewayTabs?.id))
   const q = useHQ(s=>searchScope && s.directoryQuery?.gateway===searchScope ? s.directoryQuery.text : '')
   const write = (text:string)=>set({directoryQuery:{gateway:searchScope,text}})
-  const [gateway,scope] = useState('*')
+  const timezone = useHQ(s=>s.prefs.timezone)
   const [bot,filter] = useState('*')
   const [pages,more] = useState(1)
   const [menu,show] = useState<{item:SessionOffer;at:MenuPoint}>()
   const dates = useSessionDates()
   const labels = new Map(tabs.gateways.map(g=>[g.id,g.name]))
+  const sectionDay = useDayKey(dates.day, true)
+  const today = useDayKey(dates.day)
+  const weekStarts = useMemo(() => firstWeekday(), [])
   const result = useResource(async()=>visible ? window.hq.call('gatewaySessions',{action:'list',pages}) : undefined,
     [visible,pages,JSON.stringify(tabs.gateways),readOnly,searchScope])
   useEffect(()=>{
@@ -139,30 +200,57 @@ function MergedSessions({visible}:{visible:boolean}) {
   const names = new Map<string,string>()
   const groups = new Map<string,SessionOffer[]>()
   const query = q.trim().toLocaleLowerCase()
-  const selected = labels.has(gateway) ? gateway : '*'
+  const root = useRef<HTMLDivElement>(null)
+  const openFirst = useOpenFirst(root,query,'.directory-list .session-conversation',!groups.size&&result.loading?'searching':'done')
+  const groupNames = selected!=='*' && !query ? result.value?.claw?.[selected] : undefined
+  const clawLine = useClawLine()
+  const listed:SessionOffer[] = []
   for (const item of result.value?.rows ?? []) {
     if (selected!=='*' && item.gateway!==selected) continue
     const name = item.bot.name+' · '+labels.get(item.gateway)
     names.set(ownerKey(item),name)
     if (bot!=='*' && bot!==ownerKey(item)) continue
-    if (query && ![item.title,name,item.bot.profile].some(text=>text.toLocaleLowerCase().includes(query))) continue
-    const group = item.running ? 'Active' : item.pinned ? 'Pinned' : 'Recent'
+    const preview = cleanPreviewText(item.preview)
+    if (query && ![item.title,preview,name,item.bot.profile].some(text=>text.toLocaleLowerCase().includes(query))) continue
+    listed.push(item)
+    const group = item.running ? 'Active' : item.pinned ? 'Pinned' : dateSection(item.time, sectionDay, at => dates.day.format(at), weekStarts)
     const rows = groups.get(group) ?? []
     rows.push(item)
     groups.set(group,rows)
   }
   useEffect(()=>{
     if (result.value && !names.has(bot)) filter('*')
-  },[result.value,bot])
+  },[result.value,bot,selected])
+  // One OpenClaw gateway reads as its own list does: its groups, then chats by kind.
+  const wakes = useWake(groupNames ? listed.map(clawRow) : [])
+  const sections = useMemo(()=>{
+    if (!groupNames) return
+    const days = new Intl.DateTimeFormat('sv-SE',{timeZone:timezone||undefined})
+    return clawSections([...listed].sort(byTime).map(item=>({item,row:clawRow(item),time:item.time,pinned:item.pinned,waiting:item.waiting,
+      bot:{id:ownerKey(item),name:item.bot.name}})),
+      {grouping:flat ? 'flat' : clawGrouping(p.openClawGrouping),groups:groupNames,day:time=>days.format(time)})
+  },[groupNames,result.value,bot,flat,p.openClawGrouping,timezone,wakes])
+  const line = (item:SessionOffer) => <button key={JSON.stringify([ownerKey(item),item.sid])} className="session-conversation"
+    onKeyDown={keyboardContext} onClick={()=>run(item,'open')} onContextMenu={e=>{
+      e.preventDefault()
+      show({item,at:{x:e.clientX,y:e.clientY,trigger:e.currentTarget}})
+    }}>
+    {faces && <LinkedFace bot={item.bot} size={faceSize.inline}/>}
+    <span className="session-copy">
+      <span className="session-subject ellipsis">{item.running && <SessionWorking/>}{highlightMatch(item.title,q)}</span>
+      {!!item.time && shown.includes('updated') && <time>{(dates.day.format(item.time)===today ? dates.clock : dates.date).format(item.time)}</time>}
+      <SessionSubtitle title={item.title} detail={[names.get(ownerKey(item)),item.claw && clawLine(clawRow(item))].filter(Boolean).join(' · ')}
+        fallback={shown.includes('preview') || q ? short(cleanPreviewText(item.preview)) : ''} word={q}/>
+    </span>
+  </button>
   function run(item:SessionOffer, action:'open'|SessionCommand) {
     void window.hq.call('gatewaySessions',{action,ticket:item.ticket}).catch(error=>{toast(error);result.reload()})
   }
-  return <div className="library other-sessions">
+  return <div className="library other-sessions" ref={root}>
     <div className="sessions-tools">
-      <Query q={q} change={write} refresh={result.reload} hint={uiText("Search all chats")}/>
+      <Query q={q} change={write} submit={openFirst} refresh={result.reload} hint={uiText("Search all chats")}/>
       <div className="session-filters">
-        <Select label={uiText("Filter chats by gateway")} value={selected} change={id=>{scope(id);filter('*')}}
-          options={['*',...labels.keys()].map(id=>[id,labels.get(id) ?? 'All Gateways'])}/>
+        {picker}
         <Select label={uiText("Filter chats by Bot")} value={bot} change={filter}
           options={[['*',uiText("All Bots")],...names.entries()]}/>
       </div>
@@ -172,21 +260,10 @@ function MergedSessions({visible}:{visible:boolean}) {
       {!!result.value?.unavailable.length && <p className="session-index-note" role="status">
         Open and connect {result.value.unavailable.map(id=>labels.get(id)).join(', ')} to include their chats.
       </p>}
-      {['Active','Pinned','Recent'].map(group=>{
+      {sections ? <ClawSections sections={sections} bots={[]} canCreate={false} render={({item})=>line(item)}/> : ['Active','Pinned',...[...groups.keys()].filter(name=>name!=='Active'&&name!=='Pinned')].map(group=>{
         const rows = groups.get(group)
-        return rows && <Section key={group} title={group} action={<small>{rows.length}</small>}>
-          {rows.map(item=><button key={JSON.stringify([ownerKey(item),item.sid])} className="session-conversation"
-            onKeyDown={keyboardContext} onClick={()=>run(item,'open')} onContextMenu={e=>{
-              e.preventDefault()
-              show({item,at:{x:e.clientX,y:e.clientY,trigger:e.currentTarget}})
-            }}>
-            {faces && <LinkedFace bot={item.bot} size={faceSize.inline}/>}
-            <span className="session-copy">
-              <span className="session-subject ellipsis">{item.running && <SessionWorking/>}{highlightMatch(item.title,q)}</span>
-              {!!item.time && <time>{dates.date.format(item.time)}</time>}
-              <SessionSubtitle title={item.title} detail={names.get(ownerKey(item))!} fallback="" word={q}/>
-            </span>
-          </button>)}
+        return rows && <Section key={group} title={uiText(group)} action={<small>{rows.length}</small>}>
+          {rows.map(line)}
         </Section>
       })}
       {result.value && !groups.size && <p className="session-index-note">{uiText("No matching chats.")}</p>}
@@ -201,33 +278,49 @@ function MergedSessions({visible}:{visible:boolean}) {
         ...(menu.item.deletable?[{label:uiText("Delete chat"),danger:true,action:()=>run(menu.item,'delete')}]:[]),
       ]:[]),
     ]}/>}
-    <PageActionField page="sessions" query={q} search={write} submit={()=>{}}/>
+    <PageActionField page="sessions" query={q} search={write} submit={openFirst}/>
   </div>
 }
 
-export function AllChats({workspace = false, visible = true}: {workspace?: boolean; visible?: boolean} = {}){
+// `wide` widens a project's own search to every chat. The project keeps the
+// search field, and saved list filters do not hide a match.
+export function AllChats({workspace = false, visible = true, wide, enter = 0, onUnread, gateways}: {gateways?: React.ReactNode; workspace?: boolean; visible?: boolean; wide?: string; enter?: number; onUnread?: (count: number) => void} = {}){
  const selected=useHQ(s=>workspace&&!s.noChat?s.key:undefined)
- const menu=useChatMenu()
- const {bots,profiles,signature,owner}=useDirectory()
+ const menu=useChatMenu(undefined,workspace)
+ const roster=useDirectory()
+ const {owner}=roster
+ const [chosenBot,pickBot]=useState('*')
+ const [everywhere,widen]=useState(false)
  const totalBots=useHQ(s=>s.bots.length)
  const [localQuery,writeLocal]=useState('')
  const host=useHQ(s=>s.host)
- const online=useHQ(s=>s.status==='online')
  const mac=host?.platform==='darwin'
  const saved=useHQ(s=>{
    if(!workspace||!s.directoryQuery?.gateway)return undefined
    const current=queryScope(s.host,s.gatewayTabs?.id)
    return current!==undefined&&s.directoryQuery.gateway===current?s.directoryQuery.text:undefined
  })
- const q=workspace?saved??'':localQuery
+ const q=wide??(workspace?saved??'':localQuery)
  const text=q.trim()
+ const root=useRef<HTMLDivElement>(null)
  const claw=host?.engine==='openclaw'
  const write=(next:string)=>workspace?set({directoryQuery:{gateway:queryScope(get().host,get().gatewayTabs?.id),text:next}}):writeLocal(next)
  const [search,find]=useState(q.trim())
- const [filter,choose]=useState('all')
+ const [chosenFilter,choose]=useState('all')
+ // Search every chat without losing the filters. They return with the scope.
+ const ignore=wide!==undefined||(everywhere&&!!text)
+ const picked=roster.bots.find(bot=>bot.id===chosenBot)
+ const only=ignore?undefined:picked
+ const filter=ignore?'all':chosenFilter
+ const bots=useMemo(()=>only?[only]:roster.bots,[only,roster.bots])
+ const profiles=useMemo(()=>bots.map(bot=>bot.id),[bots])
+ const signature=useMemo(()=>JSON.stringify([owner,profiles]),[owner,profiles])
  const [limit,more]=useState(1)
  const {version,pending,localRevision}=useSessionChanges()
  const needs=useAttention(undefined,visible)
+ useFreshWaiting(visible)
+ const saveds=useSessionProjects<AllChatEntry>(bots,{visible,workspace,picked:only?.id})
+ const byProject=saveds.active&&!ignore
  const tasks=useHQ(s=>s.taskChats)
  const sideUnread=useHQ(s=>s.sideUnread)
  const threads=useHQ(threadMeta)
@@ -236,6 +329,10 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  const sources=useHQ(s=>s.prefs.sessionSources)
  const flatSessions=useHQ(s=>s.prefs.flatSessions)
  const sessionFaces=useHQ(s=>s.prefs.sessionFaces!==false)
+ // Updated and Created keep the dated sections. The iPhone always saves one of them, so a saved sort is not a choice against them.
+ const byDate=!p.sortBy||p.sortBy==='updated'||p.sortBy==='created'
+ // Only a list ranked by tokens or cost is one run. An order chosen by hand still puts what waits, works or is pinned first.
+ const lifts=byDate||workspace&&!flatSessions&&canReorder(p.sortBy)&&(!p.groupBy||p.groupBy==='date')
  const projectsInRecent=useHQ(s=>s.prefs.projectsInRecent!==false)
  const projectMembership=useHQ(s=>s.prefs.projectMembership)
  const unreadList=useHQ(s=>s.prefs.unread)
@@ -265,6 +362,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
   const rows:SessionRow[]=[]
   let cursor:string|undefined
   let partial=false
+  let savedAt:number|undefined
   // Keep successful pages even if another session source fails.
   const unavailable:string[]=[]
   const archivedIds=new Set<string>()
@@ -275,6 +373,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
       if(scope==='stored'&&!search){
         const first=await fetchSessionsPage(owner,profile,'stored',{includeRuns,force,signal})
         rows.push(...first.sessions)
+        savedAt=first.savedAt
         cursor=first.next_cursor||undefined
         let pages=1
         while(cursor&&pages<limit){
@@ -300,10 +399,11 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
       cursor=undefined
     }
   }
+  let live=true
   const readLive=scope==='stored'
     ? fetchSessionsPage(owner,profile,'live',{force,signal}).then(
         live=>live.sessions,
-        ()=>{unavailable.push('Live chats');return [] as SessionRow[]},
+        ()=>{live=false;return [] as SessionRow[]},
       )
     : Promise.resolve([] as SessionRow[])
   const readArchived=includeArchive
@@ -327,6 +427,8 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
 
   const [,liveRows,archivedRows]=await Promise.all([readStored(),readLive,readArchived])
   signal.throwIfAborted()
+  // A saved copy says so itself. It never claims to know what runs now.
+  if(!live&&!savedAt)unavailable.push('Live chats')
   rows.push(...liveRows)
   if(includeArchive&&archivedRows.length){
     const present=new Set(rows.map(storedId))
@@ -335,7 +437,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
       if(id&&!present.has(id)){archivedIds.add(id);rows.push(row)}
     }
   }
-  return {rows,cursor:cursor||archiveCursor,archivedIds,partial,unavailable}
+  return {rows,cursor:cursor||archiveCursor,archivedIds,partial,unavailable,savedAt}
  },[owner,scope,search,includeRuns,includeArchive,limit])
  const retainKey=JSON.stringify([signature,scope,includeArchive,includeRuns])
  const list=useProfileResults(
@@ -352,6 +454,9 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
      retainKey,
    },
  )
+ // Only loading older chats holds its button. A background refresh leaves it alone.
+ const loadedLimit=useRef(limit)
+ useEffect(()=>{if(!list.pending)loadedLimit.current=limit},[list.pending,limit])
  const allowLegacyColor=isLegacyColorUnambiguous(host,totalBots)
  const mountedRef=useRef(true)
  useEffect(()=>{
@@ -361,8 +466,8 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  // Keep local matches usable while a Bot is still searching message text.
  // OpenClaw includes snippets in its own sessions request.
  const term=!claw&&text===search?search:''
- // Native All Chats search can surface archived results, with Restore as
- // their only action. Respect an explicit choice to exclude that source.
+ // Native All Chats search can surface archived results, which open for
+ // reading. Respect an explicit choice to exclude that source.
  const includeArchived=filter==='all'&&sources?.archive!==false
  const fullText=useProfileResults(profiles,
    profile=>window.hq.call('searchMessages',{profile,query:term,scope,includeArchived}),
@@ -381,10 +486,11 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
  },[results])
  const show=useMemo(()=>details(p,flatSessions),[p,flatSessions])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
+ const lostWords=useUndelivered(visible,threads,version)
  const dates = useSessionDates()
  const dayStamp = useDayKey(dates.day)
  const colorMap = useMemo(() => record(p.colors), [p.colors])
- const sourceRows=useMemo(()=>{
+ const {rows:sourceRows,waits}=useMemo(()=>{
   const compare=sessionOrder(p)
   const keepMap=record(p.projectKeep)
   const now=Date.now()
@@ -398,7 +504,9 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     }
   }
   const hasPrefUnread={unread:unreadList,seen}
-  return bots.flatMap(bot=>{
+  const waits=new Map<string,number>()
+  const rows=bots.flatMap(bot=>{
+   const counted=new Set<string>()
    const profile=bot.id,marks=sessionListMarks(profile)
    const rows=new Map<string,SessionRow>()
    const profileResult=results?.get(profile)
@@ -427,7 +535,7 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
      if(task.id!==bot.session&&task.id!==mainThreadSid&&!pendingSet.has(pairKey(profile,task.id)))rows.set(task.id,task)
     }
     for(const [key,t] of threadsByProfile.get(profile)??[]){
-     if(t.branch||t.archived||t.readonly||t.error)continue
+     if(t.branch||t.archived||t.readonly||t.error&&!t.rows.some(m=>m.delivery))continue
      const sid=t.sid??(key===keyFor(profile)?bot.session:key.endsWith('::draft-new')?'draft-new':undefined)
      if(!sid||rows.has(sid)||pendingSet.has(pairKey(profile,sid)))continue
      if(!t.running&&!chatWorking(cards,t)&&!t.prompts.length&&!draftInList(key,t)&&!needs.has(key))continue
@@ -437,10 +545,10 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     if(draftInList(key,threads[key])&&!rows.has('draft-new'))rows.set('draft-new',{id:'draft-new',session_id:'draft-new',title:listDraftTitle(key)||'New chat',started_at:null,source:'gui',message_count:0,running:false})
    }
    const botUnread=hasUnread(bot,hasPrefUnread as never)
-   return [...rows].flatMap(([sid,row])=>{
+   const listed=[...rows].flatMap(([sid,row])=>{
     const localSource=threads[keyFor(profile,sid)]?.source||marks[sid]?.source
     const origin=ordinaryChat({id:sid,source:localSource})?row:{id:sid,source:localSource}
-    if(filter==='all'?!visibleSource(origin,sources):!ordinaryChat(origin))return []
+    if(filter==='all'?!listedSource(origin,sources,!!claw&&!text):!ordinaryChat(origin))return []
     const archived=filter==='archived'||archivedIds.has(sid)
     const main=primaryChat(row,bot.session,mainThreadSid)
     // Native Sessions excludes Hermes Bot Chats. The Bot row and chat drawer
@@ -454,9 +562,13 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     const pinned=row.pinned??marks[sid]?.pinned
     const waiting=needs.has(key)
     const busy=row.running||!!t?.running||chatWorking(cards,t,sid,row.id,row.session_id)
-    const draft=draftInList(key,t)
-    if(!search&&!main&&!waiting&&!draft&&!busy&&['all','week','older'].includes(filter)&&
+    const lost=lostWords(profile,sid,t)
+    const draft=lost!==undefined||draftInList(key,t)
+    if((waiting||unread)&&!archived&&(pinned||!inOtherApps(row))&&ordinaryChat(origin)&&(waiting||!waitsInSnoozed(row,'unread','')))counted.add(key)
+    // Asking for projects means their chats, even when Recent leaves them out.
+    if(!search&&!byProject&&!main&&!waiting&&!draft&&!busy&&['all','week','older'].includes(filter)&&
        !projectInRecent(row,keepMap,projectsInRecent,projectMembership?.[JSON.stringify([profile,sid])]))return []
+    if(!main&&waitsInSnoozed(row,filter,text))return []
     const time=millis(row.last_active_at||row.started_at)
     const age=now-time
     const hit=suppressProfileSnippet?undefined:excerpts.get(sid)
@@ -465,129 +577,231 @@ export function AllChats({workspace = false, visible = true}: {workspace?: boole
     if(!local&&!hit)return []
     if(filter==='attention'&&!waiting||filter==='running'&&!busy||filter==='unread'&&!unread||filter==='pinned'&&!pinned||
       filter==='drafts'&&!draft||filter==='week'&&age>7*86400000||filter==='older'&&age<=7*86400000)return []
-    return [{name,bot,sid,row,key,main,time,pinned,unread,waiting,busy,draft,archived,
+    return [{name,bot,sid,row,key,main,time,live:lost===undefined?liveLine(t,waiting,busy):undefined,app:chatOriginApp(row),pinned,unread,waiting,busy,draft,lost,archived,
       excerpt:hit?.excerpt,rank:local?-1:hit!.rank,suppressSnippet:suppressProfileSnippet}]
    })
-  }).sort((a,b)=>a.rank-b.rank||(p.sortBy?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||b.time-a.time))
- },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,tasks,sideUnread,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp,workspace])
- const {filtered:entries,control}=useSessionFilters(sourceRows,list.loading)
- const {today,yesterday}=useMemo(()=>{
-   return {today:dayStamp,yesterday:new Date(Date.parse(dayStamp)-86400000).toISOString().slice(0,10)}
- },[dayStamp])
+   // The Unread view leaves out a chat that was read but still waits.
+   if(scope==='unread')for(const key of needs)if(key.startsWith(profile+'::')&&key!==keyFor(profile))counted.add(key)
+   waits.set(profile,counted.size)
+   return listed
+  }).sort((a,b)=>a.rank-b.rank||(!lifts?compare(a,b):Number(b.waiting)-Number(a.waiting)||Number(b.busy)-Number(a.busy)||Number(!!b.pinned)-Number(!!a.pinned)||compare(a,b)))
+  return {rows,waits}
+ },[bots,results,pendingSet,hits,term,list.retainedProfiles,claw,filter,threads,tasks,sideUnread,cards,needs,sources,search,text,p,projectsInRecent,projectMembership,unreadList,seen,localRevision,dayStamp,workspace,byProject,lifts,lostWords])
+ const currentRows=useMemo(()=>text||ignore||chosenFilter==='archived'?sourceRows:saveds.current(sourceRows),[sourceRows,text,ignore,chosenFilter,saveds.current])
+ const {filtered:entries,control,count}=useSessionFilters(currentRows,list.loading,{projects:saveds.filters,bots,ignore})
+ const narrowed=!!picked||count>0||chosenFilter!=='all'
+ useEffect(()=>widen(false),[chosenBot,chosenFilter,!text])
+ // The tab counts each Bot’s whole list. A search or another view shows only part of it, so the last count stays.
+ const tally=useRef<{owner:string;counts:Map<string,number>}>(undefined)
+ const whole=visible&&!text&&!search&&scope!=='pinned'&&scope!=='archived'&&!!results
+ useEffect(()=>{
+   if(!whole||!onUnread)return
+   if(tally.current?.owner!==owner)tally.current={owner,counts:new Map()}
+   const {counts}=tally.current
+   for(const [profile,count] of waits)if(results?.has(profile))counts.set(profile,count)
+   onUnread(roster.bots.reduce((sum,bot)=>sum+(counts.get(bot.id)??0),0))
+ },[whole,waits,onUnread,owner,results,roster.bots])
+ const today=dayStamp
+ // Chats from other apps share one row, and a page of their own.
+ const gathers=workspace&&!claw&&filter==='all'&&!text&&!saveds.filters?.chosen.length
+ const {rest,apps}=useMemo(()=>gathers?otherApps(entries):{rest:entries,apps:undefined},[gathers,entries])
+ const [inApps,showApps]=useState(false)
+ const appsOpen=inApps&&gathers
+ const leaveApps=useCallback(()=>{
+   showApps(false)
+   requestAnimationFrame(()=>root.current?.querySelector<HTMLElement>('.other-apps-row')?.focus())
+ },[])
  const ordered=useMemo(()=>{
-   const dateGroup = (time: number) => {
-     if (!time || !Number.isFinite(new Date(time).getTime())) return 'Earlier'
-     const day = dates.day.format(time)
-     return day === today ? 'Today' : day === yesterday ? 'Yesterday' : 'Earlier'
-   }
+   const dateGroup = (time: number) => recentSection(time, dayStamp, at => dates.day.format(at))
    const groups = new Map<string, typeof entries>()
-   for (const chat of entries) {
-     const group = flatSessions || (p.sortBy && (!p.groupBy || p.groupBy === 'date')) ? ''
+   for (const chat of rest) {
+     const group = flatSessions || (!lifts && (!p.groupBy || p.groupBy === 'date')) ? ''
        : p.groupBy === 'bot' ? chat.bot.id
-       : p.groupBy === 'project' ? sessionFolder(chat.row)
+       : p.groupBy === 'project' ? claw ? sessionFolder(chat.row) : ''
        : p.groupBy === 'status' ? statusOf(chat)
        : !workspace ? ''
        : filter === 'archived' ? 'Archived'
        : chat.waiting ? 'Needs you'
        : chat.busy ? 'Working'
        : chat.pinned ? 'Pinned'
-       : dateGroup(chat.time)
+       : !byDate ? 'Recent'
+       : dateGroup(p.sortBy === 'created' ? millis(chat.row.started_at) || chat.time : chat.time)
      let bucket=groups.get(group)
      if(!bucket){bucket=[];groups.set(group,bucket)}
      bucket.push(chat)
    }
    return orderedGroups(groups,p)
- },[entries,flatSessions,p,workspace,filter,dates,today,yesterday])
+ },[rest,flatSessions,p,workspace,filter,dates,dayStamp,claw])
+ const updated=(time:number)=>(dates.day.format(time)===today?dates.clock:dates.date).format(time)
+ const grouped=saveds.grouping&&saveds.ready?saveds.groups(rest,!text&&!count&&chosenFilter==='all'):undefined
+ // An order chosen by hand holds inside each group. Search keeps its best matches first.
+ const placedByHand=useMemo(()=>{
+   if(p.sortBy!=='manual'||text)return (chats:AllChatEntry[])=>chats
+   const order=stringList(p.chatOrder,5000),placed=new WeakMap<AllChatEntry[],AllChatEntry[]>()
+   return (chats:AllChatEntry[])=>{
+     if(!placed.has(chats))placed.set(chats,manualGroup(chats,orderKey,order))
+     return placed.get(chats)!
+   }
+ },[p.sortBy,p.chatOrder,text])
+ const sections:{id:string;title:React.ReactNode;entries:AllChatEntry[];action?:React.ReactNode}[]=(grouped
+   ? grouped.map(group=>({id:group.key,entries:group.entries,action:saveds.action(group,grouped),
+       title:<ProjectGroupTitle group={group} summary={groupSummary(group.entries,group.project?.suffix,updated)}/>}))
+   : ordered.map(group=>({...group,title:group.id&&p.groupBy==='bot'?group.entries[0].bot.name:p.groupBy==='project'?group.id:uiText(group.id)}))).map(group=>({...group,entries:placedByHand(group.entries)}))
+ // OpenClaw keeps its own sections for the whole list. A search or a filter stays one plain list.
+ const own=useClawSections(entries,!!claw&&visible&&filter==='all'&&!text,p,activity.revision)
+ // A match already on screen opens at once. An empty list waits for the Bots’ answers.
+ const openFirst=useOpenFirst(root,text,'.directory-list .session-conversation, .directory-list .section .row',
+   entries.length?'done':text!==search||list.pending||fullText.pending?'searching':'done')
+ const enterSearch=()=>{submit();openFirst()}
+ const entered=useRef(enter)
+ useEffect(()=>{if(entered.current!==enter){entered.current=enter;enterSearch()}},[enter])
+ // A list narrowed to one project starts its new chats there, as on iPhone.
+ const filteredProject=saveds.filters?.chosen.length===1?saveds.projects.find(project=>project.key===saveds.filters!.chosen[0]):undefined
+ const startHere=(profile?:string)=>{if(!filteredProject)return false;saveds.startChat(filteredProject,profile??picked?.id);return true}
+ useFilteredStart(workspace&&visible&&wide===undefined&&!readOnly&&!!filteredProject,startHere)
+ const compose=readOnly?undefined:()=>startHere()?undefined:only?startDraft(only.id,'',undefined,workspace):workspace?openSessionDraft():newChatFor(get().active)
+ const hasMore=!!results&&[...results.values()].some(p=>p.cursor)
  const showUpdated=show.includes('updated')
  const showPreview=show.includes('preview')
  const selectedThread=selected?threads[selected]:undefined
  const openMenu=menu.open
- return <div className="library other-sessions">
-  <div className={workspace ? 'sessions-tools' : undefined}>
-   {menu.view}
-   <Query q={q} change={write} submit={submit} refresh={()=>{list.reload();fullText.reload()}} hint={uiText("Search all chats")}/>
+ // Every chat read so far can name a parent, also one the current filter hides.
+ const parents=useMemo(()=>{
+   if(!claw)return
+   const titles=new Map<string,string>()
+   for(const bot of bots)for(const row of results?.get(bot.id)?.rows??[]){
+     const sid=storedId(row)
+     if(sid)titles.set(sid,primaryChat(row,bot.session)?'Main chat':row.title||'')
+   }
+   return {titles,forks:forkParents()}
+ },[claw,bots,results])
+ const clawGroups=own.sections?.map(section=>({...section,entries:placedByHand(section.entries)}))
+ const reorders=!text&&canReorder(p.sortBy)&&!appsOpen
+ const lanes=reorders?(clawGroups??sections).map(({id,entries})=>({id,keys:entries.filter(entry=>entry.sid!=='draft-new').map(orderKey)})):[]
+ const drag=useChatDrag(reorders,lanes,saveds.grouping&&!readOnly?(chat,project)=>{
+   const entry=entries.find(item=>orderKey(item)===chat)
+   if(!entry||entry.main||entry.busy||isTaskRow(entry.row)||project===homeProject||saveds.keyOf(entry)===project)return undefined
+   const target=saveds.projects.find(item=>item.key===project)
+   // A Bot can be given a project only by its folder.
+   if(!target||!project.startsWith('/')&&!target.holders.some(holder=>holder.profile===entry.bot.id))return undefined
+   return ()=>menu.moveTo(entry.bot,entry.archived?{...entry.row,archived:true}:entry.row,project)
+ }:undefined)
+ const drawn=useRef<string[]>([])
+ drawn.current=lanes.flatMap(lane=>lane.keys)
+ const chatRow=(c:AllChatEntry,group:string,chats:AllChatEntry[])=>{
+   const active=!!selected && (selected===c.key || (selectedThread?.profile===c.bot.id && selectedThread?.sid===c.sid))
+   return <AllChatRow key={c.key} c={c} from={parents&&!c.main?clawFrom(c.row,c.sid,parents.titles,parents.forks):''} group={group} workspace={workspace} active={active}
+     readOnly={readOnly} host={host} colorMap={colorMap} allowLegacyColor={allowLegacyColor} sessionFaces={sessionFaces} showUpdated={showUpdated} showPreview={showPreview&&!c.suppressSnippet}
+     p={p} text={text} dates={dates} today={today} openMenu={openMenu} chats={chats} drawn={drawn} reorders={reorders} drags={reorders&&(chats.length>1||saveds.grouping)} mountedRef={mountedRef}/>
+ }
+ const section=({id:group,entries:chats,action,title}:typeof sections[number])=><Section key={group} action={action} title={title}>{chats.map(c=>chatRow(c,group,chats))}</Section>
+ // Under what needs attention, runs or is pinned. After the projects when they come first.
+ const lead=grouped?sections.length:!flatSessions&&lifts&&(!p.groupBy||p.groupBy==='date')?sections.filter(s=>['Needs you','Working','Pinned'].includes(s.id)).length:0
+ return <div className="library other-sessions" ref={root}>
+  {menu.view}{saveds.view}
+  {wide===undefined&&<div className={workspace ? 'sessions-tools' : undefined}>
+   <Query q={q} change={write} submit={enterSearch} refresh={()=>{list.reload();fullText.reload();if(saveds.active)saveds.reload()}} hint={picked?uiText("Search")+' '+picked.name:uiText("Search all chats")}/>
+   {narrowed&&!!text&&<SearchScope label={picked&&!count&&chosenFilter==='all'?picked.name:uiText("Filtered chats")} wide={everywhere} change={widen}/>}
    <div className="session-filters">
     {!workspace && <span>{entries.length} {uiText("chats")}</span>}
+    {gateways}
     {control}
-    <Select label={uiText("Filter all chats")} value={filter} change={v=>{choose(v);more(1)}} options={[
+    {roster.bots.length>1&&<Select label={uiText("Filter chats by Bot")} value={picked?.id??'*'} change={id=>{pickBot(id);more(1)}}
+     options={[['*',uiText("All Bots")],...roster.bots.map(bot=>[bot.id,bot.name] as [string,string])]}/>}
+    <Select label={uiText("Filter all chats")} value={chosenFilter} change={v=>{choose(v);more(1)}} options={[
      ['all',uiText("All chats")],['attention',uiText("Needs you")],['drafts',uiText("Drafts")],['running',uiText("Running")],['pinned',uiText("Pinned")],['unread',uiText("Unread")],
      ['week',uiText("Last 7 days")],['older',uiText("Earlier")],['archived',uiText("Archived")]
     ]}/>
    </div>
-  </div>
-  <div className="directory-list">
+  </div>}
+  <div className="directory-list" {...drag}>
+   {wide===undefined&&<MarkAllFeedback/>}
    <Feedback {...list}/>
+   <SavedCopy at={savedSince(results?.values())} reload={list.reload}/>
+   {saveds.active&&!ignore&&<Feedback loading={saveds.loading} error={saveds.failures.length?uiText("Some Bots couldn’t load projects.")+' '+saveds.failures.map(id=>'@'+id).join(', '):undefined} reload={saveds.reload}/>}
    {!!term&&fullText.pending&&<p role="status" className="session-index-note">{uiText("Searching messages…")}</p>}
    {hits&&(hits.failures.length>0||[...hits.results.values()].some(r=>r.partial))&&<p role="status" className="session-index-note">{uiText("Some Bots couldn’t search message text. You can still search chat titles.")}</p>}
    {results&&[...results.values()].some(v=>v.partial)&&<p role="status" className="session-index-note">Some Bots only show changes saved on this {mac ? 'Mac' : 'computer'} for this filter.</p>}
    {[...warnings].map(([source,names])=><p key={source} className="session-index-note" role="status">{source} unavailable for {names.join(', ')}. Refresh to try again.</p>)}
    {!!list.value?.failures.length&&<p className="session-index-note">{uiText("Couldn’t load")} {list.value.failures.map(id=>'@'+id).join(', ')}. Refresh to try again.</p>}
-   {ordered.map(({id:group,entries:chats,action}) => <Section key={group} action={action} title={group&&p.groupBy==='bot'?chats[0].bot.name:group}>{chats.map(c=>{
-     const active=!!selected && (selected===c.key || (selectedThread?.profile===c.bot.id && selectedThread?.sid===c.sid))
-     return <AllChatRow key={c.key} c={c} group={group} workspace={workspace} active={active}
-       readOnly={readOnly} online={online} host={host} colorMap={colorMap} allowLegacyColor={allowLegacyColor} sessionFaces={sessionFaces} showUpdated={showUpdated} showPreview={showPreview&&!c.suppressSnippet}
-       p={p} text={text} dates={dates} today={today} openMenu={openMenu} chats={chats} mountedRef={mountedRef}/>
-   })}</Section>)}
-   {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&text===search&&!fullText.pending&&<p className="session-index-note">{uiText("No matching chats.")}</p>}
-   {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={list.pending||text!==search} onClick={()=>more(n=>n+1)}>{uiText("Load older chats")}</button>}
+   {own.sections
+     ? <ClawSections sections={clawGroups!} bots={bots} canCreate={own.canCreate} render={(c,section)=>chatRow(c,section.title,section.entries)}/>
+     : appsOpen ? <OtherAppsPage apps={apps} back={leaveApps} render={chatRow}/>
+     : <>{sections.slice(0,lead).map(section)}{!!apps?.total&&<Section><OtherAppsRow apps={apps} stamp={showUpdated&&apps.newest>0?updated(apps.newest):''} open={()=>showApps(true)}/></Section>}{sections.slice(lead).map(section)}</>}
+   {results&&!list.pending&&!warnings.size&&!list.value?.failures.length&&!entries.length&&!grouped?.length&&!(byProject&&saveds.loading)&&text===search&&!fullText.pending&&!appsOpen&&(hasMore&&!text&&!count&&!narrowed
+     ?<p className="session-index-note" role="status">{uiText("No matching chats.")}</p>
+     :<EmptyChats list={{text,failed:!!hits?.failures.length,view:filter,filters:ignore?0:count,bot:only?.name}} compose={compose}
+       showAll={()=>{choose('all');more(1)}} clear={()=>{pref({sessionFilters:undefined});pickBot('*')}}/>)}
+   {results&&[...results.values()].some(p=>p.cursor)&&<button className="secondary" disabled={(list.pending&&loadedLimit.current!==limit)||text!==search} onClick={()=>more(n=>n+1)}>{uiText("Load older chats")}</button>}
   </div>
-  {workspace && <PageActionField page="sessions" query={q} search={write} submit={submit} />}
+  {workspace && wide===undefined && <PageActionField page="sessions" query={q} search={write} submit={enterSearch} />}
+ </div>
+}
+
+// Two choices for the words already typed: this list, or every chat.
+function SearchScope({label,wide,change}:{label:string;wide:boolean;change:(wide:boolean)=>void}){
+ return <div className="search-scope segment-strip" role="group" aria-label={uiText("Search in")}>
+  <button className="ellipsis" aria-pressed={!wide} onClick={()=>change(false)}>{label}</button>
+  <button aria-pressed={wide} onClick={()=>change(true)}>{uiText("All chats")}</button>
  </div>
 }
 
 type AllChatEntry = {
   name: string; bot: Bot; sid: string; row: SessionRow; key: string; main: boolean;
   time: number; pinned?: boolean; unread?: boolean; waiting: boolean; busy: boolean;
-  draft: boolean; archived: boolean; excerpt?: string; rank: number; suppressSnippet: boolean;
+  // The step a chat is on, or what it waits for, and the app it came from.
+  live?: string; app?: string;
+  draft: boolean; lost?: string; archived: boolean; excerpt?: string; rank: number; suppressSnippet: boolean;
 }
-const AllChatRow = memo(function AllChatRow({c, group, workspace, active, readOnly, online, host, colorMap, allowLegacyColor, sessionFaces, showUpdated, showPreview, p, text, dates, today, openMenu, chats, mountedRef}:{
-  c: AllChatEntry; group: string; workspace: boolean; active: boolean; readOnly?: boolean; online: boolean; host?: HostInfo; colorMap: Record<string, unknown>; allowLegacyColor: boolean;
+const orderKey = (c: Pick<AllChatEntry, 'bot' | 'row'>) => sessionOrderKey(c.bot.id, c.row.id)
+const AllChatRow = memo(function AllChatRow({c, from, group, workspace, active, readOnly, host, colorMap, allowLegacyColor, sessionFaces, showUpdated, showPreview, p, text, dates, today, openMenu, chats, drawn, reorders, drags, mountedRef}:{
+  c: AllChatEntry; from: string; group: string; workspace: boolean; active: boolean; readOnly?: boolean; host?: HostInfo; colorMap: Record<string, unknown>; allowLegacyColor: boolean;
   sessionFaces: boolean; showUpdated: boolean; showPreview: boolean; p: AdvancedPreferences;
   text: string; dates: ReturnType<typeof useSessionDates>; today: string;
-  openMenu: ReturnType<typeof useChatMenu>['open']; chats: AllChatEntry[]; mountedRef: React.RefObject<boolean>;
+  openMenu: ReturnType<typeof useChatMenu>['open']; chats: AllChatEntry[]; drawn: React.RefObject<string[]>; reorders: boolean; drags: boolean; mountedRef: React.RefObject<boolean>;
 }){
-  const archiveDisabled = !!(c.archived && (readOnly || !online || protectedChat(c.row)))
   const colorId = resolveSessionColorKey(colorMap, c.bot.id, c.row.id, host, allowLegacyColor)
   const visit=async()=>{
-    if(c.archived){
-      if(archiveDisabled)return
-      await changeSession(c.bot.id,c.row,'restore');return
-    }
     if(c.sid==='draft-new'){startDraft(c.bot.id,'',undefined,workspace);return}
     const nav=nextNavigationGeneration()
     const startKey=get().key
     const scope=gatewayScope(get().host,get().gatewayTabs?.id)
-    if(c.unread&&!c.main&&!readOnly&&!c.busy&&!isTaskRow(c.row))
+    // Open an archived chat to read it. Restoring is a separate choice.
+    if(c.unread&&!c.archived&&!c.main&&!readOnly&&!c.busy&&!isTaskRow(c.row))
       await changeSession(c.bot.id,c.row,'read',{scope,navigation:nav}).catch(toast)
     if(!mountedRef.current||currentNavigationGeneration()!==nav||get().key!==startKey||gatewayScope(get().host,get().gatewayTabs?.id)!==scope)return
     await selectBot(c.bot.id, c.main ? undefined : c.sid, false, c.row, workspace)
   }
-  const context=c.main||isTaskRow(c.row)||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>openMenu(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,chats.map(item=>sessionOrderKey(item.bot.id,item.row.id)))
+  const files=c.archived||c.sid==='draft-new'||isTaskRow(c.row)?undefined:fileSpring({profile:c.bot.id,sid:c.main?undefined:c.sid},visit)
+  const clawLine=useClawLine()
+  const place=clawLine(c.row)
+  const context=(c.main&&host?.engine!=='openclaw')||isTaskRow(c.row)||c.sid==='draft-new'?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>openMenu(e,c.bot,{...c.row,pinned:c.pinned,unread:c.unread,running:c.busy},shortcutAction(c.bot,c.sid),c.archived,reorders?{keys:chats.filter(chat=>chat.sid!=='draft-new').map(orderKey),drawn:drawn.current}:[],undefined,c.main)
   const word=c.excerpt&&text.split(/\s+/).find(part=>searchText(c.excerpt!).includes(searchText(part)))
-  const working=c.busy&&!c.waiting&&!c.archived
+  const lost=c.lost!==undefined
+  const working=c.busy&&!c.waiting&&!c.archived&&!lost
   if (workspace) {
     const title = c.main ? c.bot.name : c.name
-    const preview = c.excerpt || short(sessionPreview(c.row) ||
+    const preview = c.excerpt || (lost && short(cleanPreviewText(c.lost))) || short(sessionPreview(c.row) ||
       (c.main ? cleanPreviewText(c.bot.preview) : ''))
-    const subtitle = [!c.main && c.bot.name, c.draft && 'Draft', c.pinned && group !== 'Pinned' && 'Pinned',
-      c.unread && 'Unread', metrics(c.row,p)].filter(Boolean).join(' · ')
+    const subtitle = [c.waiting && group !== 'Needs you' && uiText('Needs you'), !c.main && c.bot.name, c.archived && group !== 'Archived' && uiText('Archived'), c.draft && !lost && 'Draft', c.pinned && group !== 'Pinned' && 'Pinned',
+      c.unread && 'Unread', place, from, metrics(c.row,p)].filter(Boolean).join(' · ')
     const stamp = showUpdated && c.time && Number.isFinite(new Date(c.time).getTime())
       ? (dates.day.format(c.time) === today ? dates.clock : dates.date).format(c.time) : ''
-    return <button aria-current={active||undefined} data-archived={c.archived||undefined} onKeyDown={context?keyboardContext:undefined} onContextMenu={context} className="session-conversation" data-unread={c.unread || undefined} disabled={archiveDisabled}
+    return <button {...files} aria-current={active||undefined} data-archived={c.archived||undefined} draggable={drags&&c.sid!=='draft-new'||undefined} data-drag-chat={drags?orderKey(c):undefined} onKeyDown={context?keyboardContext:undefined} onContextMenu={context} className="session-conversation" data-unread={c.unread || undefined}
       onClick={() => void visit().catch(toast)}>
       {sessionFaces && <Face bot={c.bot} size={faceSize.inline} still />}
       <span className="session-copy">
-        <span className="session-subject ellipsis"><MutedBot profile={c.bot.id}/><ChatColor id={colorId}/>{working&&<><SessionWorking/> · </>}{c.archived ? 'Restore ' + title : title}</span>
+        <span className="session-subject ellipsis"><MutedBot profile={c.bot.id}/><ChatColor id={colorId}/>{lost&&<><NotDelivered/> · </>}{working&&<><SessionWorking/> · </>}{c.app&&<PlatformMark source={c.app} named/>}{title}</span>
         {stamp && <time dateTime={new Date(c.time).toISOString()}>{stamp}</time>}
-        <SessionSubtitle chatKey={showPreview && !c.excerpt && c.draft ? c.key : undefined}
-          title={title} detail={subtitle} fallback={showPreview ? preview : ''} word={word || ''}/>
+        <SessionSubtitle chatKey={showPreview && !c.excerpt && !c.live && c.draft && !lost ? c.key : undefined}
+          title={title} detail={subtitle} fallback={c.excerpt || c.live || (showPreview ? preview : '')} word={word || ''}/>
       </span>
     </button>
   }
-  const metadata=[c.bot.name,c.waiting&&'Needs you',c.draft&&'Draft',c.unread&&'Unread',c.pinned&&'Pinned',metrics(c.row,p),showUpdated&&c.time?dates.date.format(c.time):''].filter(Boolean).join(' · ')
-  const detail=working?<><SessionWorking/> · {metadata}</>:metadata
-  return <Row onContextMenu={context} action={archiveDisabled?undefined:()=>void visit().catch(toast)} detail={showPreview?c.excerpt?<><span className="session-preview ellipsis">{highlightMatch(c.excerpt,word||'')}</span>{detail}</>:sessionDetail(c.row,c.name,detail):detail}
-    right={sessionFaces?<Face bot={c.bot} size={faceSize.inline}/>:<></>}><MutedBot profile={c.bot.id}/><ChatColor id={colorId}/>{c.archived?'Restore '+c.name:c.name}</Row>
+  const metadata=[c.waiting&&uiText('Needs you'),c.archived&&uiText('Archived'),c.bot.name,c.draft&&!lost&&'Draft',c.unread&&'Unread',c.pinned&&'Pinned',place,from,metrics(c.row,p),showUpdated&&c.time?dates.date.format(c.time):''].filter(Boolean).join(' · ')
+  const detail=lost?<><NotDelivered/> · {metadata}</>:working?<><SessionWorking/> · {metadata}</>:metadata
+  return <Row drop={files} onContextMenu={context} action={()=>void visit().catch(toast)} detail={c.live&&!c.excerpt?<><span className="session-preview ellipsis">{c.live}</span>{detail}</>:showPreview?c.excerpt?<><span className="session-preview ellipsis">{highlightMatch(c.excerpt,word||'')}</span>{detail}</>:sessionDetail(lost?{preview:c.lost}:c.row,c.name,detail):detail}
+    right={sessionFaces?<Face bot={c.bot} size={faceSize.inline}/>:<></>}><MutedBot profile={c.bot.id}/><ChatColor id={colorId}/>{c.app&&<PlatformMark source={c.app} named/>}{c.name}</Row>
 })
 
 // Only the draft's own subtitle needs the live text as the user types.
@@ -601,23 +815,40 @@ function SessionSubtitle({ chatKey, title, detail, fallback, word }: {
 }
 
 type Holder={profile:string;item:ProjectInfo}
-const ProjectRow = memo(function ProjectRow({id, holders, favorite, working, unread, muted, onOpen, onStar}:{
-  id: string; holders: Holder[]; favorite: boolean; working: boolean; unread: number; muted: boolean;
-  onOpen: (id: string) => void; onStar: (id: string) => void;
+const noHolders:Holder[]=[]
+const ProjectRow = memo(function ProjectRow({project, favorite, archived, status, updated, muted, onOpen, onStar, onMenu}:{
+  project: SavedProject; favorite: boolean; archived: boolean; status?: ProjectRowStatus; updated: (time: number) => string; muted: boolean;
+  onOpen: (id: string) => void; onStar: (id: string) => void; onMenu: (e: React.MouseEvent<HTMLElement>, id: string) => void;
 }){
-  const name = holders[0].item.name
+  const {key: id, holders, name, suffix} = project
+  const {waiting, working, unread = 0, time = 0} = status ?? {}
+  const quiet = !waiting && !working && !unread
+  // A project without a folder is only known from its own page.
+  const empty = status?.complete && !status.count && id.startsWith('/')
+  const notes = [
+    archived && uiText('Archived'),
+    waiting && <span className="needs-you">{uiText('Waiting for you')}</span>,
+    unread > 0 && <span className="project-unread">{unread} {uiText("Unread")}</span>,
+    working && <SessionWorking/>,
+    suffix,
+    quiet && (empty ? uiText('No chats yet') : time > 0 && uiText('Updated') + ' ' + updated(time)),
+    holders.map(h => '@' + h.profile).join(', '),
+  ].filter(Boolean)
+  const count = status ? projectCount(status) : ''
   return <div className="session-pair" data-project={id}>
     <Row
-      leading={<ProjectLook id={id}/>}
+      leading={id === homeProject ? <House size={20} className="muted"/> : <ProjectLook id={id}/>}
       action={() => onOpen(id)}
-      detail={<>
-        {unread > 0 && <><span className="project-unread">{unread} {uiText("Unread")}</span> · </>}
-        {working&&<><SessionWorking/> · </>}{holders.map(h => '@' + h.profile).join(', ')}</>}
-      right={muted ? <BellOff size={15} role="img" aria-label={uiText("Project muted")}/> : undefined}
+      onContextMenu={e => onMenu(e, id)}
+      detail={notes.map((note, index) => <Fragment key={index}>{index > 0 && ' · '}{note}</Fragment>)}
+      right={muted || count ? <>
+        {muted && <BellOff size={15} role="img" aria-label={uiText("Project muted")}/>}
+        {count && <small className="project-count" title={count + ' ' + uiText('chats')}>{count}</small>}
+      </> : undefined}
     >{name}</Row>
-    <Button plain icon={Star} size={15} className="command-star" aria-pressed={favorite}
+    {id !== homeProject && <Button plain icon={Star} size={15} className="command-star" aria-pressed={favorite}
       label={(favorite ? 'Unfavorite ' : 'Favorite ') + name}
-      onClick={() => onStar(id)}/>
+      onClick={() => onStar(id)}/>}
   </div>
 })
 
@@ -635,9 +866,10 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
  const threads = useHQ(threadMeta)
  const cards=useHQ(s=>s.chatCards)
  const claw = useHQ(s=>s.host?.engine==='openclaw')
- const needs = useAttention(undefined, visible)
- const {version,pending,localRevision} = useSessionChanges()
+ const {version,pending,localRevision,projects:projectRevision} = useSessionChanges()
  const {bots,profiles,signature,owner}=useDirectory()
+ const needs = useAttention(undefined, visible)
+ useFreshWaiting(visible)
  const totalBots=useHQ(s=>s.bots.length)
  const botMap=useMemo(()=>new Map(bots.map(b=>[b.id,b])),[bots])
  const pendingSet=useMemo(()=>new Set(pending.map(item=>pairKey(item.profile,item.sid))),[pending])
@@ -653,6 +885,17 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
    row?.focus({preventScroll:true})
    row?.scrollIntoView({block:'nearest'})
  },[key])
+ const [find,writeFind]=useState('')
+ const [everywhere,widen]=useState(false)
+ const [scoped,scopeTo]=useState<{key:string;bot:string}>()
+ const [searched,submitFind]=useState('')
+ const findText=find.trim()
+ useEffect(()=>{writeFind('');widen(false);scopeTo(undefined)},[key])
+ useEffect(()=>{
+   if(findText===searched)return
+   const timer=setTimeout(()=>submitFind(findText),180)
+   return ()=>clearTimeout(timer)
+ },[findText,searched])
  const [choosing,ask]=useState(false)
  const [failure,fail]=useState('')
  const dates=useSessionDates()
@@ -671,7 +914,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
    profiles,
    loadProjects,
    [signature],
-   [],
+   [projectRevision??0],
    visible,
    {id:'projects.list',domain:'projects',ttlMs:PROJECTS_TTL_MS},
  )
@@ -685,46 +928,56 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
    }
    if(!shallowEqualRecords(projectRoots,existing))pref({projectRoots})
  },[list.value])
- const projects=useMemo(()=>{
-   const map=new Map<string,Holder[]>()
-   if(!list.value)return map
-   for(const profile of profiles){
-     for(const item of list.value.results.get(profile)?.projects??[]){
-       if(item.archived)continue
-       const k=projectKey(item,profile)
-       let listForKey=map.get(k)
-       if(!listForKey){listForKey=[];map.set(k,listForKey)}
-       listForKey.push({profile,item})
-     }
-   }
-   return map
- },[list.value,profiles])
- const group=projects.get(key)
- const selected=group?.find(r=>r.profile===bot.id)??group?.[0]
+ const saved=useMemo(()=>savedProjects(profiles,
+   new Map([...(list.value?.results??[])].map(([profile,value])=>[profile,value.projects]))),[list.value,profiles])
+ const projects=useMemo(()=>new Map<string,Holder[]>(saved.map(project=>[project.key,project.holders])),[saved])
+ // Chats in no project have a page of their own. It is no folder and no Bot's project.
+ // A Bot's own panel lists projects alone, like the drawer on iPhone.
+ const home=key===homeProject&&!claw&&workspace
+ const group=home?noHolders:projects.get(key)
+ const selected=home?{profile:bot.id,item:{id:homeProject,name:uiText('Home'),slug:homeProject,created_at:0} as ProjectInfo}:group?.find(r=>r.profile===bot.id)??group?.[0]
  const holderKey=useMemo(
    ()=>group?group.map(h=>pairKey(h.profile,h.item.id)).join('|'):'',
    [group],
  )
- const {working:workingProjects,unread:unreadProjects,reload:reloadOwners}=useProjectStatus(bots,signature,projects,threads,needs,visible&&!selected&&!!projects.size)
+ const {status:liveStatus,ready:liveReady,reload:reloadOwners}=useProjectStatus(bots,signature,projects,threads,needs,visible&&!selected&&(!!projects.size||workspace&&!claw&&!!list.value),workspace&&!claw)
+ // A project's own page keeps the order the list last had.
+ const listStatus=useRef(liveStatus)
+ if(!selected&&liveReady)listStatus.current=liveStatus
+ const rowStatus=selected?listStatus.current:liveStatus,statusReady=!!selected||liveReady
+ const archivedProjects=useMemo(()=>new Set(stringList(p.archivedProjects)),[p.archivedProjects])
+ const activeProjects=useMemo(()=>saved.filter(project=>!archivedProjects.has(project.key)),[saved,archivedProjects])
+ const actions=useProjectGroupActions(bots,workspace,activeProjects,id=>{if(id===key)pick('')},()=>list.value?.failures??[])
+ // Rows keep their first order until every Bot has answered, then move once.
+ const homeRow=useMemo<SavedProject>(()=>({key:homeProject,name:uiText('Home'),holders:[]}),[])
+ const homeShown=!claw&&workspace&&(home||statusReady&&!!list.value&&!!(rowStatus.get(homeProject)?.count||rowStatus.get(homeProject)?.waiting))
+ const placed=useMemo(()=>placedProjects((homeShown?[...saved,homeRow]:saved).map(project=>({key:project.key,project,favorite:favoriteSet.has(project.key),
+   waiting:statusReady&&!!rowStatus.get(project.key)?.waiting,time:statusReady?rowStatus.get(project.key)?.time??0:0})),
+   stringList(p.projectOrder),favorites),[saved,homeShown,homeRow,favoriteSet,favorites,rowStatus,statusReady,p.projectOrder])
+ const current=useMemo(()=>placed.filter(item=>!archivedProjects.has(item.key)),[placed,archivedProjects])
  const defaultBot=string(record(p.projectBots)[key])
  const term = q.trim().toLowerCase()
  const {starred,others,filtered}=useMemo(()=>{
-   const all=[...projects].filter(([k, holders]) =>
-     !term || [k, ...holders.flatMap(h => [h.item.name, h.item.description, h.profile])].some(t => t?.toLowerCase().includes(term)),
+   // Search is how an archived project is found again.
+   const all=(term?placed:current).filter(({key:k,project}) =>
+     !term || [k, project.name, ...project.holders.flatMap(h => [h.item.name, h.item.description, h.profile])].some(t => t?.toLowerCase().includes(term)),
    )
-   return {
-     filtered:all,
-     starred:all.filter(([k])=>favoriteSet.has(k)),
-     others:all.filter(([k])=>!favoriteSet.has(k)),
-   }
- },[projects,term,favoriteSet])
+   return {filtered:all,starred:all.filter(item=>item.favorite),others:all.filter(item=>!item.favorite)}
+ },[placed,current,term])
  const [limit,more]=useState(32)
  const activity=useProfileActivity(profiles,signature,visible&&!!selected)
  const chatProfiles=useMemo(
-   ()=>!selected||!group?[]:key.startsWith('/')?profiles:[...new Set(group.map(h=>h.profile))],
-   [selected,group,key,profiles],
+   ()=>!selected||!group?[]:key.startsWith('/')||home?home?profiles.filter(profile=>list.value?.results.has(profile)):profiles:[...new Set(group.map(h=>h.profile))],
+   [selected?.profile,group,key,profiles,home,list.value],
  )
- const projectRootsList=useMemo(()=>[...projects.keys()],[projects])
+ const {roots:projectRootsList,own:projectFolders}=useMemo(()=>{
+   const folders=folderKeys(projects)
+   return {roots:[...folders.keys()],own:new Set([...folders].flatMap(([folder,owner])=>owner===key?[folder]:[]))}
+ },[projects,key])
+ const membership=useHQ(s=>s.prefs.projectMembership)
+ const finder=useMemo(()=>projectFinder(saved,membership),[saved,membership])
+ const findProject=useRef(finder)
+ findProject.current=finder
  const loadProjectChats=useCallback(async (profile:string,signal:AbortSignal,force:boolean)=>{
    const listed: SessionRow[] = []
    const tree: ReturnType<typeof treeChats> = []
@@ -738,7 +991,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
        return {chats:[] as ReturnType<typeof treeChats>,more:false,failed:true}
      }
    }))
-   const storedTask=key.startsWith('/')
+   const storedTask=key.startsWith('/')||home
      ? (async()=>{
          const rows:SessionRow[]=[]
          let moreRows=false,failed=false
@@ -761,13 +1014,28 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
          return {rows,moreRows,failed}
        })()
      : Promise.resolve(undefined)
-   const liveTask=key.startsWith('/')
+   const liveTask=key.startsWith('/')||home
      ? fetchSessionsPage(owner,profile,'live',{force}).then(
          res=>({rows:res.sessions,failed:false}),
          ()=>({rows:[] as SessionRow[],failed:true}),
        )
      : Promise.resolve(undefined)
-   const [treeResults,storedRes,liveRes]=await Promise.all([treeTask,storedTask,liveTask])
+   // Done is the project's archived chats, the same ones the iPhone lists there.
+   const archiveTask=(async()=>{
+     const rows:SessionRow[]=[]
+     let cursor:string|undefined,failed=false
+     try {
+       for(let page=0;page<Math.ceil(limit/50);page++){
+         const next=await archivedPage(profile,'',cursor,false,signal)
+         rows.push(...next.sessions)
+         failed||=next.partial
+         cursor=next.next_cursor||undefined
+         if(!cursor)break
+       }
+     } catch { failed=true }
+     return {rows,more:!!cursor,failed}
+   })()
+   const [treeResults,storedRes,liveRes,archive]=await Promise.all([treeTask,storedTask,liveTask,archiveTask])
    signal.throwIfAborted()
    for(const res of treeResults){
      tree.push(...res.chats)
@@ -784,26 +1052,28 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
      partial||=liveRes.failed
    }
    const marks=sessionListMarks(profile)
-   const rows=projectConversations(profile,key,projectRootsList,listed,tree,marks)
-   return {rows,more:hasMore,partial,owner:key,limit,marks}
- },[group,key,limit,owner,projectRootsList])
+   const known=get().prefs.projectMembership
+   const rows=home?homeConversations(listed,archive.rows,marks,row=>findProject.current(profile,row)):projectConversations(profile,key,projectRootsList,listed,tree,marks,projectFolders,
+     {rows:archive.rows,member:id=>projectFolders.has(known?.[JSON.stringify([profile,id])]??'')})
+   return {rows,more:hasMore||archive.more,partial,donePartial:archive.failed,owner:key,limit,marks}
+ },[group,key,home,limit,owner,projectRootsList,projectFolders])
  const chats=useProfileResults(
    chatProfiles,
    loadProjectChats,
    [signature,key],
-   [holderKey,limit,version],
+   [holderKey,limit,version,home&&saved.map(project=>project.key).join('|')],
    visible&&!!selected&&!!group,
    {id:'project.chats:'+key+':'+limit,domain:'sessions',ttlMs:SESSIONS_TTL_MS,dirty:activity},
  )
  const holders=useMemo(()=>new Set(group?.map(r=>r.profile)),[group])
  const choice=projectBotChoice(defaultBot,holders,selected?.profile??'ask')
  useEffect(()=>{
-   if(!chats.value)return
+   if(!chats.value||home)return
    const existing=get().prefs.projectMembership
    const mapping={...existing}
    for(const [profile,result] of chats.value.results){
      if(result.owner!==key)continue
-     if(!result.more&&!result.partial)for(const id of Object.keys(mapping)){
+     if(!result.more&&!result.partial&&!result.donePartial)for(const id of Object.keys(mapping)){
        if(mapping[id]===result.owner&&id.startsWith('['+JSON.stringify(profile)+','))delete mapping[id]
      }
      for(const row of result.rows)mapping[JSON.stringify([profile,row.id])]=result.owner
@@ -825,6 +1095,8 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
  const done=useHQ(s=>s.prefs.projectDone)
  const days=Number(string(record(p.projectAutoDone)[key]).split('+')[0])
  const onMerge=string(record(p.projectAutoDone)[key]).split('+').includes('merged')
+ const coding=!!key&&!claw&&!home&&isCoding(p,key)
+ const pulls=usePullMarks(owner,coding)
  const rowsByProfile=useMemo(()=>new Map(Array.from(chats.value?.results??[],([profile,page])=>
    [profile,page.owner===key?page.rows.filter(r=>!pendingSet.has(pairKey(profile,r.id))):[]])),[chats.value,key,pendingSet])
  const mergedProfiles=useMemo(()=>[...rowsByProfile.keys()],[rowsByProfile])
@@ -839,13 +1111,42 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
      for(const id of await window.hq.call('mergedChats',{profile,ids:ids.slice(i,i+32)}))result.add(id)
    }
    return result
- },[signature,key,onMerge],[mergedRowsKey,version],visible&&onMerge&&!!chats.value)
+ },[signature,key,onMerge],[mergedRowsKey,version],visible&&onMerge&&!coding&&!!chats.value)
  const branch=record(p.projectBranchRows)[key]===true
  const localPins=record(p.projectPinsLocal)[key]===true
  const pins=useMemo(()=>stringList(record(p.projectPins)[key]),[p.projectPins,key])
  const pinSet=useMemo(()=>new Set(pins),[pins])
+ const knownHere=useCallback((profile:string,sid:string,folder?:string)=>
+   // A saved membership can be older than the chat's folder.
+   !!rowsByProfile.get(profile)?.some(row=>row.id===sid)||!folder&&membership?.[JSON.stringify([profile,sid])]===key,[rowsByProfile,membership,key])
+ const search=useProjectSearch({text:searched,projectKey:key,profiles:chatProfiles,signature,version,roots:projectRootsList,own:projectFolders,holders:group??[],
+   known:knownHere,home:home?(profile,row)=>finder(profile,row)===homeProject&&!inOtherApps(row):undefined,visible:visible&&!!selected&&!everywhere})
+ // Titles on the page match while the user types. Saved messages, older and
+ // archived chats arrive from each Bot.
+ const matches=findText===searched?search.results:undefined
+ const listed=useMemo(()=>{
+   if(!findText)return rowsByProfile
+   return new Map(chatProfiles.map(profile=>{
+     const name=botMap.get(profile)?.name??''
+     const found=matches?.get(profile)?.matches
+     const rows=(rowsByProfile.get(profile)??[]).filter(row=>found?.has(row.id)||matchesInProject(row as never,findText,name))
+     const shown=new Set(rows.map(row=>row.id))
+     const others=[...found??[]].filter(([sid])=>!shown.has(sid)&&!pendingSet.has(pairKey(profile,sid)))
+       .map(([sid,{row}])=>({...row,id:sid,last_active:row.last_active_at??row.started_at}) as (typeof rows)[number])
+     return [profile,[...rows,...others]] as const
+   }))
+ },[findText,rowsByProfile,chatProfiles,botMap,matches,pendingSet])
+ // A chat read while this page is open keeps its place until the page is left.
+ const [held,hold]=useState<ReadonlySet<string>>(()=>new Set())
+ useEffect(()=>{hold(old=>old.size?new Set():old)},[key,visible])
+ const scope=scoped?.key===key?botMap.get(scoped.bot):undefined
+ const projectProfiles=useMemo(()=>[...listed].flatMap(([profile,rows])=>{
+   const owner=botMap.get(profile),mainSid=threads[keyFor(profile)]?.sid
+   return owner&&rows.some(row=>!workspace||claw||!primaryChat(row,owner.session,mainSid))?[owner]:[]
+ }),[listed,botMap,threads,workspace,claw])
  const entries=useMemo(()=>{
-   return Array.from(rowsByProfile).flatMap(([profile,rows])=>{
+   return Array.from(listed).filter(([profile])=>!scope||scope.id===profile).flatMap(([profile,rows])=>{
+     const found=matches?.get(profile)?.matches
      const markMap=sessionListMarks(profile)
      const botRow=botMap.get(profile)
      const mainSid=threads[keyFor(profile)]?.sid
@@ -854,67 +1155,192 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
        const id=JSON.stringify([key,profile,row.id])
        const pinKey=sessionOrderKey(profile,row.id)
        const mark=markMap[row.id]
-       const pinned=localPins?pinSet.has(pinKey):row.pinned??mark?.pinned
+       const pinnedAll=!!(row.pinned??mark?.pinned), pinnedHere=pinSet.has(pinKey)
+       const pinned=pinnedAll||pinnedHere
        const main=primaryChat(row,botRow?.session,mainSid)
        const chat=keyFor(profile,main?undefined:row.id)
        const thread=threads[chat]
        const cardActive=chatWorking(cards,thread,row.id)
+       const pull=pulls[pairKey(profile,row.id)]
        const automatic=projectAutoDone(row,{
-         days, pinned:!!(pinned||mark?.pinned),
-         merged:!!(onMerge&&profileMerged?.has(row.id)),
-         attention:!!(needs.has(chat)||thread?.unread||thread?.running||cardActive||mark?.unread),
+         days, pinned,
+         merged:!!(onMerge&&(coding?pull?.state==='merged':profileMerged?.has(row.id))),
+         attention:!!(needs.has(chat)||thread?.unread||thread?.running||cardActive||mark?.unread||held.has(id)),
        })
        const waiting=needs.has(chat)
        const busy=thread?.running||row.is_active||row.running||row.status==='working'||cardActive
-       return {profile,row,id,pinKey,pinned,waiting,busy,unread:thread?.unread||row.unread||mark?.unread,completed:done?.[id]??automatic}
+       const unread=thread?.unread||row.unread||mark?.unread
+       const match=found?.get(row.id)
+       const archived=!!(row.archived||match?.archived||mark?.archived||savedDone(done,key,profile,row.id))
+       // An archived chat with work or an unread reply is back among the active ones until it is quiet.
+       return {live:liveLine(thread,waiting,!!busy),profile,row:match?.archived?{...row,archived:true}:row,id,pinKey,pinned,pinnedAll,pinnedHere,waiting,busy:!!busy,unread:!!unread,archived,excerpt:match?.excerpt,pull,main,
+         time:millis(row.last_active??row.started_at),started:millis(row.started_at),
+         tokens:Number(row.input_tokens??0)+Number(row.output_tokens??0),cost:Number(row.actual_cost_usd??row.estimated_cost_usd??0)||0,
+         completed:archived?!waiting&&!busy&&!unread:automatic}
      })
-   }).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned) || millis(b.row.last_active??b.row.started_at)-millis(a.row.last_active??a.row.started_at))
- },[rowsByProfile,key,botMap,threads,merged.value,localPins,pinSet,cards,days,onMerge,needs,done,localRevision,workspace,claw])
+   })
+ },[listed,matches,key,botMap,threads,merged.value,pinSet,cards,days,onMerge,needs,done,localRevision,workspace,claw,coding,pulls,held,scope])
+ useEffect(()=>{
+   const fresh=entries.filter(e=>(e.waiting||e.unread)&&!held.has(e.id)).map(e=>e.id)
+   if(visible&&fresh.length)hold(old=>new Set([...old,...fresh]))
+ },[entries,held,visible])
+ const [picked,pickFilter]=useState<{key:string;filter:ProjectFilter}>()
+ const filter=picked?.key===key?picked.filter:undefined
+ const [doneOpen,openDone]=useState(false)
+ useEffect(()=>{pickFilter(undefined);openDone(false)},[key,coding])
+ const sort=projectSort(record(p.projectSorts)[key])
+ const {counts,sections}=useMemo(()=>projectPage(entries,{sort,sortBy:p.sortBy,coding,filter,held}),[entries,sort,p.sortBy,coding,filter,held])
+ // Pinning or finishing a chat moves its row to another section. The focus goes with it.
+ const pageRoot=useRef<HTMLDivElement>(null)
+ const keepFocus=useRef<{id:string;act:string}>(null)
+ useLayoutEffect(()=>{
+   const wanted=keepFocus.current
+   const focused=document.activeElement
+   if(!wanted)return
+   if(focused&&focused!==document.body){
+     // Still on that row, so it has yet to move. Anywhere else, the person has moved on.
+     if(focused.closest('[data-chat]')?.getAttribute('data-chat')!==wanted.id)keepFocus.current=null
+     return
+   }
+   keepFocus.current=null
+   pageRoot.current?.querySelector<HTMLElement>('[data-chat="'+CSS.escape(wanted.id)+'"] [data-act="'+wanted.act+'"]')?.focus({preventScroll:true})
+ },[sections])
+ const pullRows=useMemo(()=>entries.map(e=>({profile:e.profile,id:e.row.id,busy:e.busy})),[entries])
+ const online=useHQ(s=>s.status==='online')
+ const refreshPulls=usePullReads(owner,pullRows,coding&&visible&&online&&!!selected,active&&active.sid?{profile:active.profile,id:active.sid}:undefined)
+ const pullRevision=usePulls(s=>s.revision)
+ const folderFailed=usePulls(s=>s.notRepository.includes(folderNote(owner,key)))
+ const repository=useResource(async()=>{
+   if(!coding||!selected)return undefined
+   const answer=await window.hq.call('projectRepository',{profile:selected.profile,project:key})
+   return {project:key,...(answer.supported?{state:'loaded' as const,linked:answer.linked}:{state:'unsupported' as const})}
+ },[coding&&visible&&online,key,selected?.profile,owner,pullRevision],true)
+ // The last answer stays during a refresh, but never for another project.
+ const repo=repository.value?.project===key?repository.value:repository.error?{state:'failed' as const}:undefined
+ // Without a folder there is nothing to link, so only a missing or unreachable add-on is worth saying.
+ const linkable=key.startsWith('/')&&key!=='/'
+ const found=coding&&online&&chats.value&&!findText?codingHealth(entries.map(e=>e.pull),repo,folderFailed):undefined
+ const health=found&&(linkable||found.kind==='unsupported'||found.kind==='unavailable')?found:undefined
+ const menu=useChatMenu(undefined,workspace)
+ const [homeSettings,showHomeSettings]=useState(false)
+ useEffect(()=>showHomeSettings(false),[key])
+ const pageMenu=useProjectPageMenu(selected?saved.find(project=>project.key===key):undefined,bots,repo?.state==='loaded'||repo?.state==='failed',home?()=>showHomeSettings(true):undefined)
+ const history=useCodingHistory(workspace)
+ const refreshAll=()=>{list.reload();chats.reload();if(searched)search.reload();if(coding){refreshPulls();repository.reload()}}
+ // The label is HQ’s own. Nothing changes on GitHub.
+ const closeWork=(profile:string,id:string,pull?:PullStatus)=>{
+   if(!coding||repo?.state!=='loaded'||!pull)return undefined
+   const closable=pull.items?['draft','open','none','unknown']:['draft','none','unknown']
+   if(!pull.manual&&!closable.includes(pull.state))return undefined
+   return {label:uiText(pull.manual?"Reopen":"Mark as closed"),icon:pull.manual?RotateCcw:CircleX,action:()=>{
+     void window.hq.call('projectReviewChange',{kind:'mark',profile,id,closed:!pull.manual}).then(()=>recheckPulls({profile,id}),toast)
+   }}
+ }
  const flat=useHQ(s=>s.prefs.flatSessions)
+ const onMac=useHQ(s=>s.host?.platform==='darwin')
  const show=useMemo(()=>details(p,flat),[p,flat])
  const singleBot=useMemo(()=>new Set(entries.map(entry=>entry.profile)).size===1,[entries])
  const today=useDayKey(dates.day)
- const render=({profile,row:r,id,completed,pinKey,pinned,waiting,busy,unread}:typeof entries[number])=>{
-   const ownerBot=faces&&botMap.get(profile)
+ const render=({live,profile,row:r,id,archived,pinKey,pinned,pinnedAll,pinnedHere,waiting,busy,unread,excerpt,pull,main}:typeof entries[number])=>{
+   const bot=botMap.get(profile)
+   const ownerBot=faces&&bot
+   const facts={waiting,busy,unread,archived,pull}
+   const failing=coding&&failingChecks(facts),ready=coding&&readyToMerge(facts)
+   // A chat pinned everywhere unpins everywhere. Otherwise the project's own pin applies when it is on.
+   const pinHere=pinnedHere||!pinnedAll&&localPins?()=>save({projectPins:{...record(get().prefs.sessionPrefs.projectPins),
+     [key]:toggle(stringList(record(get().prefs.sessionPrefs.projectPins)[key]),pinKey)}}):undefined
+   // The same words the review sends, offered on the row itself when the checks settled.
+   const wanted=!readOnly&&online&&!archived&&(ready||failing)&&pull?pullRequestWords(pull):{}
+   const request=ready&&wanted.merge?{words:wanted.merge,icon:GitMerge,label:'Ask %@ to merge',title:mergeTitle({state:'open',number:pull?.number,failed:false},bot?.name||profile,busy,uiText)}
+     :failing&&wanted.fix?{words:wanted.fix,icon:Wrench,label:'Ask %@ to fix checks',title:uiText('Ask %@ to fix checks').replace('%@',()=>bot?.name||profile)}:undefined
+   const askBot=request&&(()=>confirmRequest({profile,id:r.id,title:request.title,words:request.words,row:projectListRow(r)}))
+   const askLabel=request&&uiText(request.label).replace('%@',()=>bot?.name||profile)
+   const past=coding&&bot&&!main?()=>history.open({bot,project:key,row:{id:r.id,title:r.title??'',started_at:r.started_at??null,git_branch:r.git_branch},pull,working:busy}):undefined
+   const context=!bot||main||isTaskRow(projectListRow(r))?undefined:(e:React.MouseEvent<HTMLButtonElement>)=>menu.open(e,bot,
+     {...projectListRow(r),pinned:pinnedAll,unread,running:busy},shortcutAction(bot,r.id),archived,[],{
+       done:{label:uiText(archived?"Mark as not done":"Mark as done"),icon:archived?Undo2:Check,action:()=>void markDone(profile,r,!archived).catch(toast)},
+       pin:pinHere&&{label:uiText(pinnedHere?"Unpin from project":"Pin in project"),icon:pinnedHere?PinOff:Pin,action:pinHere},
+       mark:closeWork(profile,r.id,pull),
+       extra:[...(askBot?[{label:askLabel+'…',icon:request.icon,action:askBot}]:[]),...(past?[{label:uiText('Session history'),icon:History,action:past}]:[])],
+     })
+   const marked=coding&&drawsPullMark(pull)
    const title=r.title||'Untitled chat'
-   const snippet=show.includes('preview')&&sessionPreview(r)
+   const app=chatOriginApp(r)
+   const snippet=excerpt||live||show.includes('preview')&&sessionPreview(r)
+   const word=findText.split(/\s+/).find(part=>searchText(excerpt||title).includes(searchText(part)))??''
    const preview=snippet!==title&&snippet
    const working=busy&&!waiting
-   const summary=[waiting?'Needs you':!working&&unread?'Unread':'',pinned&&'Pinned',!singleBot&&'@'+profile,branch&&r.git_branch].filter(Boolean).join(' · ')
+   const summary=[waiting?'Needs you':!working&&unread?'Unread':'',!!findText&&archived&&uiText('Archived'),pinned&&'Pinned',!singleBot&&'@'+profile,branch&&r.git_branch,coding&&!waiting&&!working&&pullLine(pull,failing)].filter(Boolean).join(' · ')
    const time=millis(r.last_active??r.started_at)
    const stamp=show.includes('updated')&&time&&Number.isFinite(new Date(time).getTime())
      ? (dates.day.format(time)===today?dates.clock:dates.date).format(time):''
-   return <div className="session-pair project-chat" key={id}>
-     <button className="session-conversation project-conversation" aria-current={active?.profile===profile&&active.sid===r.id||undefined}
-       aria-description={singleBot?'@'+profile:undefined} data-unread={unread||undefined} onClick={()=>void selectBot(profile,r.id,false,undefined,workspace)}>
+   return <div className="session-pair project-chat" key={id} data-chat={id}>
+     <button {...(archived?undefined:fileSpring({profile,sid:r.id},()=>selectBot(profile,r.id,false,undefined,workspace)))} className="session-conversation project-conversation" aria-current={active?.profile===profile&&active.sid===r.id||undefined}
+       aria-description={singleBot?'@'+profile:undefined} data-unread={unread||undefined} onClick={()=>void selectBot(profile,r.id,false,undefined,workspace)}
+       onContextMenu={context} onKeyDown={context?keyboardContext:undefined}>
        {ownerBot?<Face bot={ownerBot} size={faceSize.inline} still />:!workspace&&<MessageSquare size={17} className="muted"/>}
        <span className="session-copy">
-         <span className="session-subject ellipsis"><MutedBot profile={profile}/><ChatColor id={resolveSessionColorKey(colorMap, profile, r.id, host, isLegacyColorUnambiguous(host, totalBots))}/>{title}</span>
+         <span className="session-subject ellipsis"><MutedBot profile={profile}/><ChatColor id={resolveSessionColorKey(colorMap, profile, r.id, host, isLegacyColorUnambiguous(host, totalBots))}/>{app&&<PlatformMark source={app} named/>}{highlightMatch(title,word)}</span>
          {stamp&&<time dateTime={new Date(time).toISOString()}>{stamp}</time>}
          {(working||summary||preview)&&<span className="session-summary ellipsis">
            {working&&<><SessionWorking/>{(summary||preview)&&' · '}</>}
-           {summary}{preview&&<>{summary&&' · '}<span className="session-preview">{preview}</span></>}
+           {summary}{preview&&<>{summary&&' · '}<span className="session-preview">{highlightMatch(preview,word)}</span></>}
          </span>}
        </span>
      </button>
+     {marked&&<ProjectReview project={key} profile={profile} chat={r} pull={pull} ready={ready} failing={failing} working={busy}/>}
      <div className="project-actions">
-       {(branch||r.git_branch||key.startsWith('/'))&&<ProjectReview project={key} profile={profile} chat={r}/>}
-       {localPins&&<Button plain icon={pinned?PinOff:Pin} size={15} label={(pinned?'Unpin from project: ':'Pin in project: ')+title}
-         onClick={()=>save({projectPins:{...record(p.projectPins),[key]:toggle(pins,pinKey)}})}/>}
-       <Button plain icon={completed?Undo2:Check} size={15} label={(completed?'Mark not done: ':'Mark done: ')+title}
-         onClick={()=>pref({projectDone:{...get().prefs.projectDone,[id]:!completed}})}/>
+       {askBot&&<Button plain icon={request.icon} size={15} label={askLabel+': '+title} onClick={askBot}/>}
+       {past&&<Button plain icon={History} size={15} label={uiText('Session history')+': '+title} onClick={past}/>}
+       {!marked&&(branch||r.git_branch||key.startsWith('/'))&&<ProjectReview project={key} profile={profile} chat={r} working={busy}/>}
+       {pinHere&&<Button plain icon={pinnedHere?PinOff:Pin} size={15} label={(pinnedHere?'Unpin from project: ':'Pin in project: ')+title} data-act="pin"
+         onClick={()=>{keepFocus.current={id,act:'pin'};pinHere()}}/>}
+       {!readOnly&&<Button plain icon={archived?Undo2:Check} size={15} label={(archived?'Mark not done: ':'Mark done: ')+title} data-act="done"
+         onClick={()=>{keepFocus.current={id,act:'done'};void markDone(profile,r,!archived).catch(toast)}}/>}
      </div>
    </div>
  }
+ const markDone=async(profile:string,row:typeof entries[number]['row'],archive:boolean)=>{
+   // A note this Mac kept on its own has nothing to restore on the gateway.
+   // A chat archived a moment ago may not be in the archive list yet.
+   if(archive||row.archived||sessionListMarks(profile)[row.id]?.archived){
+     if(!await changeSession(profile,projectListRow(row),archive?'archive':'restore',{done:archive}))return
+     if(!archive)toast(uiText('Back in Active'))
+   }
+   const id=JSON.stringify([key,profile,row.id])
+   if(id in (get().prefs.projectDone??{}))pref({projectDone:withoutSavedDone(get().prefs.projectDone,[id])})
+ }
+ // Older versions kept Done on this Mac alone. Archive those chats once, so every device agrees.
+ const moving=useRef(false)
+ const [round,again]=useState(0)
+ const tried=useRef(new Set<string>())
+ useEffect(()=>{
+   if(!done||readOnly||moving.current)return
+   const seen=entries.filter(e=>e.id in done)
+   const settled=seen.filter(e=>!done[e.id]||e.row.archived).map(e=>e.id)
+   if(settled.length)return pref({projectDone:withoutSavedDone(done,settled)})
+   const next=seen.find(e=>!e.waiting&&!e.busy&&!e.unread&&!tried.current.has(e.id)&&
+     !(active?.profile===e.profile&&active.sid===e.row.id)&&!hasSessionDraft(keyFor(e.profile,e.row.id),threads[keyFor(e.profile,e.row.id)]))
+   if(!next)return
+   moving.current=true
+   tried.current.add(next.id)
+   // The open chat, or one with a draft, keeps its note and is tried again on the next visit.
+   void markDone(next.profile,next.row,true).catch(()=>{}).finally(()=>{moving.current=false;again(n=>n+1)})
+ },[entries,done,readOnly,round])
  const pages=Array.from(chats.value?.results.values()??[])
  const partial=!!chats.value?.failures.length||pages.some(r=>r.partial)
  const canLoad=limit<500&&pages.some(r=>r.more)
  const older=useRef<HTMLButtonElement>(null)
  const loadingMore=pages.some(r=>r.limit!==limit)
+ // Return opens the first project, or the first chat of an open one.
+ const openProjectMatch=useOpenFirst(pageRoot,term,'.project-directory .row:is(button)',!filtered.length&&list.pending?'searching':'done')
+ const openChatMatch=useOpenFirst(pageRoot,findText,'.project-conversation',entries.length?'done':findText!==searched||search.pending?'searching':'done')
+ const [enter,sendEnter]=useState(0)
+ const submitChat=()=>{submitFind(findText);if(everywhere)sendEnter(n=>n+1);else openChatMatch()}
  const nextPage=()=>more(Math.min(limit+50,500))
  useEffect(()=>{
    const button=older.current
-   if(!button||partial||loadingMore||!canLoad)return
+   if(!button||findText||partial||loadingMore||!canLoad)return
    // A folder can have more history but no more matching chats. Only auto-load
    // on entry from below the viewport, never repeatedly on a short list.
    let below=false
@@ -927,7 +1353,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
    })
    observer.observe(button)
    return ()=>observer.disconnect()
- },[key,canLoad,limit,partial,loadingMore])
+ },[key,canLoad,limit,partial,loadingMore,findText])
  const star = useCallback((id: string) => {
    const current = stringList(get().prefs.sessionPrefs.favoriteProjects)
    pref({sessionPrefs:{...get().prefs.sessionPrefs,favoriteProjects:toggle(current,id)}})
@@ -936,55 +1362,113 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
    previous.current={id,top:directory.current?.scrollTop??0}
    pick(id); more(32); fail(''); ask(false)
  }, [pick])
+ const switchProject = (id: string) => { pick(id); more(32); fail(''); ask(false) }
  const mutedProjects = record(p.projectNotify)
- const projectRow = ([id, holders]: [string, Holder[]]) => (
+ const updated = useCallback((time: number) => (dates.day.format(time) === today ? dates.clock : dates.date).format(time), [dates, today])
+ const showMenu = useRef<(e: React.MouseEvent<HTMLElement>, id: string) => void>(() => {})
+ showMenu.current = (e, id) => {
+   const item = placed.find(item => item.key === id)
+   if (!item) return
+   e.preventDefault()
+   actions.show({trigger: e.currentTarget, x: e.clientX, y: e.clientY}, projectTarget(item.key===homeProject?{...item,project:undefined}:item, current))
+ }
+ const onMenu = useCallback((e: React.MouseEvent<HTMLElement>, id: string) => showMenu.current(e, id), [])
+ const projectRow = ({key: id, project}: {key: string; project: SavedProject}) => (
    <ProjectRow
      key={id}
-     id={id}
-     holders={holders}
+     project={project}
      favorite={favoriteSet.has(id)}
-     working={workingProjects.has(id)}
-     unread={unreadProjects.get(id) ?? 0}
+     archived={archivedProjects.has(id)}
+     status={rowStatus.get(id)}
+     updated={updated}
      muted={mutedProjects[id] === 'mute'}
      onOpen={openProject}
      onStar={star}
+     onMenu={onMenu}
    />
  )
+ const reorder = () => actions.reorder(new Map(current.map(item => [item.key, item.time])))
+ const page = placed.find(item => item.key === key)
+ const [showArchived,toggleArchived]=useState(false)
+ const archivedRows=useMemo(()=>showArchived&&!term?placed.filter(item=>archivedProjects.has(item.key)):[],[showArchived,term,placed,archivedProjects])
+ // Earlier versions archived with Hermes’ own switch. Those projects open in Projects, where they can be restored.
+ const olderArchived=useMemo(()=>{
+   const known=new Set(saved.map(project=>project.key))
+   return [...new Map([...(list.value?.results??[])].flatMap(([profile,value])=>value.projects
+     .filter(item=>item.archived&&!known.has(projectKey(item,profile))).map(item=>[projectKey(item,profile),{profile,item}] as const))).values()]
+ },[list.value,saved])
+ const olderShown=olderArchived.filter(({item,profile})=>term
+   ?[projectKey(item,profile),item.name,item.description,profile].some(text=>text?.toLowerCase().includes(term)):showArchived)
+ const anyArchived=olderArchived.length>0||saved.some(project=>archivedProjects.has(project.key))
  const createProject = <Button icon={Plus} plain label={uiText("New project")} disabled={readOnly}
    onClick={() => openAgent('projects', 'new', bot.id)}/>
- return <div className="library other-sessions project-chats">
+ const listActions = <span className="project-list-actions">
+   {current.length > 1 && <Button icon={ArrowUpDown} plain size={16} label={uiText("Reorder projects…")} onClick={reorder}/>}
+   {anyArchived && <Button icon={Archive} plain size={16} label={uiText(showArchived ? "Hide archived projects" : "Show archived projects")} aria-pressed={showArchived} onClick={() => toggleArchived(on => !on)}/>}
+   {createProject}
+ </span>
+ return <div className="library other-sessions project-chats" ref={pageRoot}>
+  {actions.view}{menu.view}{pageMenu.view}{history.view}
+  {homeSettings&&home&&<HomeSettings id={homeProject} close={()=>showHomeSettings(false)}/>}
   <Feedback {...list}/>
+  <SavedCopy at={savedSince(list.value?.results.values() as Iterable<{savedAt?:number}>|undefined)} reload={list.reload}/>
   {key&&list.value&&!selected&&!list.pending&&<p className="session-index-note" role="status">{uiText("Project unavailable. Choose another project or refresh the list.")}</p>}
   {!!list.value?.failures.length&&<p className="session-index-note">Couldn’t load projects for {list.value.failures.map(v=>'@'+v).join(', ')}.</p>}
-  {!selected?<><Query q={q} change={write} hint={uiText("Search projects")} refresh={()=>{list.reload();reloadOwners()}}/>
+  {!selected?<><Query q={q} change={write} submit={openProjectMatch} hint={uiText("Search projects")} refresh={()=>{list.reload();reloadOwners()}}/>
    <div className="directory-list" ref={directory}>
-    {starred.length > 0 && <Section className="project-directory" title={uiText("Favorites")} action={createProject}>
+    {starred.length > 0 && <Section className="project-directory" title={uiText("Favorites")} action={listActions}>
       {starred.map(projectRow)}
     </Section>}
-    {(!starred.length || others.length > 0) && <Section className="project-directory" title={uiText("Projects")} action={!starred.length && createProject}>
+    {(!starred.length || others.length > 0) && <Section className="project-directory" title={uiText("Projects")} action={!starred.length && listActions}>
       {others.map(projectRow)}
-      {list.value && !list.pending && !filtered.length && <Row>{uiText("No matching projects.")}</Row>}
+      {list.value && !list.pending && !filtered.length && !olderShown.length && <Row>{uiText(term ? "No matching projects."
+        : saved.length ? "No active projects. Search for an archived project by name or folder to restore it."
+        : "No projects yet. Create one to keep related chats and files together.")}</Row>}
+    </Section>}
+    {archivedRows.length + olderShown.length > 0 && <Section className="project-directory" title={uiText("Archived")}>
+      {archivedRows.map(projectRow)}
+      {olderShown.map(({profile,item}) => <Row key={projectKey(item,profile)} leading={<ProjectLook id={projectKey(item,profile)}/>}
+        detail={uiText('Archived') + ' · @' + profile} action={() => openAgent('projects','view:'+item.id,profile)}>{item.name}</Row>)}
     </Section>}
    </div>
   </>:<>
    <div className="project-heading">
-     <Button autoFocus plain label={uiText("Back to projects")} icon={ChevronLeft} onClick={()=>pick('')}/>
-     <ProjectIconButton key={key} id={key} name={selected.item.name}/>
-     <span role="heading" aria-level={3} className="ellipsis" title={selected.item.name}>{selected.item.name}</span>
-     {onMerge&&<Button label={uiText("Refresh merge status")} plain icon={RefreshCw} size={15} disabled={merged.pending} onClick={merged.reload}/>}
+     <Button autoFocus plain data-page-back label={uiText("Back to projects")} icon={ChevronLeft} onClick={()=>pick('')}/>
+     {home?<House size={20} className="muted" aria-hidden="true"/>:<ProjectIconButton key={key} id={key} name={selected.item.name}/>}
+     <span role="heading" aria-level={3} className="project-switch"><ProjectSwitcher current={page?.project??{key,name:selected.item.name,holders:[]}} projects={current.map(item=>item.project)} open={switchProject}/></span>
+     {onMerge&&!coding&&<Button label={uiText("Refresh merge status")} plain icon={RefreshCw} size={15} disabled={merged.pending} onClick={merged.reload}/>}
      {!readOnly&&<button className="project-new" aria-label={'New chat in '+selected.item.name} title={'New chat in '+selected.item.name}
-       disabled={recording} onClick={()=>start(choice)}><Plus size={15}/>{uiText("New chat")}</button>}
+       disabled={recording||archivedProjects.has(key)} onClick={()=>home?scope?startDraft(scope.id,'',undefined,workspace):workspace?openSessionDraft():startDraft(bot.id):workspace&&page?actions.startChat(page.project,scope?.id):start(scope?.id??choice)}><Plus size={15}/>{uiText("New chat")}</button>}
+     {page&&<Button plain size={16} icon={Ellipsis} aria-haspopup="menu" label={uiText("Project actions")}
+       onClick={e=>actions.show(anchor(e,false,true),projectTarget(home?{...page,project:undefined}:page,current),pageMenu.actions())}/>}
    </div>
-   {failure&&<p role="alert">{failure}</p>}
+   {home&&<p className="project-status">{uiText('No project')}</p>}
+   {page&&!home&&<ProjectFolder project={page.project} coding={coding} visible={visible} bots={bots} linked={repo?.state==='loaded'?repo.linked:undefined}
+     refresh={()=>{refreshPulls();repository.reload()}}/>}
+   <Query q={find} change={writeFind} submit={submitChat} hint={uiText("Search this project")}
+     refresh={refreshAll}/>
+   {!!findText&&<SearchScope label={uiText("This project")} wide={everywhere} change={widen}/>}
+   {everywhere&&findText?<AllChats workspace={workspace} visible={visible} wide={find} enter={enter}/>:<>
+   {!!chats.value&&<div className="project-filters"><ProjectBotFilter bots={projectProfiles} chosen={scope} pick={id=>scopeTo(id?{key,bot:id}:undefined)}/>
+    <ProjectStatusBar coding={coding} counts={counts} filter={filter} pick={next=>pickFilter(next&&{key,filter:next})}/></div>}
+   {health&&<CodingNote health={health} readOnly={!!readOnly} retry={()=>{refreshPulls();repository.reload()}} repository={pageMenu.openRepository}/>}
+   {failure&&<p role="alert">{errorWords(failure)}</p>}
    {choosing&&<Section title={uiText("Choose a Bot")}>{[...holders].map(profile=><Row key={profile} action={()=>start(profile)}>Start with @{profile}</Row>)}</Section>}
-   <Section className="project-threads">{entries.filter(r=>!r.completed).map(render)}</Section>
-   {entries.some(r=>r.completed)&&<Section title={uiText("Done")}>{entries.filter(r=>r.completed).map(render)}</Section>}
+   {search.pending&&<p role="status" className="session-index-note">{uiText("Searching messages…")}</p>}
+   {search.partial&&<p role="status" className="session-index-note">{uiText("Some Bots couldn’t search every chat. Refresh to try again.")}</p>}
+   {sections.map(({id,title,entries:rows},_,all)=><ProjectChats key={key+id} count={rows.length} folds={coding&&(id==='shipped'||id==='done')&&!filter&&!findText} open={doneOpen} show={openDone}
+     title={title&&(coding||all.length>1||id!=='active'&&id!=='pinned')?sectionLabel(title):''}>{rows.map(render)}</ProjectChats>)}
+   {!!filter&&!!entries.length&&!sections.length&&<p className="session-index-note" role="status">{uiText("No matching chats.")}</p>}
+   {/* An older Hermes has no archive list. This Mac still knows what was archived from here. */}
+   {pages.some(r=>r.donePartial)&&<p role="status" className="session-index-note">{uiText(onMac?"Done only shows chats archived on this Mac.":"Done only shows chats archived on this computer.")}</p>}
    <Feedback {...chats} error={partial?'Some project chats could not be loaded.':undefined}/>
-   {chats.value&&!chats.pending&&!partial&&!entries.length&&!canLoad&&<p className="session-index-note" role="status">{uiText("No chats in this project yet.")}</p>}
+   {findText?!entries.length&&!search.pending&&findText===searched&&<p className="session-index-note" role="status">{uiText("No matching chats in this project.")}</p>
+     :chats.value&&!chats.pending&&!partial&&!entries.length&&!canLoad&&<p className="session-index-note" role="status">{uiText("No chats in this project yet.")}</p>}
    {!!merged.value?.failures.length&&<p className="session-index-note">Merge status unavailable for {merged.value.failures.map(v=>'@'+v).join(', ')}.</p>}
-   {canLoad&&<button ref={older} className="project-older" disabled={loadingMore} onClick={nextPage}>
+   {canLoad&&!findText&&<button ref={older} className="project-older" disabled={loadingMore} onClick={nextPage}>
      {loadingMore?'Loading older chats…':'Older chats'}<ChevronDown size={14}/>
    </button>}
+   </>}
   </>}
  </div>
 }

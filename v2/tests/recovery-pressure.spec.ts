@@ -31,6 +31,8 @@ test('an immediate textless completion flushes buffered words into one backgroun
   await page.getByTitle('Milo', { exact: true }).click()
   await expect(page.locator('.chat-title')).toContainText('Milo')
   await page.locator('#composer').fill('Do not move this draft')
+  // The active window would show a reply banner.
+  await page.evaluate(() => { document.hasFocus = () => false })
   // Simulate a throttled paint cycle without delaying IPC or the real socket.
   // Poll the native notification rather than the renderer while frames are held.
   const resume = await page.evaluateHandle(() => {
@@ -238,14 +240,21 @@ test('a saved side-chat attachment cannot leave through the main chat while open
     await expect(field).toHaveValue('Keep this proof on sample one')
     await expect(fresh.locator('.attachment-tray')).toContainText('sample-one.txt')
     await field.press('Enter')
-    await expect(field).toHaveValue('Keep this proof on sample one')
-    await expect(fresh.getByRole('button',{ name:'Send message', exact:true })).toBeDisabled()
+    // As on iPhone, a message sent while its chat opens waits in that chat.
+    await expect(field).toHaveValue('')
+    await expect(fresh.getByRole('region', { name: 'Queued messages' }))
+      .toContainText('Keep this proof on sample one · sample-one.txt')
     expect(server.calls.filter(c => c.method === 'prompt.submit')).toHaveLength(0)
   } finally {
     server.answer = answer
     unblock()
   }
-  await expect(fresh.getByRole('button',{ name:'Send message', exact:true })).toBeEnabled()
+  const sent = () => server.calls.filter(c => c.method === 'prompt.submit')
+  await expect.poll(() => sent().length).toBe(1)
+  expect(sent()[0].profile).toBe('jasper')
+  expect(sent()[0].params.session_id).toBe(key(1))
+  expect(sent()[0].params.text).toContain('Keep this proof on sample one')
+  await expect(fresh.getByRole('region', { name: 'Queued messages' })).toHaveCount(0)
   await expect(fresh.locator('.chat-name')).toHaveText(title(1))
 })
 })
@@ -394,7 +403,9 @@ test('returning through 50 chats preserves drafts and restores background approv
   await expect(page.getByRole('group', { name: 'Hermes request' })).toHaveCount(0)
 })
 
-test('selecting a chat during a held background resume keeps typing local until the fresh page arrives', async ({
+test.describe('waiting messages', () => {
+test.use({ withAgent: true })
+test('a message written during a held background resume waits for the fresh page and is sent once', async ({
   hq,
 }) => {
   const { page, server } = hq
@@ -414,7 +425,8 @@ test('selecting a chat during a held background resume keeps typing local until 
     return result
   }
   const field = page.locator('#composer')
-  const send = page.getByRole('button', { name: 'Send message', exact: true })
+  const queue = page.getByRole('region', { name: 'Queued messages' })
+  const sent = () => server.calls.filter((c) => c.method === 'prompt.submit')
   try {
     server.sockets.get('jasper')!.terminate()
     await expect.poll(() => release.length, { timeout: 15_000 }).toBeGreaterThan(0)
@@ -425,17 +437,22 @@ test('selecting a chat during a held background resume keeps typing local until 
     await expect(page.locator('.chat-name')).toHaveText(title(1))
     await field.fill('Check the revision first')
     await field.press('Enter')
-    await expect(field).toHaveValue('Check the revision first')
-    await expect(send).toBeDisabled()
+    // As on iPhone, the message waits here until its chat is current.
+    await expect(field).toHaveValue('')
+    await expect(queue).toContainText('Check the revision first')
+    expect(sent()).toHaveLength(0)
   } finally {
     waiting = false
     for (const resolve of release) resolve()
     server.answer = original
   }
-  await expect(page.locator('.chat .message .bubble').last()).toContainText('Revised ink order')
-  await expect(field).toHaveValue('Check the revision first')
-  await expect(send).toBeEnabled()
-  expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
+  await expect(page.locator('.chat .message .bubble').filter({ hasText: 'Revised ink order' })).toBeVisible()
+  await expect.poll(() => sent().length).toBe(1)
+  expect(sent()[0].params.session_id).toBe(sid)
+  expect(sent()[0].params.text).toContain('Check the revision first')
+  await expect(queue).toHaveCount(0)
+  expect(sent()).toHaveLength(1)
+})
 })
 
 // Chromium under automation can retain a visible page after native hide.

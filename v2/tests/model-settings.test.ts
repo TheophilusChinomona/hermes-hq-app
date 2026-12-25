@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { changeModel,readControls } from '../electron/chatModel'
-import { modelLibrary,modelPrice,modelKey,modelKeys,toggleModel,rememberModel } from '../src/shared/modelPreferences'
+import { settingWaits,modelLibrary,modelPrice,modelKey,modelKeys,toggleModel,rememberModel } from '../src/shared/modelPreferences'
 import {sessionFacts} from '../src/shared/sessionFacts'
 import type {CanonicalSnapshot} from '../vendor/hermes/gateway-contract.generated'
 import type {GatewayClient} from '../vendor/hermes/node/gateway-client'
@@ -69,4 +69,39 @@ test('native model favorites fold only provider casing and legacy service tiers 
   assert.equal(library.preset('north','Review/v2').fast,false)
   assert.equal(library.preset('north','proof').fast,false)
   assert.deepEqual(toggleModel(settings,'north::Review/V2')[modelKeys.stars],['north::Review/v2'])
+})
+test('a choice made while a reply runs waits for the next one, follows a moved chat once, and survives an older gateway',async()=>{
+  const busy={...snap,running:true,revision:11,execution_generation:3,pending:[{admission_id:'next'}]} as unknown as CanonicalSnapshot
+  const pick={...target,action:'model',model:'review',provider:'north',effort:'high'} as const
+  const sent:Record<string,unknown>[]=[]
+  const answers:unknown[]=[]
+  const client={request:async(method:string,q:Record<string,unknown>)=>{
+    if(method==='config.get')return q.key==='yolo'?{value:'0',scope:'session'}:{}
+    sent.push(q)
+    const answer=answers.shift()
+    if(answer instanceof Error)throw answer
+    return answer??{key:q.key,value:q.value,scope:'session'}
+  }} as GatewayClient
+  await assert.rejects(changeModel(client,busy,pick),/changed/)
+  assert.equal(sent.length,0)
+  const deferred={operation:'model',session_id:'specific',status:'deferred'}
+  answers.push(Object.assign(Error('revision_conflict'),{data:{reason:'revision_conflict',revision:12,execution_generation:4}}),deferred)
+  assert.equal((await changeModel(client,busy,{...pick,waiting:true})).deferred,true)
+  assert.deepEqual(sent.map(q=>[q.expected_revision,q.expected_generation]),[[11,3],[12,4]])
+  assert.deepEqual(sent[1].payload,{model:'review',provider:'north',reasoning:'high'})
+  answers.push(Error('session busy: stop the reply before switching models'))
+  assert.deepEqual(await changeModel(client,busy,{...pick,waiting:true}),{deferred:true,carry:true,model:'review',provider:'north'})
+  answers.push(Error('That model is not available.'))
+  await assert.rejects(changeModel(client,busy,{...pick,waiting:true}),/not available/)
+  await changeModel(client,busy,{...target,action:'access',on:true,expected:false,reviewed:true,waiting:true})
+  assert.deepEqual(sent.at(-1),{session_id:'specific',key:'yolo',value:'1'})
+  await assert.rejects(changeModel(client,busy,{...target,action:'access',on:true,expected:true,reviewed:true,waiting:true}),/changed/)
+  await assert.rejects(changeModel(client,{...busy,info:{...busy.info,archived:true}} as CanonicalSnapshot,{...pick,waiting:true}),/changed/)
+})
+test('settings wait only behind work in a chat that exists',()=>{
+  const chat={sid:'one',running:false,prompts:[],queued:[]} as unknown as Thread
+  assert.equal(settingWaits(chat),false)
+  assert.equal(settingWaits({...chat,running:true}),true)
+  assert.equal(settingWaits({...chat,prompts:[{}]} as unknown as Thread),true)
+  assert.equal(settingWaits({...chat,sid:undefined,running:true}),false)
 })

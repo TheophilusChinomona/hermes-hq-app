@@ -215,7 +215,7 @@ export function questionCallSources(rows: Message[]) {
   }
   return sources
 }
-function line(...parts: string[]) {
+export function line(...parts: string[]) {
   return parts.filter(Boolean).join(' · ')
 }
 
@@ -356,7 +356,7 @@ function exactAmount(data: Data, raw: unknown) {
   return n
 }
 
-function fare(data: Data, raw: unknown) {
+export function fare(data: Data, raw: unknown) {
   const n = exactAmount(data, raw)
   return n && n < 10_000_000 ? money(data, n) : ''
 }
@@ -487,7 +487,7 @@ export function successfulOrderResult(quote: Data, data: Data) {
       typeof value === 'string' || typeof value === 'number')
 }
 
-function stockLabel(item: Data) {
+export function stockLabel(item: Data) {
   const stock = word(item, 'stock')
   if (item.in_stock === false || stock.toLowerCase() === 'out') return 'Out of stock'
   if (stock.toLowerCase() === 'in') return 'In stock'
@@ -824,7 +824,7 @@ function makeCards(m: Message): Card[] {
         return one('flight', line(airline, flight), from + ' → ' + to, {
           ...props,
           readOnly: props.readOnly || [airline, from, to, flight, depart, arrive].some(ambiguousHeader),
-          data: { ...data, times: [depart, arrive].filter(Boolean).join(' – ') },
+          data: { ...data, times: [depart, arrive].filter(Boolean).join(' – '), stopLabel },
           identity: [airline, from, to, depart, link],
           details: [
             data.trip,
@@ -1109,7 +1109,7 @@ function phoneReceipt(text: string): Card[] {
 
 function messageCards(m:Message):Card[] {
   if(m.pending || m.stopped || m.decision || m.author || m.reactions?.length || m.files?.length || m.fallback || m.thought)return []
-  if(m.role==='user' && !m.delivery && !m.update && m.text.startsWith('Phone call result (')) return phoneReceipt(m.text)
+  if(m.role==='user' && (!m.delivery || m.delivery==='sending') && !m.update && m.text.startsWith('Phone call result (')) return phoneReceipt(m.text)
   if(m.plugin){
     const {name,attrs}=m.plugin
     if(!pluginAlerts.has(name))return []

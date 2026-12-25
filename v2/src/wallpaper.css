@@ -1,4 +1,9 @@
 :root {
+  /* A built-in picture fills in both looks when one is chosen. */
+  --app-picture-light: none;
+  --app-picture-dark: none;
+  --chat-picture-light: none;
+  --chat-picture-dark: none;
   --app-picture: none;
   --chat-picture: none;
   --app-dim: 45%;
@@ -14,6 +19,20 @@
   --chat-veil: color-mix(in srgb, var(--pane) var(--chat-dim), transparent);
   --card-fill: color-mix(in srgb, var(--pane) 86%, transparent);
   --card-filter: blur(14px);
+}
+[data-theme='light'] {
+  --wall-lines: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 800' preserveAspectRatio='xMidYMid slice' fill='none' stroke='%23000' stroke-opacity='.07'%3E%3Ccircle cx='1060' cy='120' r='150'/%3E%3Ccircle cx='1060' cy='120' r='212'/%3E%3Ccircle cx='1060' cy='120' r='274'/%3E%3Ccircle cx='1060' cy='120' r='336'/%3E%3Ccircle cx='1060' cy='120' r='398'/%3E%3Ccircle cx='1060' cy='120' r='460'/%3E%3Ccircle cx='1060' cy='120' r='522'/%3E%3Ccircle cx='1060' cy='120' r='584'/%3E%3Ccircle cx='1060' cy='120' r='646'/%3E%3Ccircle cx='1060' cy='120' r='708'/%3E%3Ccircle cx='1060' cy='120' r='770'/%3E%3Ccircle cx='1060' cy='120' r='832'/%3E%3Ccircle cx='1060' cy='120' r='894'/%3E%3Ccircle cx='-80' cy='900' r='120'/%3E%3Ccircle cx='-80' cy='900' r='182'/%3E%3Ccircle cx='-80' cy='900' r='244'/%3E%3Ccircle cx='-80' cy='900' r='306'/%3E%3Ccircle cx='-80' cy='900' r='368'/%3E%3Ccircle cx='-80' cy='900' r='430'/%3E%3Ccircle cx='-80' cy='900' r='492'/%3E%3Ccircle cx='-80' cy='900' r='554'/%3E%3Ccircle cx='-80' cy='900' r='616'/%3E%3C/svg%3E");
+  --app-picture-now: var(--app-picture-light);
+  --chat-picture-now: var(--chat-picture-light);
+}
+[data-theme='dark'] {
+  --wall-lines: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1000 800' preserveAspectRatio='xMidYMid slice' fill='none' stroke='%23fff' stroke-opacity='.07'%3E%3Ccircle cx='1060' cy='120' r='150'/%3E%3Ccircle cx='1060' cy='120' r='212'/%3E%3Ccircle cx='1060' cy='120' r='274'/%3E%3Ccircle cx='1060' cy='120' r='336'/%3E%3Ccircle cx='1060' cy='120' r='398'/%3E%3Ccircle cx='1060' cy='120' r='460'/%3E%3Ccircle cx='1060' cy='120' r='522'/%3E%3Ccircle cx='1060' cy='120' r='584'/%3E%3Ccircle cx='1060' cy='120' r='646'/%3E%3Ccircle cx='1060' cy='120' r='708'/%3E%3Ccircle cx='1060' cy='120' r='770'/%3E%3Ccircle cx='1060' cy='120' r='832'/%3E%3Ccircle cx='1060' cy='120' r='894'/%3E%3Ccircle cx='-80' cy='900' r='120'/%3E%3Ccircle cx='-80' cy='900' r='182'/%3E%3Ccircle cx='-80' cy='900' r='244'/%3E%3Ccircle cx='-80' cy='900' r='306'/%3E%3Ccircle cx='-80' cy='900' r='368'/%3E%3Ccircle cx='-80' cy='900' r='430'/%3E%3Ccircle cx='-80' cy='900' r='492'/%3E%3Ccircle cx='-80' cy='900' r='554'/%3E%3Ccircle cx='-80' cy='900' r='616'/%3E%3C/svg%3E");
+  --app-picture-now: var(--app-picture-dark);
+  --chat-picture-now: var(--chat-picture-dark);
+}
+/* The iPhone app's rings, on a 1000 by 800 sheet that fills the chat. */
+:root[data-chat-background='lines'] {
+  --chat-picture: var(--wall-lines);
 }
 :root[data-app-background='dots'] {
   --app-picture: var(--wall-dots);
@@ -124,4 +143,28 @@
     --card-fill: var(--surface);
     --card-filter: none;
   }
+}
+/* A close-up. The whole sheet would be too faint at this size. */
+.chat-backgrounds [data-pattern='lines'] {
+  background-image: var(--wall-lines);
+  background-position: 100% 0;
+  background-size: 260px auto;
+}
+.wall-gallery span[data-pattern] {
+  --tile-light: var(--color-wheel);
+  --tile-dark: var(--color-wheel);
+  display: grid;
+  place-items: center;
+  background-image: var(--tile-light);
+  background-position: center;
+  background-size: cover;
+  color: var(--on-solid);
+}
+[data-theme='dark'] .wall-gallery span[data-pattern] {
+  background-image: var(--tile-dark);
+}
+.wall-gallery input:checked + [data-pattern],
+.wall-gallery [data-chosen] {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }

@@ -9,7 +9,7 @@ import WS from 'ws'
 import {GatewayHttpError} from '../electron/gatewayHttp'
 import {shellMachines,type ShellMachines} from '../electron/shellMachines'
 import {shellConsent,Shells,type ShellConsent} from '../electron/shells'
-import {shellRoute,type ShellEvent,type ShellHandshake} from '../src/shared/shells'
+import {shellAddOn,shellRoute,tabForCommand,type ShellEvent,type ShellHandshake} from '../src/shared/shells'
 import {allowsRead} from '../src/shared/readOnly'
 
 const cipher={isEncryptionAvailable:()=>true,encryptString:(s:string)=>Buffer.from(s),decryptString:(b:Buffer)=>b.toString()}
@@ -208,4 +208,16 @@ test('main closes tabs on a hosted gateway that goes to sleep',async()=>{
  const source=await readFile(resolve(process.cwd(),'electron/main.ts'),'utf8')
  const slept=source.slice(source.indexOf('new CloudSleep('),source.indexOf('new CloudManager('))
  assert.match(slept,/shellMachinesChanged\(\)/)
+})
+
+test('a missing add-on on this gateway offers its update',async t=>{
+ const {shells,page}=await setup(t,404)
+ await assert.rejects(shells.command({action:'open',page}),{message:shellAddOn})
+})
+
+test('a command for this gateway never goes to a tab on another one',()=>{
+ const own={key:'a',name:'Shell 1'},other={key:'b',name:'Shell 2',machine:'Studio'},third={key:'c',name:'Shell 3'}
+ assert.equal(tabForCommand({tabs:[own,other,third],selected:'c'}),third)
+ assert.equal(tabForCommand({tabs:[own,other,third],selected:'b'}),own)
+ assert.equal(tabForCommand({tabs:[other],selected:'b'}),undefined)
 })

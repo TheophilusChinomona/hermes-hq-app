@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
 import {useEffect,useRef,useState} from 'react'
 import {ArrowLeft,ArrowRight,Images,RefreshCw,ZoomIn,ZoomOut} from 'lucide-react'
@@ -7,6 +8,7 @@ import {errorText} from '../shared/identity'
 import type {Bot} from '../shared/types'
 import type {Capture} from '../shared/screenShots'
 import {Button,Dialog,Feedback,Spinner,useResource} from './ui'
+import {takeScreenSetup} from '../screenSetup'
 import './display.css'
 
 function ImageCapture({token,zoom=1,onClick}:{token:string;zoom?:number;onClick?:()=>void}){
@@ -80,7 +82,7 @@ export function Gallery({single,profile,close}:{single?:string;profile?:string;c
    {item&&<div className="capture-summary">
      <strong>{item.caption}</strong>
      <time dateTime={new Date(item.at).toISOString()}>{new Date(item.at).toLocaleString()}</time>
-     {failure&&<small>{failure}</small>}
+     {failure&&<small>{errorWords(failure)}</small>}
    </div>}
    <div className="capture-actions">
     {!single&&<>
@@ -95,9 +97,10 @@ export function Gallery({single,profile,close}:{single?:string;profile?:string;c
    </div>
  </Dialog>
 }
-export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;command?:string|null}){
+export function DisplayHistory({bot,setup,command,managed}:{bot:Bot;setup:boolean;command?:string|null;managed?:boolean}){
  const [open,show]=useState(false)
  const [review,ask]=useState(false)
+ useEffect(()=>{if(takeScreenSetup(bot.id)&&!get().host?.readOnly)ask(true)},[bot.id])
  const [preparing,busy]=useState(false)
  const host=useHQ(s=>s.host)
  const source=!command && host?.platform==='darwin'
@@ -131,7 +134,7 @@ export function DisplayHistory({bot,setup,command}:{bot:Bot;setup:boolean;comman
  return <>
    <div className="capture-entry">
     <button className="secondary" onClick={()=>show(true)}><Images size={16}/>{uiText("Latest screenshots")}</button>
-    {!command&&<button className="secondary" disabled={checking} onClick={()=>void checkSetup()}>{checking?<Spinner/>:'Check setup'}</button>}
+    {!command&&!managed&&<button className="secondary" disabled={checking} onClick={()=>void checkSetup()}>{checking?<Spinner/>:'Check setup'}</button>}
     {setup&&!host?.readOnly&&<button className="secondary" onClick={()=>ask(true)}>{uiText("Set up screen sharing")}</button>}
    </div>
    {result&&<p role="status">{result}</p>}

@@ -1,13 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { millis, record } from '../../src/shared/identity'
-import type { ClawField } from '../../src/shared/clawTools'
+import type { ClawAction, ClawField, ClawRow, ClawWidget } from '../../src/shared/clawTools'
 import {
   at,
   date,
   integer,
   label,
   longField,
+  ours,
   numberField,
   parts,
   pick,
@@ -19,10 +20,10 @@ import {
   type Data,
   type Values,
 } from './fields'
-import { row, screen, type Page } from './page'
+import { row, screen, type Choice, type Page } from './page'
 import { agentOf, isConversation, keyOf, openChat, sessionTitle } from './sessions'
 import { matches, readable, sameWidget, widgetView, type BoardRef } from './widget'
-import { progress } from './progress'
+import { progress, progressRows } from './progress'
 import { report } from './report'
 import { openLink } from './wizard'
 const read = 'board.get'
@@ -194,6 +195,87 @@ function permissions(p: Page, b: Board, w: Data) {
     w.grantState === 'pending' && decide(false),
   )
 }
+const found = (current: Board, w: Data) => {
+  const matches = current.widgets.filter(
+    (d) => d.name === text(w.name) && isDeepStrictEqual(d.instanceId, w.instanceId),
+  )
+  const entry = matches.length === 1 ? matches[0] : undefined
+  if (!entry || !sameWidget(w, entry) || !readable(entry))
+    throw Error('This widget changed. Reopen the dashboard.')
+  return entry
+}
+const linkedProgress = (b: Board, w: Data) => {
+  const props = readable(w) ? record(w.props) : {}
+  const other = text(props.sessionKey)
+  return w.pluginKind === 'session:progress' && !!other && !matches(b.ref, props)
+    ? { sessionKey: other, agentId: agentOf({ key: other }) || b.ref.agentId }
+    : undefined
+}
+// What a dashboard card shows: a progress card, a report, a link or the live widget.
+async function card(
+  p: Page,
+  b: Board,
+  w: Data,
+  tab: string,
+  rowsOfWidget: ClawRow[],
+  latest: () => Promise<Board>,
+): Promise<ClawWidget> {
+  const actions = rowsOfWidget.flatMap((r) => r.actions ?? [])
+  const id = createHash('sha256')
+    .update(
+      JSON.stringify([p.wire.epoch, b.ref, w.name, w.instanceId, w.revision, w.viewGeneration, w.grantState]),
+    )
+    .digest('hex')
+    .slice(0, 32)
+  const base = {
+    id,
+    key: JSON.stringify([w.name, w.instanceId ?? w.revision]),
+    tab,
+    width: Math.min(12, Math.max(6, Number(w.sizeW) || 6)),
+    detail: parts(
+      w.kindLabel ?? w.pluginKind ?? w.contentKind,
+      text(w.sizeW ?? 6) + ' × ' + text(w.sizeH ?? 4),
+      w.revision !== undefined ? 'Revision ' + text(w.revision) : '',
+    ),
+  }
+  // Until access is granted only its request is shown, never its contents.
+  if (!readable(w))
+    return {
+      ...base,
+      state: w.grantState === 'pending' ? 'Waiting' : w.grantState === 'rejected' ? 'Rejected' : 'Restricted',
+      body: rowsOfWidget.slice(0, 1),
+      menu: rowsOfWidget.slice(1).flatMap((r) => r.actions ?? []),
+    }
+  const website = (a: ClawAction) => a.label === 'Open website'
+  const content: ClawRow[] = []
+  let live = false
+  const linked = linkedProgress(b, w)
+  if (w.pluginKind === 'session:progress') {
+    if (p.can('progressCard.get')) {
+      try {
+        const shown = await progressRows(p, linked ?? b.ref, !!linked, 'Session progress')
+        content.push(...shown.main, ...shown.checklist)
+      } catch (e) {
+        if (p.signal.aborted || !p.wire.valid()) throw e
+        content.push(ours(row('Progress is unavailable', e instanceof Error ? e.message : '')))
+      }
+    } else content.push(ours(row('This gateway does not keep progress cards.')))
+  } else if (blocks(w).length) content.push(...blocks(w).flatMap((block) => report(p, block)))
+  else if (w.pluginKind === 'session:website' && actions.some(website))
+    content.push(row(text(at(w, 'props', 'title')) || 'Website', '', actions.find(website)))
+  else if (w.frameUrl && w.viewTicket && p.host.frame) {
+    live = true
+    p.widgets.set(id, async () => widgetView(p, b.ref, found(await latest(), w), true))
+  } else
+    content.push(ours(row('This widget has no displayable content.', parts(...strings(w.declaredSummary)))))
+  return {
+    ...base,
+    ...(live ? { live } : {}),
+    ...(w.pluginKind === 'session:progress' && !linked ? { progress: true } : {}),
+    body: content,
+    menu: actions.filter((a) => !content.some((r) => r.actions?.includes(a))),
+  }
+}
 function widget(p: Page, b: Board, w: Data) {
   const name = text(w.name)
   const title = widgetTitle(w)
@@ -203,9 +285,9 @@ function widget(p: Page, b: Board, w: Data) {
   const choices = b.tabs
     .filter((t) => t.tabId !== tab)
     .map((d): [string, string] => [text(d.tabId), tabTitle(d)])
-  const other = text(props.sessionKey)
-  const linked = !!other && !matches(ref, props)
-  const progressRef = linked ? { sessionKey: other, agentId: agentOf({ key: other }) || ref.agentId } : ref
+  const other = linkedProgress(b, w)
+  const linked = !!other
+  const progressRef = other ?? ref
   const canView = readable(w) && !!w.frameUrl && !!w.viewTicket && !!p.host.widget
   const list = blocks(w)
   return [
@@ -234,13 +316,7 @@ function widget(p: Page, b: Board, w: Data) {
               ' in an isolated window. The widget can request its approved capabilities and record state.',
             async () => {
               const current = await verify(p, b)
-              const matches = current.widgets.filter(
-                (d) => d.name === name && isDeepStrictEqual(d.instanceId, w.instanceId),
-              )
-              const entry = matches.length === 1 ? matches[0] : undefined
-              if (!entry || !sameWidget(w, entry) || !readable(entry))
-                throw Error('This widget changed. Reopen the dashboard.')
-              await p.host.widget!(widgetView(p, ref, entry))
+              await p.host.widget!(widgetView(p, ref, found(current, w)))
               return 'Widget opened.'
             },
             { grant: 'write' },
@@ -250,13 +326,7 @@ function widget(p: Page, b: Board, w: Data) {
             'Read report',
             screen(title, (page) => {
               const latest = async () => {
-                const current = await snapshot(page, ref)
-                const matches = current.widgets.filter(
-                  (d) => d.name === name && isDeepStrictEqual(d.instanceId, w.instanceId),
-                )
-                const entry = matches.length === 1 ? matches[0] : undefined
-                if (!entry || !sameWidget(w, entry) || !readable(entry))
-                  throw Error('This widget changed. Reopen the dashboard.')
+                const entry = found(await snapshot(page, ref), w)
                 for (const block of blocks(entry)) page.group(text(block.title) || title, report(page, block))
               }
               return latest()
@@ -299,69 +369,124 @@ function widget(p: Page, b: Board, w: Data) {
   ]
 }
 
-function board(session: Data, chosen = '') {
+function board(session: Data) {
   return screen(sessionTitle(session), async (p) => {
     const ref = scope(session, p)
     const b = await snapshot(p, ref)
     const used = new Set(b.tabs.map((t) => text(t.tabId)))
     const tabFor = (w: Data) => (used.has(text(w.tabId)) ? text(w.tabId) : text(b.tabs[0]?.tabId))
-    const current =
-      b.tabs.find((t) => t.tabId === chosen) ||
-      b.tabs.find((t) => b.widgets.some((w) => tabFor(w) === t.tabId)) ||
-      b.tabs[0]
+    const current = b.tabs.find((t) => b.widgets.some((w) => tabFor(w) === t.tabId)) || b.tabs[0]
     const tab = text(current?.tabId)
+    p.watch('board.changed', 'progressCard.changed')
+    const off = p.wire.listen?.((name, d) => {
+      const command = record(d.command)
+      if (
+        name === 'board.command' &&
+        d.sessionKey &&
+        matches(ref, d) &&
+        command.kind === 'focus_tab' &&
+        used.has(text(command.tabId))
+      )
+        p.host.live?.({ page: p.id, data: { kind: 'tab', tab: text(command.tabId) } })
+    })
+    if (off) p.signal.addEventListener('abort', off, { once: true })
+    const open = openChat(p, session) || undefined
+    const newTab =
+      change(p, b, 'New tab', 'Create a dashboard tab', [textField('title', 'Tab title')], (v) => ({
+        kind: 'tab_create',
+        tabId: tabId(v.title, used),
+        title: v.title.slice(0, 80),
+      })) || undefined
     p.group('Dashboard', [
       row(
         sessionTitle(session),
-        parts(ref.agentId, ref.sessionKey, b.revision !== undefined ? 'Revision ' + text(b.revision) : ''),
-        openChat(p, session),
+        parts('@' + ref.agentId, ref.sessionKey, b.revision !== undefined ? 'Revision ' + text(b.revision) : ''),
+        open,
         p.can('progressCard.get') && p.link('Task progress', progress(ref)),
-        change(p, b, 'New tab', 'Create a dashboard tab', [textField('title', 'Tab title')], (v) => ({
-          kind: 'tab_create',
-          tabId: tabId(v.title, used),
-          title: v.title.slice(0, 80),
-        })),
+        newTab,
       ),
     ])
+    const tabs = b.tabs.map((t) => {
+      const id = text(t.tabId)
+      return {
+        id,
+        title: tabTitle(t),
+        add: addWidget(p, b, id),
+        menu: [
+          change(
+            p,
+            b,
+            'Rename tab',
+            'Rename ' + tabTitle(t),
+            [textField('title', 'Title', tabTitle(t))],
+            (v) => ({
+              kind: 'tab_update',
+              tabId: id,
+              title: v.title.slice(0, 80),
+            }),
+          ),
+          // The last tab stays, as on the iPhone.
+          b.tabs.length > 1 &&
+            change(
+              p,
+              b,
+              'Delete tab',
+              'Delete ' + tabTitle(t) + ' and its layout.',
+              [],
+              () => ({ kind: 'tab_delete', tabId: id }),
+              true,
+            ),
+        ].filter((a: Choice): a is ClawAction => !!a),
+      }
+    })
+    if (!tabs.length) tabs.push({ id: '', title: 'Widgets', add: addWidget(p, b, ''), menu: [] })
     p.group(
       'Tabs',
-      b.tabs.map((t) =>
-        t === current
-          ? row(
-              tabTitle(t),
-              'Selected',
-              change(
-                p,
-                b,
-                'Rename tab',
-                'Rename ' + tabTitle(t),
-                [textField('title', 'Title', tabTitle(t))],
-                (v) => ({ kind: 'tab_update', tabId: tab, title: v.title.slice(0, 80) }),
-              ),
-              change(
-                p,
-                b,
-                'Delete tab',
-                'Delete ' + tabTitle(t) + ' and its layout.',
-                [],
-                () => ({ kind: 'tab_delete', tabId: tab }),
-                true,
-              ),
-            )
-          : row(tabTitle(t), '', p.link('Show tab', board(session, text(t.tabId)))),
-      ),
+      tabs.map((t) => row(t.title, t.id === tab ? 'Selected' : '', ...t.menu, t.add)),
     )
-    const items = b.widgets.filter((w) => tabFor(w) === tab)
-    const add = addWidget(p, b, tab)
-    if (add || !items.length)
-      p.group(current ? tabTitle(current) : 'Widgets', [
-        row(
-          items.length ? 'Widgets' : 'No widgets yet',
-          items.length ? text(items.length) + ' on this tab' : '',
-          add,
-        ),
-      ])
-    for (const w of items) p.group(widgetTitle(w), widget(p, b, w))
+    // Several cards open at once. One fresh read gives each of them its ticket.
+    let read: { at: number; board: Promise<Board> } | undefined
+    const latest = () => {
+      if (!read || Date.now() - read.at > 3000) {
+        const next = { at: Date.now(), board: snapshot(p, ref) }
+        read = next
+        next.board.catch(() => {
+          if (read === next) read = undefined
+        })
+      }
+      return read.board
+    }
+    const drawn = await Promise.all(
+      b.widgets.map(async (w) => {
+        const rows = widget(p, b, w).filter((r): r is ClawRow => !!r)
+        return { title: widgetTitle(w), rows, widget: await card(p, b, w, tabFor(w), rows, latest) }
+      }),
+    )
+    for (const d of drawn) {
+      p.group(d.title, d.rows)
+      if (d.rows.length) p.groups.at(-1)!.widget = d.widget
+    }
+    let beside: ClawRow[] | undefined
+    if (p.can('progressCard.get'))
+      try {
+        const shown = await progressRows(p, ref, false, 'Session progress')
+        beside = [...shown.main, ...shown.checklist]
+      } catch (e) {
+        if (p.signal.aborted || !p.wire.valid()) throw e
+        beside = [ours(row('Progress is unavailable', e instanceof Error ? e.message : ''))]
+      }
+    p.dashboard = {
+      key: ref.agentId + ' ' + ref.sessionKey,
+      author: author(session),
+      updated: updated(session) ? date(updated(session)) : '',
+      running: session.status === 'running',
+      bot: ref.agentId,
+      tab,
+      tabs,
+      open,
+      newTab,
+      progress: beside,
+    }
     p.refreshAfter = 15000
   })
 }
@@ -464,7 +589,7 @@ async function gallery(
           return row(
             sessionTitle(s),
             parts(
-              author(s),
+              author(s) === agentOf(s) ? '@' + agentOf(s) : author(s),
               date(updated(s)),
               archived ? 'Archived' : s.status,
               previews[i] || s.lastMessagePreview,

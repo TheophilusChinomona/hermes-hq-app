@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openClawLimits } from '../electron/clawSections'
+import { openClawLimits, openClawSilent } from '../electron/clawSections'
 import {
   activePlanWindows,
   canWarmUsage,
@@ -327,6 +327,15 @@ test('OpenClaw limits keep separate plans, valid reset units and bounded windows
   const over = openClawLimits({ providers: Array(200).fill({ windows: Array(100).fill({ usedPercent: 1 }) }) })
   assert.equal(over.groups.length, 64)
   assert.ok(over.groups.every(g => g.windows.length === 24))
+})
+
+test('a provider without a usage window is still named, without its own error text', () => {
+  assert.deepEqual(openClawSilent({ providers: [
+    { provider: 'studio', displayName: 'Studio', windows: [{ label: 'Daily', usedPercent: 4 }] },
+    { provider: 'press', displayName: 'Press', plan: 'Sample', error: 'key 1234 was rejected', windows: [] },
+    { provider: 'paper', windows: [{ label: 'Daily', usedPercent: 'many' }] }, {}, null,
+  ] }), [{ name: 'Press · Sample', failed: true }, { name: 'paper', failed: false }])
+  assert.deepEqual(openClawSilent('oops'), [])
 })
 
 test('a missing Claude read keeps the signed-in provider visible without inventing a limit', () => {

@@ -660,7 +660,7 @@ test('OpenClaw keeps local files and web pages private until added to a draft', 
     await expect(remote.locator('.chat-title')).toContainText('Nova')
     await expect(remote.getByRole('link', { name: 'the sample' })).toBeVisible()
     await expect(remote.getByRole('link', { name: 'the proof' })).toHaveCount(0)
-    await remote.locator('.assistant .bubble').last().click({ button: 'right' })
+    await remote.locator('.assistant .bubble').last().click({ button: 'right', position: { x: 4, y: 4 } })
     await expect(remote.getByRole('menuitem', { name: 'Save to Library' })).toBeVisible()
     await expect(remote.getByRole('menuitem', { name: 'Pin to Tiles' })).toHaveCount(0)
     await remote.keyboard.press('Escape')
@@ -785,6 +785,100 @@ test('OpenClaw transient connection failure preserves the entered token for retr
   await expect(dialog).toBeHidden()
 })
 
+test('a follow-up with a file waits behind an OpenClaw reply and messages go out in order', async ({ hq }) => {
+  const studio = await gateway(false)
+  try {
+    const remote = await openStudio(hq, studio)
+    const composer = remote.locator('#composer')
+    const sends = () => studio.calls.filter((call) => call.method === 'chat.send')
+    const finish = (call: { params: Record<string, any> }) => {
+      studio.messages.push({ role: 'assistant', timestamp: Date.now(), content: 'Done' })
+      studio.event('chat', { runId: call.params.idempotencyKey, sessionKey: sid, seq: 1, state: 'final',
+        message: { role: 'assistant', timestamp: Date.now(), content: [{ type: 'text', text: 'Done' }] } })
+    }
+    await composer.fill('Review this proof')
+    await composer.press('Enter')
+    await expect.poll(() => sends().length).toBe(1)
+    await expect(button(remote, 'Stop reply')).toBeVisible()
+    await composer.fill('Use this sketch')
+    await composer.evaluate((el) => {
+      const data = new DataTransfer()
+      data.items.add(new File(['sketch'], 'sketch.txt', { type: 'text/plain' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    })
+    await expect(remote.locator('.attachment-tray .file-chip')).toHaveCount(1)
+    await button(remote, 'Queue message').click()
+    await expect(composer).toHaveValue('')
+    await expect(remote.locator('.attachment-tray .file-chip')).toHaveCount(0)
+    const list = remote.getByRole('region', { name: 'Queued messages' })
+    await expect(list.getByRole('status')).toHaveText('Queued · Sends After This Reply')
+    await expect(list).toContainText('Use this sketch · sketch.txt')
+    // Later words keep their place behind the file.
+    await composer.fill('Then print it')
+    await composer.press('Enter')
+    await expect(list.getByRole('status')).toHaveText('2 Queued · Send After This Reply')
+    await list.screenshot({ path: 'test-results/openclaw-queue.png' })
+    expect(sends()).toHaveLength(1)
+    finish(sends()[0])
+    await expect.poll(() => sends().length).toBe(2)
+    expect(sends()[1].params.message).toBe('Use this sketch')
+    expect(sends()[1].params.queueMode).toBeUndefined()
+    expect(sends()[1].params.attachments).toMatchObject([{ fileName: 'sketch.txt', content: Buffer.from('sketch').toString('base64') }])
+    await expect(list.getByRole('status')).toHaveText('Queued · Sends After This Reply')
+    // Stop holds what is left until the person sends it on.
+    await button(remote, 'Stop reply').click()
+    await expect(list.getByRole('status')).toHaveText('Queue Paused')
+    finish(sends()[1])
+    await expect(button(remote, 'Stop reply')).toHaveCount(0)
+    await list.getByRole('button', { name: 'Resume' }).click()
+    await expect.poll(() => sends().length).toBe(3)
+    expect(sends()[2].params.message).toBe('Then print it')
+    await expect(list).toHaveCount(0)
+  } finally {
+    studio.close()
+  }
+})
+
+test('Stop and Send sends the chosen waiting message as soon as the OpenClaw reply stops', async ({ hq }) => {
+  const studio = await gateway(false)
+  try {
+    const remote = await openStudio(hq, studio)
+    const composer = remote.locator('#composer')
+    const sends = () => studio.calls.filter((call) => call.method === 'chat.send')
+    await composer.fill('Review this proof')
+    await composer.press('Enter')
+    await expect.poll(() => sends().length).toBe(1)
+    await expect(button(remote, 'Stop reply')).toBeVisible()
+    await composer.evaluate((el) => {
+      const data = new DataTransfer()
+      data.items.add(new File(['sketch'], 'sketch.txt', { type: 'text/plain' }))
+      el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    })
+    await expect(remote.locator('.attachment-tray .file-chip')).toHaveCount(1)
+    await button(remote, 'Queue message').click()
+    const list = remote.getByRole('region', { name: 'Queued messages' })
+    for (const words of ['Then print it', 'Wait, use blue']) {
+      await expect(composer).toHaveValue('')
+      await composer.fill(words)
+      await composer.press('Enter')
+      await expect(list).toContainText(words)
+    }
+    studio.methods['chat.abort'] = ({ runId }) => {
+      studio.event('chat', { runId, sessionKey: sid, seq: 1, state: 'aborted' })
+      return { aborted: true, runIds: [runId] }
+    }
+    await list.locator('div').filter({ hasText: 'use blue' }).getByRole('button', { name: 'Stop and Send' }).click()
+    await expect.poll(() => sends().length).toBe(2)
+    expect(sends()[1].params.message).toBe('Wait, use blue')
+    expect(studio.calls.filter((call) => call.method === 'chat.abort')).toHaveLength(1)
+    await expect(list.getByRole('status')).toHaveText('2 Queued · Send After This Reply')
+    await expect(list).toContainText('sketch.txt')
+    await list.screenshot({ path: 'test-results/openclaw-stop-and-send.png' })
+  } finally {
+    studio.close()
+  }
+})
+
 test('OpenClaw chat stages answers and keeps the active reply during queue and steer', async ({ hq }) => {
   const studio = await gateway(false)
   try {
@@ -823,6 +917,20 @@ test('OpenClaw chat stages answers and keeps the active reply during queue and s
     await expect.poll(() => sends().length).toBe(3)
     expect(sends().slice(1).map((call) => call.params.queueMode).sort()).toEqual(['followup', 'steer'])
     await expect(button(remote, 'Stop reply')).toBeVisible()
+    // The choice in Settings decides what an ordinary send does. Auto needs background work, so it isn't offered.
+    await button(remote, 'Search').click()
+    const search = remote.getByRole('dialog', { name: 'Search' }).getByRole('combobox')
+    await search.fill('Send while replying')
+    await search.press('Enter')
+    const mode = remote.getByRole('combobox', { name: 'Send while replying' })
+    await expect(mode).toHaveValue('steer')
+    expect(await mode.locator('option').allTextContents()).toEqual(['Steer', 'Queue'])
+    await mode.selectOption('queue')
+    await remote.keyboard.press('Escape')
+    await composer.fill('Then print it')
+    await composer.press('Enter')
+    await expect.poll(() => sends().length).toBe(4)
+    expect(sends()[3].params.queueMode).toBe('followup')
   } finally {
     studio.close()
   }

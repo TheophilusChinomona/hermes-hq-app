@@ -330,6 +330,19 @@
 .job-row {
   padding-block: 10px;
 }
+.running-commands .job-row {
+  padding: 10px 13px;
+}
+.job-watching {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+}
+.job-watching > small {
+  color: var(--muted);
+}
 .work-buttons {
   flex-wrap: wrap;
   margin-top: 6px;

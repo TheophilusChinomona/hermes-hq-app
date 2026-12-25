@@ -2,14 +2,15 @@ import { uiText } from '../shared/localization'
 import {inspectListedChat,type SessionRow} from '../sessionActions'
 import {shareText} from '../store'
 import { dictationShortcut } from '../shared/dictationShortcut'
-import { transcript,transcriptFilename,wholeChat,transcriptFormats, defaultTranscript, type TranscriptFormat } from '../shared/transcript'
+import { sameListedChat,transcript,transcriptFilename,wholeChat,transcriptFormats, defaultTranscript, type TranscriptFormat } from '../shared/transcript'
 import { useEffect, useRef, useState } from 'react'
 import { squareAvatar } from '../avatar'
 import { Copy, Download, FileText, Image as Photo, Share as ShareIcon } from 'lucide-react'
 import type { Bot } from '../shared/types'
-import { canOpenAgent } from '../shared/availability'
+import { canOpenAgent, isOpenClaw } from '../shared/availability'
 import {
   exportChat,
+  get,
   modal,
   pref,
   toast,
@@ -32,7 +33,7 @@ export function Share({ bot, row, close }: { bot: Bot; row?:SessionRow; close?:(
     const rows=await wholeChat(chat,cursor=>window.hq.call('history',{profile:bot.id,sid:chat.sid,cursor}),()=>open.current)
     const end=await inspectListedChat(bot.id,target)
     if(!open.current)return
-    if(end.revision!==chat.revision||end.generation!==chat.generation)
+    if(!sameListedChat(chat,end,isOpenClaw(get().host)))
       throw Error('The chat changed. Review it again before sharing.')
     const content=transcript(rows,bot.name,options,share)
     if(share)return shareText(content)
@@ -190,7 +191,11 @@ export function Shortcuts() {
             ['Open Quickly', '⌘ K'],
             ['Search Sessions','⇧ ⌘ F'],
             ['Favorites','⇧ ⌘ K'],
+            ['Add to Favorites, on that page','⌘ D'],
+            ['Search Favorites, on that page','⌥ ⌘ F'],
+            ['First nine Favorites on that page','⌥ ⌘ 1–9'],
             ['Pinned destinations','⌘ 1–9'],
+            ...(!claw ? [['New tile, on Tiles','⌥ ⌘ T'],['Show a page of Tiles','⌥ ⌘ 1–9']] : []),
             ['Previous and next chat','⌘ ↑ / ↓'],
             ['Back','⌘ ['],
             ...(mac ? [['Forward','⌘ ]']] : []),
@@ -200,6 +205,7 @@ export function Shortcuts() {
             ['Find next','⌘ G'],
             ['Find previous','⇧ ⌘ G'],
             ['Find in chat, lists or a web page', '⌘ F'],
+            ['Go to the first message', '⌘ Home'],
             ['Toggle compact sidebar', '⌘ B'],
             ...(mac ? [['Bigger, smaller or reset text in HQ or Terminal','⌘ + / − / 0']] : []),
             ['Conversation details', '⌘ I'],
@@ -217,13 +223,17 @@ export function Shortcuts() {
             ['Close Chat','⌘ W'],
             ['Close Window','⇧ ⌘ W'],
             ['Archive chat',mac?'⌃ ⌘ A':'Alt Ctrl A'],
-            ...(!claw ? [['Delete chat','⌘ Delete']] : []),
+            ['Delete chat','⌘ Delete'],
             ['Go to message field','⌘ L'],
             ['Expand message field',mac?'⌃ ⌘ E':'Alt Ctrl E'],
             ...(mac?[['Message actions','⌃ Return']]:[]),
             ['Stop reply or go back','Esc'],
             ['Add files', '⌘ O'],
             ...(!claw&&dictationKey?[['Start or finish dictation',dictationKey.display]]:[]),
+            ['Choose model',mac?'⌃ ⌘ M':'Alt Ctrl M'],
+            ['Pin or unpin chat','⇧ ⌘ P'],
+            ['Mark as read or unread','⇧ ⌘ U'],
+            ...(!claw ? [['Record voice memo','⇧ ⌘ R'],['Talk','⇧ ⌘ T'],['Mute Talk','⇧ ⌘ M'],['End Talk','⇧ ⌘ E']] : []),
             ['Send message', send ? '⌘ Return' : 'Return'],
             ['New line', '⇧ Return'],
             ['Export conversation', '⇧ ⌘ E'],
@@ -250,7 +260,7 @@ export function Shortcuts() {
                   </kbd>
                 }
               >
-                {text}
+                {uiText(text)}
               </Row>
             ))}
           </Section>

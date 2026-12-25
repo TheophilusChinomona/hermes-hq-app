@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import {choiceFor,latestPin,tileJobs as jobs,tileSchedules,rememberTileModel} from '../tileSchedules'
@@ -141,7 +142,7 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                 {created
                   ? 'The job was created but could not be linked. Refresh Tiles and choose the existing job. '
                   : ''}
-                {error}
+                {errorWords(error)}
               </p>
             )}
             {action.feedback}
@@ -155,7 +156,7 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                   <div className="tile-update">
                     <strong>
                       {request.action === 'run'
-                        ? 'Run this job now?'
+                        ? (request.rows.length > 1 ? uiText('Update %d tiles now?').replace('%d', String(request.rows.length)) : 'Run this job now?')
                         : request.action === 'pause'
                           ? 'Pause these updates?'
                           : 'Resume these updates?'}
@@ -170,7 +171,7 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                       {request.action === 'run'
                         ? (request.rows.some(row => paused(row.job))
                             ? 'Run once and keep paused schedules paused.'
-                            : 'Hermes will run this job once.')
+                            : request.rows.length > 1 ? uiText('Hermes will run each of these jobs once.') : 'Hermes will run this job once.')
                         : 'This changes the linked jobs everywhere they are used.'}
                     </p>
                     <div className="tile-actions">
@@ -203,6 +204,12 @@ export function TileUpdates({ target, close, protect, save, busy, error }: Props
                     )}
                     {!pin && (
                       <div className="tile-actions">
+                        {(() => {
+                          const rows = [...new Map(linked.filter(({ job }) => job.state !== 'completed' && !paused(job)).map((row) => [id(row), row])).values()]
+                          return <button className="secondary" disabled={locked || readOnly || !rows.length}
+                            title={rows.length ? undefined : uiText('No active tile jobs')}
+                            onClick={() => confirm({ action: 'run', rows })}>{uiText('Update all now')} ({rows.length})</button>
+                        })()}
                         {(['pause', 'resume'] as const).map((operation) => {
                           const rows = linked.filter(
                             ({ job }) =>

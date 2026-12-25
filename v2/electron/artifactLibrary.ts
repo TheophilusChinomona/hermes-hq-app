@@ -80,7 +80,9 @@ export class ArtifactLibrary{
       throw Error('Select the file from this Bot’s library again.')
     return item
   }
-  forget(profile:string){this.grants.delete(profile)}
+  // The last full list, also when secure storage can't keep one.
+  private latest=new Map<string,{owner:string;entries:Entry[]}>()
+  forget(profile:string){this.grants.delete(profile);this.latest.delete(profile)}
   async list(q:ArtifactQuery):Promise<ArtifactResult>{
     const {profile}=q
     const owner=this.owner(profile)
@@ -112,7 +114,8 @@ export class ArtifactLibrary{
       this.grants.set(profile,{owner,items:grants})
       return {profile,items,scanned:entries.length,failed,cached:offline,warning}
     }
-    if(cacheOnly)return publish([...cached.values()],0,true)
+    const latest=this.latest.get(profile)
+    if(cacheOnly)return publish(latest?.owner===owner?latest.entries:[...cached.values()],0,true)
     const client=this.client(profile)
     const tasks:Task[]=[]
     const known=new Set<string>()
@@ -165,6 +168,7 @@ export class ArtifactLibrary{
     await Promise.all(Array.from({length:Math.min(3,tasks.length)},next))
     check()
     entries.sort((a,b)=>(b.items[0]?.time||0)-(a.items[0]?.time||0))
+    this.latest.set(profile,{owner,entries})
     // Cap the offline copy, not the visible library. An uncached session is
     // looked up on the next visit. Never truncate a session and keep its stamp.
     let budget=4*1024*1024

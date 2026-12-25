@@ -110,6 +110,31 @@ test('a stale continuation never seeds a side thread or creates a chat', async (
   )
 })
 
+test('a stored echo cannot settle an interrupted steer that still needs confirmation', async () => {
+  const steered = { ...entry, admission: 'correction' }
+  const other = { ...entry, id: 'second', text: 'Another message' }
+  const dismissed: string[] = []
+  const journal = {
+    evidence: () => [steered, other], list: () => [steered, other],
+    draft: (_profile: string, id: string) => ({ id }),
+    dismiss: (id: string) => dismissed.push(id),
+  } as unknown as Recovery
+  const client = { request: async (method: string) => {
+    if (method === 'prompt.receipt') return {
+      admission_id: steered.admission, ref: { session_id: entry.sid, profile_id: entry.profile },
+      status: 'terminal', outcome: 'interrupted', steer_evidence: 'needs_confirmation',
+    }
+    assert.equal(method, 'session.transcript')
+    return { ...page, reset: false, rows: [{ ...page.rows[0], display_metadata: { submission_ids: [entry.id, other.id] } }] }
+  }}
+  const delivery = new Delivery(journal, {client: () => client} as unknown as Hermes, {rpc: async () => assert.fail()})
+  const review = await delivery.review(entry.profile, entry.sid)
+  assert.deepEqual(review.waiting.map(w => w.payload.id), [entry.id])
+  assert.deepEqual(review.accepted, [other.id])
+  assert.equal(await delivery.check(entry.profile, entry.id), 'uncertain')
+  assert.deepEqual(dismissed, [other.id])
+})
+
 test('a same-text copy without an ID cannot authorize an automatic retry or dismiss the send', async () => {
   const current = {...entry, submitted: sendDigest(entry.text)}
   const journal = {

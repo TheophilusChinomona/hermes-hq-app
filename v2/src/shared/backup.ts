@@ -1,5 +1,6 @@
 import type { Preferences } from '../store'
 import { defaultPins, workPages, type Destination } from '../workspace'
+import {isPluginPage} from './pluginPages'
 import {railLayout,type RailLayout} from './rail'
 import { clawPlaces } from './clawSections'
 import { swatches } from './types'
@@ -40,6 +41,7 @@ const aliases: Record<string, string> = {
   quickactions: 'quick-actions',
   routines: 'jobs',
   subagents: 'activity',
+  passwords: 'vault',
 }
 const bad = 'Choose a valid HQ Bot settings file or a list of HQ destination IDs.'
 function object(v: unknown): v is Record<string, unknown> {
@@ -59,7 +61,7 @@ function ids(value: unknown): string[] {
     value.some(
       (v) =>
         typeof v !== 'string' ||
-        (!/^(?:config:)?[a-z][a-z0-9.-]{0,55}$/i.test(v) && !isClawPin(v)) ||
+        (!/^(?:config:)?[a-z][a-z0-9.-]{0,55}$/i.test(v) && !isClawPin(v) && !isPluginPage(v.replace(/^page\./i, ''))) ||
         /^(?:sk-|ghp-|ghs-|xox|bearer|token-|secret-|password-|api-key-)/i.test(v),
     )
   )
@@ -179,8 +181,9 @@ export function readBackup(text: string, native: readonly string[]): BackupPrevi
       const claw = name.startsWith('openclaw-') && Object.hasOwn(clawPlaces, 'openclaw:' + name.slice(9))
         ? 'openclaw:' + name.slice(9)
         : undefined
+      const page = raw.replace(/^page\./i, '')
       const id =
-        name === 'workspace'
+        isPluginPage(page) ? page : name === 'workspace'
           ? (source.workspace ?? source.workspaceSlot) === 'artifacts'
             ? 'artifacts'
             : 'board'
@@ -193,6 +196,7 @@ export function readBackup(text: string, native: readonly string[]): BackupPrevi
       if(id==='bots')order.push(id)
       else if(id==='separator'||/^separator-\d{1,3}$/.test(id))order.push(id==='separator'?'separator-'+order.length:id)
       else if(workPages.includes(id as Destination)){workspace.add(id as Destination);order.push(id)}
+      else if(isPluginPage(raw)){tools.add(raw);order.push(raw)}
       else if(native.includes(id)||id==='sessions'||id==='gateway'){tools.add(id);order.push(id)}
       else unknown.add(raw)
     }

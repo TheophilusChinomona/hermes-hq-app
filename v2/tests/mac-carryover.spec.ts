@@ -69,11 +69,13 @@ test('a child menu edits the targeted chat without moving the current draft', as
   await expect(page.getByRole('group', { name: 'Chats under Jasper' })).toContainText('Updated printer specs')
   await expect(page.locator('#composer')).toHaveValue('Keep my draft')
 })
-test('project options, local pins and Done stay separate from the global archive', async ({
+test('project options and pins stay in the project, and Done archives the chat for every device', async ({
   hq: { server, page, resize },
 }) => {
   server.projectLists.set('jasper', [{ id: 'book', slug: 'book', name: 'Book release', created_at: 100 }])
   server.projectRows.set('jasper/book', [{ id: 'jasper-side', title: 'Print run' }])
+  server.threads.set('jasper-side', [{ row_id: 1, role: 'user', text: 'Check the print run.' }])
+  server.titles.set('jasper-side', 'Print run')
   await jasper(page)
   await resize(520, 500)
   const projects = await projectOptions(page, 'Book release')
@@ -100,6 +102,11 @@ test('project options, local pins and Done stay separate from the global archive
     .click()
   await expect(drawer.getByLabel('Project notifications')).toHaveCount(0)
   await expect(drawer.getByRole('button', { name: 'Unpin from project: Print run' })).toBeVisible()
+  // Done is the gateway's archive, so the iPhone shows the same chats there.
+  expect(server.archivedSessions.has('jasper-side')).toBe(true)
+  await drawer.getByRole('button', { name: /^Print run/ }).hover()
+  await drawer.getByRole('button', { name: 'Mark not done: Print run' }).click()
+  await expect(drawer.getByRole('button', { name: 'Mark done: Print run' })).toBeVisible()
   expect(server.archivedSessions.has('jasper-side')).toBe(false)
   await page.keyboard.press('Escape')
   await projectOptions(page, 'Book release')
@@ -149,7 +156,7 @@ test('share and branch use the selected row while the original chat stays put', 
   await expect(page.getByRole('dialog', { name: 'Share' })).toContainText('Paper selection')
   await page.keyboard.press('Escape')
   await row.click({ button: 'right' })
-  await page.getByRole('menuitem', { name: 'Branch chat' }).click()
+  await page.getByRole('menuitem', { name: 'Branch in new chat' }).click()
   await expect
     .poll(() =>
       server.calls
@@ -157,6 +164,10 @@ test('share and branch use the selected row while the original chat stays put', 
         .map((c) => c.params.session_id),
     )
     .toEqual(['jasper-spec'])
+  // The copy opens, and the first chat keeps its draft.
+  await expect(page.locator('.chat-name')).toContainText('Branch · Paper selection')
+  await expect(page.locator('#composer')).toHaveValue('')
+  await page.getByRole('button', { name: 'Back to Jasper' }).click()
   await expect(page.locator('#composer')).toHaveValue('Keep this separate')
 })
 test('local voice preferences and licenses are accessible without opening a microphone', async ({
@@ -169,11 +180,11 @@ test('local voice preferences and licenses are accessible without opening a micr
   const open = (name: string) =>
     dialog.getByRole('navigation').getByRole('button', { name, exact: true }).click()
   await open('Voice & microphone')
-  await dialog.getByLabel('Dictation shortcut', { exact: true }).selectOption('KeyM')
+  await dialog.getByLabel('Dictation shortcut', { exact: true }).selectOption('KeyD')
   await open('Notifications')
   await expect(dialog.getByLabel('Completion sound', { exact: true })).toHaveValue('')
   await open('Voice & microphone')
-  await expect(dialog.getByLabel('Dictation shortcut', { exact: true })).toHaveValue('KeyM')
+  await expect(dialog.getByLabel('Dictation shortcut', { exact: true })).toHaveValue('KeyD')
   await open('About HQ Bot')
   await dialog.getByRole('button', { name: 'Open source licenses' }).click()
   await expect(page.getByRole('dialog', { name: 'Open source licenses' })).toContainText('MIT License')
@@ -206,7 +217,7 @@ test('list filters combine and clear without losing the draft', async ({ hq: { p
   await expect(drawer).toContainText('Paper selection')
   await expect(page.locator('#composer')).toHaveValue('Keep this separate')
 })
-test('source switches keep archived chats restore-only and internal runs opt-in', async ({
+test('source switches label archived chats, open them for reading and keep internal runs opt-in', async ({
   hq: { page, server },
 }) => {
   for (const [id, source] of [
@@ -242,7 +253,7 @@ test('source switches keep archived chats restore-only and internal runs opt-in'
   await toggle('Background runs')
   await expect(drawer).toContainText('night result')
   await drawer.getByRole('button', { name: 'All Bots' }).click()
-  await expect(drawer).toContainText('Restore old result')
+  await expect(drawer.getByRole('button', { name: /old result/ })).toContainText('Archived')
   await expect(drawer).toContainText('night result')
   await expect(drawer).not.toContainText('app result')
   await expect(page.locator('#composer')).toHaveValue('Stay here')
@@ -481,7 +492,7 @@ test('QA03 a side chat with a reserved display title still opens exactly its sto
 })
 
 
-test('QA04 quiet days never sweep up pinned, active or unread chats and reopening survives relaunch', async ({hq:{page,server,resize}})=>{
+test('QA04 quiet days never sweep up pinned, active or unread chats, and never archives one by itself', async ({hq:{page,server,resize}})=>{
   const now=Math.floor(Date.now()/1000)
   const old=now-8*86400
   server.projectLists.set('jasper',[{id:'papers',slug:'papers',name:'Paper stock',created_at:old}])
@@ -510,19 +521,50 @@ test('QA04 quiet days never sweep up pinned, active or unread chats and reopenin
   const drawer=await open()
   const action=(name:string)=>drawer.getByRole('button',{name,exact:true})
   await drawer.getByRole('button',{name:/^Quarterly draft/}).hover()
-  await expect(action('Mark not done: Quarterly draft')).toBeVisible()
+  // Moved here for being quiet, but not archived. Marking it Done archives it, as on the iPhone.
+  const quiet=drawer.locator('.section').filter({has:page.locator('.section-title').getByText('Done',{exact:true})})
+  await expect(quiet).toContainText('Quarterly draft')
+  await expect(quiet).not.toContainText('Newer reply')
   for(const title of ['Newer reply','Unread reply','Running now','Always here'])
     await expect(action('Mark done: '+title)).toBeVisible()
   await action('Pin in project: Quarterly draft').click()
-  await expect(action('Mark done: Quarterly draft')).toBeVisible()
+  await expect(quiet).toHaveCount(0)
   await drawer.getByRole('button',{name:/^Quarterly draft/}).hover()
   await action('Unpin from project: Quarterly draft').click()
-  await action('Mark not done: Quarterly draft').press('Enter')
-  await expect(action('Mark done: Quarterly draft')).toBeVisible()
+  await expect(quiet).toContainText('Quarterly draft')
   await page.keyboard.press('Escape')
   await page.reload()
   await expect(page.locator('#composer')).toHaveValue('Do not archive me')
   await open()
-  await expect(action('Mark done: Quarterly draft')).toBeVisible()
+  await expect(quiet).toContainText('Quarterly draft')
+  await expect(action('Mark done: Quarterly draft')).toHaveCount(1)
   expect(server.archivedSessions.size).toBe(0)
+})
+
+test('Done notes from an older version become archived chats, and one that cannot move does not hold the others', async ({hq:{page,server,resize}})=>{
+  const at=Math.floor(Date.now()/1000)-3600
+  const names={'jasper-side':'Print run','jasper-b':'Cover proof','jasper-c':'Spine width'}
+  server.projectLists.set('jasper',[{id:'book',slug:'book',name:'Book release',created_at:at}])
+  server.projectRows.set('jasper/book',Object.entries(names).map(([id,title],i)=>({id,title,last_active:at-i})))
+  for(const [id,title] of Object.entries(names)){
+    server.threads.set(id,[{row_id:1,role:'user',text:title}])
+    server.titles.set(id,title)
+  }
+  await jasper(page)
+  await resize(520,500)
+  await page.evaluate(ids=>{
+    const settings=JSON.parse(localStorage.getItem('hq.settings')||'{}')
+    settings.projectDone=Object.fromEntries(ids.map(id=>[JSON.stringify(['id:jasper/book','jasper',id]),true]))
+    localStorage.setItem('hq.settings',JSON.stringify(settings))
+    localStorage.setItem('hq.draft:jasper::jasper-side',JSON.stringify('Not sent yet'))
+  },Object.keys(names))
+  await page.reload()
+  await page.getByRole('button',{name:'Other chats with Jasper'}).click()
+  const drawer=otherChats(page)
+  await drawer.getByRole('button',{name:'Projects',exact:true}).click()
+  await drawer.getByRole('button',{name:/^Book release/}).click()
+  await expect.poll(()=>[...server.archivedSessions].sort()).toEqual(['jasper-b','jasper-c'])
+  // The chat with a draft keeps its note for the next visit.
+  await expect.poll(()=>page.evaluate(()=>Object.keys(JSON.parse(localStorage.getItem('hq.settings')||'{}').projectDone??{})))
+    .toEqual([JSON.stringify(['id:jasper/book','jasper','jasper-side'])])
 })

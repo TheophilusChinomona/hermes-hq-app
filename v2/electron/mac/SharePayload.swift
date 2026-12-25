@@ -10,11 +10,11 @@ enum ShareProblem: LocalizedError {
     case unreadable, limit, type, message, transport
     var errorDescription: String? {
         switch self {
-        case .unreadable: return "Some items couldn’t be read. Try sharing them separately."
-        case .limit: return "Choose up to 10 files of 100 MB each."
-        case .type: return "The photo or movie couldn’t be prepared without its location."
-        case .message: return "Enter a shorter message or share fewer items."
-        case .transport: return "Couldn’t confirm receipt. Check the app before trying again."
+        case .unreadable: return String(localized: "Some items couldn’t be read. Try sharing them separately.")
+        case .limit: return String(localized: "Choose up to 10 files of 100 MB each.")
+        case .type: return String(localized: "The photo or movie couldn’t be prepared without its location.")
+        case .message: return String(localized: "Enter a shorter message or share fewer items.")
+        case .transport: return String(localized: "Couldn’t confirm receipt. Check the app before trying again.")
         }
     }
 }
@@ -110,7 +110,7 @@ struct SharePayload: Identifiable, Sendable {
         let ext = (value as NSString).pathExtension
         if !ext.isEmpty { value = (value as NSString).deletingPathExtension }
         while value.utf8.count > 140 || value.utf16.count > 96 { value.removeLast() }
-        if value.isEmpty { value = "Shared file" }
+        if value.isEmpty { value = String(localized: "Shared file") }
         let suffix = type == .jpeg ? "jpg" : ext.isEmpty ? (type.preferredFilenameExtension ?? "") : ext
         if !suffix.isEmpty && suffix.utf8.count <= 16 { value += "." + suffix }
         return value
@@ -240,7 +240,7 @@ struct SharePayload: Identifiable, Sendable {
             guard try Snapshot(file) == snapshot else { throw ShareProblem.unreadable }
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             let stem = (name as NSString).deletingPathExtension
-            let cleanName = (stem.isEmpty ? "Shared file" : stem) + "." + suffix
+            let cleanName = (stem.isEmpty ? String(localized: "Shared file") : stem) + "." + suffix
             return try SharePayload(name: cleanName, file: url)
         }
         return self
@@ -281,7 +281,8 @@ struct SharePayload: Identifiable, Sendable {
 
     // Write a bounded header followed by raw bytes, in manifest order.
     // This is a document, not an archive with extractable file-system paths.
-    static func write(message: String, files: [SharePayload], folder: URL, ticket: UUID, choice: String? = nil) throws -> URL {
+    static func write(message: String, files: [SharePayload], folder: URL, ticket: UUID, choice: String? = nil,
+                      send: Bool = false) throws -> URL {
         guard files.count <= 10 else { throw ShareProblem.limit }
         guard message.utf16.count <= 262144, !message.contains("\0"),
               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !files.isEmpty else {
@@ -292,7 +293,7 @@ struct SharePayload: Identifiable, Sendable {
         manifest["choice"] = choice
         let header = try JSONSerialization.data(withJSONObject: manifest)
         guard header.count <= 2 * 1024 * 1024 else { throw ShareProblem.message }
-        let target = folder.appendingPathComponent("HQBot-" + ticket.uuidString + ".hqshare")
+        let target = folder.appendingPathComponent((send ? "HQBot-Send-" : "HQBot-") + ticket.uuidString + ".hqshare")
         var length = UInt32(header.count).bigEndian
         let prefix = withUnsafeBytes(of: &length) { Data($0) }
         try writeNew(target) { output in

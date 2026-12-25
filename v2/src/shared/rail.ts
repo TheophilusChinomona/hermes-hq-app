@@ -2,7 +2,10 @@ import {clawPlaces,desktopGroups,desktopTools} from './clawSections'
 import {isGatewayTool} from './gatewayTools'
 import {workPages,defaultPins,type Destination} from '../workspace'
 import {workRoute} from './gatewayActions'
-import {canOpenAgent,isOpenClaw} from './availability'
+import {canOpenAgent,canOpenPreference,isOpenClaw} from './availability'
+import {isPluginPage,pluginPageId} from './pluginPages'
+import type {AgentPage} from './agent'
+import type {SettingsTab} from '../store'
 import type {AdvancedPreferences} from './sync'
 import type {HostInfo} from './types'
 export type RailLayout={order:string[];hidden:string[]}
@@ -40,12 +43,21 @@ export function commitLayout(p:RailPrefs,draft:RailLayout,reset=false):RailPrefs
  }
  return saveRail(draft)
 }
+// Both open in the Files page: the library, or a folder's Git changes.
+export const filesPlaces=['artifacts','review']
+// iPhone lists these in Settings and can pin each one. They open in this window's Settings too.
+export const settingsPlaces:Readonly<Record<string,{page:AgentPage;query?:string}|{tab:SettingsTab}>>={
+ profiles:{page:'profile'},messaging:{page:'channels',query:'catalog'},webhooks:{page:'channels',query:'webhooks'},
+ capabilities:{page:'extensions'},vault:{tab:'Vault & keys'},shopping:{page:'extensions',query:'shopping'},
+}
+export const isSettingsPlace=(id:string)=>Object.hasOwn(settingsPlaces,id)
 // A restored legacy pin must stay with the active account.
-export const builtIn=['sessions','gateway','workspace-gateways','settings','config:voice','usage','home','command-center']
-export function inWindow(id:string){return builtIn.includes(id)||isWork(id)||isGatewayTool(id)||id==='device-access'}
+export const builtIn=['sessions','gateway','workspace-gateways','settings','config:voice','usage','home','command-center','artifacts','review']
+export function inWindow(id:string){return builtIn.includes(id)||isWork(id)||isGatewayTool(id)||id==='device-access'||isSettingsPlace(id)||isPluginPage(id)}
 // Connect Apps belongs to this window. Keep its pin out of the companion's URL registry.
 export const workspaceEntries=[...desktopGroups.flatMap(group=>group.entries), { id: 'connect-apps', title: 'Connect Apps' }]
 export const nativeIds=workspaceEntries.map(x=>x.id).filter(id=>!workPages.includes(id as Destination))
+const isPin=(id:string)=>nativeIds.includes(id)||isPluginPage(id)
 export const isDivider=(id:string)=>/^separator-\d{1,3}$/.test(id)
 export const isWork=(id:string):id is Destination=>workPages.includes(id as Destination)
 export const resetRail: Pins={workspacePins:[...defaultPins],nativePins:[],railLayout:undefined}
@@ -59,7 +71,13 @@ export function defaultRail(host?:HostInfo):Pins {
 
 export function railAvailable(id:string,host?:HostInfo){
  if(id==='plugin-page.hermes-hq-gbrain')return !isOpenClaw(host)&&!!host?.gbrainProfile&&host.gbrainInstalled?.[host.gbrainProfile]===true
+ if(isPluginPage(id))return !isOpenClaw(host)&&!!host?.pluginPages?.some(page=>pluginPageId(page.name)===id)
+ if(isSettingsPlace(id)){
+  const place=settingsPlaces[id]
+  return !isOpenClaw(host)&&('tab' in place?canOpenPreference(host,place.tab):canOpenAgent(host,place.page,place.query))
+ }
  if(id==='command-center')return !isOpenClaw(host)
+ if(filesPlaces.includes(id))return !isOpenClaw(host)&&!!workRoute(host,'files')
  if(id==='device-access')return host?.platform==='darwin'&&!isOpenClaw(host)
  if(!isOpenClaw(host)&&Object.hasOwn(desktopTools,id))return false
  if(isGatewayTool(id))return !isOpenClaw(host)
@@ -68,7 +86,7 @@ export function railAvailable(id:string,host?:HostInfo){
 }
 export function railLayout(prefs:Pins):RailLayout{
  const {workspacePins,nativePins,railLayout:saved}=prefs
- const selected=new Set(['bots',...workspacePins.filter(isWork),...nativePins.filter(id=>nativeIds.includes(id))])
+ const selected=new Set(['bots',...workspacePins.filter(isWork),...nativePins.filter(isPin)])
  const order:string[]=[]
  if(Array.isArray(saved?.order))for(const id of saved.order.slice(0,100)){
     if(typeof id==='string'&&!order.includes(id)&&(selected.has(id)||isDivider(id)))order.push(id)
@@ -86,7 +104,7 @@ export function visibleRail(prefs:RailPrefs,host?:HostInfo){
 }
 export function saveRail(next:RailLayout): Pins {
  const workspacePins=next.order.filter(isWork)
- const nativePins=next.order.filter(id=>nativeIds.includes(id))
+ const nativePins=next.order.filter(isPin)
  const layout=railLayout({workspacePins,nativePins,railLayout:next})
  return {workspacePins,nativePins,railLayout:layout}
 }
@@ -96,6 +114,16 @@ export function pinChange(prefs:RailPrefs,id:string):RailPrefs{
  const shuffled=visible&&id!=='bots'?order.filter(k=>k!==id):[...new Set([...order,id])]
  const next={order:shuffled,hidden:visible&&id==='bots'?[...hidden,id]:hidden.filter(k=>k!==id)}
  return id==='board'?commitLayout(prefs,next):saveRail(next)
+}
+/** Everything that decides which pins show and where, for an exact Undo. */
+export type PinState={pins:Pins;kanban:unknown}
+export const pinState=(p:RailPrefs):PinState=>({pins:{workspacePins:p.workspacePins,nativePins:p.nativePins,railLayout:p.railLayout},kanban:p.appearance?.[kanbanKey]})
+export function restorePins(p:RailPrefs,{pins,kanban}:PinState):RailPrefs{
+ if(p.appearance?.[kanbanKey]===kanban)return {...pins}
+ const appearance={...p.appearance}
+ if(kanban===undefined)delete appearance[kanbanKey]
+ else appearance[kanbanKey]=kanban as AdvancedPreferences[string]
+ return {...pins,appearance}
 }
 export function moveRail(layout:RailLayout,from:number,to:number){
  const order=[...layout.order]

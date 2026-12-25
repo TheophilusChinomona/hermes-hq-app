@@ -1,5 +1,6 @@
 import {record,string} from './identity'
 import {tileSizes,type TileBoard,type TileSize} from './tiles'
+import {nativeFormats,tileInstructions,type NativeFormat} from './dashboard'
 import {fileLinks} from './messages'
 import type {Message,Page} from './types'
 
@@ -8,6 +9,29 @@ export type TileWorkItem={
 }
 export type TileWorkState={open:TileWorkItem[];closed:{id:string;at:number}[]}
 export type TileWorkChange={action:'list'}|{action:'add';item:TileWorkItem}|{action:'remove';id:string}
+export const changeLead=' in place. Apply these changes: '
+export const copyLead='. Keep the original untouched. For the new copy: '
+export const newLead='Create a dashboard tile for '
+const formatWords='. Keep the current document format'
+// The words the Bot is sent when it makes, changes or pins a tile by itself, as in tileMaking.ts.
+const makerWords={
+  new:/^Make me a live tile for my Hermes HQ Dashboard showing: ([\s\S]*?)\n\nUse the hermes-hq-push:/,
+  change:/^Change my Hermes HQ Dashboard tile .+?\.html?: ([\s\S]*?)\n\nUse the hermes-hq-push:/i,
+  duplicate:/^Make me a new live tile for my Hermes HQ Dashboard based on my existing tile .+?, but changed to show: ([\s\S]*?)\n\nUse the hermes-hq-push:/,
+}
+// What was asked, read back from the sent message. The words are never stored with the request.
+export function askedWords(kind:TileWorkItem['kind'],text:string){
+  const made=makerWords[kind].exec(text)
+  if(made)return made[1].trim().slice(0,600)||undefined
+  const lead=kind==='change'?changeLead:kind==='duplicate'?copyLead:newLead
+  const start=text.indexOf(lead)
+  if(start<0)return
+  const rest=text.slice(start+lead.length)
+  const ends=[rest.lastIndexOf('\n\nTile request '),...kind==='new'
+    ?Object.keys(nativeFormats).map(f=>rest.lastIndexOf('. '+tileInstructions(f as NativeFormat)))
+    :[rest.lastIndexOf(formatWords)]].filter(i=>i>0)
+  return rest.slice(0,ends.length?Math.min(...ends):undefined).trim().slice(0,600)||undefined
+}
 const idPattern=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const reference=(value:unknown,max=256)=>typeof value==='string'&&!!value.trim()&&value.length<=max&&!/[\x00-\x1f]/.test(value)
 export function workItem(raw:unknown,draft=false):TileWorkItem|undefined{

@@ -7,7 +7,9 @@
 static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *center,
     NSDictionary *request, NSTimeInterval timeout) {
     if (![request isKindOfClass:NSDictionary.class]) return @[];
-    NSString *prefix = @"hq.task.";
+    // Tasks and usage limits keep separate lists. No other prefix is touched.
+    NSString *prefix = [request[@"prefix"] isEqual:@"hq.usage."] ? @"hq.usage." : @"hq.task.";
+    BOOL ask = [request[@"ask"] isEqual:@YES];
     id rawKeep = request[@"keep"];
     id rawSchedule = request[@"schedule"];
     NSMutableSet<NSString *> *keep = [NSMutableSet set];
@@ -15,6 +17,14 @@ static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *cente
         for (id entry in (NSArray *)rawKeep)
             if ([entry isKindOfClass:NSString.class]) [keep addObject:entry];
     }
+    // Reminders that belong to another saved gateway. Leave them in both lists.
+    NSMutableSet<NSString *> *others = [NSMutableSet set];
+    id rawOthers = request[@"others"];
+    if ([rawOthers isKindOfClass:NSArray.class]) {
+        for (id entry in (NSArray *)rawOthers)
+            if ([entry isKindOfClass:NSString.class]) [others addObject:entry];
+    }
+    [keep unionSet:others];
     NSArray *schedule = [rawSchedule isKindOfClass:NSArray.class] ? rawSchedule : @[];
     NSMutableArray *accepted = [NSMutableArray array];
     dispatch_group_t group = dispatch_group_create();
@@ -25,15 +35,13 @@ static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *cente
             if (!finished) {
                 NSMutableArray *old = [NSMutableArray array];
                 for (UNNotificationRequest *r in pending)
-                    if ([r.identifier hasPrefix:prefix]) [old addObject:r.identifier];
+                    if ([r.identifier hasPrefix:prefix] && ![others containsObject:r.identifier]) [old addObject:r.identifier];
                 if (old.count) [center removePendingNotificationRequestsWithIdentifiers:old];
             }
         }
         if (schedule.count) {
             dispatch_group_enter(group);
-            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
-                BOOL allowed = settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
-                    settings.authorizationStatus == UNAuthorizationStatusProvisional;
+            void (^add)(BOOL) = ^(BOOL allowed) {
                 @synchronized (accepted) {
                     if (allowed && !finished) for (id rawItem in schedule) {
                         if (![rawItem isKindOfClass:NSDictionary.class]) continue;
@@ -41,6 +49,7 @@ static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *cente
                         id rawAt = item[@"at"];
                         id rawKey = item[@"key"];
                         id rawBody = item[@"body"];
+                        id rawTitle = item[@"title"];
                         if (![rawAt isKindOfClass:NSNumber.class] ||
                             CFGetTypeID((__bridge CFTypeRef)rawAt) == CFBooleanGetTypeID() ||
                             ![rawKey isKindOfClass:NSString.class] ||
@@ -52,7 +61,7 @@ static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *cente
                         NSTimeInterval delay = at / 1000 - NSDate.date.timeIntervalSince1970;
                         if (delay <= 0 || ![key hasPrefix:prefix]) continue;
                         UNMutableNotificationContent *content = [UNMutableNotificationContent new];
-                        content.title = @"Task reminder";
+                        content.title = [rawTitle isKindOfClass:NSString.class] ? rawTitle : @"Task reminder";
                         content.body = body;
                         content.sound = UNNotificationSound.defaultSound;
                         UNNotificationRequest *r = [UNNotificationRequest requestWithIdentifier:key
@@ -67,6 +76,15 @@ static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *cente
                     }
                 }
                 dispatch_group_leave(group);
+            };
+            [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings) {
+                if (ask && settings.authorizationStatus == UNAuthorizationStatusNotDetermined) {
+                    [center requestAuthorizationWithOptions:(UNAuthorizationOptionAlert | UNAuthorizationOptionSound)
+                                          completionHandler:^(BOOL granted, NSError *error) { add(granted && !error); }];
+                    return;
+                }
+                add(settings.authorizationStatus == UNAuthorizationStatusAuthorized ||
+                    settings.authorizationStatus == UNAuthorizationStatusProvisional);
             }];
         }
         dispatch_group_leave(group);
@@ -80,7 +98,8 @@ static NSArray<NSString *> *HQReconcileReminders(UNUserNotificationCenter *cente
                     NSString *key = n.request.identifier;
                     if ([key hasPrefix:prefix] && ![keep containsObject:key]) [old addObject:key];
                 }
-                if (old.count) [center removeDeliveredNotificationsWithIdentifiers:old];
+                // An allowance that has reset stays true. Only a task's alert is withdrawn.
+                if (old.count && [prefix isEqual:@"hq.task."]) [center removeDeliveredNotificationsWithIdentifiers:old];
             }
         }
         dispatch_group_leave(group);

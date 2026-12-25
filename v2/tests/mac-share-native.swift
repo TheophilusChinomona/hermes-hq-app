@@ -136,6 +136,28 @@ import UniformTypeIdentifiers
         selection.sending = true
         precondition(!selection.canContinue)
         selection.sending = false
+        selection.unconfirmed = true
+        precondition(!selection.canContinue)
+        selection.unconfirmed = false
+        // The exact shape the app writes for the sheet.
+        let directory = try JSONDecoder().decode(ShareDirectory.self, from: Data(#"{"choices":[{"id":"one","label":"Local Hermes · Otto @otto · New Chat","title":"New Chat","owner":"Otto","handle":"otto","section":"new"},{"id":"two","label":"Local Hermes · Ivy @ivy · Café plans","title":"Café plans","owner":"Ivy","handle":"ivy","section":"pinned","last":1000,"face":"f0"}],"faces":{"f0":"AQID"}}"#.utf8))
+        selection.choices = directory.choices
+        selection.faces = directory.faces
+        precondition(directory.faces["f0"] == Data([1, 2, 3]) && selection.picture("f0") == nil)
+        precondition(ShareOption.matching(directory.choices, query: "CAFE @ivy").map(\.id) == ["two"])
+        precondition(ShareOption.matching(directory.choices, query: " ").count == 2)
+        precondition(ShareOption.matching(directory.choices, query: "wren").isEmpty)
+        precondition(ShareSelection.links("Read https://example.com/linen, then http://example.org and mail me@example.com")
+            .map(\.host) == ["example.com", "example.org"])
+        precondition(selection.hasPictures && read.files[0].isPicture && !read.files[1].isPicture)
+        selection.choice = "one"
+        precondition(selection.destination.hasSuffix("New Chat") && selection.canContinue)
+        selection.sent = selection.destination
+        precondition(!selection.canContinue)
+        selection.sent = ""
+        let ticket = UUID()
+        let direct = try SharePayload.write(message: "Send", files: [], folder: folder, ticket: ticket, choice: "one", send: true)
+        precondition(direct.lastPathComponent == "HQBot-Send-" + ticket.uuidString + ".hqshare")
         selection.unavailable = true
         precondition(!selection.canContinue)
         // The providers can revoke their URLs now. Only private copies survive.

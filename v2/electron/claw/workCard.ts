@@ -35,6 +35,7 @@ import {
   version,
   work,
   type Work,
+  labelField,
 } from './workData'
 
 const move = 'workboard.cards.move',
@@ -359,13 +360,7 @@ function cardDetail(id: string) {
               longField('notes', 'Notes', notes, true, undefined, 128000),
               textField('agent', 'Assigned agent', d.agentId, true),
               pick('priority', 'Priority', priorities, text(d.priority) || 'normal'),
-              textField(
-                'labels',
-                'Labels',
-                strings(d.labels).join(', '),
-                true,
-                'Separate labels with commas.',
-              ),
+              labelField(data.cards, strings(d.labels).join(', ')),
             ],
             'Save your edits to ' + title + '.',
             (v) => apply(p, d, update, { patch: changes(v) }),

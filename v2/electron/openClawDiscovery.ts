@@ -28,7 +28,8 @@ export function advertisedClaw(name: string, txt: Record<string, string>): Nearb
     name: title || host,
     host,
     port: +port,
-    address: secure ? openClawAddress('wss://' + host + ':' + port) : undefined,
+    // Sign-in warns before it uses the unencrypted address.
+    address: openClawAddress((secure ? 'wss://' : 'ws://') + host + ':' + port),
   }
 }
 function browse(args: string[], timeout: number, signal: AbortSignal) {

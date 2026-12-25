@@ -17,11 +17,17 @@ export class CloudSleep {
   has(address?: string) {
     return this.sleeping.has(host(address) ?? '')
   }
-  update(agents: Pick<CloudAgent, 'address' | 'status'>[]) {
+  /** The person asked for this gateway. Its next read says whether it came up. */
+  awake(address?: string) {
+    const key = host(address)
+    if (key && this.sleeping.delete(key)) this.changed?.(key, false)
+  }
+  update(agents: Pick<CloudAgent, 'address' | 'status' | 'sleeping'>[]) {
     for (const agent of agents) {
       const key = host(agent.address)
       if (!key) continue
-      const asleep = cloudAsleep(agent.status) || /^(stopping|destroying)$/i.test(agent.status)
+      const asleep =
+        agent.sleeping === true || cloudAsleep(agent.status) || /^(stopping|destroying)$/i.test(agent.status)
       if ((!asleep && !cloudOnline(agent.status)) || this.sleeping.has(key) === asleep) continue
       if (asleep) this.sleeping.add(key)
       else this.sleeping.delete(key)

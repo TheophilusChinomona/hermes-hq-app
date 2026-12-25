@@ -36,3 +36,57 @@ test(
     )
   },
 )
+
+test(
+  'approvals reach Notification Center with their rank and everything else as Electron made it',
+  { skip: process.platform !== 'darwin' },
+  (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-alert-rank-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const binary = join(dir, 'rank')
+    execFileSync(
+      '/usr/bin/xcrun',
+      [
+        'clang',
+        '-fobjc-arc',
+        '-fblocks',
+        '-Wall',
+        '-Werror',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'UserNotifications',
+        'tests/mac/AlertRank.m',
+        '-o',
+        binary,
+      ],
+      { timeout: 60000 },
+    )
+    assert.match(execFileSync(binary, { encoding: 'utf8', timeout: 15000 }), /Verified macOS alert ranking/)
+    // The module that ships in the app.
+    execFileSync(
+      '/usr/bin/xcrun',
+      [
+        'clang',
+        '-fobjc-arc',
+        '-fblocks',
+        '-bundle',
+        '-undefined',
+        'dynamic_lookup',
+        '-I' + join(process.execPath, '../../include/node'),
+        '-framework',
+        'Foundation',
+        '-framework',
+        'UserNotifications',
+        '-framework',
+        'AppKit',
+        '-framework',
+        'Security',
+        'electron/MacReminders.m',
+        '-o',
+        join(dir, 'HQReminders.node'),
+      ],
+      { timeout: 60000 },
+    )
+  },
+)

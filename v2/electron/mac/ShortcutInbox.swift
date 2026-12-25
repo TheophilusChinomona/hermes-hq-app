@@ -10,12 +10,14 @@ struct ShortcutAnswer: Sendable {
   let text: String
   let values: [String]
   let choices: [ShortcutOption]
+  let tasks: [ShortcutTask]
   let preferred: String?
   init(_ fields: MacFields) {
     preferred = fields["preferred"] as? String
     text = fields["text"] as? String ?? ""
     values = fields["values"] as? [String] ?? []
     choices = (fields["choices"] as? [MacFields] ?? []).compactMap(ShortcutOption.init)
+    tasks = (fields["tasks"] as? [MacFields] ?? []).compactMap(ShortcutTask.init)
   }
 
   // A saved parameter that no longer resolves must not turn into an omitted
@@ -38,6 +40,25 @@ struct ShortcutOption: Sendable {
     self.id = id
     self.name = name
     detail = data["detail"] as? String ?? ""
+  }
+}
+
+struct ShortcutTask: Sendable {
+  let id, title, notes: String
+  let tags: [String]
+  let due, created, finished: String?
+  let done, flagged: Bool
+  init?(_ data: MacFields) {
+    guard let id = data["id"] as? String, let title = data["title"] as? String else { return nil }
+    self.id = id
+    self.title = title
+    notes = data["notes"] as? String ?? ""
+    tags = data["tags"] as? [String] ?? []
+    due = data["due"] as? String
+    created = data["created"] as? String
+    finished = data["finished"] as? String
+    done = data["done"] as? Bool ?? false
+    flagged = data["flagged"] as? Bool ?? false
   }
 }
 
@@ -80,6 +101,9 @@ struct ShortcutOption: Sendable {
     if waiting != nil { return ["closed": true] }
     return await withCheckedContinuation { waiting = $0 }
   }
+
+  /// A chat chosen from a system suggestion. Only its id is passed on.
+  func opened(_ conversation: String) { submit(["conversation": conversation]) }
 
   private func cancel(_ id: String) {
     guard let item = requests.removeValue(forKey: id) else { return }

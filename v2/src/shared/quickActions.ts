@@ -10,7 +10,7 @@ export const actionNames={
  link:'Open Link',routine:'Routine',section:'Section',limits:'Limits'
 } as const
 export type QuickKind=keyof typeof actionNames
-export const quickSizes={mini:'Mini',small:'Small',wide:'Wide','tall-card':'Tall',large:'Large',banner:'Banner','extra-large':'Extra large'} as const
+export const quickSizes={mini:'Mini',small:'Small',wide:'Wide','tall-card':'Vertical',large:'Large',banner:'Banner','extra-large':'Extra Large'} as const
 export const quickColors=['accent','red','orange','yellow','green','teal','indigo','pink','gray'] as const
 export type QuickPage={id:string;name:string;symbol?:string}
 export type QuickStep={id:string;kind:string;bot?:string;botName?:string;message?:string;command?:string;job?:string;jobName?:string;page?:string;pageName?:string;pin?:string;pinName?:string}
@@ -114,11 +114,6 @@ export function createAction(kind:QuickKind,pageId:string,profile:string,id:stri
     ...(kind==='tasks'?{taskView:'today',taskViewName:'Today'}:{}),
     ...(kind==='routine'?{steps:[]}:{}),...(kind==='usage'?{days:7}:{}),...(kind==='page'?{page:'jobs'}:{})}
 }
-export const presets={
- 'Morning review':['needs-you','approvals','active-runs','tasks','job-card','gateway-status'],
- 'My shortcuts':['new-chat','open-chat','quick-ask','add-task','search','page'],
- 'Work overview':['inline-ask','usage','kanban','live-peek','proactivity','bot-card'],
-} satisfies Record<string,QuickKind[]>
 export function quickPageOf(board:QuickBoard,item:QuickAction){return board.pages.find(p=>p.id===item.pageId)?.id??'main'}
 export function quickRows(board:QuickBoard,page:string,editing=false,gatewayId?:string,nativeId?:string){
  const rows:QuickAction[]=[]
@@ -138,6 +133,44 @@ export function reposition(board:QuickBoard,id:string,target:string){
  if(from<0||to<0||from===to||quickPageOf(board,next[from])!==quickPageOf(board,next[to]))return board
  next.splice(to,0,next.splice(from,1)[0])
  return {...board,tiles:next}
+}
+export type QuickSize=keyof typeof quickSizes
+const spans=new Set<QuickSize>(['wide','large','banner','extra-large'])
+const tall=new Set<QuickSize>(['tall-card','large','extra-large'])
+// The sizes, defaults and stored fields below match the iPhone and iPad.
+export function sizeChoices(kind:string):QuickSize[]{
+ if(kind==='section')return []
+ return liveKinds.has(kind)?['small','wide','tall-card','large','banner','extra-large']:['mini','small','wide','banner']
+}
+export function sizeOf(a:QuickAction):QuickSize{
+ const size=a.size||(a.wide?'wide':'small')
+ if(size==='mini'&&liveKinds.has(a.kind))return 'small'
+ return tall.has(size)&&!liveKinds.has(a.kind)?'wide':size
+}
+export function resizeAction(a:QuickAction,size:QuickSize):QuickAction{
+ if(!sizeChoices(a.kind).includes(size))return a
+ const {size:_,...rest}=a
+ return {...rest,wide:spans.has(size),short:size==='mini'||liveKinds.has(a.kind)?false:a.short,
+   ...(size==='small'||size==='wide'?{}:{size})}
+}
+export function shortenAction(a:QuickAction,short:boolean):QuickAction{
+ if(a.kind==='section'||liveKinds.has(a.kind))return a
+ const {size,...rest}=a
+ return {...rest,short,...(size&&!(short&&size==='mini')?{size}:{})}
+}
+export function duplicateAction(board:QuickBoard,id:string,copy:string=crypto.randomUUID()):QuickBoard{
+ const at=board.tiles.findIndex(t=>t.id===id)
+ if(at<0)return board
+ const source=board.tiles[at]
+ return {...board,tiles:board.tiles.toSpliced(at+1,0,{...source,id:copy,name:source.name?source.name+' Copy':'Copy'})}
+}
+export function moveToPage(board:QuickBoard,id:string,page:string):QuickBoard{
+ if(!board.pages.some(p=>p.id===page))return board
+ return {...board,tiles:board.tiles.map(t=>{
+   if(t.id!==id)return t
+   const {pageId:_,...rest}=t
+   return page==='main'?rest:{...rest,pageId:page}
+ })}
 }
 export function removePage(board:QuickBoard,id:string):QuickBoard{
  if(id==='main')return board

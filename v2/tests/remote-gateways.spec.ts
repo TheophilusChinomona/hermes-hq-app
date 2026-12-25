@@ -4,7 +4,7 @@ import type { ElectronApplication, Page } from '@playwright/test'
 import { expect, Fixture, jasper, test } from './support/fixture'
 import { checkRemoteChat } from './support/remote-chat'
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const button = (page: Pick<Page, 'getByRole'>, name: string) => page.getByRole('button', { name, exact: true })
 const signInAttempts = (app: ElectronApplication) =>
   app.evaluate(() => (globalThis as typeof globalThis & { studioAttempts: number }).studioAttempts)
 
@@ -17,9 +17,8 @@ async function checkRemoteSettings(page: Page, studio: Fixture) {
   const panel = page.getByRole('dialog', { name: 'Settings', exact: true })
   const nav = panel.getByRole('navigation')
   const open = (name: string) => nav.getByRole('button', { name, exact: true }).click()
-  await expect(
-    nav.getByRole('button', { name: /Advanced settings|Memory settings|Model & reasoning|Channels/ }),
-  ).toHaveCount(0)
+  for (const name of ['Advanced settings', 'Memory settings', 'Model & reasoning'])
+    await expect(nav.getByRole('button', { name, exact: true })).toBeVisible()
   await open('Read aloud')
   await expect(panel.getByText('Speaking voice for Jasper')).toBeVisible()
   await expect(panel.getByLabel('Microphone')).toHaveCount(0)
@@ -48,7 +47,7 @@ async function checkRemoteSettings(page: Page, studio: Fixture) {
   await button(page, 'Search').click()
   const find = page.getByRole('dialog', { name: 'Search' })
   await find.getByRole('combobox').fill('Advanced settings')
-  await expect(find.getByRole('option', { name: /Advanced settings|Search Hermes settings/ })).toHaveCount(0)
+  await expect(find.getByRole('option', { name: /^Advanced settings/ }).first()).toBeVisible()
   await find.getByRole('combobox').fill('')
   await page.keyboard.press('Escape')
   await expect(find).toBeHidden()
@@ -186,9 +185,24 @@ test('More → Gateways signs into a separate HQ chat and preserves the local dr
     await reopened.getByTitle('Jasper', { exact: true }).click()
     await expect(reopened.locator('.message').last()).toContainText('Received Remote only')
     expect(await signInAttempts(app)).toBe(2)
+    // Things that never left this Mac: one queued message and one recording.
+    await reopened.evaluate(async () => {
+      const samples = 1600
+      const data = new ArrayBuffer(44 + samples * 2)
+      const view = new DataView(data)
+      const tag = (at: number, word: string) => [...word].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)))
+      tag(0, 'RIFF'); view.setUint32(4, 36 + samples * 2, true); tag(8, 'WAVEfmt ')
+      view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true)
+      view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true)
+      view.setUint16(34, 16, true); tag(36, 'data'); view.setUint32(40, samples * 2, true)
+      await window.hq.call('memoTakes', { action: 'save', profile: 'jasper', key: 'jasper::', clip: { data, wave: [10], seconds: 0.1 } })
+      await window.hq.call('outbox', { action: 'add', id: 'waiting', profile: 'jasper', key: 'jasper::', text: 'Not sent yet', files: [] })
+    })
     await reopened.close()
     await bar.getByRole('button', { name: 'Gateways' }).click()
     await button(page, 'Remove Studio').click()
+    await expect(page.getByRole('dialog', { name: 'Remove gateway?' })).toContainText(
+      'Its drafts, 1 unsent message and 1 voice recording here are deleted')
     await button(page, 'Remove gateway').click()
     await button(page, 'Add gateway').click()
     await expect(address).toHaveValue('')
@@ -366,8 +380,10 @@ test('expired remote session shows the error and Sign in again reconnects the of
     await remote.reload()
     await expect(remote.getByRole('button', { name: 'Offline · Reconnect', exact: true })).toBeVisible()
     await expect(remote.locator('.offline-error')).toContainText(/Sign in again/)
-    const reauth = remote.getByRole('button', { name: 'Sign in again', exact: true })
-    await expect(reauth).toBeVisible()
+    // The Bots list says so too. This is the one above the message field.
+    await expect(remote.getByRole('complementary', { name: 'Bots' }).getByRole('button', { name: 'Sign in again', exact: true })).toBeVisible()
+    const reauth = remote.locator('.offline-reauth')
+    await expect(reauth).toHaveText('Sign in again')
     await expect(remote.locator('#composer')).toHaveValue('Draft before expiry')
 
     await remote.locator('.place-bar').getByRole('button', { name: 'More', exact: true }).click()
@@ -394,6 +410,83 @@ test('expired remote session shows the error and Sign in again reconnects the of
     await remote.close()
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()
+    studio.gateway.close()
+  }
+})
+
+test('a project on a remote gateway gets its folder from that computer',async({hq:{app,page}})=>{
+  test.setTimeout(180000)
+  const studio=new Fixture()
+  const made:Record<string,unknown>[]=[],added:Record<string,unknown>[]=[]
+  const answer=studio.answer.bind(studio)
+  studio.answer=(profile,method,params:Record<string,any>)=>{
+    if(method==='projects.create'){
+      made.push(params)
+      const project={id:'made',slug:'made',name:params.name,created_at:100,primary_path:params.folders[0],folders:[{path:params.folders[0]}]}
+      studio.projectLists.set(profile,[project] as never)
+      return {project}
+    }
+    if(method==='projects.add_folder'){
+      added.push(params)
+      return {project:(studio.projectLists.get(profile) as unknown[])[0]}
+    }
+    return answer(profile,method,params)
+  }
+  try{
+    await installStudio(app,studio)
+    await studioFiles(app,base)
+    await jasper(page)
+    await page.evaluate(address=>window.hq.call('gatewayAdd',{address,name:'Studio'}),base)
+    await expect.poll(()=>app.windows().length).toBe(2)
+    const remote=app.windows().find(w=>w!==page)!
+    await jasper(remote)
+    // The window cannot register a folder nobody picked.
+    await expect(remote.evaluate(()=>window.hq.rpc('jasper','projects.create',{name:'Design',folders:['/Studio/Design']}))).rejects.toThrow()
+    await remote.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'More',exact:true}).click()
+    await remote.getByRole('group',{name:'More destinations'}).getByRole('button',{name:'Projects',exact:true}).click()
+    await button(remote,'New project').click()
+    await button(remote,'Choose folders').click()
+    const picker=remote.getByRole('dialog',{name:'Choose folder'})
+    await expect(button(picker,'Use “Studio”')).toBeEnabled()
+    await expect(picker).not.toContainText('Board.html')
+    await button(picker,'Up').click()
+    await expect(picker.getByRole('alert')).toHaveText('This folder isn’t there anymore.')
+    await expect(button(picker,'Retry')).toBeVisible()
+    await expect(button(picker,'Use “/”')).toBeDisabled()
+    await remote.keyboard.press('Escape')
+    await button(remote,'Choose folders').click()
+    await button(picker,'Design').click()
+    await expect(picker).toContainText('No folders in here.')
+    await remote.screenshot({path:'test-results/parity-gateway-folder.png',scale:'css'})
+    await button(picker,'Up to Studio').click()
+    await button(picker,'Design').click()
+    await button(picker,'Use “Design”').click()
+    await expect(remote.getByLabel('Project name')).toHaveValue('Design')
+    await button(remote,'Create project').click()
+    await expect(remote.getByText('/Studio/Design').first()).toBeVisible()
+    expect(made.map(item=>item.folders)).toEqual([['/Studio/Design']])
+    await button(remote,'Add folder').click()
+    await expect(button(picker,'Use “Studio”')).toBeEnabled()
+    await button(picker,'Use “Studio”').click()
+    await expect(picker).toHaveCount(0)
+    await expect.poll(()=>added).toEqual([{id:'made',path:'/Studio',profile:'jasper'}])
+    // The project's own files, from its settings and from the menu on its page.
+    const files=remote.getByRole('dialog',{name:'Project files'})
+    await remote.getByRole('button',{name:/^Project files/}).click()
+    await expect(files).toContainText('/Studio/Design')
+    await expect(files.getByRole('alert')).toHaveCount(0)
+    await remote.screenshot({path:'test-results/parity-gateway-project-files.png',scale:'css'})
+    await remote.keyboard.press('Escape')
+    await expect(files).toHaveCount(0)
+    await remote.getByRole('navigation',{name:'Workspace'}).getByRole('button',{name:'More',exact:true}).click()
+    await remote.getByRole('group',{name:'More destinations'}).getByRole('button',{name:'Sessions',exact:true}).click()
+    await remote.getByRole('group',{name:'Session list'}).getByRole('button',{name:'Projects'}).click()
+    await remote.getByRole('button',{name:/^Design/}).click()
+    await button(remote,'Project actions').click()
+    await remote.getByRole('menuitem',{name:'Project files'}).click()
+    await expect(files).toContainText('/Studio/Design')
+  }finally{
+    for(const socket of studio.gateway.clients)socket.terminate()
     studio.gateway.close()
   }
 })

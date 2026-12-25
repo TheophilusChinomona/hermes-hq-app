@@ -33,4 +33,5 @@
 .shell-dialog label,.shell-lock{justify-content:space-between}
 .shell-dialog :is(textarea,input,select){border:1px solid var(--line);background:var(--soft);padding:7px 10px;border-radius:8px;font:inherit;color:inherit;width:min(63%,228px);min-width:0}
 .shell-dialog textarea{font-family:var(--mono);width:100%;resize:vertical;user-select:text}
-
+.shell-dialog code{font-family:var(--mono);padding:8px 10px;border:1px solid var(--line);border-radius:8px;user-select:text;overflow-wrap:anywhere}
+.shell-link{overflow-wrap:anywhere;user-select:text}

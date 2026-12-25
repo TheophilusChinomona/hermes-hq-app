@@ -19,6 +19,29 @@
 }
 .thread-marker > span {display:flex;align-items:center;gap:6px;max-width:100%}
 .thread-marker strong {font-weight:500;color:var(--text)}
+.thread-marker > .thread-media {display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding-inline-start:19px;margin-block:2px}
+.thread-photos {display:flex;gap:6px}
+.thread-photo {
+ position:relative;
+ display:grid;
+ place-items:center;
+ width:48px;
+ height:48px;
+ overflow:hidden;
+ border-radius:var(--radius-small);
+ background:var(--soft);
+}
+.thread-photo img {width:100%;height:100%;object-fit:cover}
+.thread-photo b {
+ position:absolute;
+ inset:auto 4px 4px auto;
+ padding:0 5px;
+ border-radius:var(--radius-pill);
+ background:var(--primary);
+ color:var(--inverse);
+}
+.thread-file {display:flex;align-items:center;gap:6px;max-width:100%;color:var(--text)}
+.thread-file svg {flex:none;color:var(--muted)}
 .thread-marker .thread-summary {padding-inline-start:19px}
 .thread-marker small {white-space:nowrap;font-size:var(--type-meta)}
 .thread-marker[aria-expanded='true'] {background:var(--active)}

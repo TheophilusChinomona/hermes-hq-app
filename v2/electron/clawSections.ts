@@ -56,6 +56,13 @@ export function openClawLimits(status: unknown, now = Date.now()) {
   return { groups, refreshing: source.refreshing === true }
 }
 
+/** Providers that answered without a usage window. Their own error text can hold private details, so only say that it failed. */
+export const openClawSilent = (status: unknown) => rows(record(status).providers).slice(0, 64).flatMap((p) => {
+  if (rows(p.windows).some((w) => typeof w.usedPercent === 'number' && Number.isFinite(w.usedPercent))) return []
+  const name = clean(p.displayName).slice(0, 128) || clean(p.provider).slice(0, 128)
+  return name ? [{ name: [name, clean(p.plan).slice(0, 128)].filter(Boolean).join(' · '), failed: !!p.error }] : []
+})
+
 export async function clawSection(
   request: Read,
   { profile: agentId, section, query }: ClawRead,

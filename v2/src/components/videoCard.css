@@ -1,0 +1,146 @@
+.video-card {
+  width: min(480px, 100%);
+  margin-block: var(--gap-compact);
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-group);
+}
+.video-card-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  min-height: 180px;
+  max-height: 270px;
+  width: 100%;
+  overflow: hidden;
+  background: var(--shade-soft);
+}
+.video-card-stage:has(video, .video-card-poster) {
+  background: var(--screen-background);
+}
+.video-card-stage > :is(video, .video-card-poster, .video-card-backdrop) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.video-card-stage > .video-card-backdrop {
+  object-fit: cover;
+  filter: blur(24px) brightness(0.55);
+  transform: scale(1.1);
+}
+.video-card-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.video-card-play:focus-visible {
+  outline-offset: -3px;
+}
+.video-card-play > span {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  color: var(--on-solid);
+  background: color-mix(in srgb, var(--screen-background) 68%, transparent);
+  border-radius: 50%;
+}
+.video-card-play > span > * {
+  grid-area: 1 / 1;
+}
+.video-card-ring {
+  width: 42px;
+  height: 42px;
+  rotate: -90deg;
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 2.5;
+}
+.video-card-ring circle + circle {
+  stroke: currentColor;
+  stroke-linecap: round;
+  transition: stroke-dasharray var(--motion-fade) var(--ease-out);
+}
+.video-card-length {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 3px 6px;
+  color: var(--on-solid);
+  background: color-mix(in srgb, var(--screen-background) 68%, transparent);
+  border-radius: var(--radius-field);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.video-card-pin {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.video-card-foot {
+  display: flex;
+  align-items: center;
+  border-top: 1px solid var(--line);
+}
+.video-card-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 12px;
+  text-align: start;
+}
+.video-card-open:hover {
+  background: var(--hover);
+}
+.video-card-open:focus-visible {
+  outline-offset: -3px;
+}
+.video-card-open > svg {
+  flex: none;
+  color: var(--muted);
+}
+.video-card-open > span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.video-card-open :is(strong, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.video-card-open small {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.video-card-problem {
+  margin: 0;
+  padding: 0 12px 9px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  overflow-wrap: anywhere;
+}
+.video-card-foot > .icon-button {
+  flex: none;
+  margin-inline-end: var(--gap-compact);
+}

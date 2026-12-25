@@ -36,6 +36,7 @@ export type StoredCall = {
   humanDetected?: boolean
   machineDetected?: boolean
   settledAt?: number
+  changedAt?: number
   guidance?: { fingerprint: string; command: string; question?: Question }
   credential: string
 }
@@ -106,7 +107,8 @@ export function phoneTranscript(messages: Row[], stored: StoredCall) {
   }
   lines.push(...(stored.notes || []))
   if (lines.every((l) => l.at != null)) lines.sort((a, b) => a.at! - b.at!)
-  return { lines: lines.slice(-1500), pending }
+  // Answered questions never stay in the list, so the rest are the ones nobody answered.
+  return { lines: lines.slice(-1500), pending, open: [...asked.values()].map((q) => q.question) }
 }
 
 function phoneEvents(rows: Row[], stored: StoredCall) {
@@ -209,7 +211,12 @@ export function outcome(stored: StoredCall, status: Row | undefined, events: Row
       call.state = 'ending'
       stored.asked = undefined
       call.question = undefined
-    } else if (answered || stored.conversation) call.state = 'talking'
+    } else if (answered || stored.conversation) {
+      call.state = 'talking'
+      // The provider's clock can differ from this Mac's.
+      const now = Date.now()
+      call.answered = pickup?.at ? Math.min(now, Math.max(call.created, pickup.at)) : (call.answered ?? now)
+    }
     return
   }
 
@@ -220,6 +227,7 @@ export function outcome(stored: StoredCall, status: Row | undefined, events: Row
   if (failed && !recipient.length) {
     call.state = 'failed'
     call.detail = 'The voice assistant could not start.'
+    call.cause = 'assistant'
   } else if (voicemail) call.state = 'voicemail'
   else if (!stored.pickedUp && hangup?.cause === 'user_busy') call.state = 'busy'
   else if (!stored.pickedUp && hangup?.cause === 'call_rejected') call.state = 'declined'
@@ -232,6 +240,7 @@ export function outcome(stored: StoredCall, status: Row | undefined, events: Row
   ) {
     call.state = 'failed'
     call.detail = 'Check the destination number.'
+    call.cause = 'number'
   } else if (answered || call.state === 'finished') call.state = 'finished'
   else if (stored.hangup) call.state = 'canceled'
   else if (hangup) {
@@ -240,6 +249,7 @@ export function outcome(stored: StoredCall, status: Row | undefined, events: Row
     else {
       call.state = 'failed'
       call.detail = 'Could not connect the call.'
+      call.cause = safePhoneText(hangup.cause, 80)
     }
   } else if (activeCall(call.state)) call.state = 'unknown'
   if (stored.hangup && call.state !== 'failed')
@@ -261,8 +271,10 @@ async function readConversation(api: samplehost, stored: StoredCall) {
   if (!stored.conversation) return
   const messages = await api.messages(stored.conversation)
   reconcileGuidance(stored, messages)
-  const { lines, pending } = phoneTranscript(messages, stored)
+  const { lines, pending, open } = phoneTranscript(messages, stored)
+  if (digest(lines) !== digest(stored.call.transcript)) stored.changedAt = Date.now()
   if (lines.some((l) => l.speaker !== 'You')) stored.call.transcript = lines
+  stored.call.unanswered = open.length ? open : undefined
   stored.asked = pending
   stored.call.question = pending && { id: pending.id, question: pending.question, choices: pending.choices }
 }

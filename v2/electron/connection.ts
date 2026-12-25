@@ -1,3 +1,4 @@
+import { countedConnection } from './measuredSocket'
 import pkg from '../package.json' with { type: 'json' }
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -551,7 +552,7 @@ export function clientFor(
     replySurface: 'desktop',
     client: { name: 'hq-bot', version: pkg.version },
     connect:
-      remote ??
+      (remote && (async () => countedConnection(await remote()))) ??
       (async (initial, recover, signal) => {
         const grant = await attach(profile, start && (initial || recover), rooms, signal)
         signal?.throwIfAborted()

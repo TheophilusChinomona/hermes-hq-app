@@ -22,7 +22,7 @@ import {
   wireFrameText
 } from '../json-rpc-channel.js'
 import { reconnectBackoffDelayMs } from '../reconnect-backoff.js'
-import { DashboardSessions, type DashboardHistory } from './dashboard-sessions.js'
+import { DashboardSessions, wrongProfile, type DashboardHistory } from './dashboard-sessions.js'
 
 const MAX_GATEWAY_LOG_LINES = 200
 const MAX_LOG_LINE_BYTES = 4096
@@ -1081,7 +1081,7 @@ export class GatewayClient extends EventEmitter {
       // profile per request, even if the upgrade URL included the same name.
       // Add this routing field after canonical session.create validation.
       const profile = this.dashboardProfile
-      if (profile && params.profile != null && params.profile !== profile) {
+      if (profile && wrongProfile(profile, method, params)) {
         throw new Error('Hermes profile changed. Reopen this conversation.')
       }
       // Provider-key verbs reject a profile field. Never fall back to editing

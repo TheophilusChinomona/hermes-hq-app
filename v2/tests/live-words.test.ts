@@ -153,7 +153,8 @@ test('only a finishing dictation recovers full partials or early finals, never a
   assert.equal((await finish()).failed, true)
 })
 
-import { dictationLimit, talkHold, talkTiming } from '../src/shared/talkEndpoint'
+import { dictationLimit } from '../src/shared/dictationLimit'
+import { talkHold, talkTiming } from '../src/shared/talkEndpoint'
 
 test('Talk waits for unfinished English and Polish, respects a fixed pause and bounds gateway values', () => {
   const defaults = talkTiming({})

@@ -17,6 +17,10 @@ const stale = 'The Bot or its messaging settings changed. Refresh before continu
 const requireCurrent = (match: unknown) => {
   if (!match) throw Error(stale)
 }
+const webPage = (v: unknown) => {
+  const url = URL.parse(string(v).trim())
+  return url && /^https?:$/.test(url.protocol) && url.hostname && !url.username && !url.password && url.href.length <= 2048 ? url.href : undefined
+}
 const platformKey = (x: string) => /^[a-z0-9][a-z0-9_-]{0,79}$/i.test(x)
 const fieldKey = (x: string) =>
   /^[A-Z_][A-Z0-9_]{0,159}$/.test(x) &&
@@ -67,6 +71,7 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
           configured: p.configured === true,
           shared: p.relay_exclusive === true,
           managed: p.managed === true || data.managed === true || !Array.isArray(p.env_vars),
+          guide: webPage(p.docs_url),
           fields: rows(p.env_vars)
             .filter((f) => fieldKey(string(f.key)))
             .map((f) => ({
@@ -86,6 +91,7 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
           name: string(p.name), title: plain(p.title, 160), summary: plain(p.summary),
           disclosure: plain(p.disclosure, 4000),
           blocked: data.managed === true || !!p.blocked || string(p.disclosure).length > 4000,
+          reason: plain(p.blocked_reason), command: plain(string(p.install_command).length > 500 ? '' : p.install_command).replace(/[\x00-\x1f]/g, ' ').trim(),
         }))
       return { items, revision: revision([data.signature, items, catalog]), optional, remote: true }
     }
@@ -151,6 +157,7 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
         throw Error('Could not verify the saved channel. Refresh before trying again.')
       const live = record(result.live)
       return { ...next, applied: (live.applied ?? result.hot_served) === true,
+        restartDetail: live.applied === false ? plain(live.detail, 300).trim() || undefined : undefined,
         needsCredentials: string(live.state).trim().toLowerCase() === 'not_configured' }
     })
   }
@@ -253,9 +260,11 @@ export function remoteMessaging(http: GatewayHttp, owner: (profile: string) => s
         requireCurrent(!current.enabled && name === 'webhooks' && !current.items.some(item => item.enabled && !item.signed))
         const response = await run({ ...request, method: 'POST', path: request.path + '/enable', body: {} })
         const next = await read()
-        if (response.ok === false || !next.enabled)
+        const restart = response.needs_restart === true && response.restart_started !== true
+        // The saved answer says it is on even when the running gateway hasn't restarted yet.
+        if (response.ok === false || (!next.enabled && response.needs_restart !== true && response.restart_started !== true))
           throw Error('Webhooks are not active yet. Check the gateway restart status and refresh.')
-        return next
+        return { ...next, enabled: true, restart }
       }
       const existing = current.items.find((i) => i.name === name)
       if (edit.action === 'create') {

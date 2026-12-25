@@ -189,3 +189,38 @@ test('OpenClaw notices use the current management grant and exclude uninstalled 
     studio.close()
   }
 })
+
+test('OpenClaw lists what waits for you first in More and counts it on the button', async ({ hq }) => {
+  test.skip(process.platform !== 'darwin')
+  const studio = await gateway(false)
+  try {
+    let asked = false
+    studio.methods['question.list'] = () => ({
+      questions: asked
+        ? [{ id: 'q1', status: 'pending', questions: [{ question: 'Which paper stock?' }] }]
+        : [],
+    })
+    studio.methods['channels.status'] = () => ({})
+    const page = await openStudio(hq, studio, true)
+    const more = page.locator('.place-bar').getByRole('button', { name: 'More', exact: true })
+    await expect
+      .poll(() => studio.calls.filter((c) => c.method === 'question.list').length, { timeout: 15_000 })
+      .toBeGreaterThan(0)
+    await expect(more).not.toHaveAttribute('data-updates')
+    asked = true
+    studio.event('question.requested', { id: 'q1', sessionKey: 'agent:main:other' })
+    await expect(more).toHaveAttribute('data-updates', '1')
+    await expect(more).toHaveAttribute('data-waiting', 'true')
+    await more.click()
+    const needs = page.getByRole('region', { name: 'Needs you' })
+    await expect(page.locator('#workspace-more section').first()).toContainText('Needs you')
+    await needs.getByRole('button', { name: /Question to answer/ }).click()
+    await expect(page.getByLabel('OpenClaw section')).toHaveValue('questions')
+    await page.keyboard.press('Escape')
+    asked = false
+    studio.event('question.resolved', { id: 'q1' })
+    await expect(more).not.toHaveAttribute('data-updates')
+  } finally {
+    studio.close()
+  }
+})

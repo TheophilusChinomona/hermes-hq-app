@@ -65,6 +65,23 @@ test('the gateway overview lists only what waits for a person, most urgent first
   assert.equal(a.sent('question.list').length, 2)
 })
 
+test('the overview ends with what is left of each plan, read as rarely as the rest', async () => {
+  const reset = Date.now() + 3600_000
+  const a = workbench({
+    health: () => ({ ok: true }),
+    'usage.status': () => ({ providers: [
+      { provider: 'sample', displayName: 'Sample AI', windows: [{ label: 'Weekly', usedPercent: 30, resetAt: reset }, { label: 'Old', usedPercent: 90, resetAt: 5 }, { label: 'Broken' }] },
+      { provider: 'empty', windows: [] },
+    ] }),
+  })
+  const panel = await a.open('status')
+  assert.deepEqual(group(panel, 'Plan limits').map((r) => [r.title, r.allowanceLeft]), [['Sample AI · Weekly', 70]])
+  await a.service.run({ profile: 'main', action: 'refresh', page: panel.id })
+  assert.equal(a.sent('usage.status').length, 1)
+  const without = workbench({ health: () => ({ ok: true }) })
+  assert.deepEqual(group(await without.open('status'), 'Plan limits'), [])
+})
+
 test('an unreadable or empty gateway says nothing waits without failing the overview', async () => {
   const a = workbench({
     health: () => ({ ok: true }),
@@ -172,4 +189,30 @@ test('the page list drops read-only repeats only while the full page is availabl
   assert.equal(coveredView('files', () => true), true)
   assert.equal(coveredView('files', (key: ClawSection) => key !== 'agentFiles'), false)
   assert.equal(coveredView('questions', () => true), false)
+})
+
+test('Gateway status keeps Check when the gateway does not answer its health', async () => {
+  let up = false
+  const a = workbench({ health: () => { if (!up) throw Error('Still starting.'); return { ok: true } } })
+  const panel = await a.open('status')
+  assert.deepEqual(group(panel, 'Gateway').map((r) => [r.title, r.tone]), [['Unavailable', 'bad']])
+  up = true
+  assert.equal(group(await a.visit(panel, 'Check'), 'Gateway')[0].title, 'Healthy')
+})
+
+test('Check on Gateway status asks the channels once, on the same page, and the timed reads never do', async () => {
+  const a = workbench({ health: () => ({ ok: true, version: '2026.10.2' }) })
+  const panel = await a.open('status')
+  assert.deepEqual(a.sent('health'), [{ probe: false }])
+  const button = group(panel, 'Gateway')[0].actions![0]
+  assert.deepEqual([button.label, button.edit, button.here], ['Check', false, true])
+  const checked = await a.visit(panel, 'Check')
+  assert.deepEqual(a.sent('health').at(-1), { probe: true })
+  assert.equal(checked.back, undefined)
+  assert.equal(checked.title, panel.title)
+  assert.equal(group(checked, 'Gateway')[0].title, 'Healthy')
+  await a.service.run({ profile: 'main', action: 'refresh', page: checked.id })
+  assert.deepEqual(a.sent('health').at(-1), { probe: false })
+  // The page that was checked is gone, so its button can't be used twice.
+  await assert.rejects(a.visit(panel, 'Check'))
 })

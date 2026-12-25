@@ -1,8 +1,9 @@
 import { uiText } from '../shared/localization'
 import { useState } from 'react'
-import {useHQ} from '../store'
+import {toast,useHQ} from '../store'
+import {keepTile} from '../tileVersions'
 import { History, RefreshCw } from 'lucide-react'
-import { tileName, tileReference, type Tile, type VersionRequest, type VersionResult } from '../shared/tiles'
+import { tileName, tileReference, versionWords, type Tile, type VersionRequest, type VersionResult } from '../shared/tiles'
 import { Button, Dialog, Feedback, useResource } from './ui'
 import { useAction } from './agent/Workspace'
 import { NativeTile } from './NativeTile'
@@ -13,11 +14,22 @@ import { staticPage } from './TilePreview'
 export function TileVersions({ pin, close, refresh }: {
   pin: Tile
   close: () => void
-  refresh: (pin: Tile, version: number) => Promise<void>
+  refresh: (pin: Tile, version: number, restored?: number) => Promise<void>
 }) {
   const readOnly=useHQ(s=>s.host?.readOnly)
   const ref = tileReference(pin)
-  const list = useResource(() => window.hq.call('tileVersions', { ...ref, action: 'list' }), [pin.id])
+  const list = useResource(async () => {
+    const found = await window.hq.call('tileVersions', { ...ref, action: 'list' })
+    if (readOnly || !found.changed) return found
+    // Opening Versions looks at the tile: an edit asked in a chat since is kept now.
+    try {
+      const kept = await keepTile(pin, 'outside')
+      return kept && !kept.cancelled ? kept : found
+    } catch (e) {
+      toast(e)
+      return found
+    }
+  }, [pin.id])
   const [saved, update] = useState<VersionResult>()
   const result = saved ?? list.value
   const [preview, show] = useState<{ number: number; page: string; digest: string; data?:Dashboard }>()
@@ -37,7 +49,7 @@ export function TileVersions({ pin, close, refresh }: {
       } else {
         update(response)
         show(undefined)
-        if (req.action === 'save' || req.action === 'restore') await refresh(pin, response.current)
+        if (req.action === 'save' || req.action === 'restore') await refresh(pin, response.current, req.action === 'restore' ? req.number : undefined)
       }
     })
   }
@@ -138,7 +150,7 @@ export function TileVersions({ pin, close, refresh }: {
                     {v.number === result.current && !result.changed ? ' · Current' : ''}
                     <small>
                       {new Date(v.at * 1000).toLocaleString()}
-                      {v.what ? ' · ' + v.what : ''}
+                      {versionWords(v) && ' · ' + versionWords(v)}
                     </small>
                   </div>
                 </button>

@@ -49,6 +49,9 @@ test('Agent and job controls target the right-clicked Bot. Gateway changes prese
       } finally {
         await w.dispose()
       }
+      // A menu closes when the window changes size, so let the change arrive first.
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     }
     await resize(1100, 800)
     const { button, click, apply, item, open } = toolbox(page)
@@ -58,7 +61,7 @@ test('Agent and job controls target the right-clicked Bot. Gateway changes prese
     await maple.press('Shift+F10')
     await page.getByRole('menuitem', { name: 'Scheduled jobs', exact: true }).click()
     const panel = page.locator('.claw-panel')
-    await expect(panel).toContainText('@maple')
+    await expect(panel).toContainText('Maple')
     await expect(panel).not.toContainText('Other schedule')
     await item('Paper selection').click()
     await click('Run history')

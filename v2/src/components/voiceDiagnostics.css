@@ -1,0 +1,46 @@
+.voice-test {
+  padding: var(--inset-panel);
+}
+.voice-test > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-control);
+}
+.voice-tests {
+  margin-block: var(--inset-panel);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--gap-compact);
+}
+.voice-diagnostics > .secondary:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--gap-compact);
+}
+.voice-test > .voice-test-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-standard);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.voice-fact {
+  color: var(--muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.voice-events {
+  margin: 0;
+  padding: var(--inset-row);
+  list-style: none;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.voice-events li + li {
+  margin-top: var(--gap-compact);
+}

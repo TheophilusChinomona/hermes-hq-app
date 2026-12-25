@@ -1,7 +1,6 @@
 import {
   current,
   get,
-  modal,
   navigate,
   newDraftKey,
   quickSend,
@@ -9,8 +8,10 @@ import {
   send,
   set,
   startDraft,
+  toast,
   useHQ,
 } from './store'
+import { startTalk } from './startTalk'
 import { hasSessionDraft } from './sessionActions'
 import { canOpenWork, canUseMicrophone, isOpenClaw } from './shared/availability'
 import { errorText, keyFor, string } from './shared/identity'
@@ -24,10 +25,12 @@ import {
 } from './shared/macShortcuts'
 import { projectKey } from './shared/projectChats'
 import { quickReply } from './shared/quickActions'
-import { taskTitles, taskFromShortcut, taskToComplete } from './shared/shortcutTasks'
+import { shortcutTask, taskListChoices, taskTitles, taskFromShortcut, taskToComplete } from './shared/shortcutTasks'
 import { refreshTaskReminders } from './components/TaskReminders'
-import { jobChoices, runShortcutJob } from './shortcutJobs'
-import type { Receipt } from './shared/types'
+import { clawJobChoices, jobChoices, runShortcutJob } from './shortcutJobs'
+import type { Attachment, Receipt } from './shared/types'
+import type { HQTask } from './shared/tasks'
+import { uiText } from './shared/localization'
 
 const lost = 'Reconnect to the selected gateway and choose the Bot again.'
 const verifyDraft = 'Finish the unsent draft in this chat first.'
@@ -73,7 +76,8 @@ async function choices(q: ShortcutRequest, signal: AbortSignal) {
       choices: rows.slice(0,200).map(b=>({name:b.name,detail:label+' · @'+b.id,id:shortcutKey(q,'bot',b.id)})),
     }
   }
-  if (isOpenClaw(get().host)) return { choices }
+  if (isOpenClaw(get().host))
+    return { choices: q.command === 'jobs' ? (await clawJobChoices(q, all, label)).slice(0, 200) : choices }
   // Limit simultaneous RPCs on a large roster. Failure for one offline
   // profile does not replace a saved entity with a different profile.
   for (let index = 0; index < all.length && choices.length < 200; index += 4) {
@@ -97,13 +101,18 @@ async function choices(q: ShortcutRequest, signal: AbortSignal) {
   return { choices: choices.slice(0, 200) }
 }
 async function task(q: ShortcutRequest, signal: AbortSignal): Promise<ShortcutResult> {
-  if (get().host?.gatewayName !== undefined || !canOpenWork(get().host, 'tasks')) throw Error('Open Local Hermes to use this shortcut.')
+  if (!canOpenWork(get().host, 'tasks')) throw Error('Open a gateway with Tasks to use this shortcut.')
   const args = q.args,
     profile = 'default'
   const bot = args.bot === undefined ? undefined : recipient(q, signal)
   const list = await window.hq.call('tasks', { profile })
   if (list.enabled === false) throw Error('Turn on Tasks first.')
   check(q, signal, bot)
+  if (q.command === 'taskLists') return { choices: taskListChoices(list) }
+  if (q.command === 'taskDetails') {
+    const ids = Array.isArray(args.ids) ? args.ids.slice(0, 100) : []
+    return { tasks: list.tasks.filter((row) => ids.includes(row.id)).map(shortcutTask) }
+  }
   if (q.command === 'getTasks')
     return {
       values: taskTitles(
@@ -130,7 +139,18 @@ async function task(q: ShortcutRequest, signal: AbortSignal): Promise<ShortcutRe
     fields: taskFromShortcut(list, args, bot),
     timezone: string(args.timezone) || undefined,
   })
-  return taskResult(saved.title)
+  if (Number(args.left) > 0) toast(uiText('Some photos couldn’t be added to “{name}”.').replace('{name}', () => saved.title))
+  return { ...taskResult(saved.title), tasks: [shortcutTask(await attachShared(saved, q.files))] }
+}
+/** Photos Siri was given. The task is already saved, so one that can't be added says so and never undoes it. */
+async function attachShared(task: HQTask, files: Attachment[] = []) {
+  for (const file of files) try {
+    const { list } = await window.hq.call('taskDocument', { action: 'shared', profile: 'default', id: task.id, rev: task.rev, file: file.id })
+    task = list?.tasks.find((row) => row.id === task.id) ?? task
+  } catch (error) {
+    toast(uiText('The task was added without {name}.').replace('{name}', () => file.name) + ' ' + errorText(error))
+  }
+  return task
 }
 function taskResult(text: string) {
   refreshTaskReminders()
@@ -207,6 +227,8 @@ async function perform(q: ShortcutRequest, signal: AbortSignal): Promise<Shortcu
     case 'jobs':
       return choices(q, signal)
     case 'getTasks':
+    case 'taskLists':
+    case 'taskDetails':
     case 'addTask':
     case 'completeTask':
       return task(q, signal)
@@ -243,7 +265,7 @@ async function perform(q: ShortcutRequest, signal: AbortSignal): Promise<Shortcu
   if (q.command === 'memo') {
     if (hasSessionDraft(get().key, current())) throw Error(verifyDraft)
     set({ modal: 'voiceMemo', shortcutMemo: { key: get().key, ticket: q.ticket } })
-  } else if (q.command === 'talk') modal('voice')
+  } else if (q.command === 'talk') startTalk()
   return {}
 }
 

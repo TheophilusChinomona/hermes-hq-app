@@ -11,6 +11,7 @@ import tls from 'node:tls'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { Files } from '../electron/files'
 import { Hermes } from '../electron/gateway'
+import { hermesJobs } from '../electron/jobAttention'
 import type { DesktopEvent } from '../src/shared/types'
 import { setNetworkProxy } from '../electron/networkProxy'
 import { remoteAttach } from '../electron/remoteTransport'
@@ -91,7 +92,7 @@ type Frame = { id: string; method: string; params: Record<string, unknown> }
 // user credentials, live dashboard or changes to global TLS settings.
 async function fixture(
   t: TestContext,
-  options: { local?: boolean; rejectHello?: boolean; timeout?: number; manual?: boolean; reply?: (frame: Frame) => unknown } = {},
+  options: { local?: boolean; rejectHello?: boolean; profile?: string; timeout?: number; manual?: boolean; reply?: (frame: Frame) => unknown } = {},
 ) {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   await once(server, 'listening')
@@ -132,7 +133,7 @@ async function fixture(
     connect: async () => {
       if (options.local)
         return { url: loopback, protocols: ['hermes-gateway-v1'], profile_id: 'local', instance_id: 'test' }
-      const grant = await remoteAttach(base, 'Bot-one', async () =>
+      const grant = await remoteAttach(base, options.profile ?? 'Bot-one', async () =>
         Response.json({ ticket: 'private-' + ++tickets }),
       )
       const url = new URL(grant.url)
@@ -304,6 +305,24 @@ test('standalone dashboards accept the roster and create contract and renegotiat
   assert.equal(client.isCanonical, true)
   assert.deepEqual(calls.at(-1)?.params, { session_id: 'saved', display_projection: true, profile: 'Bot-one' })
 })
+
+for (const authority of [true, false])
+  test('the primary dashboard connection lists another Bot’s jobs but changes nothing for it' + (authority ? '' : ' (standalone)'), async t => {
+    const { client, first, calls } = await fixture(t, { profile: 'default', reply: ({ method, params }) =>
+      method === 'cron.manage' ? { success: true, jobs: [], scoped: params.profile } : undefined })
+    const primary = client.request('cron.manage', { action: 'list' })
+    ready(await first, authority)
+    await primary
+    const hermes = { client: () => client, profiles: { rows: new Map(['default', 'ivy'].map(id => [id, {}])) } }
+    const reads = await hermesJobs(hermes as never, ['default', 'ivy'])
+    assert.deepEqual(new Map(reads.map(r => [r.profile, r.jobs])), new Map([['default', []], ['ivy', []]]))
+    assert.equal(calls.at(-1)?.params.profile, 'ivy')
+    const before = calls.length
+    for (const action of ['add', 'remove', 'pause', 'resume', 'run', undefined])
+      await assert.rejects(client.request('cron.manage', { action, profile: 'ivy' }), /profile changed/)
+    await assert.rejects(client.request('session.list', { profile: 'ivy' }), /profile changed/)
+    assert.equal(calls.length, before)
+  })
 
 test('a malformed dashboard handshake blocks chat and does not reconnect in a loop', async t => {
   const { client, first, calls } = await fixture(t)

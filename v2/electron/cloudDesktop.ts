@@ -1,3 +1,4 @@
+import { say } from './dialogText'
 import { app, BrowserWindow, dialog, session, shell, type Session } from 'electron'
 import { createHash } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
@@ -12,6 +13,8 @@ import { responseBytes } from './gatewayHttp'
 // no gateway cookies or MCP bearer and no access to other agents' sessions.
 const digest = (id: string) => createHash('sha256').update(id).digest('hex')
 const directory = (account: string) => join(app.getPath('userData'), 'hosted-desktops', digest(account))
+/** Owns the desktops opened from a gateway without a Nous Portal sign-in. */
+export const gatewayDesktops = 'gateway'
 const protectedSites = new WeakSet<Session>()
 const authHostPatterns = [
   /^nousresearch\.com$/i,
@@ -92,7 +95,7 @@ export function cloudDesktopAllowedRequest(
   }
 }
 export class CloudDesktop {
-  private windows = new Map<string, { account: string; agent: string; win: BrowserWindow }>()
+  private windows = new Map<string, { account: string; agent: string; base: string; win: BrowserWindow }>()
   async open(agent: CloudAgent, account: string, signal: AbortSignal) {
     const base = cloudAddress(agent.address)
     if (!base) throw Error('This agent has no hosted desktop address.')
@@ -160,7 +163,7 @@ export class CloudDesktop {
         spellcheck: false,
       },
     })
-    this.windows.set(key, { win, account, agent: agent.id })
+    this.windows.set(key, { win, account, agent: agent.id, base })
     win.on('page-title-updated', (event) => event.preventDefault())
     const web = win.webContents
     let asking = false
@@ -171,8 +174,8 @@ export class CloudDesktop {
       asking = true
       try {
         const answer = await dialog.showMessageBox(win, {
-          message: 'Open this link in your default browser?', detail: url.href,
-          buttons: ['Cancel', 'Open link'], defaultId: 0, cancelId: 0,
+          message: say('Open this link in your default browser?'), detail: url.href,
+          buttons: [say('Cancel'), say('Open link')], defaultId: 0, cancelId: 0,
         })
         if (answer.response === 1 && !win.isDestroyed()) await shell.openExternal(url.href)
       } finally { asking = false }
@@ -220,10 +223,17 @@ export class CloudDesktop {
       signal.removeEventListener('abort', cancel)
     }
   }
-  async close(account?: string, agent?: string) {
+  /** Forgets one agent's hosted Desktop sign-in, whichever way it was opened. */
+  async signOut(address: string, account?: string) {
+    const base = cloudAddress(address)
+    if (!base) throw Error('This agent has no hosted desktop address.')
+    for (const owner of [gatewayDesktops, ...(account ? [account] : [])]) await this.close(owner, undefined, base)
+  }
+  async close(account?: string, agent?: string, base?: string) {
     for (const child of this.windows.values()) {
       if (account && account !== child.account) continue
       if (agent && agent !== child.agent) continue
+      if (base && base !== child.base) continue
       if (!child.win.isDestroyed()) child.win.destroy()
     }
     // A normal window close keeps the login. Explicit account/agent removal
@@ -237,6 +247,7 @@ export class CloudDesktop {
     for (const entry of entries) {
       if (!entry.isDirectory() || !/^[a-f0-9]{64}-[a-f0-9]{64}$/.test(entry.name)) continue
       if (agent && !entry.name.startsWith(digest(agent) + '-')) continue
+      if (base && !entry.name.endsWith('-' + digest(base))) continue
       await session.fromPath(join(dir, entry.name)).clearData()
     }
   }

@@ -30,7 +30,7 @@ await build({
   ],
   logLevel: 'info',
 })
-for (const file of ['jobs.py', 'agent.py', 'tty_host.py', 'LiveWords.swift'])
+for (const file of ['jobs.py', 'agent.py', 'tty_host.py', 'LiveWords.swift', 'MapPicture.swift'])
   await copyFile('electron/' + file, 'dist/electron/' + file)
 
 // Dashboard bundles never share the app renderer, preload or storage.
@@ -40,6 +40,7 @@ await build({
   bundle: true, minify: true, format: 'iife', platform: 'browser',
   target: 'chrome140', define: { 'process.env.NODE_ENV': '"production"' }, legalComments: 'eof',
 })
+await copyFile('assets/desktop-theme/hermes-hq-theme.js', 'dist/electron/hermes-hq-theme.js')
 await copyFile('src/tokens.css', 'dist/electron/dashboard-tokens.css')
 await copyFile('scripts/plugin-host/host.css', 'dist/electron/dashboard.css')
 await copyFile('node_modules/@tailwindcss/browser/dist/index.global.js','dist/electron/dashboard-styles.js')

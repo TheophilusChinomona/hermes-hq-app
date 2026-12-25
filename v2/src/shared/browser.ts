@@ -6,6 +6,8 @@ export type BrowserState = {
   loading: boolean
   document?:number
   sharing?:boolean
+  /** The Bot has outlined something on this page. */
+  marks?:boolean
   detached?:boolean
   privateApp?:boolean
   error?: string
@@ -17,7 +19,7 @@ export type BrowserMatch = { ticket: string; ordinal: number; count: number }
 export type BrowserEvent = { kind: 'browser'; id: string } & (
   | { shortcut: BrowserShortcut }
   | { match: BrowserMatch }
-  | { sharing:boolean } | { detached:boolean } | { state: BrowserState } | { open: string } | { address: true } | { escape: true }
+  | { sharing:boolean } | { marks:boolean } | { detached:boolean } | { state: BrowserState } | { open: string } | { address: true } | { escape: true }
 )
 
 type Bounds = { x: number; y: number; width: number; height: number }
@@ -32,6 +34,7 @@ export type BrowserCommand =
   | { action:'share'; id:string; enabled:false; url:string; document?: number }
   | {action:'bind';id:string;sid:string}
   | {action:'detach'|'return';id:string}
+  | {action:'clearMarks';id:string}
   | { action: 'hide' | 'close' | 'back' | 'forward' | 'reload' | 'stop' | 'focus'; id: string }
 
 export function browserURL(raw: string) {

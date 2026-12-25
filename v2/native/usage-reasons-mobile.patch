@@ -1,0 +1,172 @@
+diff --git a/HermesKit/Chat/ModelCatalog.swift b/HermesKit/Chat/ModelCatalog.swift
+index e47203071..ce396534d 100644
+--- a/HermesKit/Chat/ModelCatalog.swift
++++ b/HermesKit/Chat/ModelCatalog.swift
+@@ -61,6 +61,10 @@ nonisolated struct ModelProviderRow: Hashable, Sendable {
+     var usagePending = false
+     var plan: PlanUsage? = nil
+     var limit: ProviderLimit? = nil
++    /// Why there is no number, from the HQ add-on.
++    var usageReason: UsageReason? = nil
++    /// The last dated reading of each of several logins, which Hermes's own row has no place for (same add-on).
++    var usageSeen: [String: ProviderUsage.LastKnown] = [:]
+     /// [v0.23.6] Window-plan cost multipliers against a base model (`usage_basis`, `usage_basis_name`, `usage_free_models`, `usage_multipliers`).
+     var usageBasis: String? = nil
+     var usageBasisName: String? = nil
+@@ -127,9 +131,12 @@ nonisolated struct ModelOptions: Hashable, Sendable {
+                 }
+             }
+             out.usage = parsedUsage
+-            out.usagePending = row["usage_pending"]?.bool ?? false
+             out.plan = PlanUsage(json: row["plan_usage"])
+             out.limit = ProviderLimit(json: row["limit"])
++            out.usageReason = row["usage_note"]?.string.flatMap(UsageReason.init(rawValue:))
++            out.usageSeen = (row["usage_seen"]?.object ?? [:]).compactMapValues { ProviderUsage.LastKnown(json: $0) }
++            // A reason settles it: the gateway's own "still reading" would never end for that login.
++            out.usagePending = out.usageReason == nil && row["usage_pending"]?.bool == true
+             out.usageBasis = row["usage_basis"]?.string
+             out.usageBasisName = row["usage_basis_name"]?.string
+             out.usageFreeModels = (row["usage_free_models"]?.array ?? []).compactMap(\.string)
+diff --git a/HermesKit/Chat/SidebarUsage.swift b/HermesKit/Chat/SidebarUsage.swift
+index 68cd97c21..e009848ce 100644
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -86,7 +86,7 @@ nonisolated enum SidebarUsage {
+     }
+ 
+     /// Notes that are no news at a glance: the page says them, the foot leaves the plan out.
+-    static let quietNotes: Set<String> = [UsageLimitsModel.notReported, UsageLimitsModel.refilledNote, "Signed out"]
++    static let quietNotes: Set<String> = [UsageLimitsModel.notReported, UsageLimitsModel.refilledNote, "Signed out", UsageReason.unsupported.text]
+ 
+     /// The plans of providers switched on in Settings › Providers. One switched off is in no model menu, so it takes no
+     /// room here either. Usage & Limits still lists every plan.
+@@ -138,7 +138,8 @@ nonisolated enum SidebarUsage {
+ 
+         for item in items {
+             if item.block.gauges.isEmpty {
+-                exhaustedWithoutWindows += 1
++                // A login nobody could read isn't a used-up one.
++                if item.note != UsageLimitsModel.limitsUnavailable { exhaustedWithoutWindows += 1 }
+                 continue
+             }
+             var seenInBlock: Set<String> = []
+diff --git a/HermesKit/Chat/UsageLimits.swift b/HermesKit/Chat/UsageLimits.swift
+index 0f83cd922..5821df893 100644
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -444,6 +444,22 @@ nonisolated struct UsageBlock: Hashable, Sendable, Identifiable {
+     var shares: [ProviderUsage.Share] = []
+ }
+ 
++/// `usage_note` from the HQ add-on on the gateway (hermes-hq-push 0.9.111): why a provider has no number.
++nonisolated enum UsageReason: String, Hashable, Sendable {
++    case afterReply = "after_reply", rejected, throttled, unreachable, failed, unsupported
++
++    var text: String {
++        switch self {
++        case .afterReply: "Shows after the next reply"
++        case .rejected: "Key or sign-in rejected"
++        case .throttled: "Provider is limiting usage checks"
++        case .unreachable: "Couldn’t reach this provider"
++        case .failed: "Couldn’t read limits"
++        case .unsupported: "Doesn’t report limits"
++        }
++    }
++}
++
+ nonisolated enum UsageLimitsModel {
+     static let notReported = "Not reported yet"
+     static let refilledNote = "Refilled"
+@@ -475,6 +491,8 @@ nonisolated enum UsageLimitsModel {
+         guard row.authenticated != false, !row.isUserDefined, !row.models.isEmpty,
+               row.usage?.isOnDemand != true, row.usage?.unavailable != true,
+               row.usage?.lastKnown == nil, row.limit?.account != true else { return false }
++        // The add-on already said why there is no reading. Asking again in a moment won't change it.
++        guard row.usageReason == nil else { return false }
+         if row.usagePending { return true }
+         // A missing usage key on an arbitrary API provider is a complete catalog answer, not an endless
+         // pending quota. Built-in subscription backends use inventory's warm-up contract.
+@@ -513,8 +531,14 @@ nonisolated enum UsageLimitsModel {
+             } else if let accounts = row.usage?.accounts, !accounts.isEmpty {
+                 for (i, account) in accounts.enumerated() {
+                     var notes = i == 0 ? limitNotes : []
++                    var seen: [UsageGauge] = []
++                    if account.state == .unknown, account.windows.isEmpty, let last = row.usageSeen[account.id] {
++                        seen = datedGauges(last, id: "\(row.slug).\(account.id)", now: now)
++                    }
+                     switch account.state {
+                     case .unavailable: notes.append("Signed out")
++                    case .unknown where !seen.isEmpty:
++                        if let last = row.usageSeen[account.id] { notes.append("Last read " + ageText(last.asOf, now: now)) }
+                     case .unknown where account.windows.isEmpty: notes.append(isClaude(row) ? limitsUnavailable : notReported)
+                     case .limited where account.windows.isEmpty && passed(account.resetsAt, now): notes.append(refilledNote)
+                     case .limited where account.windows.isEmpty:
+@@ -525,7 +549,7 @@ nonisolated enum UsageLimitsModel {
+                         ? account.windows.filter { !passed($0.resetsAt, now) } : []
+                     let label = account.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                     out.append(UsageBlock(id: "\(row.slug).\(account.id)", provider: row.slug, title: title, account: label.isEmpty ? "Account \(i + 1)" : label,
+-                                          current: current, gauges: windowGauges(windows, id: "\(row.slug).\(account.id)", now: now),
++                                          current: current, gauges: seen.isEmpty ? windowGauges(windows, id: "\(row.slug).\(account.id)", now: now) : seen,
+                                           notes: notes))
+                 }
+             } else if let usage = row.usage, !usage.unavailable, usage.windows.contains(where: { !passed($0.resetsAt, now) }) {
+@@ -533,17 +557,11 @@ nonisolated enum UsageLimitsModel {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+                                       gauges: windowGauges(live, id: row.slug, usage: usage, now: now), notes: limitNotes,
+                                       shares: usage.shares))
+-            } else if let usage = row.usage, let last = usage.lastKnown, last.expiresAt > now,
+-                      let live = Optional(last.windows.filter { !passed($0.resetsAt, now) }), !live.isEmpty {
+-                let dated = windowGauges(live, id: row.slug, usage: usage, now: now).map { g in
+-                    var copy = g
+-                    copy.stale = true
+-                    copy.expiresAt = g.resetsAt.map { min($0, last.expiresAt) } ?? last.expiresAt
+-                    return copy
+-                }
+-                let minutes = max(0, Int(now.timeIntervalSince(last.asOf) / 60))
+-                let age = minutes < 1 ? "just now" : minutes < 60 ? "\(minutes)m ago" : "\(minutes / 60)h ago"
+-                let why = last.reason == "throttled" ? "refresh throttled" : "refresh failed"
++            } else if let usage = row.usage, let last = usage.lastKnown,
++                      let dated = Optional(datedGauges(last, id: row.slug, usage: usage, now: now)), !dated.isEmpty {
++                let age = ageText(last.asOf, now: now)
++                let why = row.usageReason == .afterReply ? "updates with the next reply"
++                    : last.reason == "throttled" ? "refresh throttled" : "refresh failed"
+                 let retry = last.retryAt.flatMap { $0 > now ? " · retry \(UsageDates.until($0, now: now))" : nil } ?? ""
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+                                       gauges: dated, notes: limitNotes + ["Last read \(age) · \(why)\(retry)"]))
+@@ -561,9 +579,12 @@ nonisolated enum UsageLimitsModel {
+             } else if isClaude(row), !row.models.isEmpty, limitNotes.isEmpty,
+                       row.usage?.isOnDemand != true, row.usage?.lastKnown == nil {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+-                                      gauges: [], notes: [limitsUnavailable]))
++                                      gauges: [], notes: [row.usageReason?.text ?? limitsUnavailable]))
+             } else if !limitNotes.isEmpty {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
++            } else if let reason = row.usageReason, !row.isUserDefined, row.usage?.isOnDemand != true, current || reason != .unsupported {
++                // A provider that never reports limits is named only while the chat uses it.
++                out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: [reason.text]))
+             }
+         }
+         // Stable: the chat's provider first, the rest in the gateway's order.
+@@ -598,6 +619,22 @@ nonisolated enum UsageLimitsModel {
+         return "\(tightest.title) · \(tightest.text(direction))"
+     }
+ 
++    private static func ageText(_ date: Date, now: Date) -> String {
++        let minutes = max(0, Int(now.timeIntervalSince(date) / 60))
++        return minutes < 1 ? "just now" : minutes < 60 ? "\(minutes)m ago" : "\(minutes / 60)h ago"
++    }
++
++    /// An older reading's windows that haven't reset, marked as such. Empty once the reading itself has expired.
++    private static func datedGauges(_ last: ProviderUsage.LastKnown, id: String, usage: ProviderUsage? = nil, now: Date) -> [UsageGauge] {
++        guard last.expiresAt > now else { return [] }
++        return windowGauges(last.windows.filter { !passed($0.resetsAt, now) }, id: id, usage: usage, now: now).map { g in
++            var copy = g
++            copy.stale = true
++            copy.expiresAt = g.resetsAt.map { min($0, last.expiresAt) } ?? last.expiresAt
++            return copy
++        }
++    }
++
+     private static func windowGauges(_ windows: [UsageWindow], id: String, usage: ProviderUsage? = nil, now: Date) -> [UsageGauge] {
+         let precision = usage?.resolvedPrecision ?? 0
+         let thresholds = usage?.resolvedThresholds ?? (warn: 75, danger: 90)

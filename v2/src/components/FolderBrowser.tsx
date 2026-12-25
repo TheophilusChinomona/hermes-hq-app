@@ -59,7 +59,7 @@ function Diff({ folder, name, back }: { folder: FolderRef; name: string; back: (
   return (
     <>
       <div className="folder-toolbar">
-        <Button label={uiText("Back to changes")} icon={ArrowLeft} onClick={back} />
+        <Button data-page-back label={uiText("Back to changes")} icon={ArrowLeft} onClick={back} />
         <strong className="ellipsis">{name}</strong>
         <Button label={uiText("Reload diff")} icon={RefreshCw} onClick={resource.reload} />
       </div>
@@ -177,7 +177,7 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
   return (
     <>
       <div className="folder-toolbar">
-        <button className="secondary" onClick={back}>
+        <button className="secondary" data-page-back onClick={back}>
           <ArrowLeft size={16} /> {uiText("Chat files")}
         </button>
         <Select

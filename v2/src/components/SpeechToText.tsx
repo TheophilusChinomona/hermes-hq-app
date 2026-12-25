@@ -102,7 +102,7 @@ export function SpeechToTextSettings({ bot }: { bot: Bot }) {
           />
         }
       >
-        {uiText('Speech to text')}
+        {uiText('Speech to text service')}
       </Row>
       {chosen?.status === 'keys' && !locked && (
         <Row action={() => settings('Vault & keys', bot.id)} detail={chosen.keys.join(', ') || undefined}>

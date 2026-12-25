@@ -98,6 +98,6 @@
   z-index: 20;
   inset-inline-end: 12px;
   top: 48px;
-  width: min(350px, calc(100vw - 24px));
+  width: min(400px, calc(100vw - 24px));
   -webkit-app-region: no-drag;
 }

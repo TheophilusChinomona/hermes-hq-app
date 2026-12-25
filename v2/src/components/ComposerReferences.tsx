@@ -1,5 +1,6 @@
 import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {
   useEffect,
   useId,
@@ -12,6 +13,7 @@ import {
 } from 'react'
 import { FileText, Folder, FolderOpen, GitCompare, Link2, RefreshCw, Users } from 'lucide-react'
 import {
+  everyoneRank,
   mentionEdit,
   mentionTrigger,
   pendingReference,
@@ -184,7 +186,8 @@ export function useMentions(
     const selected = await window.hq.call('folderOpen', {
       profile: t.profile,
       sid: t.sid,
-      projectId: t.draftProject?.id,
+      projectId: t.draftProject?.folder ? undefined : t.draftProject?.id,
+      ...(!t.sid && t.draftProject?.folder && { startAt: t.draftProject.key }),
     })
     if (!selected) return
     if (!valid()) {
@@ -297,6 +300,12 @@ export function useMentions(
         .slice(0, 6)
         .map((choice) => choice.row),
     )
+    const everyone = bot.members && everyoneRank(word, Object.values(bot.handles ?? {}))
+    if (everyone) {
+      const row = { label: '@everyone', detail: uiText('Every bot in this group chat'), icon: Users, choose: () => insert('@everyone', true) }
+      if (everyone === 'first') rows.unshift(row)
+      else rows.push(row)
+    }
   }
   if (kind === 'url') {
     const url = draftURL(value)
@@ -506,7 +515,7 @@ export function useMentions(
               <pre tabIndex={0}>{panel.preview.text}</pre>
             </>
           ) : panel.error ? (
-            <p role="alert">{panel.error}</p>
+            <p role="alert">{errorWords(panel.error)}</p>
           ) : (
             <p role="status">{uiText("Checking reference…")}</p>
           )}

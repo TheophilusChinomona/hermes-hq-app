@@ -22,9 +22,11 @@ function fixture() {
       emits.set(source, emit)
       const log = (operation: string, input?: unknown) => { check(); calls.push({source, operation, input}) }
       return {
+        hermes:true,
+        http:async input => { log('http',input); return {} },
         roster:async () => [{id:'jasper', name:'Jasper'} as Bot],
         mainSession:async () => 'same-session',
-        open:async input => { log('history', input); return {...emptyThread('jasper'), sid:'same-session', generation:1} },
+        open:async input => { log('history', input); return {...emptyThread('jasper'), sid:'same-session', storedId:'same-session', generation:1} },
         sessions:async () => { log('sessions'); return {scope:'stored', sessions:[]} },
         send:async (input, _assigned, upload) => {
           await beforeSend(); upload.commit(); log('send', input)
@@ -143,4 +145,25 @@ test('draft keys isolate account, bot and session while surviving connection gen
   assert.notEqual(key, linkedDraftKey({...owner, bot:'another'}))
   assert.notEqual(key, linkedDraftKey({...owner, session:'another'}))
   assert.equal(key, linkedDraftKey({...owner, generation:'2'} as typeof owner))
+})
+
+test('linked viewing validates the main-issued owner, token, scope and saved chat before HTTP', async () => {
+  const f=fixture()
+  const view=await f.open('B')
+  const q={profile:'jasper',session:'same-session',linked:{token:'B',scope:view.scope,owner:view.owner!}}
+  const bound=f.chats.viewing(q)
+  assert.equal(bound.current(),true)
+  f.calls.length=0
+  await bound.http({profile:'default',method:'PUT',path:'/api/plugins/hermes-hq-push/viewing/fixture'})
+  assert.deepEqual(f.calls.map(c=>[c.source,c.operation]),[['B','http']])
+  for(const changed of [{...q,profile:'scout'},{...q,session:'other'},
+    {...q,linked:{...q.linked,token:'A'}},{...q,linked:{...q.linked,scope:'stale'}},
+    {...q,linked:{...q.linked,owner:{...q.linked.owner,account:'account-A'}}}])
+    assert.throws(()=>f.chats.viewing(changed),/changed/)
+  f.sources[1].generation='replacement'
+  assert.equal(bound.current(),false)
+  assert.equal(bound.owner('jasper'),undefined)
+  await assert.rejects(bound.http({profile:'default',method:'PUT',path:'/api/plugins/hermes-hq-push/viewing/fixture'}),/changed/)
+  assert.equal(f.calls.length,1)
+  f.chats.close()
 })

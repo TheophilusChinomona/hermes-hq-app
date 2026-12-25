@@ -6,6 +6,82 @@ import { join, resolve, dirname } from 'node:path'
 
 const sdkInfo = (...args) => execFileSync('/usr/bin/xcrun', args, { encoding: 'utf8' }).trim()
 
+// The compiler writes down each intent's constant values, and Apple's processor turns them into the metadata that
+// Shortcuts, Siri and the widget gallery read.
+export function intentSources(scratch, name, files) {
+  const protocols = join(scratch, 'protocols.json')
+  const values = join(scratch, name + '.swiftconstvalues')
+  const sources = join(scratch, 'sources.txt')
+  const list = join(scratch, 'const-values.txt')
+  writeFileSync(
+    protocols,
+    JSON.stringify([
+      'AppIntent',
+      'AppEntity',
+      'AppEnum',
+      'AppShortcut',
+      'AppShortcutsProvider',
+      'EntityQuery',
+      'EntityStringQuery',
+      'AppIntentsPackage',
+      'DynamicOptionsProvider',
+      'TransientAppEntity',
+    ]),
+  )
+  writeFileSync(sources, files.join('\n') + '\n')
+  writeFileSync(list, values + '\n')
+  const flags = [
+    '-emit-const-values-path',
+    values,
+    '-Xfrontend',
+    '-const-gather-protocols-file',
+    '-Xfrontend',
+    protocols,
+  ]
+  return { sources, list, flags }
+}
+export function intentMetadata({ product, name, target, minimum, bundleID, binary, intents }) {
+  const version = sdkInfo('xcodebuild', '-version').match(/Build version (\S+)/)?.[1]
+  if (!version) throw Error('Build the Mac app with Xcode.')
+  const toolchain = resolve(sdkInfo('--find', 'swiftc'), '../../..')
+  execFileSync(
+    '/usr/bin/xcrun',
+    [
+      'appintentsmetadataprocessor',
+      '--output',
+      product,
+      '--module-name',
+      name,
+      '--toolchain-dir',
+      toolchain,
+      '--sdk-root',
+      sdkInfo('--sdk', 'macosx', '--show-sdk-path'),
+      '--xcode-version',
+      version,
+      '--platform-family',
+      'macOS',
+      '--deployment-target',
+      minimum,
+      '--target-triple',
+      target,
+      '--source-file-list',
+      intents.sources,
+      '--swift-const-vals-list',
+      intents.list,
+      '--force',
+      '--deployment-aware-processing',
+      '--no-app-shortcuts-localization',
+      '--bundle-identifier',
+      bundleID,
+      '--binary-file',
+      binary,
+      '--compile-time-extraction',
+    ],
+    { stdio: 'inherit' },
+  )
+  return join(product, 'Metadata.appintents')
+}
+
 // Extract the module's intent definitions during compilation. Metadata lives
 // in the containing app's Resources, alongside the in-process native module.
 export function buildAccess(output, bundleID) {
@@ -30,36 +106,11 @@ export function buildAccess(output, bundleID) {
       .filter((path) => path.endsWith('.swift'))
       .sort()
       .map((path) => join(root, path))
-    const protocols = join(scratch, 'protocols.json')
-    const values = join(scratch, 'HQMacAccess.swiftconstvalues')
-    const sources = join(scratch, 'sources.txt')
-    const list = join(scratch, 'const-values.txt')
-    writeFileSync(
-      protocols,
-      JSON.stringify([
-        'AppIntent',
-        'AppEntity',
-        'AppEnum',
-        'AppShortcut',
-        'AppShortcutsProvider',
-        'EntityQuery',
-        'EntityStringQuery',
-        'AppIntentsPackage',
-        'DynamicOptionsProvider',
-        'TransientAppEntity',
-      ]),
-    )
-    writeFileSync(sources, files.join('\n') + '\n')
-    writeFileSync(list, values + '\n')
+    const intents = intentSources(scratch, 'HQMacAccess', files)
     build(
       'swiftc',
       '-whole-module-optimization',
-      '-emit-const-values-path',
-      values,
-      '-Xfrontend',
-      '-const-gather-protocols-file',
-      '-Xfrontend',
-      protocols,
+      ...intents.flags,
       '-parse-as-library',
       '-O',
       '-target',
@@ -77,44 +128,18 @@ export function buildAccess(output, bundleID) {
       output,
     )
     if (bundleID) {
-      const product = dirname(output)
-      const version = sdkInfo('xcodebuild', '-version').match(/Build version (\S+)/)?.[1]
-      if (!version) throw Error('Build the Mac app with Xcode.')
-      const toolchain = resolve(sdkInfo('--find', 'swiftc'), '../../..')
-      build(
-        'appintentsmetadataprocessor',
-        '--output',
-        product,
-        '--module-name',
-        'HQMacAccess',
-        '--toolchain-dir',
-        toolchain,
-        '--sdk-root',
-        sdkInfo('--sdk', 'macosx', '--show-sdk-path'),
-        '--xcode-version',
-        version,
-        '--platform-family',
-        'macOS',
-        '--deployment-target',
-        '13.0',
-        '--target-triple',
+      const metadata = intentMetadata({
+        product: dirname(output),
+        name: 'HQMacAccess',
         target,
-        '--source-file-list',
-        sources,
-        '--swift-const-vals-list',
-        list,
-        '--force',
-        '--deployment-aware-processing',
-        '--no-app-shortcuts-localization',
-        '--bundle-identifier',
+        minimum: '13.0',
         bundleID,
-        '--binary-file',
-        output,
-        '--compile-time-extraction',
-      )
-      const metadata = join(product, 'Metadata.appintents')
+        binary: output,
+        intents,
+      })
       const body = JSON.parse(readFileSync(join(metadata, 'extract.actionsdata'), 'utf8'))
-      if (Object.keys(body.actions ?? {}).length !== 10 || body.autoShortcuts?.length !== 10)
+      // Ten named Shortcuts, and the reminders intent Siri finds by its schema.
+      if (Object.keys(body.actions ?? {}).length !== 11 || body.autoShortcuts?.length !== 10)
         throw Error('The Mac app did not register every Shortcut action.')
       return metadata
     }

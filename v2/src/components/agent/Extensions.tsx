@@ -120,6 +120,8 @@ export function PluginDetails({ bot, go, protect, invalidate, query }: FeaturePr
       review(undefined)
       edit({})
       invalidate()
+      // More lists the pages of the plugins that are on.
+      window.dispatchEvent(new Event('hq-gbrain-changed'))
       inform(response.restart ? 'Saved. Restart Hermes to load all changes.' : 'Plugin updated in Hermes.')
     })
   return (

@@ -1,0 +1,125 @@
+.claw-dashboard {
+  container: claw-dashboard / inline-size;
+  min-width: 0;
+}
+.claw-dashboard-stage {
+  display: block;
+  position: static;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+}
+.claw-dashboard-stage:modal {
+  position: fixed;
+  inset: 0;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+  overflow: auto;
+  background: var(--surface);
+  padding: calc(var(--control-size) + var(--gap-standard)) var(--inset-panel) var(--inset-panel);
+  container: claw-dashboard / inline-size;
+}
+.claw-dashboard-top,
+.claw-dashboard-tabs,
+.claw-widget > header {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  min-width: 0;
+}
+.claw-dashboard-name {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.claw-dashboard-name small {
+  font-size: var(--type-caption);
+}
+.claw-dashboard-tabs {
+  margin: var(--gap-compact) 0;
+}
+.claw-dashboard-tabs small {
+  margin-left: auto;
+}
+.claw-dashboard-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--gap-standard);
+  align-items: start;
+}
+.claw-dashboard-main {
+  display: grid;
+  gap: var(--gap-standard);
+  min-width: 0;
+}
+.claw-dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: var(--gap-standard);
+}
+.claw-widget,
+.claw-dashboard-side {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-group);
+  background: var(--surface);
+}
+.claw-widget {
+  /* Each card sets its own share of the twelve columns. */
+  --span: 6;
+}
+.claw-widget > header {
+  padding: 8px 8px 8px 14px;
+}
+.claw-widget h3 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--type-control);
+}
+.claw-widget-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--on-solid);
+}
+.claw-widget-note {
+  display: grid;
+  justify-items: center;
+  gap: var(--gap-compact);
+  padding: var(--inset-panel);
+  color: var(--muted);
+  text-align: center;
+}
+.claw-dashboard-side > .agent-pills {
+  display: flex;
+  margin: 10px 14px;
+}
+@container claw-dashboard (min-width: 640px) {
+  .claw-dashboard-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+  .claw-dashboard-grid > .claw-widget {
+    grid-column: span var(--span);
+  }
+  .claw-dashboard-body:has(> aside) {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 38%);
+  }
+  .claw-dashboard-body:has(> aside) .claw-dashboard-grid > .claw-widget {
+    grid-column: 1 / -1;
+  }
+}
+@container claw-dashboard (min-width: 960px) {
+  .claw-dashboard-body:has(> aside) {
+    grid-template-columns: minmax(0, 1fr) 312px;
+  }
+  .claw-dashboard-body:has(> aside) .claw-dashboard-grid > .claw-widget {
+    grid-column: span var(--span);
+  }
+}

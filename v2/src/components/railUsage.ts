@@ -4,7 +4,7 @@ import type {
   SessionStats,
   UsageModel,
 } from '../../vendor/hermes/gateway-contract.generated'
-import { onDemand, providerLimits, type openRouterUsage } from '../shared/usageLimits'
+import { onDemand, providerLimits, seenFromGateway, type SeenRow, type SeenUsage, type openRouterUsage } from '../shared/usageLimits'
 import type { HostInfo, Thread } from '../shared/types'
 import { usageSource, type gatewayStatus } from '../gatewayUsage'
 import { keyFor } from '../shared/identity'
@@ -28,6 +28,8 @@ export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
       plan_usage,
       usage_pending,
       fetch_mode,
+      usage_note,
+      usage_seen,
     }) => ({
       slug,
       name,
@@ -41,12 +43,21 @@ export function usageRows(value: ModelOptionsResult): ModelOptionProvider[] {
       plan_usage,
       usage_pending,
       ...(fetch_mode !== undefined ? { fetch_mode } : {}),
+      ...(typeof usage_note === 'string' ? { usage_note } : {}),
+      ...(usage_seen ? { seen: seenFromGateway(usage_seen) } : {}),
     }))
 }
 
 export const demandLifetime = 15 * 60_000
 // Recheck ordinary readings on a later visit. This is not a polling interval.
 export const visitLifetime = 60_000
+
+// Hermes stops sending a reading after 15 minutes and starts empty after a restart.
+export const seenLifetime = 24 * 60 * 60_000
+// A row for a single login doesn't say which login. Bridge only the moment Hermes needs to read it again.
+export const seenGap = 15_000
+// Hermes 1.1 says when it is still reading. This outlasts the follow-ups to that (pendingDelays).
+export const pendingGap = 40_000
 
 type Reading<T> = { value?: T; at: number; loading: boolean; error?: boolean }
 
@@ -143,6 +154,7 @@ export class ProfileUsage {
   private sessions = new Map<string, SessionReading>()
   private catalogRequest?: Promise<ModelOptionsResult>
   private providerSet = ''
+  private seen = new Map<string, Record<string, SeenUsage>>()
   private lastReset = 0
   warmTries = 0
   statusTries = 0
@@ -178,6 +190,30 @@ export class ProfileUsage {
       for (const session of this.sessions.values()) session.openRouter = new MeterRead()
     }
     return resetDeadline(rows, now)
+  }
+
+  // Keep each login's last reading for a reply that comes back without one.
+  recall(rows: ModelOptionProvider[], now: number): SeenRow[] {
+    return rows.map((row) => {
+      const usage = row.usage
+      const sent = (row as SeenRow).seen
+      if (!usage && !this.seen.has(row.slug)) return row
+      const last = { ...this.seen.get(row.slug) }
+      for (const [id, reading] of Object.entries(sent ?? {})) if (!(last[id]?.at >= reading.at)) last[id] = reading
+      const kept: Record<string, SeenUsage> = {}
+      const recalled: Record<string, SeenUsage> = {}
+      const accounts = usage?.accounts?.length ? usage.accounts.filter(Boolean) : undefined
+      const logins = accounts?.map((a) => ({ id: a.id, windows: a.windows, empty: a.state === 'unknown' }))
+        ?? [{ id: '', windows: usage?.windows, empty: !usage?.last_known && !usage?.unavailable && !onDemand(row) }]
+      for (const { id, windows, empty } of logins) {
+        if (windows?.length) kept[id] = { windows, at: now, until: now + seenLifetime }
+        else if (empty && last[id]) {
+          kept[id] = recalled[id] = id ? last[id] : { ...last[id], until: Math.min(last[id].until, now + (row.usage_pending ? pendingGap : seenGap)) }
+        }
+      }
+      this.seen.set(row.slug, kept)
+      return Object.keys(recalled).length ? { ...row, seen: recalled } : row
+    })
   }
 
   session(sid: string) {

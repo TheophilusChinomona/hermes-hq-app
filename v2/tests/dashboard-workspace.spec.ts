@@ -322,9 +322,12 @@ test('a completed Bot turn offers the requested dashboard in chat and pins it in
   await page.getByRole('button', { name: 'Add 2 to Tiles' }).click({ timeout: 8000 })
   await expect(tiles.locator('.native-tile')).toHaveCount(2)
   expect(server.profiles[0].ui_meta[key].data.pins.map((p: { value: string }) => p.value)).toEqual(files)
-  expect(
-    server.calls.filter((c) => c.method === 'profiles.configure' && c.params.ui_meta?.[key]),
-  ).toHaveLength(1)
+  // Both arrive in one write. Marking each as its own Version 1 follows.
+  type Pin = { value: string; version?: number }
+  const writes = server.calls.filter((c) => c.method === 'profiles.configure' && c.params.ui_meta?.[key])
+    .map((c) => c.params.ui_meta[key].data.pins as Pin[])
+  expect(writes.map((pins) => pins.map((p) => p.value))).toEqual(writes.map(() => files))
+  expect(writes.filter((pins) => pins.every((p) => !p.version))).toHaveLength(1)
 })
 test('a detached dashboard follows preview approvals and stays open while chatting without desktop access', async ({
   hq: { app, page, server, dir },

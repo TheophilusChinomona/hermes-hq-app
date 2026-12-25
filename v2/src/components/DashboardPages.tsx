@@ -5,6 +5,7 @@ import { useHQ, modal } from '../store'
 import { Feedback, Row, Section, useResource } from './ui'
 import { InstallPlugin } from './agent/InstallPlugin'
 import { Refresh, useAction } from './agent/Workspace'
+import { openPluginPage, refreshPluginPages } from '../pluginPages'
 import { AgentSearch } from './agent/Config'
 import { brainPlugin as brain } from '../shared/gbrain'
 const source = 'mrcharlesiv/hermes-hq-plugins/' + brain
@@ -39,13 +40,9 @@ export function DashboardPages({ profile, gbrain = false }: { profile: string; g
     })
   const open = (p: DashboardPage) =>
     action.run(async () => {
-      await window.hq.call('dashboardPages', {
-        action: 'open',
-        profile,
-        name: p.name,
-        revision: p.revision,
-        dark: document.documentElement.dataset.theme === 'dark',
-      })
+      // The window can switch to other Bots with this page, so find them first.
+      await Promise.race([refreshPluginPages(), new Promise((next) => setTimeout(next, 1500))])
+      await openPluginPage(profile, p)
     })
   const enable = () =>
     action.run(async () => {

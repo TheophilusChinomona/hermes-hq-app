@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { installShare, shareDocument } from './build-mac-share.mjs'
+import { installWidgets } from './build-mac-widgets.mjs'
 import { buildAccess } from './build-mac-access.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -160,6 +161,8 @@ async function main() {
     execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/TerminalUnlock.swift'), '-o', unlock])
     const words = join(temp, 'HQLiveWords')
     execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/LiveWords.swift'), '-o', words])
+    const maps = join(temp, 'HQMapPicture')
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/MapPicture.swift'), '-o', maps])
     const access = join(temp, 'HQMacAccess.node')
     const actions = buildAccess(access, bundleID)
     const reminders = join(temp, 'HQReminders.node')
@@ -194,12 +197,14 @@ async function main() {
         : undefined,
       appCategoryType: 'public.app-category.productivity',
       icon,
-      extraResource: [unlock, reminders, words, access, actions, join(root, 'assets/HermesHQScreenSetup.zip')],
+      extraResource: [unlock, reminders, words, maps, access, actions, join(root, 'assets/HermesHQScreenSetup.zip')],
       asar: { unpack: '**/tile-tools.cjs' },
       prune: false,
       darwinDarkModeSupport: true,
       extendInfo: {
         ...shareDocument(bundleID),
+        // A chat suggested by Siri opens in HQ.
+        NSUserActivityTypes: ['INSendMessageIntent'],
         CFBundleURLTypes: [{ CFBundleURLName: bundleID + '.connect', CFBundleURLSchemes: ['hermes'] }],
         NSAppleEventsUsageDescription: 'Control Music with your Device Access choices or open an email draft with attachments in Mail for review.',
         NSContactsUsageDescription: 'Look up contacts for Bots using only the fields enabled in Device Access.',
@@ -213,6 +218,8 @@ async function main() {
         NSLocalNetworkUsageDescription: 'HQ discovers and connects to Hermes and OpenClaw gateways on your local network or Tailscale.',
         NSBonjourServices: ['_openclaw-gw._tcp'],
         NSSpeechRecognitionUsageDescription: 'Show live words during dictation, voice memos and voice chat on this Mac.',
+        NSCameraUsageDescription: 'Take a photo for a message when you choose Camera.',
+        NSCameraUseContinuityCameraDeviceType: true,
         NSMicrophoneUsageDescription:
           'Use the microphone for dictation and voice conversations with your Hermes Bots.',
         NSHighResolutionCapable: true,
@@ -225,6 +232,7 @@ async function main() {
         stdio: 'inherit',
       })
     }
+    installWidgets({ bundle, bundleID, productName, version, temp, signer: preview ? signer : undefined })
     installShare({ bundle, bundleID, productName, version, icon, temp, signer: preview ? signer : undefined })
     if (!preview && process.argv.includes('--workspace')) {
       const helper = localV2 ? 'HQ Bot 2 Local Workspace.app' : 'HQ Workspace.app'

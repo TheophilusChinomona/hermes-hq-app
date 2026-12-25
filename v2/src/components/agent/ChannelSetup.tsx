@@ -17,7 +17,7 @@ export function ChannelSetup({
   platform: string
   disabled: boolean
   revision?: string
-  done: () => void
+  done: (restart: boolean) => void
 }) {
   const readOnly = useHQ((s) => s.host?.readOnly)
   const [recipient, address] = useState('')
@@ -190,7 +190,7 @@ export function ChannelSetup({
                         })
                         set(undefined)
                         toast(result.message)
-                        done()
+                        done(!!result.restart)
                       })
                     }
                   >

@@ -1,0 +1,72 @@
+.user-content.folded {
+  max-height: calc(10lh + 2px);
+  overflow: hidden;
+}
+.text-toggle {
+  display: block;
+  margin-top: 4px;
+  background: none;
+  color: inherit;
+  font-size: var(--type-caption);
+  font-weight: 600;
+}
+.text-toggle:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.code-block pre.folded {
+  max-height: 120px;
+  overflow: hidden;
+  mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+}
+.code-block pre.unfolded {
+  max-height: max(120px, 40vh);
+  overflow: auto;
+}
+.code-block > .code-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 11px;
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.markdown blockquote.markdown-alert,
+.typed-markdown blockquote.markdown-alert {
+  --alert: var(--blue);
+  padding: 8px 11px;
+  border-left: 3px solid var(--alert);
+  border-radius: var(--radius-small);
+  background: var(--shade-soft);
+  color: inherit;
+}
+.markdown-alert > :not(:first-child) {
+  margin-top: 6px;
+}
+.markdown-alert > .alert-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--alert);
+  font-size: var(--type-control);
+  font-weight: 600;
+}
+.markdown-alert[data-alert='tip'] {
+  --alert: var(--syntax-string);
+}
+.markdown-alert[data-alert='important'] {
+  --alert: var(--syntax-title);
+}
+.markdown-alert[data-alert='warning'] {
+  --alert: var(--syntax-number);
+}
+.markdown-alert[data-alert='caution'] {
+  --alert: var(--danger);
+}
+.typed-markdown blockquote.markdown-alert,
+.typed-markdown .markdown-alert > .alert-title {
+  border-color: currentColor;
+  color: inherit;
+}

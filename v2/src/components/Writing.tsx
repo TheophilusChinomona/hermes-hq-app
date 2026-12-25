@@ -1,6 +1,6 @@
 import { uiText } from '../shared/localization'
-import { useState } from 'react'
-import { Copy, Pencil, Plus, Star, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowDown, ArrowUp, Copy, MoreHorizontal, Pencil, Plus, Star, TextCursorInput, Trash2 } from 'lucide-react'
 import {
   current,
   discardFailed,
@@ -18,7 +18,9 @@ import {
   type Preferences,
 } from '../store'
 import type { RecoveryItem } from '../shared/types'
-import { Button, Dialog, Feedback, Section, Row, copy, useResource } from './ui'
+import { deletePrompt, inOrder, movePrompt, promptTitle, restorePrompt, storePrompt, type DeletedPrompt } from '../shared/promptLibrary'
+import { anchor, Button, Dialog, Feedback, keyboardContext, Menu, menuGroups, Section, Row, copy, useResource, type Action, type MenuPoint } from './ui'
+import './sessions.css'
 import './writing.css'
 
 type Snippet = Preferences['snippets'][number]
@@ -28,6 +30,15 @@ export function Snippets() {
   const [query, search] = useState('')
   const [edit, change] = useState<Snippet>()
   const [confirm, ask] = useState<'discard' | 'remove'>()
+  const [menu, openMenu] = useState<{ id: string; at: MenuPoint }>()
+  const [gone, offerUndo] = useState<DeletedPrompt>()
+  const [dragged, drag] = useState<string>()
+  const [over, hover] = useState<string>()
+  useEffect(() => {
+    if (!gone) return
+    const timer = setTimeout(() => offerUndo(undefined), 8000)
+    return () => clearTimeout(timer)
+  }, [gone])
   const previous = snippets.find((r) => r.id === edit?.id)
   const dirty = edit && (edit.text !== (previous?.text || '') || edit.title !== (previous?.title || ''))
   const back = () => {
@@ -47,12 +58,43 @@ export function Snippets() {
       setDraft([t.draft, text].filter(Boolean).join('\n\n'), key)
     })
   }
-  const visible = snippets
-    .filter((s) => (s.title + ' ' + s.text).toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite))
+  const ordered = inOrder(snippets)
+  const visible = ordered.filter((s) => (s.title + ' ' + s.text).toLowerCase().includes(query.trim().toLowerCase()))
+  function remove(id: string) {
+    const next = deletePrompt(get().prefs.snippets, id)
+    if (!next.gone) return
+    pref({ snippets: next.list })
+    offerUndo(next.gone)
+  }
+  const place = (id: string, target?: string) => {
+    if (target) pref({ snippets: movePrompt(get().prefs.snippets, id, target) })
+  }
+  const lane = (id: string) => {
+    const mine = ordered.filter((s) => !!s.favorite === !!ordered.find((r) => r.id === id)?.favorite)
+    const index = mine.findIndex((s) => s.id === id)
+    return { above: mine[index - 1]?.id, below: mine[index + 1]?.id }
+  }
+  function actions(id: string): Action[] {
+    const s = snippets.find((r) => r.id === id)
+    if (!s) return []
+    const { above, below } = lane(id)
+    return menuGroups(
+      [
+        { label: uiText('Put in Message Box'), icon: TextCursorInput, action: () => insert(s.text) },
+        { label: uiText('Edit…'), icon: Pencil, action: () => change(s) },
+        { label: uiText('Copy'), icon: Copy, action: () => void copy(s.text) },
+      ],
+      // Moving a prompt past ones a search hides would look like nothing happened.
+      query ? [] : [
+        { label: uiText('Move up'), icon: ArrowUp, disabled: !above, action: () => place(id, above) },
+        { label: uiText('Move down'), icon: ArrowDown, disabled: !below, action: () => place(id, below) },
+      ],
+      [{ label: uiText('Delete'), icon: Trash2, danger: true, action: () => remove(id) }],
+    )
+  }
   function save() {
-    if (!edit?.text.trim() || !edit.title.trim()) return
-    pref({ snippets: [{ ...edit, updated:Date.now(),title: edit.title.trim() }, ...snippets.filter((s) => s.id !== edit.id)] })
+    if (!edit?.text.trim()) return
+    pref({ snippets: storePrompt(get().prefs.snippets, { ...edit, updated:Date.now(),title: edit.title.trim() }) })
     change(undefined)
     search('')
   }
@@ -70,7 +112,7 @@ export function Snippets() {
             <button
               className="primary"
               onClick={() => {
-                if (confirm === 'remove') pref({ snippets: snippets.filter((s) => s.id !== edit?.id) })
+                if (confirm === 'remove' && edit) remove(edit.id)
                 ask(undefined)
                 change(undefined)
               }}
@@ -84,7 +126,7 @@ export function Snippets() {
             <button className="secondary" onClick={back}>
               {uiText("Cancel")}
             </button>
-            <button className="primary" disabled={!edit.title.trim() || !edit.text.trim()} onClick={save}>
+            <button className="primary" disabled={!edit.text.trim()} onClick={save}>
               Save prompt
             </button>
           </>
@@ -156,15 +198,35 @@ export function Snippets() {
             )}
             {!!visible.length && (
               <Section>
-                {visible.map((s) => (
-                  <Row
+                {visible.map((s) => {
+                  const title = promptTitle(s)
+                  const from = visible.findIndex((r) => r.id === dragged)
+                  const same = from >= 0 && !!visible[from].favorite === !!s.favorite
+                  return <div
+                    className="prompt-row"
                     key={s.id}
+                    draggable={!query}
+                    data-drop={over === s.id && same && dragged !== s.id ? (from < visible.indexOf(s) ? 'after' : 'before') : undefined}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-hq-prompt', s.id)
+                      e.dataTransfer.effectAllowed = 'move'
+                      drag(s.id)
+                    }}
+                    onDragOver={(e) => { if (same) { e.preventDefault(); hover(s.id) } }}
+                    onDragEnd={() => { drag(undefined); hover(undefined) }}
+                    onDrop={(e) => {
+                      if (same) { e.preventDefault(); place(dragged!, s.id) }
+                      drag(undefined)
+                      hover(undefined)
+                    }}
+                  >
+                  <Row
                     right={
                       <>
                         <Button
                           icon={Star}
                           size={16}
-                          label={'Favorite ' + s.title}
+                          label={'Favorite ' + title}
                           aria-pressed={!!s.favorite}
                           onClick={() =>
                             pref({
@@ -174,25 +236,40 @@ export function Snippets() {
                             })
                           }
                         />
-                        <Button icon={Pencil} size={16} label={'Edit ' + s.title} onClick={() => change(s)} />
+                        <Button icon={Pencil} size={16} label={'Edit ' + title} onClick={() => change(s)} />
+                        <Button icon={MoreHorizontal} size={16} label={uiText('Actions for %@').replace('%@', () => title)} aria-haspopup="menu"
+                          aria-expanded={menu?.id === s.id} onClick={(e) => openMenu({ id: s.id, at: anchor(e, false, true) })} />
                       </>
                     }
                   >
                     <button
                       className="snippet-choice"
-                      aria-label={'Insert ' + s.title}
+                      aria-label={'Insert ' + title}
                       onClick={() => insert(s.text)}
+                      onKeyDown={keyboardContext}
+                      onContextMenu={(e) => { e.preventDefault(); openMenu({ id: s.id, at: { x: e.clientX, y: e.clientY } }) }}
                     >
-                      <span className="ellipsis">{s.title}</span>
+                      <span className="ellipsis">{title}</span>
                       <small className="ellipsis">{s.text}</small>
                     </button>
                   </Row>
-                ))}
+                  </div>
+                })}
               </Section>
             )}
           </>
         )}
       </div>
+      {menu && <Menu at={menu.at} items={actions(menu.id)} close={() => openMenu(undefined)} />}
+      {gone && (
+        <div className="toast session-undo" role="status">
+          <span>{uiText('Deleted “%@”').replace('%@', () => promptTitle(gone.prompt))}</span>
+          <button className="secondary" onClick={() => {
+            pref({ snippets: restorePrompt(get().prefs.snippets, gone) })
+            offerUndo(undefined)
+          }}>{uiText('Undo')}</button>
+        </div>
+      )}
     </Dialog>
   )
 }

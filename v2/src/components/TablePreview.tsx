@@ -1,10 +1,11 @@
 import { uiText } from '../shared/localization'
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { moveCell, orderedRows, type Grid, type Sort } from './tableGrid'
 import { Copy } from 'lucide-react'
 import { parseTable, tableText } from '../shared/delimited'
 import { readSheets, type Sheet } from '../shared/workbook'
 import { searchText } from '../shared/searchText'
+import { codeLanguage, colorable } from '../shared/codeFiles'
 import { Button, copy, Feedback, highlightMatch, useResource } from './ui'
 
 export function WorkbookPreview({ data }: { data: string }) {
@@ -33,10 +34,25 @@ export function TablePreview({ name, text }: { name: string; text: string }) {
         <button className="secondary" onClick={() => void copy(text)}>
           {uiText("Copy text")}
         </button>
-        <pre>{text}</pre>
+        <CodeText name={name} text={text} />
       </>
     )
   return <FileTable table={data} text={text} />
+}
+
+// The words show at once. A code file takes its colours a moment later.
+function CodeText({ name, text }: { name: string; text: string }) {
+  const [colors, show] = useState<{ name: string; text: string; html?: string }>()
+  useEffect(() => {
+    if (!codeLanguage(name) || !colorable(text)) return
+    let active = true
+    void import('./codeColors')
+      .then(({ colored }) => { if (active) show({ name, text, html: colored(name, text) }) })
+      .catch(() => {}) // Plain text is still the whole file.
+    return () => { active = false }
+  }, [name, text])
+  const html = colors?.name === name && colors.text === text ? colors.html : undefined
+  return <pre className="code-file">{html ? <code dangerouslySetInnerHTML={{ __html: html }} /> : <code>{text}</code>}</pre>
 }
 
 type GridProps = {

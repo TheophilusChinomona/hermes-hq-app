@@ -1,0 +1,508 @@
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index 7afd52c..5d3c728 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -4636,7 +4636,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         #if targetEnvironment(macCatalyst)
+         return nil
+         #else
+-        return openClawCrumb()
++        var crumb = openClawCrumb()
++        // A chat with someone on Telegram, WhatsApp…: a reply here goes there, so the bar says so ("Telegram · Robin").
++        if let shown = crumb, !shown.isMain, let source = (session as? LiveChatSession)?.sessionSource, ChatSource.isMessaging(source) {
++            crumb?.chat = ChatSource.label(source) + " · " + shown.chat
++        }
++        return crumb
+         #endif
+     }
+ 
+diff --git a/App/OpenClaw/OpenClawChannelsView.swift b/App/OpenClaw/OpenClawChannelsView.swift
+index f7d9744..960e55f 100644
+--- a/App/OpenClaw/OpenClawChannelsView.swift
++++ b/App/OpenClaw/OpenClawChannelsView.swift
+@@ -750,7 +750,7 @@ struct OpenClawChannelStateWord: View {
+     }
+ }
+ 
+-/// A service's square tile: two letters on the service's own colour (no brand logos are bundled). The colours are
++/// A service's square tile: its mark, or two letters on the service's own colour. The colours are
+ /// iOS's own, not the theme's: a tile names a service, and the theme's accent or red on it read as an error.
+ struct OpenClawChannelTile: View {
+     var id: String
+@@ -793,9 +793,19 @@ struct OpenClawChannelTile: View {
+         return Color(uiColor: Self.others[sum % Self.others.count])
+     }
+ 
++    /// The service's own mark, the one its chats wear in Sessions; nil for one the app has no mark for.
++    private var marked: String? {
++        guard !plus, ChatSource.isMessaging(id) else { return nil }
++        return id
++    }
++
+     var body: some View {
++        if let marked { PlatformMark(source: marked, size: dp(size)) } else { letters }
++    }
++
++    private var letters: some View {
+         let shape = RoundedRectangle(cornerRadius: OCLook.radius(.small), style: .continuous)
+-        Text(code)
++        return Text(code)
+             .font(plus ? Font.hq(.body, weight: .medium) : Font.hqSystem(.caption2, design: .monospaced, weight: .bold))
+             .foregroundStyle(plus ? Color.hqLabel2 : Color.white)
+             .frame(width: dp(size), height: dp(size))
+diff --git a/App/Sessions/PhoneSessions.swift b/App/Sessions/PhoneSessions.swift
+index 9147574..ef6a3e8 100644
+--- a/App/Sessions/PhoneSessions.swift
++++ b/App/Sessions/PhoneSessions.swift
+@@ -84,6 +84,25 @@ struct PhoneSessionRow: View {
+     let detail: Set<SessionRowDetail>
+     let pinned: Bool
+     let faces: Bool
++    /// The one Main chat of an OpenClaw gateway with a single bot.
++    var hero = false
++    /// Several bots share this list, so a channel's row still shows whose it is.
++    var showsOwner = false
++
++    /// A chat with someone on Telegram, WhatsApp…: the channel stands in for the face, which every row would repeat.
++    private var channel: String? {
++        guard session.openClawZone == "messages" || session.openClawZone == "groups", let origin = session.origin,
++              ChatSource.isMessaging(origin) else { return nil }
++        return origin
++    }
++
++    /// Where an OpenClaw coding chat works: "site ⎇ order-form".
++    private var place: String? {
++        guard session.openClawZone == "coding" else { return nil }
++        let branch = session.branch.map { "⎇ " + SessionRowView.branchShown($0) }
++        let words = [session.openClawRepo, branch].compactMap { $0 }.joined(separator: " ")
++        return words.isEmpty ? nil : words
++    }
+ 
+     private var state: (String, Color)? {
+         if let pending = session.pending {
+@@ -105,14 +124,25 @@ struct PhoneSessionRow: View {
+         return words == title ? "" : words
+     }
+ 
+-    private var portrait: some View {
++    @ViewBuilder private var portrait: some View {
++        let size = Theme.isDesktop ? DesktopRows.face : SessionListMetrics.face
++        if let channel {
++            PlatformMark(source: channel, size: size - 2)
++                .frame(width: size, height: size)
++                .overlay(alignment: .bottomTrailing) {
++                    if showsOwner { HeadImage(raw: head, profile: session.profile, accountId: accountId, size: size * 0.48).offset(x: 4, y: 3) }
++                }
++        } else { face }
++    }
++
++    private var face: some View {
+         HeadImage(raw: head, profile: session.profile, accountId: accountId, size: Theme.isDesktop ? DesktopRows.face : SessionListMetrics.face,
+                   working: session.isRunning, moods: session.isRunning)
+     }
+ 
+     private var chatTitle: some View {
+         HStack(spacing: 4) {
+-            if let origin = session.origin { PlatformMark(source: origin) }
++            if let origin = session.origin, channel == nil || !faces { PlatformMark(source: origin) }
+             Text(title).lineLimit(1)
+             if let color = session.color {
+                 Circle().fill(Color(uiColor: SessionsOrganizer.uiColor(color))).frame(width: 8, height: 8)
+@@ -125,6 +155,13 @@ struct PhoneSessionRow: View {
+     }
+ 
+     var body: some View {
++        if hero {
++            ClawMainCard(session: session, owner: owner, head: head, title: title,
++                         time: SessionRowWords.trailing(session, detail: detail, time: time) ?? "", state: state, preview: preview)
++        } else { row }
++    }
++
++    @ViewBuilder private var row: some View {
+         let compact = Theme.shared.state.appliedDensity == .compact
+         let height = Theme.isDesktop ? DesktopRows.height : SessionListMetrics.height
+         HStack(spacing: compact ? 8 : 10) {
+@@ -138,7 +175,7 @@ struct PhoneSessionRow: View {
+                     }
+                 }
+                 let line = preview
+-                if state != nil || !line.isEmpty || !faces || accountId != nil {
++                if state != nil || !line.isEmpty || !faces || accountId != nil || place != nil {
+                     HStack(spacing: 4) {
+                         if !faces || accountId != nil {
+                             Text(owner)
+@@ -146,6 +183,10 @@ struct PhoneSessionRow: View {
+                         }
+                         if let state {
+                             Text(state.0).fontWeight(.medium).foregroundStyle(state.1)
++                            if !line.isEmpty || place != nil { Text("·") }
++                        }
++                        if let place {
++                            Text(place).fontWeight(.medium).layoutPriority(1)
+                             if !line.isEmpty { Text("·") }
+                         }
+                         if !line.isEmpty { Text(line) }
+diff --git a/App/Sessions/PlatformMark.swift b/App/Sessions/PlatformMark.swift
+index 43bb280..6eb8966 100644
+--- a/App/Sessions/PlatformMark.swift
++++ b/App/Sessions/PlatformMark.swift
+@@ -13,7 +13,11 @@ struct PlatformMark: View {
+         let value = ChatSource.mark(source).color
+         // Matrix's mark is black: it reads as the label colour instead (white in dark mode).
+         if value == 0x000000 { return Color.hqLabel }
+-        return Color(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
++        let parts = [16, 8, 0].map { Double((value >> $0) & 0xFF) / 255 }
++        // Slack's aubergine disappears on a dark page: a mark that dark is drawn in a lighter tint of itself there.
++        let light = 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
++        let lift = scheme == .dark && light < 0.2 ? 0.55 : 0
++        return Color(red: parts[0] + (1 - parts[0]) * lift, green: parts[1] + (1 - parts[1]) * lift, blue: parts[2] + (1 - parts[2]) * lift)
+     }
+ 
+     var body: some View {
+diff --git a/App/Sessions/SessionRowViews.swift b/App/Sessions/SessionRowViews.swift
+index 079ecce..6e93f12 100644
+--- a/App/Sessions/SessionRowViews.swift
++++ b/App/Sessions/SessionRowViews.swift
+@@ -63,6 +63,8 @@ struct SessionRowView: View {
+     /// or waits on you). `faces`: Show › Bot Faces (the cards' rows follow it too).
+     var fresh: Fresh? = nil
+     var faces = true
++    /// [openclaw-sessions] The only Main chat of an OpenClaw gateway: a card with its last words (`ClawMainCard`).
++    var hero = false
+     /// Group By Recent is on: a card chat follows its Preview (`previewLine`); the other groupings' cards keep one line.
+     var recentLayout = false
+     var codingProject = false
+@@ -217,9 +219,10 @@ struct SessionRowView: View {
+     }
+ 
+     @ViewBuilder private var rowBody: some View {
+-        if phoneRow {
++        if phoneRow || hero {
+             PhoneSessionRow(session: session, owner: gatewayTag.map { ownerName + " · " + $0 } ?? ownerName, accountId: accountId, head: ownerHead, title: displayTitle,
+-                            time: time, detail: detail, pinned: fresh == .pinned || compact, faces: faces)
++                            time: time, detail: detail, pinned: fresh == .pinned || compact, faces: faces, hero: hero,
++                            showsOwner: showOwnerInline)
+                 .rowArc(showsArc)
+                 .accessibilityElement(children: .ignore)
+                 .accessibilityLabel(accessibilityText)
+@@ -1432,9 +1435,9 @@ struct SessionDateHeaderView: View {
+             // [project-cards] A card spans the list (its own insets) with a gap above and below it (none under "Projects");
+             // closed projects, rows on the page, stand as close as Pinned's.
+             // [soft-cards] On a card a group's name starts where the rows' column does, as "Projects" does.
+-            .padding(.leading, summary == nil ? Self.captionLead : 0)
+-            .padding(.trailing, summary == nil ? (quiet == nil ? ProjectCard.gutter - 4 : ProjectCard.pageTrailing) : 0)
+-            .padding(.top, quiet == nil ? topGap : Self.quietBreak)
++            .padding(.leading, quiet?.detail != nil ? 20 : summary == nil ? Self.captionLead : 0)
++            .padding(.trailing, summary == nil ? (quiet == nil ? ProjectCard.gutter - 4 : quiet?.detail != nil ? 20 : ProjectCard.pageTrailing) : 0)
++            .padding(.top, quiet == nil ? topGap : quiet?.detail != nil ? 0 : Self.quietBreak)
+     }
+ 
+     /// [openclaw-chats] The room over the job runs' line: less than a caption's break, it is the list's foot.
+@@ -1442,7 +1445,38 @@ struct SessionDateHeaderView: View {
+ 
+     /// [openclaw-chats] The job runs' one line: a clock on a small tile (outlined in the OpenClaw Look, a soft grey tile
+     /// in Native), its words in the second ink, the fold arrow, and the newest run's time on the far right.
+-    private func quietRow(_ quiet: SessionQuietLine) -> some View {
++    @ViewBuilder private func quietRow(_ quiet: SessionQuietLine) -> some View {
++        if let detail = quiet.detail { foldedRow(quiet, detail) } else { quietLine(quiet) }
++    }
++
++    /// [openclaw-sessions] As tall as the chats' own rows and in their columns, so a page of folds reads as a list.
++    private func foldedRow(_ quiet: SessionQuietLine, _ detail: String) -> some View {
++        HStack(spacing: Density.compact ? 8 : 10) {
++            ClawTile(symbol: quiet.symbol)
++            VStack(alignment: .leading, spacing: Density.compact ? 2 : 3) {
++                HStack(spacing: 6) {
++                    Text(title).font(Font.hq(SessionListMetrics.title, weight: .medium)).foregroundStyle(Color.hqLabel).lineLimit(1)
++                    if let count = quiet.count {
++                        Text("\(count)").font(Font.hq(.footnote)).foregroundStyle(Color.hqLabel2).monospacedDigit()
++                    }
++                    caret(fold?.collapsed ?? true)
++                    Spacer(minLength: 4)
++                    // Accessibility sizes give the section's name the whole line; the time leads the one below.
++                    if !quiet.time.isEmpty, !typeSize.isAccessibilitySize {
++                        Text(quiet.time).font(Font.hq(.caption)).foregroundStyle(Color.hqLabel2).fixedSize()
++                    }
++                }
++                Text(typeSize.isAccessibilitySize && !quiet.time.isEmpty ? quiet.time + " · " + detail : detail).font(Font.hq(SessionListMetrics.detail)).foregroundStyle(Color.hqLabel2).lineLimit(1)
++            }
++        }
++        .overlay(alignment: .leading) {
++            if quiet.unread > 0 { Circle().fill(Color.hqTint).frame(width: 8, height: 8).offset(x: -13).accessibilityHidden(true) }
++        }
++        .frame(minHeight: max(44, SessionListMetrics.height), alignment: .leading)
++        .geometryGroup()
++    }
++
++    private func quietLine(_ quiet: SessionQuietLine) -> some View {
+         let side = ProjectCard.face
+         let radius: CGFloat = desk ? dp(6) : dp(8)
+         // [openclaw-chats] Its words start where the Recent rows' titles above it do (the tile keeps the face column).
+@@ -1751,6 +1785,10 @@ struct SessionDateHeaderView: View {
+ struct SessionQuietLine {
+     var symbol: String
+     var time: String
++    /// [openclaw-sessions] A folded section on iPhone and iPad says what its newest chat is, under its name.
++    var detail: String? = nil
++    var count: Int? = nil
++    var unread = 0
+ }
+ 
+ /// [openclaw-chats] "Manage sessions": the Mac list's last row on an OpenClaw gateway, the way into the sessions table
+diff --git a/App/Sessions/SessionsViewController.swift b/App/Sessions/SessionsViewController.swift
+index 1d8abd3..cddd232 100644
+--- a/App/Sessions/SessionsViewController.swift
++++ b/App/Sessions/SessionsViewController.swift
+@@ -135,6 +135,9 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+     var showArchived: Bool { store?.view.showArchived ?? false }
+     // [sessions-m9] The fixed header (chips, strip), and the Filter menu's end row as it was when the menu opened.
+     private let headerModel = SessionsHeaderModel()
++    private let footModel = ClawSessionsFootModel()       // [openclaw-sessions]
++    private var footPlaces: [ClawSessionsFootModel.Place] = []
++    private var lastFootSign = ""
+     /// [compact-project-header] The open coding project's Git facts, kept across the header cell's redraws.
+     private var projectCheckout: ProjectCheckout?
+     private var headerHost: UIHostingController<SessionsHeaderView>?
+@@ -824,6 +827,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+                 if let self, !self.searching,
+                    indexPath.section < self.groups.count,
+                    self.groups[indexPath.section].id == SessionListPipeline.openClawMainId,
++                   self.heroKey == nil,
+                    indexPath.section + 1 < self.groups.count,
+                    indexPath.item == self.groups[indexPath.section].sessions.count - 1 {
+                     separator.bottomSeparatorVisibility = .visible
+@@ -975,10 +979,11 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             let onProjectPage = self.isProjectPage
+             // Share the row, while keeping OpenClaw’s Active/Archived switch and group cards.
+             let phoneRow = scoped != nil || self.phoneList || (isOpenClaw && PhoneDock.enabled && card == nil)
++            let heroKey = self.heroKey
+             let row = UIHostingConfiguration {
+                 SessionRowView(session: session, phoneRow: phoneRow, ownerName: owner.name, ownerHead: owner.head,
+                                time: time, accountId: scoped?.accountId, gatewayTag: scoped?.gatewayTitle, busy: busy, detail: detail, muted: muted,
+-                               origin: origin, compact: compact, shortPreview: short, card: card, fresh: fresh, faces: faces,
++                               origin: origin, compact: compact, shortPreview: short, card: card, fresh: fresh, faces: faces, hero: id == heroKey,
+                                recentLayout: self.freshLayout || self.projectLayout, codingProject: coding, onProjectPage: onProjectPage,
+                                branchLead: branchLead,
+                                nested: nested, nestedLast: nestedLast, pinnedPile: pinnedPile,
+@@ -1258,6 +1263,17 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+                 cell.backgroundConfiguration = background
+             }
+         }
++        // [openclaw-sessions] What a short list has under it. Its own buttons answer the taps.
++        let footRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, _ in
++            guard let self else { return }
++            let model = self.footModel, places = self.footPlaces
++            cell.contentConfiguration = UIHostingConfiguration {
++                ClawSessionsFoot(model: model, places: places, onJobs: { [weak self] in self?.openFootJobs() },
++                                 onPlace: { [weak self] in self?.openFoot($0) })
++            }.hqMargins().margins(.all, 0).minSize(height: 0)
++            cell.accessibilityIdentifier = "sessions.foot"
++            cell.backgroundConfiguration = .clear()
++        }
+         let matchRegistration = UICollectionView.CellRegistration<UICollectionViewListCell, String> { [weak self] cell, _, id in
+             guard let entry = self?.matchingProjects[id] else { return }
+             let look = self?.store?.projectLook(entry.key) ?? ProjectLook()
+@@ -1293,6 +1309,8 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+                 cell = collectionView.dequeueConfiguredReusableCell(using: appsRegistration, for: indexPath, item: id)
+             } else if id == Self.pageKey {
+                 cell = collectionView.dequeueConfiguredReusableCell(using: pageRegistration, for: indexPath, item: id)
++            } else if id == Self.footKey {
++                cell = collectionView.dequeueConfiguredReusableCell(using: footRegistration, for: indexPath, item: id)
+             } else if id == Self.manageKey {
+                 cell = collectionView.dequeueConfiguredReusableCell(using: manageRegistration, for: indexPath, item: id)
+             } else if Self.groupId(moreKey: id) != nil {
+@@ -1446,8 +1464,13 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             : nil
+         let mark = pageSection ? SessionListPipeline.pageSectionState(id) : nil
+         // [openclaw-chats] The job runs' one quiet line: a clock, "3 automation sessions", the newest run's time.
+-        let quiet: SessionQuietLine? = !searching && id == SessionListPipeline.openClawAutomationsId
+-            ? SessionQuietLine(symbol: "clock", time: ListTime.string(group.newest)) : nil
++        // [openclaw-sessions] On iPhone and iPad any folded section is such a line, with its newest chat under its name.
++        let folded = !searching && !DeviceWord.isMac && group.collapsed ? ClawTile.symbol(id) : nil
++        let quiet: SessionQuietLine? = folded.map {
++            SessionQuietLine(symbol: $0, time: ListTime.string(group.newest), detail: group.latestTitle,
++                             count: id == SessionListPipeline.openClawAutomationsId ? nil : group.total, unread: group.unread)
++        } ?? (!searching && id == SessionListPipeline.openClawAutomationsId
++            ? SessionQuietLine(symbol: "clock", time: ListTime.string(group.newest)) : nil)
+         let tally = (summary == nil && quiet == nil && badge == nil && !searching && group.total > 0) ? group.total : nil
+         let signature = HeaderSignature(
+             section: section,
+@@ -1460,7 +1483,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             caption: caption,
+             firstProject: firstProject,
+             firstOwnGroup: firstOwnGroup,
+-            quietTime: quiet?.time,
++            quietTime: quiet.map { $0.time + "|" + ($0.detail ?? "") + "|\($0.unread)" },
+             projectsCount: projectsCount,
+             hasNewChat: onNewChat != nil,
+             hasLook: onLook != nil,
+@@ -2197,6 +2220,52 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+     /// [openclaw-chats] The Mac list's last row on an OpenClaw gateway ("Manage sessions"), and its section's group id.
+     static let manageKey = "\u{1F}manage-sessions"
+     static let manageGroupId = "oc-manage"
++    /// [openclaw-sessions] The iPhone's and iPad's last row under a short list: what runs next, and places to go.
++    static let footKey = "\u{1F}claw-foot"
++    static let footGroupId = "oc-foot"
++
++    /// The gateway's one Main chat, drawn as a card. Several bots' stay plain rows, so the list isn't pushed down.
++    private var heroKey: String? {
++        guard !searching, !DeviceWord.isMac, services.account?.isOpenClaw == true, store?.statusChip == nil,
++              let main = groups.first(where: { $0.id == SessionListPipeline.openClawMainId }), main.sessions.count == 1 else { return nil }
++        return main.sessions.first.map(Self.key)
++    }
++
++    /// Whether the plain Active list is shown, with nothing narrowing it, and what goes under it.
++    private func addFoot() {
++        footPlaces = []
++        guard !DeviceWord.isMac, let app = services as? AppModel, let client = app.client, let store, store.loadState == .ready,
++              store.statusChip == nil, store.botFilter == nil, !groups.isEmpty, !(filterStateNow().map(SessionFilterWords.filtersActive) ?? false),
++              ClawSessionsFootModel.isShort(rows: groups.reduce(0) { $0 + $1.sessions.count }, folded: groups.filter(\.collapsed).count)
++        else { return }
++        footModel.changed = { [weak self] in self?.reload(animated: false) }
++        footModel.refresh(client)
++        footPlaces = ClawSessionsFootModel.places(
++            handshake: client.openClawHandshakeInfo ?? .empty, canChat: organizer != nil && !store.readOnlyGateway,
++            hasMessages: groups.contains { $0.id == SessionListPipeline.openClawMessagesId },
++            hasJobs: !footModel.loaded || !footModel.jobs.isEmpty)
++        if !footPlaces.isEmpty || !footModel.jobs.isEmpty { groups.append(SessionGroup(id: Self.footGroupId, title: "", sessions: [])) }
++    }
++
++    private func openFootJobs() {
++        Haptics.play(.selection)
++        (tabBarController as? MainTabController)?.showJobsPage()
++    }
++
++    private func openFoot(_ place: ClawSessionsFootModel.Place) {
++        let page: String
++        switch place {
++        case .chat: return composeSession()
++        case .automate: return openFootJobs()
++        case .channels: page = "openclaw:channels"
++        case .skills: page = "openclaw:skills"
++        case .memory: page = "openclaw:memory"
++        }
++        guard let app = services as? AppModel, let screen = SettingsNavigator.openClawPage(page, app: app) else { return }
++        Haptics.play(.selection)
++        screen.navigationItem.largeTitleDisplayMode = .never
++        navigationController?.pushViewController(screen, animated: true)
++    }
+ 
+     /// Other Apps: a page with a section per platform; its rows open and act as the list's rows do.
+     func openOtherApps() {
+@@ -2379,6 +2448,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+                organizer != nil {
+                 groups.append(SessionGroup(id: Self.manageGroupId, title: "", sessions: []))
+             }
++            if isOpenClaw { addFoot() }
+         } else if isOpenClaw {
+             let deduped = base.filter { seen.insert(Self.key($0)).inserted }
+             let names = Dictionary(Set(deduped.map(\.profile)).map { ($0, owners[$0]?.name ?? Self.readableProfileName($0)) },
+@@ -2472,6 +2542,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             if group.id == SessionListPipeline.otherAppsId { snapshot.appendItems([Self.otherAppsKey], toSection: section) }
+             if group.id == SessionListPipeline.pageId { snapshot.appendItems([Self.pageKey], toSection: section) }
+             if group.id == Self.manageGroupId { snapshot.appendItems([Self.manageKey], toSection: section) }
++            if group.id == Self.footGroupId { snapshot.appendItems([Self.footKey], toSection: section) }
+             if !group.collapsed, group.more > 0 || group.expanded {
+                 snapshot.appendItems([Self.moreKey(group.id)], toSection: section)
+             }
+@@ -2500,6 +2571,10 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             if sign != pageSign, snapshot.itemIdentifiers.contains(Self.pageKey) { snapshot.reconfigureItems([Self.pageKey]) }
+             pageSign = sign
+         }
++        // [openclaw-sessions] The foot redraws when its places change (its next runs are the model's).
++        let footSign = footPlaces.map(\.rawValue).joined(separator: ",") + "|" + footModel.jobs.map(\.id).joined(separator: ",")
++        if footSign != lastFootSign, snapshot.itemIdentifiers.contains(Self.footKey) { snapshot.reconfigureItems([Self.footKey]) }
++        lastFootSign = footSign
+         // The Other Apps row redraws when its platforms, count or time change.
+         if let apps = groups.first(where: { $0.id == SessionListPipeline.otherAppsId }) {
+             let sign = apps.platforms.joined(separator: ",") + "|\(apps.total)|" + ListTime.string(apps.newest) + "|\(apps.waiting)|\(Theme.isDesktop)"
+@@ -2510,6 +2585,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+         let branchRows = branchRowsPage   // [project-branch-rows]
+         let singleOwner = isProjectPage && Set(sessions.map(\.profile)).count == 1
+         showOwnerInline = !singleOwner && store?.botFilter == nil && (!isOpenClaw || chipBots.count > 1)
++        let hero = heroKey
+         var next: [String: Int] = [:]
+         for (id, match) in matchingProjects {
+             var hasher = Hasher()
+@@ -2535,6 +2611,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+             hasher.combine(branchRows)
+             hasher.combine(BotMuteCenter.shared.isMuted(session.profile))   // UX study #248
+             hasher.combine(compactKeys.contains(id))                        // [sessions-layout] Pinned's one line
++            hasher.combine(id == hero)                                      // [openclaw-sessions] the Main chat's card
+             hasher.combine(shortKeys.contains(id))                          // [sessions-layout] New for You's one line
+             hasher.combine(freshKeys.contains(id))                          // [sessions-fresh] Fresh's rows
+             hasher.combine(freshPinnedKeys.contains(id))
+@@ -2602,7 +2679,7 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+         // group draws no rows but its header is there: every group closed is not "No Chats Yet" (owner, 2026-10-29).
+         let listEmpty = sessions.isEmpty && matchingProjects.isEmpty && !groups.contains {
+             $0.id == SessionListPipeline.otherAppsId || ($0.id == SessionListPipeline.pageId && store?.statusChip != .working) || $0.collapsed
+-                || $0.id == Self.manageGroupId
++                || $0.id == Self.manageGroupId || $0.id == Self.footGroupId
+         }
+         if listEmpty {
+             if searching {
+@@ -3027,11 +3104,11 @@ final class SessionsViewController: UIViewController, UICollectionViewDelegate,
+ 
+     /// [project-cards] New Chat is not a row to select: its menu takes the tap.
+     func collectionView(_ collectionView: UICollectionView, shouldHighlightItemAt indexPath: IndexPath) -> Bool {
+-        dataSource.itemIdentifier(for: indexPath).map { Self.groupId(newKey: $0) == nil && $0 != Self.pageKey } ?? true
++        dataSource.itemIdentifier(for: indexPath).map { Self.groupId(newKey: $0) == nil && $0 != Self.pageKey && $0 != Self.footKey } ?? true
+     }
+ 
+     func collectionView(_ collectionView: UICollectionView, shouldSelectItemAt indexPath: IndexPath) -> Bool {
+-        dataSource.itemIdentifier(for: indexPath).map { Self.groupId(newKey: $0) == nil && $0 != Self.pageKey } ?? true
++        dataSource.itemIdentifier(for: indexPath).map { Self.groupId(newKey: $0) == nil && $0 != Self.pageKey && $0 != Self.footKey } ?? true
+     }
+ 
+     /// [page-count-chips] Each count chip on a project's page filters strictly and independently (`Needs You`, `New`, `Working`).
+diff --git a/HermesKit/Model/RosterSessions.swift b/HermesKit/Model/RosterSessions.swift
+index 153c24e..1ba03cd 100644
+--- a/HermesKit/Model/RosterSessions.swift
++++ b/HermesKit/Model/RosterSessions.swift
+@@ -227,9 +227,11 @@ nonisolated enum SidebarFingerprint {
+             func recency(_ row: [String: JSONValue]) -> Double { RosterText.number(row["last_active"] ?? row["started_at"]) ?? 0 }
+             var newest: [String: JSONValue]?
+             for row in rows where newest == nil || recency(row) > recency(newest!) { newest = row }
+-            let pinned = rows.filter { $0["pinned"]?.bool == true }.map { stable(.object($0), drop: ["is_active"]) }.sorted()
++            // An OpenClaw row's running flag is what its chat shows (Working), so a turn that ends counts as a change.
++            func words(_ row: [String: JSONValue]) -> String { stable(.object(row), drop: row["oc_zone"] == nil ? ["is_active"] : []) }
++            let pinned = rows.filter { $0["pinned"]?.bool == true }.map(words).sorted()
+             parts.append(key)
+-            parts.append(newest.map { stable(.object($0), drop: ["is_active"]) } ?? "")
++            parts.append(newest.map(words) ?? "")
+             parts.append(pinned.joined(separator: "\n"))
+         }
+         parts.append(stable(root["recents"]?["profiles_usage"] ?? .null))
+diff --git a/HermesKit/Model/SessionListPipeline.swift b/HermesKit/Model/SessionListPipeline.swift
+index 397489b..1b3394a 100644
+--- a/HermesKit/Model/SessionListPipeline.swift
++++ b/HermesKit/Model/SessionListPipeline.swift
+@@ -931,6 +931,11 @@ nonisolated enum SessionListPipeline {
+                         group.digestSubtitle = title(top)
+                     }
+                 }
++            } else if isOpenClawSideSection(group.id) {
++                // [openclaw-sessions] Folded, it still says which chat is newest and when.
++                let newest = group.sessions.max { recency($0) < recency($1) }
++                group.newest = newest?.lastActive ?? newest?.startedAt
++                group.latestTitle = newest.map(displayTitle)
+             }
+             // A filter reveals matching rows in ordinary groups. Projects still open on their own page.
+             guard !filtered || (input.projectRowsOpenPages && isProject(group.id)) else { return group }
+diff --git a/HermesKit/Store/SessionStore.swift b/HermesKit/Store/SessionStore.swift
+index 9d7b717..aa1a829 100644
+--- a/HermesKit/Store/SessionStore.swift
++++ b/HermesKit/Store/SessionStore.swift
+@@ -2565,6 +2565,12 @@ final class SessionStore {
+                 summary.step = helpers == 1 ? "1 helper working" : "\(helpers) helpers working"
+             }
+         }
++        // [openclaw-sessions] The gateway's list says a turn is running, also one no event was heard for (started before
++        // the app connected). Only from a read of this connection: a saved list can't know.
++        if account.isOpenClaw, row.isActive == true, loadState == .ready, !summary.isRunning, summary.status != .needsInput {
++            summary.isRunning = true
++            summary.status = .working
++        }
+         // [openclaw-snooze] A snooze that ended brings the chat back to the top (its dot is the wake's marker).
+         if account.isOpenClaw, let until = row.openClawSnoozedUntil, row.archived != true {
+             let wake = Date(timeIntervalSince1970: until)

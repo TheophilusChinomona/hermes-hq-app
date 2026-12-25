@@ -24,3 +24,35 @@ export async function squareAvatar(file: File, size = 384, frame=centeredPortrai
     image.close()
   }
 }
+// A group photo travels in the group's shared copy. These are the iPhone's sizes and qualities, tried in order
+// until the picture fits.
+const photoSides=[256,224,192,160,128,112,96,80,64,48]
+const photoQualities=[0.8,0.7,0.6,0.5,0.4,0.3]
+export function fitGroupPhoto(draw:(side:number)=>(quality:number)=>string,limit:number){
+  for(const side of photoSides){
+    const encode=draw(side)
+    for(const quality of photoQualities){
+      const url=encode(quality)
+      if(url.startsWith('data:image/jpeg;base64,')&&url.length<=limit)return url
+    }
+  }
+}
+export async function groupPhoto(file:File,limit:number){
+  const failed='The photo could not be read. Choose another one.'
+  const image=await createImageBitmap(file).catch(()=>{throw new Error(failed)})
+  try{
+    const {left,top,dim}=cropBox(image.width,image.height,centeredPortrait)
+    const url=fitGroupPhoto(side=>{
+      const canvas=document.createElement('canvas')
+      canvas.width=canvas.height=side
+      const ctx=canvas.getContext('2d')!
+      ctx.imageSmoothingQuality='high'
+      ctx.fillStyle='#fff'
+      ctx.fillRect(0,0,side,side)
+      ctx.drawImage(image,left,top,dim,dim,0,0,side,side)
+      return quality=>canvas.toDataURL('image/jpeg',quality)
+    },limit)
+    if(!url)throw new Error(failed)
+    return url
+  }finally{image.close()}
+}

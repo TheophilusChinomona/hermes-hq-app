@@ -9,6 +9,8 @@
   --accent-faint: color-mix(in srgb, var(--accent) 14%, transparent);
   --font: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  /* Marks a choice of any color, before one is picked. */
+  --color-wheel: conic-gradient(#e07a7a, #e3b873, #87c48c, #6bb5cf, #9987d9, #d97db3, #e07a7a);
 
   --type-badge: 10px;
   --type-meta: 11px;
@@ -153,9 +155,15 @@
   --unread-jump: #3188fa;
   --unread-jump-hover: #2577e2;
   --on-solid: #fff;
+  /* A document page and the marks on it look the same in light and dark. */
+  --paper: #fff;
+  --find-mark: #ffc800;
+  --find-current: #ff8200;
   /* Keep the hue of the synced project color legible at small icon sizes. */
   --project-ink: light-dark(oklch(from currentColor min(l, 0.51) c h), oklch(from currentColor max(l, 0.78) c h));
   --ink-bubble: #3e3e3e;
+  /* The night scene on Dreaming. */
+  --moon: light-dark(#ffcc00, #ffd60a);
   --hang-up: #de3145;
   --hang-up-hover: #c72d3d;
   --brand-tile: #fdfdfd;

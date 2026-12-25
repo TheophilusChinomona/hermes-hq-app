@@ -195,9 +195,85 @@ test('endpoint discovery keeps only selected alias routing, clears context expli
   await editEndpoint(api, { profile, before, endpoint: { ...before, context: undefined }, routing: detail, test: false })
   resolved = 'https://other.example/v1'
   await assert.rejects(test(), /another address/)
-  row.base_url = 'http://studio.lan:8080/v1'
+  row.base_url = 'http://studio.example/v1'
   const [legacy] = await endpoints(api, { profile })
   assert.equal(legacy.legacyAddress, row.base_url)
   assert.equal(legacy.url, '')
   await assert.rejects(editEndpoint(api, { profile, endpoint: { ...before, url: row.base_url }, test: true }), /HTTPS/)
+})
+
+test('plain http reaches only a private network, and only after the warning', async () => {
+  const { api, data, calls, read } = gateway()
+  data.endpoints = []
+  const draft = { id: '', name: 'Workshop', url: 'http://workshop.lan:8080/v1', model: 'writer', mode: '', discover: true }
+  const save = (url: string, cleartext?: boolean, test = false) =>
+    editEndpoint(api, { profile, endpoint: { ...draft, url }, key: 'fixture-key', cleartext, test })
+  for (const url of ['http://studio.example/v1', 'http://203.0.113.9/v1', 'http://studio.example./v1', 'ftp://workshop.lan'])
+    await assert.rejects(save(url, true), /HTTPS|full endpoint/)
+  for (const url of [draft.url, 'http://192.168.1.20:1234/v1', 'http://homeserver:8080/v1'])
+    for (const test of [true, false]) await assert.rejects(save(url, undefined, test), /unencrypted/)
+  assert(!calls.some((q) => q.method))
+  const accept: GatewayHttp = async (q) => {
+    if (q.method === 'POST') {
+      const body = q.body as { name: string; base_url: string; model: string }
+      data.endpoints = [{ ...original, id: 'workshop', name: body.name, base_url: body.base_url, model: body.model }]
+    }
+    return api(q)
+  }
+  await editEndpoint(accept, { profile, endpoint: draft, key: 'fixture-key', cleartext: true, test: false })
+  const saved = await read()
+  assert.equal(saved.url, draft.url)
+  assert.equal(saved.legacyAddress, undefined)
+  // A saved address was accepted before, so another edit doesn't ask again.
+  await editEndpoint(accept, { profile, before: saved, endpoint: { ...saved, model: 'reader' }, test: false })
+  assert.equal((await read()).model, 'reader')
+})
+
+test('a saved key never follows its provider to another address', async () => {
+  const { api, data, calls, read } = gateway()
+  const move: GatewayHttp = async (q) => {
+    if (q.path.endsWith('/validate')) {
+      calls.push(q)
+      return { ok: true, models: ['writer'] }
+    }
+    if (q.method === 'POST') Object.assign(data.endpoints[0], { base_url: (q.body as { base_url: string }).base_url })
+    return api(q)
+  }
+  const before = await read()
+  const endpoint = { ...before, url: 'https://new.example/v1' }
+  for (const key of [undefined, '', '  '])
+    await assert.rejects(editEndpoint(move, { profile, before, endpoint, key, test: false }), /key again|valid credential/)
+  assert(!calls.some((q) => q.method))
+  // Checking the new address is not tied to the saved entry, which would let the gateway use its key.
+  await editEndpoint(move, { profile, before, endpoint, test: true })
+  const check = calls.find((q) => q.path.endsWith('/validate'))!.body as { id: string; api_key?: string }
+  assert.equal(check.id, '')
+  assert.equal(check.api_key, undefined)
+  await editEndpoint(move, { profile, before, endpoint, key: 'fresh-fixture-key', test: false })
+  const write = calls.findLast((q) => q.method === 'POST')!.body as { id: string; base_url: string; api_key: string }
+  assert.deepEqual([write.id, write.base_url, write.api_key], [original.id, endpoint.url, 'fresh-fixture-key'])
+  const moved = await read()
+  await editEndpoint(move, { profile, before: moved, endpoint: { ...moved, url: 'https://third.example/v1' }, removeKey: true, test: false })
+  assert(!(await read()).keySet)
+})
+
+test('a public http provider saved elsewhere can be moved to https or removed, never used', async () => {
+  const { api, data, read, calls } = gateway()
+  data.endpoints[0].base_url = 'http://studio.example/v1'
+  const before = await read()
+  assert.deepEqual([before.url, before.legacyAddress], ['', 'http://studio.example/v1'])
+  await assert.rejects(changeEndpoint(api, { profile, before, action: 'activate' }), /saved provider/)
+  const move: GatewayHttp = async (q) => {
+    if (q.method === 'POST') data.endpoints[0].base_url = (q.body as { base_url: string }).base_url
+    return api(q)
+  }
+  const endpoint = { ...before, url: 'https://studio.example/v1' }
+  await assert.rejects(editEndpoint(move, { profile, before, endpoint, test: false }), /key again/)
+  await assert.rejects(editEndpoint(move, { profile, before, endpoint: { ...before, url: before.legacyAddress! }, key: 'fixture', cleartext: true, test: false }), /HTTPS/)
+  assert(!calls.some((q) => q.method))
+  await editEndpoint(move, { profile, before, endpoint, key: 'fixture-key', test: false })
+  assert.equal((await read()).url, endpoint.url)
+  data.endpoints[0].base_url = 'http://studio.example/v1'
+  await changeEndpoint(api, { profile, before: await read(), action: 'delete' })
+  assert.equal(await read(), undefined)
 })

@@ -5,6 +5,7 @@ import {record,string} from '../src/shared/identity'
 import {browserChoice,browserSessions,oldWatchBase,profileSources,watchBase,watchState,watchFrame,watchWire,
     type BrowserConfig,type BrowserChange,type WatchEvent,type WatchRequest,type WatchState} from '../src/shared/watch'
 import {GatewayHttpError,type GatewayHttp} from './gatewayHttp'
+import {browserHealth} from '../src/shared/browserSetup'
 import type {ConnectPlugin} from './pluginSocket'
 import {validProfile} from './connection'
 
@@ -21,7 +22,7 @@ export class WatchBrowser{
   private viewers=new Map<string,string>()
   private reviewKey=randomBytes(32)
   constructor(private request:GatewayHttp,private dial:ConnectPlugin,private emit:(event:WatchEvent)=>void,
-    private readOnly:()=>boolean,private owner:(profile:string)=>string|undefined){}
+    private readOnly:()=>boolean,private owner:(profile:string)=>string|undefined,private cloudHost:()=>boolean=()=>false){}
   changing(profile:string){return this.configuring.has(profile)||this.active?.profile===profile&&!!this.active.stream}
   // The activity feed is the plugin's cross-device source of truth. Read
   // a fresh list, including sessions outside the currently selected chat.
@@ -56,12 +57,14 @@ export class WatchBrowser{
       socket.terminate()
     }
   }
+  /** The add-on's route when this gateway has a version HQ can read. */
+  async route(){const found=await this.plugin();return found?.health.setup==='ready'?found.base:undefined}
   private async plugin(){
     for(const base of [watchBase,oldWatchBase]){
       try{
         const health=await this.request({profile:'default',path:base+'/health',timeout:8000})
         const features=record(health.features)
-        return {base,version:string(health.version).slice(0,40),features,ready:health.installed===true&&health.protocol===3&&features.control===true}
+        return {base,version:string(health.version).slice(0,40),features,health:browserHealth(health)}
       }catch(e){if(!(e instanceof GatewayHttpError&&e.status===404))throw e}
     }
   }
@@ -72,9 +75,9 @@ export class WatchBrowser{
     if(change)this.configuring.add(profile)
     try{
       const found=await this.plugin()
-      if(!found)return {setup:'missing'}
+      if(!found||found.health.setup==='missing')return {setup:'missing',cloudHost:this.cloudHost()}
       const {features,base,version}=found
-      if(!found.ready)return {setup:'old',version}
+      if(found.health.setup!=='ready')return {version,...found.health}
       const result:BrowserConfig={setup:'ready',version,cloud:features.cloud===true}
       if(features.choice!==true&&features.cloud!==true){
         if(change)throw Error(old)
@@ -103,6 +106,8 @@ export class WatchBrowser{
         const profiles=await this.request({profile:'default',path:base+'/chrome-profiles'})
         result.sources=profiles.supported?profileSources(profiles).map(s=>({...s,review:stamp(choice,s)})):[]
         result.reason=string(profiles.reason).slice(0,120)
+        // The program that needs Full Disk Access when macOS refuses Chrome's folder.
+        result.program=string(profiles.program).replace(/[\x00-\x1f\x7f]/g,'').slice(0,1024)||undefined
       }
       if(!change)return result
       if(this.active?.profile===profile&&this.active.stream)throw Error('Close the browser session before changing its profile.')
@@ -146,7 +151,7 @@ export class WatchBrowser{
       try{
         const plugin=await this.plugin()
         if(this.active!==active)return
-        if(!plugin?.ready)throw Error(old)
+        if(plugin?.health.setup!=='ready')throw Error(old)
         active.base=plugin.base
         const channel=await this.dial(plugin.base+'/activity',256000)
         if(this.active!==active){channel.terminate();return}

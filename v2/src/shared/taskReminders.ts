@@ -7,6 +7,12 @@ export type TaskReceipt = [id: string, at: number, withdrawn?: boolean]
 export const reminderLife = 86400000
 const limit = 60
 const late = 90000
+/** Local Hermes keeps its original key, so an update never repeats an alert. */
+export function reminderReceiptKey(host: { gatewayName?: string; gatewayId?: string; favoriteAccountDigest?: string }) {
+  return host.gatewayName === undefined
+    ? 'hq.tasks.delivered'
+    : 'hq.tasks.delivered:' + (host.gatewayId || host.favoriteAccountDigest || 'remote')
+}
 export function readReceipts(text: string | null): TaskReceipt[] {
   try {
     const rows = JSON.parse(text || '[]')

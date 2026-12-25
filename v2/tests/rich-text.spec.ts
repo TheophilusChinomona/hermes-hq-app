@@ -51,6 +51,85 @@ test('a reply renders math and an offline Mermaid chart with copy, source and zo
   }
   expect(external).toEqual([])
 })
+test('a diagram saves and shares as a PNG file from its sheet and its menu',async({hq:{page,server,app,dir}},info)=>{
+  const path=join(dir,'chart.png')
+  const temporary=join(dir,'diagram-share')
+  await mkdir(temporary)
+  await app.evaluate(({app,dialog,ShareMenu},{path,temporary})=>{
+    const seen=globalThis as typeof globalThis&{names:string[];canceled:boolean;shares:number}
+    Object.assign(seen,{names:[],canceled:true,shares:0})
+    dialog.showSaveDialog=(async(_:unknown,options:Electron.SaveDialogOptions)=>{
+      seen.names.push(options.defaultPath!)
+      return {canceled:seen.canceled,filePath:path}
+    }) as typeof dialog.showSaveDialog
+    app.setPath('temp',temporary)
+    if(process.platform==='darwin')ShareMenu.prototype.popup=function(){seen.shares++}
+  },{path,temporary})
+  server.threads.get('jasper-main')![12].text=chart
+  await jasper(page)
+  const bubble=page.locator('[data-mid="row:13"] .bubble')
+  const picture=bubble.getByRole('button',{name:'View diagram'})
+  await expect(picture).toBeVisible({timeout:22000})
+  const natural=await picture.locator('img').evaluate(async node=>{
+    const image=node as HTMLImageElement
+    await image.decode()
+    return image.naturalWidth
+  })
+  const item=(name:string)=>page.getByRole('menuitem',{name,exact:true})
+  const names=()=>app.evaluate(()=>(globalThis as unknown as {names:string[]}).names)
+  const check=async(file:string)=>{
+    const bytes=await readFile(file)
+    expect(bytes.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a')
+    expect(Math.abs(bytes.readUInt32BE(16)-natural*3)).toBeLessThanOrEqual(3)
+    // The page behind a diagram is not in the file, so the picture has to be solid.
+    expect(await page.evaluate(async data=>{
+      const image=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type:'image/png'}))
+      const canvas=new OffscreenCanvas(image.width,image.height)
+      const context=canvas.getContext('2d')!
+      context.drawImage(image,0,0)
+      return context.getImageData(0,0,1,1).data[3]
+    },bytes.toString('base64'))).toBe(255)
+  }
+
+  // A cancelled Save panel leaves nothing behind and says nothing.
+  await picture.click({button:'right'})
+  await expect(item('Reply')).toHaveCount(0)
+  await expect(page.getByRole('menuitem')).toHaveText(['Expand diagram','Copy Image','Copy Mermaid Source','Save PNG…',
+    ...(process.platform==='darwin'?['Share PNG…']:[])])
+  await page.screenshot({path:info.outputPath('diagram-menu.png'),scale:'css'})
+  await item('Save PNG…').click()
+  await expect.poll(async()=>(await names()).length).toBe(1)
+  expect((await names())[0]).toMatch(/mermaid-diagram\.png$/)
+  await expect(page.getByText('Saved a copy.')).toHaveCount(0)
+  await expect(readFile(path)).rejects.toThrow()
+
+  await app.evaluate(()=>{Object.assign(globalThis,{canceled:false})})
+  await picture.press('Shift+F10')
+  await item('Expand diagram').click()
+  const sheet=page.getByRole('dialog',{name:'Diagram'})
+  await sheet.getByRole('button',{name:'Save diagram as PNG'}).click()
+  await expect(page.getByText('Saved a copy.')).toBeVisible()
+  await check(path)
+  await sheet.getByRole('region',{name:'Diagram detail'}).click({button:'right'})
+  await expect(item('Save PNG…')).toBeVisible()
+  await expect(item('Expand diagram')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(item('Save PNG…')).toHaveCount(0)
+  await expect(sheet).toBeVisible()
+  if(process.platform==='darwin'){
+    await sheet.getByRole('button',{name:'Share diagram'}).click()
+    await expect.poll(()=>app.evaluate(()=>(globalThis as unknown as {shares:number}).shares)).toBe(1)
+    const [folder]=(await readdir(temporary)).filter(f=>f.startsWith('hq-share-'))
+    await check(join(temporary,folder,'mermaid-diagram.png'))
+  }
+  await page.screenshot({path:info.outputPath('diagram-sheet.png'),scale:'css'})
+  // A save that fails says so.
+  await app.evaluate(({dialog},path)=>{
+    dialog.showSaveDialog=(async()=>({canceled:false,filePath:path})) as typeof dialog.showSaveDialog
+  },join(dir,'missing','chart.png'))
+  await sheet.getByRole('button',{name:'Save diagram as PNG'}).click()
+  await expect(page.getByRole('status').filter({hasText:/ENOENT|no such file/i})).toBeVisible()
+})
 test('expanded tables track a row across numeric sorting, restore source order and copy filtered TSV',async({hq:{page,server,resize}})=>{
   await page.evaluate(()=>{navigator.clipboard.writeText=async text=>{document.body.dataset.copied=text}})
   server.threads.get('jasper-main')![12].text=table

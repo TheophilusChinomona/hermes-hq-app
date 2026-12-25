@@ -132,6 +132,59 @@
   flex: none;
   margin-left: auto;
 }
+.kanban-line {
+  color: var(--positive);
+  font-size: var(--type-caption);
+  font-weight: 500;
+}
+.kanban-line.danger {
+  color: var(--danger);
+}
+.kanban-callout,
+.kanban-working {
+  display: grid;
+  gap: var(--gap-compact);
+  margin-block: var(--gap-standard);
+  padding: var(--inset-row);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-group);
+  background: var(--surface);
+  font-size: var(--type-control);
+  overflow-wrap: anywhere;
+}
+.kanban-callout h4 {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  color: var(--usage-warning);
+}
+.kanban-callout[data-severity='error'] h4 {
+  color: var(--danger);
+}
+.kanban-callout h4 svg {
+  flex: none;
+}
+.kanban-callout p button {
+  color: var(--blue);
+}
+.kanban-callout pre {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.kanban-working {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-standard);
+}
+.kanban-working span {
+  display: grid;
+}
+.kanban-working small {
+  color: var(--positive);
+  font-variant-numeric: tabular-nums;
+}
 .kanban-details {
   max-width: 800px;
   margin-inline: auto;
@@ -219,4 +272,56 @@
     align-items: center;
   }
   .kanban-list .kanban-meta { grid-column: 3; }
+}
+.kanban-fact {
+  color: var(--muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.kanban-help {
+  display: grid;
+  gap: var(--gap-standard);
+  line-height: 1.5;
+}
+.kanban-help dl {
+  display: grid;
+  gap: var(--gap-standard);
+  margin: 0;
+}
+.kanban-help dt {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-compact);
+  font-weight: 550;
+}
+.kanban-help dt small,
+.kanban-help dd {
+  color: var(--muted);
+  font-weight: 400;
+}
+.kanban-help dd {
+  margin: 0;
+}
+.kanban-depends {
+  margin-block: var(--gap-standard);
+  font-size: var(--type-control);
+}
+.kanban-depends summary {
+  cursor: pointer;
+}
+.kanban-depends > button {
+  margin-top: var(--gap-compact);
+}
+.kanban-depends > div {
+  display: grid;
+  gap: var(--gap-compact);
+  max-height: 220px;
+  overflow: auto;
+  margin-top: var(--gap-compact);
+}
+.kanban-depends label {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  overflow-wrap: anywhere;
 }

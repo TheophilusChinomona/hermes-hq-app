@@ -2,6 +2,7 @@ import { settingNames } from './hermesSettings'
 import { searchText } from './searchText'
 import { isSetupArea,modelAreas } from './modelSetup'
 import { wizards } from './setup'
+import { recordingProblem, speechLabels } from './speechSettings'
 /** Only these projections may cross from the local Hermes install into the window. */
 export type SettingValue = boolean | number | string | (string | number | boolean)[] | null
 export type SettingKind = 'string' | 'select' | 'boolean' | 'number' | 'list'
@@ -44,8 +45,13 @@ export type TaskInfo = {
   assignee?: string | null
   body?: string | null
   result?: string | null
+  blockKind?: string
+  startedAt?: number | null
 }
 export type TaskDetail = TaskInfo & {
+  problems?: import('./kanbanCare').CardProblem[]
+  lastError?: string
+  fallback?: string
   filesLeft?: boolean
   restoreLane?: string | null
   revision: string
@@ -58,6 +64,15 @@ export type TaskDetail = TaskInfo & {
   events: { id: number; kind: string; at: number; detail: string }[]
   files: { id: number; name: string; size: number; at: number }[]
   log: string
+  createdAt?: number
+  createdBy?: string
+  completedAt?: number
+  /** Failed runs in a row. */
+  failures?: number
+  model?: string
+  effort?: string
+  /** The folder it works in, on the gateway's computer. */
+  workspace?: string
   comments: { id: number; author: string; body: string; at: number }[]
   runs: { id: number; profile?: string; status: string; summary?: string; at: number }[]
 }
@@ -67,7 +82,9 @@ export type TaskChange = { revision: string } & (
   | { action: 'comment' | 'block' | 'complete' | 'reclaim' | 'requeue'; text: string }
   | { action: 'move'; lane: 'triage' | 'todo' | 'ready' | 'review' }
   | { action: 'attach'; name: string; data: string }
-  | { action: 'unblock' | 'delete' }
+  | { action: 'unblock' }
+  /** `from` is the stage of a card that is not archived. Without it only an archived card is deleted. */
+  | { action: 'delete'; from?: string }
   | { action: 'archive'; from?: string }
   | { action: 'restore'; lane: string }
 )
@@ -95,6 +112,8 @@ export type BoardInfo = {
   boards: { slug: string; name: string }[]
   tasks: TaskInfo[]
   more: boolean
+  /** The Bot that runs unassigned cards. Empty when there is none, missing when unknown. */
+  fallback?: string
 }
 export type CardEstimate = { tokens: number; model: string; complexity: string; rationale: string }
 type Scope = { profile: string }
@@ -109,6 +128,12 @@ export type EnvironmentField = {
   channel: boolean
   changed?: boolean
   advanced: boolean
+  /** The key Hermes uses first for its provider. */
+  primary?: boolean
+  /** The model provider this key belongs to, as Hermes names it. */
+  provider?: string
+  /** Where a key is made. */
+  url?: string
 }
 export type EnvironmentIndex = { revision: string; fields: EnvironmentField[]; shared: boolean }
 export type EnvEdit = { key: string; revision: string } & (
@@ -134,13 +159,17 @@ export type Channel = {
   fields: ChannelField[]
   shared: boolean
   managed: boolean
+  /** The app's own setup guide on the web. */
+  guide?: string
 }
 export type ChannelCatalog = {
   remote?: boolean
   revision: string
   items: Channel[]
-  optional: { name: string; title: string; summary: string; blocked: boolean; disclosure?: string }[]
+  optional: { name: string; title: string; summary: string; blocked: boolean; disclosure?: string; reason?: string; command?: string }[]
   applied?: boolean
+  /** Why the running gateway couldn't apply the change itself. */
+  restartDetail?: string
   needsCredentials?: boolean
 }
 export type ChannelEdit = {
@@ -219,7 +248,7 @@ export type Webhook = {
   skills?:string[]
   events: string[]
 }
-export type WebhookList = { immediate?: boolean; revision: string; enabled: boolean; locked: boolean; items: Webhook[] }
+export type WebhookList = { immediate?: boolean; /** Saved, but the receiver waits for a restart. */ restart?: boolean; revision: string; enabled: boolean; locked: boolean; items: Webhook[] }
 export type WebhookEdit = { name: string; revision: string; confirm: string } & (
   | { action: 'enable' | 'disable' | 'remove' | 'receiver' }
   | { action: 'create'; activate?: boolean; description?: string; direct?: boolean; secret: string; signature: string; prompt: string; events: string[]; deliver?:string; destination?:string; skills?:string[] }
@@ -257,7 +286,7 @@ export type AgentOps = import('./tasks').TaskOps & {
       archived?: boolean
       offset?: number
     },
-    BoardInfo,
+    BoardInfo & { savedAt?: number },
   ]
 }
 
@@ -437,6 +466,7 @@ export const agentLinks: readonly (readonly [AgentPage, string, string, string])
     'Default mixture of agents preset',
   ],
   ['extensions','shopping','Shopping & payments','Stripe Link, Shop Pay, saved payment cards and shipping addresses'],
+  ['settings','#browser','Browser Use Cloud','Cloud browser key, all Bots or each Bot, browser profile and network'],
   ['extensions','hq-updates','HQ add-on updates','Review HQ push and browser plugin versions'],
   ['extensions','updates','Plugin updates','Check installed plugins, review versions, remove or update automatically'],
   ['extensions','pages','Plugin pages','Open installed dashboards, rescan and check GBrain'],
@@ -565,11 +595,26 @@ const names: Record<string, string> = {
     'Deployment environment',
   model: 'Default model',
   model_context_length: 'Context window',
+  'agent.service_tier': 'Fast Mode',
+  'display.personality': 'Personality',
+  'display.show_reasoning': 'Reasoning blocks',
+  timezone: 'Time zone',
+  command_allowlist: 'Command allowlist',
+  'browser.cdp_url': 'Browser debug address',
+  'browser.use_real_profile': 'Use my real browser profile',
+  'browser.allow_private_urls': 'Browser opens private addresses',
+  'browser.auto_local_for_private_urls': 'Use the local browser for private addresses',
+  'compression.codex_gpt55_autoraise': 'Compress later for ChatGPT sign-in',
+  'auxiliary.compression.timeout': 'Compression model timeout',
+  'sessions.auto_archive': 'Auto-archive stale chats',
+  'sessions.auto_archive_days': 'Archive after (days)',
   'agent.max_turns': 'Maximum turns',
   'agent.reasoning_effort': 'Reasoning effort',
   'agent.clarify_timeout': 'Clarification timeout',
   'agent.image_input_mode': 'Image attachments',
   'agent.api_max_retries': 'Maximum API retries',
+  'agent.tool_use_enforcement': 'Make models use tools',
+  toolsets: 'Tool groups Bots can use',
   'desktop.repo_scan_enabled': 'Discover local repositories',
   'desktop.repo_scan_roots': 'Folders to scan for repositories',
   'desktop.repo_scan_exclude_paths': 'Excluded repository paths',
@@ -604,8 +649,7 @@ const names: Record<string, string> = {
   'terminal.cwd': 'Working folder',
   'compression.threshold': 'Compression threshold',
   'compression.target_ratio': 'Target ratio',
-  'stt.provider': 'Transcription provider',
-  'tts.provider': 'Speech provider',
+  ...speechLabels,
   'voice.voice_chat_mode': 'Voice chat mode',
   'security.redact_secrets': 'Redact secrets',
   'display.busy_input_mode': 'Messages while busy',
@@ -648,6 +692,8 @@ export function parseSetting(f: AgentField, text: string): SettingDraft {
     const n = Number(text)
     if(f.key==='sessions.auto_archive_days'&&(!Number.isSafeInteger(n)||n<1))
       return {value:null,raw:text,error:'Enter at least one whole day.'}
+    const recording = recordingProblem(f.key, text)
+    if (recording) return { value: null, raw: text, error: recording }
     if (!text.trim() && f.original === null) return { value: null, raw: '' }
     if (!text.trim() || !Number.isFinite(n) || (f.whole && !Number.isSafeInteger(n)))
       return { value: null, raw: text, error: f.whole ? 'Enter a whole number.' : 'Enter a number.' }

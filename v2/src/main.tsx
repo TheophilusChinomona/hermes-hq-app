@@ -6,6 +6,7 @@ import { needsReauth } from './shared/gateways'
 import { conversationFrame } from './threadViews'
 import { chatLayout, narrowQuery, overlayQuery } from './shared/notifications'
 import { startReplyReader } from './replyReader'
+import { followGatewayVoice } from './gatewayVoiceSettings'
 import { messageColors, presentation } from './shared/macTheme'
 import {usePluginUpdateChecks} from './pluginUpdates'
 import {useProviderAuthEvents} from './providerAuth'
@@ -13,11 +14,22 @@ import {startUtility} from './utilityWindows'
 import {useDesktopKeys,escapeChat} from './desktopKeys'
 import { useTaskChats } from './components/useTaskChats'
 import { useTaskReminders } from './components/TaskReminders'
+import { ReconnectCountdown } from './components/ReconnectCountdown'
 import { useGatewayTheme } from './components/GatewayTheme'
 import { ReplyPeek } from './components/ReplyPeek'
+import { PresencePeek } from './components/PresencePeek'
 import { SessionUndo } from './components/SessionUndo'
+import { ChatRequestDialog } from './components/ChatRequest'
+import { AutoTip } from './components/AutoTip'
+import { TransferBar } from './components/TransferBar'
+import { SectionDelete } from './components/SectionDelete'
+import { BotHideUndo } from './components/BotHideUndo'
+import { PinUndo } from './components/PinUndo'
 import { Welcome } from './components/Welcome'
 import { Gateways } from './components/Gateways'
+import { HermesUpdateHost } from './components/HermesUpdate'
+import { ArrivalHost } from './components/Arrival'
+import { AddOnHost } from './components/AddOnSheet'
 import { useRefreshLinkedBots } from './components/LinkedBots'
 import {
   Component,
@@ -54,7 +66,7 @@ import {
   useHQ,
 } from './store'
 import { useKanbanCards } from './components/KanbanCards'
-import { destinations } from './workspace'
+import { workspaceLabel } from './workspaceLabel'
 import { WorkspaceRail, ConfirmWorkspaceExit } from './components/WorkspaceRail'
 import { WindowTabs, EmptyChat } from './components/WindowTabs'
 import { BrowserPane } from './components/BrowserPane'
@@ -66,6 +78,12 @@ import { ReplyPane } from './components/ReplyPane'
 import { Manage } from './components/Manage'
 import { Sidebar, SidebarToggle } from './components/Sidebar'
 import { startMacShortcuts } from './macShortcuts'
+import { startNeedAlerts } from './needAlerts'
+import { startAlertFaces } from './alertFaces'
+import { startLiveProgress } from './liveProgress'
+import { AppLinkDialog, startAppLinks } from './appLinks'
+import { startTasksWidget } from './tasksWidget'
+import { startShareSends } from './shareSends'
 import { IncomingShare } from './components/IncomingShare'
 import { Modals } from './components/Modals'
 import { Spinner, useMedia } from './components/ui'
@@ -85,6 +103,7 @@ import './workspace.css'
 
 const TileMonitor = lazy(load.tileMonitor)
 const WorkPage = lazy(load.workPage)
+const LinkedProfile = lazy(load.linkedProfile)
 
 class Boundary extends Component<{ children: ReactNode }, { error: boolean }> {
   state = { error: false }
@@ -107,6 +126,7 @@ class Boundary extends Component<{ children: ReactNode }, { error: boolean }> {
 }
 function Notification() {
   const notice = useHQ((s) => s.notice)
+  const action = useHQ((s) => s.noticeAction)
   const view = useHQ((s) => s.modal)
   const [root, place] = useState<Element>(document.body)
   useLayoutEffect(() => {
@@ -114,8 +134,9 @@ function Notification() {
   }, [view, notice])
   return notice
     ? createPortal(
-        <div role="status" className="toast" onClick={() => set({ notice: undefined })}>
+        <div role="status" className={action ? 'toast with-action' : 'toast'} onClick={() => set({ notice: undefined })}>
           {notice}
+          {action && <button className="link" onClick={action.run}>{action.label}</button>}
         </div>,
         root,
       )
@@ -252,6 +273,7 @@ function App() {
   useTaskChats()
   useKanbanCards()
   useRefreshLinkedBots()
+  const linkedInfo=useHQ(s=>!!s.linkedProfile)
   const monitor=useHQ(s=>s.tileMonitor)
   const noChat=useHQ(s=>s.noChat)
   const host = useHQ((s) => s.host)
@@ -382,12 +404,27 @@ function App() {
   useEffect(window.hq?.utility ? startUtility : start, [])
   useEffect(() => { if (!window.hq?.utility) return warmIdle() }, [])
   useEffect(()=>{if(!window.hq?.utility)return startReplyReader()},[])
+  useEffect(()=>{if(!window.hq?.utility)return followGatewayVoice()},[])
   useEffect(() => { if (!window.hq?.utility) return startMacShortcuts() }, [])
+  useEffect(() => { if (window.hq && !window.hq.utility) return startNeedAlerts() }, [])
+  useEffect(() => { if (window.hq && !window.hq.utility) return startAlertFaces() }, [])
+  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  useEffect(() => { if (window.hq && !window.hq.utility && mac) return startLiveProgress() }, [mac])
+  useEffect(() => { if (window.hq && !window.hq.utility) return startAppLinks() }, [])
+  useEffect(() => { if (window.hq && !window.hq.utility) return startShareSends() }, [])
+  const widgets = useHQ((s) => !!s.host?.tileWidgets)
+  useEffect(() => {
+    if (!widgets || window.hq.utility) return
+    let stop: (() => void) | undefined, gone = false
+    // Only a build with the desktop widget loads the tile renderer for it.
+    void import('./tileWidgets').then((module) => { if (!gone) stop = module.startTileWidgets() }).catch(() => {})
+    const stopTasks = startTasksWidget()
+    return () => { gone = true; stop?.(); stopTasks() }
+  }, [widgets])
   usePluginUpdateChecks()
   useProviderAuthEvents()
   useDesktopKeys()
   const railHidden=useHQ(s=>s.railHidden)
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
   useEffect(() => {
     if (!overlay) set({ floatInfo: false })
     if (docked || workspace) set({ sidebarOpen: false })
@@ -407,7 +444,7 @@ function App() {
     }
   }, [drawer, sessionPanel])
   useEffect(() => {
-    const name = workspace ? destinations[workspace.page].label : noChat ? undefined : bot?.name
+    const name = workspace ? workspaceLabel(workspace) : noChat ? undefined : bot?.name
     document.title = [name, gatewayName, 'HQ Bot'].filter(Boolean).join(' · ')
   }, [bot?.name, workspace, gatewayName, noChat])
   useEffect(() => {
@@ -464,6 +501,7 @@ function App() {
       <Modals bot={bot}/>
     </>:<div className="empty-state"><Spinner/></div>}
     <Notification/>
+    <TransferBar/>
   </div>
   const style = {
     '--rail-width': (docked ? prefs.sidebarWidth : 0) + 'px',
@@ -570,7 +608,7 @@ function App() {
                 <div className="work-page">
                   <div className="work-header window-drag">
                     <div className="page-heading">
-                      <h2>{destinations[workspace.page].label}</h2>
+                      <h2>{workspaceLabel(workspace)}</h2>
                     </div>
                   </div>
                   <div className="work-canvas empty-state">
@@ -584,6 +622,8 @@ function App() {
           )}
           {monitor&&<Suspense fallback={null}><TileMonitor key={monitor.id} {...monitor} dark={dark} contrast={contrast}/></Suspense>}
           <ConfirmWorkspaceExit />
+          {linkedInfo && <Suspense fallback={null}><LinkedProfile /></Suspense>}
+          <AppLinkDialog />
           {offline && !promptReconnect && (
             <div className="offline-bar">
               {offlineError && (
@@ -592,6 +632,7 @@ function App() {
                 </span>
               )}
               <div className="offline-actions">
+                <ReconnectCountdown />
                 <button className="offline-toast pill" disabled={reconnecting} onClick={() => void loadRoster('retry')}>
                   <CloudOff size={15} />
                   {reconnecting ? uiText("Connecting…") : uiText("Offline · Reconnect")}
@@ -619,13 +660,28 @@ function App() {
           }))}
         />
       )}
+      <HermesUpdateHost />
+      <AddOnHost />
+      <ArrivalHost />
       <ReplyPeek />
+      <PresencePeek />
       <Notification />
+      <TransferBar />
       <SessionUndo />
+      <ChatRequestDialog />
+      <AutoTip />
+      <SectionDelete />
+      <BotHideUndo />
+      <PinUndo />
     </div>
   )
 }
 bindWindowVisibility()
+// A problem in this window goes to HQ's own log on this Mac, for Settings → About HQ Bot → Diagnostics.
+const report = (error: unknown) =>
+  void window.hq?.call('diagnostics', { action: 'error', message: error instanceof Error ? error.stack || error.message : String(error) }).catch(() => {})
+window.addEventListener('error', (event) => report(event.error ?? event.message))
+window.addEventListener('unhandledrejection', (event) => report(event.reason))
 document.documentElement.lang = language
 
 createRoot(document.getElementById('root')!).render(

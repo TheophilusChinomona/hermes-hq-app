@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { FolderInput, Trash2 } from 'lucide-react'
 import { emailDraft, type Card, type EmailList } from '../shared/dashboard'
@@ -168,7 +169,7 @@ export function EmailTile({ card, index, bot, disabled, activate, review }: Prop
             </div>
           </>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <p role="alert">{errorWords(error)}</p>}
       </div>
     </div>
   )

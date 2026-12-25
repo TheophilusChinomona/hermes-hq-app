@@ -2,6 +2,16 @@ import {expect,jasper,test} from './support/fixture'
 import { categories } from '../src/shared/notifications'
 import { escapeViewer, openViewer } from './support/viewer'
 import type {Notification as Alert} from 'electron'
+import type {Page} from '@playwright/test'
+// These flows count desktop alerts. Reply banners take their place in the active window.
+async function quietBanners(page: Page) {
+  await page.evaluate(()=>{
+    const p=JSON.parse(localStorage.getItem('hq.settings')||'{}')
+    localStorage.setItem('hq.settings',JSON.stringify({...p,replyPeek:false}))
+  })
+  await page.reload()
+  await expect(page.locator('.chat-title')).toContainText('Jasper')
+}
 declare global {
   var savedAlerts:Alert[]
   var confirmations:string[]
@@ -214,6 +224,8 @@ test('computer notices clear on completion and open a live view only for the ori
   })
   server.display.mode='mac'
   await jasper(page)
+  // The active window shows a banner instead (alert-parity.spec.ts).
+  await page.evaluate(()=>{document.hasFocus=()=>false})
   const send=(type:string,id:string)=>server.send('jasper','jasper-main',type,{name:'computer_use',tool_id:id,args:{text:'hidden input'}},'work')
   await page.getByRole('button',{name:'Chat actions'}).click()
   await page.getByRole('menuitem',{name:/^New chat/}).click()
@@ -225,8 +237,17 @@ test('computer notices clear on completion and open a live view only for the ori
   send('tool.start','first')
   const notice=['Jasper','Computer session started']
   await expect.poll(alerts).toEqual([notice])
+  // As on iPhone, one notice speaks for the turn. Further calls add none.
   send('tool.complete','first')
+  send('tool.start','again')
+  send('tool.complete','again')
+  await page.waitForTimeout(500)
+  expect(await alerts()).toEqual([notice])
+  expect(await app.evaluate(()=>globalThis.savedAlerts[0].listenerCount('close'))).toBe(1)
+  server.send('jasper','jasper-main','message.complete',{text:'',status:'interrupted'},'work')
   await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts[0].listenerCount('close'))).toBe(0)
+  await page.evaluate(()=>{const real=Date.now;Date.now=()=>real()+31000})
+  server.send('jasper','jasper-main','message.start',{},'work')
   await app.evaluate(()=>globalThis.savedAlerts[0].emit('click'))
   send('tool.start','second')
   await expect.poll(alerts).toEqual([notice,notice])
@@ -249,6 +270,7 @@ for (const width of [680, 800, 1200]) test('covered chat alerts follow the visib
     Notification.prototype.close=function(){this.emit('close')}
   })
   await jasper(page)
+  await quietBanners(page)
   await resize(width,750)
   await page.evaluate(()=>{ document.hasFocus=()=>true })
   const input=page.locator('#composer')
@@ -316,6 +338,7 @@ test('internal Bot Chat completions stay quiet while a report about the same Bot
     Notification.prototype.close=function(){this.emit('close')}
   })
   await jasper(page)
+  await quietBanners(page)
   await resize(680,750)
   await page.evaluate(()=>{document.hasFocus=()=>true})
   await page.locator('.place-bar [data-place="bots"]').click()

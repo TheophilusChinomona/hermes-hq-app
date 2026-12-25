@@ -351,6 +351,48 @@ import UIKit
         #expect(button("room.approval.deny")?.isHidden == false)
     }
 
+    @Test func aRoomRechecksJobsOutsideTheApprovalCard() throws {
+        let command: JSONValue = ["request_id": "A", "command": "Review agenda", "choices": ["once", "deny"]]
+        func request(_ jobs: JSONValue, card: JSONValue) throws -> HostedPendingAction {
+            let row: JSONValue = ["kind": "approval", "member_id": "ivy", "task_id": "t", "execution_generation": 1,
+                                  "approval": card, "jobs": jobs]
+            var action = try #require(HostedPendingAction(json: row))
+            action.approvalContext = ApprovalSocket(epoch: 1, dialect: .authority).context("runtime", profile: "ivy")
+            action.approvalAccount = "test"
+            return action
+        }
+        let original = try request(.null, card: command)
+        #expect(!original.choosesJobs)
+        let scheduled = try request(Self.jobs, card: command)
+        #expect(scheduled.choosesJobs)
+        #expect(try request(true, card: command).choosesJobs)
+        #expect(try request([], card: command).choosesJobs)
+        let nested = JSONValue.object(Self.schedule())
+        let both = try request(Self.jobs, card: nested)
+        let changed = try request([["index": 1, "name": "Friday"]], card: nested)
+        #expect(changed != both)
+
+        let view = RoomHostedApprovalCard(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        var answers: [ApprovalChoice] = []
+        view.onDecision = { _, choice in answers.append(choice) }
+        #expect(view.set(action: original, botName: "Ivy", busy: false))
+        func button(_ id: String, in v: UIView) -> UIButton? {
+            if v.accessibilityIdentifier == id { return v as? UIButton }
+            return v.subviews.lazy.compactMap { button(id, in: $0) }.first
+        }
+        let allow = try #require(button("room.approval.allow", in: view))
+        let deny = try #require(button("room.approval.deny", in: view))
+        #expect(!allow.isHidden)
+        allow.sendActions(for: .touchDown)
+        #expect(view.set(action: scheduled, botName: "Ivy", busy: false))
+        #expect(allow.isHidden && !deny.isHidden)
+        allow.sendActions(for: .touchUpInside)
+        #expect(answers.isEmpty)
+        deny.sendActions(for: .touchDown)
+        deny.sendActions(for: .touchUpInside)
+        #expect(answers == [.deny])
+    }
+
     @Test func favoritesHideAllowForJobs() {
         let buttons = FavoriteApprovalButtons()
         var answered: [ApprovalChoice] = []

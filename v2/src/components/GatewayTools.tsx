@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { SpawnTree } from './SpawnTree'
 import { Marketplace } from './Marketplace'
 import { useMemo, useState } from 'react'
@@ -7,7 +8,8 @@ import { Constellation } from './Constellation'
 import { category, constellation } from '../shared/constellation'
 import { searchText } from '../shared/searchText'
 import { canReturnToSearch, returnToSearch } from '../searchReturn'
-import type { GatewayTool } from '../shared/gatewayTools'
+import { createdByWord, starShown, starTitle, usedLine, type GatewayTool, type StarFilter } from '../shared/gatewayTools'
+import { fill } from '../shared/modelFallback'
 import type { Bot, Ops } from '../shared/types'
 import type { ForeignSessionRow, ForeignSource } from '../../vendor/hermes/gateway-contract.generated'
 import { errorText } from '../shared/identity'
@@ -94,7 +96,7 @@ function ImportSessions({ profile }: { profile: string }) {
                 Import copies the conversation to @{profile}. It leaves the original in place and sends no
                 message.
               </p>
-              {error && <p role="alert">{error}</p>}
+              {error && <p role="alert">{errorWords(error)}</p>}
               {existing ? (
                 <Row action={() => void selectBot(profile, existing)}>
                   {made ? uiText("Open imported chat") : uiText("Open previously imported chat")}
@@ -191,6 +193,7 @@ function StarMap({ profile }: { profile: string }) {
   const graph = useResource(() => window.hq.call('learningGraph', { profile }), [profile])
   const [id, pick] = useState('')
   const [kind, filter] = useState('')
+  const [skills, only] = useState<StarFilter>('')
   const [query, write] = useState('')
   const details = useResource(
     async () => (id ? { id, text: await window.hq.call('learningRecord', { profile, id }) } : undefined),
@@ -199,14 +202,14 @@ function StarMap({ profile }: { profile: string }) {
   const node = graph.value?.nodes.find((n) => n.id === id)
   const term = searchText(query.trim())
   const overview = useMemo(() => {
-    const nodes = graph.value?.nodes.filter(n => (!kind || kind === n.kind) &&
+    const nodes = graph.value?.nodes.filter(n => (!kind || kind === n.kind) && starShown(n, skills) &&
       searchText(n.label + ' ' + category(n)).includes(term)) ?? []
     const included = new Set(nodes.map(n => n.id))
     const edges = graph.value?.edges.filter(e => included.has(e.a) && included.has(e.b)) ?? []
-    const memory = kind === 'Skill' ? [] : graph.value?.memory.filter(m =>
+    const memory = kind === 'Skill' || skills ? [] : graph.value?.memory.filter(m =>
       searchText(m.title + ' ' + m.body).includes(term)) ?? []
     return { nodes, edges, memory }
-  }, [term, kind, graph.value])
+  }, [term, kind, skills, graph.value])
   const linked = useMemo(() => {
     const ids = new Set(graph.value?.edges.flatMap(e => e.a === id ? [e.b] : e.b === id ? [e.a] : []))
     return { nodes: graph.value?.nodes.filter(n => ids.has(n.id)) ?? [], edges: [], memory: [] }
@@ -220,12 +223,14 @@ function StarMap({ profile }: { profile: string }) {
         </button>
         <Section title={node.label} action={switcher}>
           <Row
-            detail={[node.category, node.kind === 'Skill' && node.uses + ' uses', node.pinned && 'Pinned']
+            detail={[starTitle(category(node)), node.kind === 'Skill' && fill(usedLine(node.uses), node.uses > 1 ? String(node.uses) : ''), node.pinned && uiText('Pinned')]
               .filter(Boolean)
               .join(' · ')}
           >
-            {node.kind}
+            {uiText(node.profile ? 'Profile Memory' : node.kind)}
           </Row>
+          <Row right={<span className="muted">{uiText(starTitle(node.state))}</span>}>{uiText('State')}</Row>
+          {node.createdBy && <Row right={<span className="muted">{uiText(createdByWord(node.createdBy))}</span>}>{uiText('Created By')}</Row>}
           <Feedback {...details} />
           {details.value?.id === id && <p className="gateway-text">{details.value.text}</p>}
         </Section>
@@ -255,12 +260,17 @@ function StarMap({ profile }: { profile: string }) {
       >
         {uiText("Record type")}
       </Row>
+      <Row right={<Select label={uiText('Show skills')} value={skills} change={value => only(value as StarFilter)}
+        options={[['', uiText('All')], ['used', uiText('Used')], ['learned', uiText('Learned')]]} />}>
+        {uiText('Show')}
+      </Row>
       <Feedback {...graph} />
       {mode === 'map' && !!overview.nodes.length && <Constellation graph={overview} open={pick}/>}
       {graph.value && (
         <Section title={uiText("Records")}>
           {!overview.nodes.length && !overview.memory.length &&
-            <Row>{term || kind ? 'No matching records.' : uiText("No skills or memory yet.")}</Row>}
+            <Row right={skills && !term && !kind ? <button className="secondary" onClick={() => only('')}>{uiText('Show All')}</button> : undefined}>
+              {skills && !term && !kind ? fill('Nothing here matches this filter yet.') : term || kind ? 'No matching records.' : uiText("No skills or memory yet.")}</Row>}
           <Records graph={overview} open={pick}/>
           {overview.memory.map((m, i) => (
             <details key={i}>

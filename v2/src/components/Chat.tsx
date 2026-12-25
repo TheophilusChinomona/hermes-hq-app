@@ -1,13 +1,16 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useShallow } from 'zustand/react/shallow'
 import {openSide, get} from '../store'
 import { visibleQuestions } from '../shared/questions'
 import { ChatAnnouncements } from './ChatAnnouncements'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
+  Volume2,
   VolumeX,
   ArrowDown,
   ArrowLeft,
+  ArrowUpToLine,
   FolderOpen,
   FilePlus2,
   GitBranch,
@@ -51,7 +54,7 @@ import { ChatFind } from './ChatFind'
 import { Bubble, ToolGroup } from './Message'
 import { chunks, type Chunk } from '../shared/chat-steps'
 import { foldVoiceTurns } from '../shared/voiceRecord'
-import { viewingActions } from './chatViewing'
+import { viewingMenu } from './chatViewing'
 import {folderActions} from './ChangedFiles'
 import { ResultCards } from './ResultCards'
 import { SavedJobs } from './SavedJobs'
@@ -68,6 +71,11 @@ import { keyFor } from '../shared/identity'
 import { ChatStarters, FirstChat } from './ModelReadiness'
 import { SessionHeading, SessionOptions } from './SessionStart'
 import { ProviderMark } from './ProviderMark'
+import { ReadAloudStrip } from './ReadAloudStrip'
+import { readsAloud } from '../shared/voicePreferences'
+import { setReadReplies } from '../replyReader'
+import { PullRequestMark } from './PullRequestStatus'
+import { clawParentActions, forkClawChat, useClawSessionInfo } from './ClawSessionMenu'
 
 const stampFormats = new Map<string, Intl.DateTimeFormat>()
 const dayFormats = new Map<string, Intl.DateTimeFormat>()
@@ -170,6 +178,7 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
   const claw=useHQ(s=>s.host?.engine==='openclaw')
   const online=useHQ(s=>s.status==='online')
   const readOnly=useHQ(s=>s.host?.readOnly)
+  const canDraft=online&&!readOnly
   const canConnect=useHQ(s=>s.host?.engine!=='openclaw'&&s.status==='online'&&!s.host?.readOnly)
   const { reactionTouched, reactionEnabled } = prefs
   useEffect(()=>{
@@ -177,7 +186,9 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       reflectReactions(t.profile,t.sid,reactionEnabled)
   },[reactionTouched,reactionEnabled,canConnect,t.sid,t.profile,t.cachedAt,t.loading,t.error,t.readonly])
   const [at, menu] = useState<MenuPoint>()
-  const reading=useHQ(s=>!!s.readingReply)
+  const clawCan=useClawSessionInfo(undefined,claw&&!!at)?.can
+  const reads=useHQ(s=>readsAloud(s.prefs))
+  const [readMenu, showReadMenu] = useState<MenuPoint>()
   const hasFolder=!!(t.cwd||t.draftProject||t.projectId)
   const filesButton=hasFolder&&prefs.fileBrowser
   const botActions = at && botInfoActions(bot)
@@ -288,6 +299,50 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       loading(false)
     }
   }
+  // Loads older pages until the chat's own start, as tapping the top of the screen does on iPhone.
+  // Scrolling, a click or another chat takes over at once.
+  async function toStart() {
+    const pane = scroller.current
+    if (older.current || !pane || !t.rows.length || t.loading || t.submitting) return
+    const { sid } = t
+    let stopped = false
+    // Holding the shortcut that started this repeats its own key.
+    const stop = (e: Event) => { if (!(e instanceof KeyboardEvent && (e.repeat || e.key === 'Home' || e.key === 'Meta' || e.key === 'Control'))) stopped = true }
+    const events = ['wheel', 'pointerdown', 'keydown'] as const
+    for (const name of events) window.addEventListener(name, stop, { passive: true, capture: true })
+    const shown = () => {
+      const { key: open, threads, find } = get()
+      return open === key && threads[key]?.sid === sid && !find && !stopped && pane.isConnected
+    }
+    older.current = true
+    loading(true)
+    try {
+      for (;;) {
+        const next = get().threads[key]?.next
+        if (!next || !shown()) break
+        await earlier(key)
+        if (get().threads[key]?.next === next) break
+      }
+    } catch (e) {
+      toast(e)
+    } finally {
+      older.current = false
+      loading(false)
+      for (const name of events) window.removeEventListener(name, stop, { capture: true })
+    }
+    // Rows are measured as they appear, so the top can move once or twice before it settles.
+    for (let i = 0; i < 6 && shown(); i++) {
+      scroll.pause(pane)
+      pane.scrollTop = 0
+      await new Promise(requestAnimationFrame)
+    }
+    if (shown()) pane.focus({ preventScroll: true })
+  }
+  const goToStart = useEffectEvent(() => void toStart())
+  useEffect(() => {
+    window.addEventListener('hq-first-message', goToStart)
+    return () => window.removeEventListener('hq-first-message', goToStart)
+  }, [])
   const targetLoaded = !!target && t.rows.some((row) => row.id === target)
   useLayoutEffect(() => {
     const pane = scroller.current
@@ -424,7 +479,9 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
             onClick={()=>modal('model')}/>
         )}
         <div className="head-right" role="group" aria-label={uiText("Chat controls")}>
-          {reading&&<Button plain icon={VolumeX} label={uiText("Stop reading reply")} onClick={()=>set({readingReply:undefined})}/>}
+          {reads&&!bot.members&&!starting&&<Button plain icon={Volume2} label={uiText("Read Replies Aloud is on")} title={uiText("Replies are read aloud")}
+            aria-haspopup="menu" aria-expanded={!!readMenu} onClick={e=>showReadMenu(readMenu?undefined:anchor(e,false,true))}/>}
+          {!starting && !bot.members && <PullRequestMark thread={t} />}
           {filesButton&&folders[0]&&<Button plain icon={FolderOpen} label={uiText("Chat files")}
             title={uiText("Browse working folder")} onClick={()=>folders[0].action?.()}/>}
           {starting ? <SessionOptions bot={bot} thread={t} /> : <Button
@@ -456,6 +513,8 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
         {inHeader && <div className="header-activity">{indicator}</div>}
       </header>
       {!starting&&!bot.members&&prefs.sessionStrip&&!find&&<ChatTabs bot={bot} sid={t.sid}/>}
+      {readMenu && <Menu at={readMenu} close={()=>showReadMenu(undefined)}
+        items={[{label:uiText("Stop Reading Replies Aloud"),icon:VolumeX,action:()=>setReadReplies(false)}]}/>}
       {at && botActions && (
         <Menu
           at={at}
@@ -466,7 +525,11 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
           ]}
           items={menuGroups([
             ...botActions.slice(1),
+            ...(t.next || t.rows.length > 30 ? [{ label: uiText("Go to first message"), icon: ArrowUpToLine, hint: '⌘ Home', disabled: !!t.next && !online, action: () => void toStart() }] : []),
             ...(claw && t.sid ? [{ label: uiText("Side Chat"), hint: '/btw', disabled: !online, action: () => openSide(key) }] : []),
+            ...(claw ? clawParentActions(t) : []),
+            ...(claw && t.requested && t.sid && !readOnly && !t.readonly && !t.archived && clawCan?.fork
+              ? [{ label: uiText("Fork chat"), icon: GitBranch, disabled: !online || t.running, action: () => void forkClawChat(t) }] : []),
             ...(!bot.members ? [{ label: uiText("New chat"), icon: SquarePen, hint: '⌥ ⌘ N', action: newChat }] : []),
             ...(!claw && !bot.members && t.sid && !t.readonly && !t.archived
               ? [{ label: uiText("Branch chat"), icon: GitBranch, action: () => void branchChat(key) }]
@@ -475,8 +538,9 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               ? [{ label: canNameDraft && !t.draftTitle ? 'Name chat' : uiText("Rename chat"), icon: Pencil, action: () => modal('renameChat') }]
               : []),
             ...(!claw ? threadActions(t, get().prefs) : []),
+            ...(!bot.members ? [{ label: uiText("Read Replies Aloud"), icon: Volume2, choice: 'checkbox' as const, checked: reads, action: () => setReadReplies(!reads) }] : []),
             ...(folders.length ? [{ label: uiText("Files"), icon: FolderOpen, sub: folders }] : []),
-          ], viewingActions(bot).map((a) => ({ ...a, label: uiText(a.label) })), botStatusActions(bot, true))}
+          ], viewingMenu(bot), botStatusActions(bot, true))}
           close={() => menu(undefined)}
         />
       )}
@@ -523,11 +587,11 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               <Spinner size={22} />
             </div>
           )}
-          {t.error && (
+          {t.error && t.locked === undefined && (
             <div className="empty-state">
               <Face bot={bot} size={72} />
               <h2>{uiText("Couldn’t open this chat")}</h2>
-              <p>{t.error}</p>
+              <p>{errorWords(t.error)}</p>
               <div className="intro-actions">
                 <button
                   className="secondary"
@@ -550,10 +614,10 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
               <GroupFace bot={bot} size={84} />
               <h1>{bot.name}</h1>
               <p>{bot.description || uiText("What can I help you with?")}</p>
-              {canConnect && !bot.members && !t.readonly && !t.cachedAt &&
-                (!t.sid && !t.requested && !t.modelOverride && key === keyFor(bot.id)
+              {canDraft && !bot.members && !t.readonly && !t.cachedAt &&
+                (canConnect && !t.sid && !t.requested && !t.modelOverride && key === keyFor(bot.id)
                   ? <FirstChat key={key} bot={bot} thread={t} />
-                  : <ChatStarters bot={bot} thread={t} />)}
+                  : <ChatStarters bot={bot} thread={t} first={claw && key === keyFor(bot.id)} />)}
               {!bot.members && !prefs.hideChatTips && (
                 <div className="intro-actions">
                   <button className="pill small" disabled={readOnly || !!t.readonly} onClick={() => void chooseFiles()}>
@@ -585,12 +649,11 @@ export function ChatPane({ bot, t, showInfo, covered }: { bot: Bot; t: Thread; s
       {atBottom && <div className="bottom-activity">{indicator}</div>}
       <div className="composer-dock">
         {!bot.members && t.sid && !t.profile.startsWith('room:') && !t.loading
-          ? <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key} cards={cards} claw={claw}>{jumpButton}</WorkShelf>
-          : jumpButton && <div className="dock-float">{jumpButton}</div>}
-        <div id="paused-voice" />
+          ? <WorkShelf key={'work:'+JSON.stringify([key,t.profile,t.sid])} t={t} sid={t.sid} chatKey={key} cards={cards} claw={claw}><ReadAloudStrip/>{jumpButton}</WorkShelf>
+          : <div className="dock-float"><ReadAloudStrip/>{jumpButton}</div>}
         {starting && <SessionHeading bot={bot} />}
         <Composer t={t} bot={bot} starting={starting} />
-        {starting && canConnect && !prefs.hideChatIntro && !prefs.hideChatTips && (
+        {starting && canDraft && !prefs.hideChatIntro && !prefs.hideChatTips && (
           <div className="session-starters">
             <ChatStarters bot={bot} thread={t} session />
           </div>

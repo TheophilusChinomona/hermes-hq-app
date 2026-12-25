@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { FolderOpen, Undo2 } from 'lucide-react'
 import { legacyPreferences, saveImportReceipt, undoImportReceipt } from '../adoptLegacy'
@@ -244,7 +245,7 @@ function ImportDialog({ title, close }: { title: string; close: () => void }) {
         )}
         {error && (
           <p role="alert" className="danger">
-            {error}
+            {errorWords(error)}
           </p>
         )}
         {!!view?.notice && !confirm && !reading && !preview && (

@@ -5,9 +5,13 @@ import {
   type TaskChange,
   type TaskRef,
   type TaskPreferences,
-  type GoalFields,
+  type GoalChange,
+  type GoalAnswer,
+  type MeasureSource,
+  type Milestone,
 } from '../src/shared/taskActions'
 
+const goalStates = ['active', 'paused', 'achieved', 'let_go']
 const requireValid = (ok: unknown, message = 'Refresh Tasks and check the changes.') => {
   if (!ok) throw new Error(message)
 }
@@ -60,6 +64,8 @@ function preferences(input: Partial<TaskPreferences>) {
     }
   }
   if ('ideas_note' in input) fields.ideas_note = text(input.ideas_note!, 800)
+  // A newer add-on may keep an order this app doesn't know. Only a new choice is limited.
+  if ('sort' in input) fields.sort = text(input.sort!, 40)
   if ('ideas_bot' in input) fields.ideas_bot = id(input.ideas_bot!)
   const ids = (values: string[]) => {
     requireValid(Array.isArray(values) && values.length <= 256 && new Set(values).size === values.length)
@@ -76,6 +82,37 @@ function preferences(input: Partial<TaskPreferences>) {
   requireValid(Object.keys(fields).length)
   return fields
 }
+function goalMilestones(rows: Milestone[]) {
+  requireValid(Array.isArray(rows) && rows.length <= 30 && new Set(rows.map((m) => m.id)).size === rows.length)
+  return rows.map((m) => {
+    requireValid(text(m.title, 120) && typeof m.done === 'boolean', 'Name each milestone.')
+    return { id: id(m.id), title: text(m.title, 120), due: date(m.due), done: m.done }
+  })
+}
+// Sent only when it changes. The gateway forgets when a Bot last looked each time it is written.
+function measureSource(source: MeasureSource, known: (bot: string) => boolean): MeasureSource {
+  if (source === 'you') return source
+  requireValid(source && known(id(source.bot)), 'Choose an available Bot to read this number.')
+  return { bot: source.bot, what: text(source.what, 80) }
+}
+function goalAnswer(raw: GoalAnswer): GoalAnswer {
+  requireValid(raw && Object.keys(raw).length === 1)
+  if ('status' in raw) {
+    requireValid(goalStates.includes(raw.status))
+    return { status: raw.status }
+  }
+  if ('position' in raw) {
+    requireValid(Number.isFinite(raw.position), 'Choose a valid goal position.')
+    return { position: raw.position }
+  }
+  if ('milestones' in raw) return { milestones: goalMilestones(raw.milestones) }
+  if ('keep' in raw) {
+    requireValid(raw.keep === true)
+    return { keep: true }
+  }
+  requireValid(raw.offer_answer === 'done' || raw.offer_answer === 'keep')
+  return { offer_answer: raw.offer_answer }
+}
 // IPC values have to be validated again outside the renderer. Project only the
 // exact writable fields. Historical activity and linked chats come from HQ.
 export function taskChange(raw: TaskChange, known: (bot: string) => boolean): TaskChange {
@@ -85,7 +122,8 @@ export function taskChange(raw: TaskChange, known: (bot: string) => boolean): Ta
       const fields = preferences(raw.fields)
       const before = preferences(raw.before)
       requireValid(Object.keys(fields).every((k) => Object.hasOwn(before, k) ||
-        ['ideas_sources', 'ideas_bot', 'ideas_bots', 'ideas_note'].includes(k)))
+        ['ideas_sources', 'ideas_bot', 'ideas_bots', 'ideas_note', 'sort'].includes(k)))
+      if ('sort' in fields) requireValid(['smart', 'due', 'priority', 'added'].includes(fields.sort!), 'Choose a supported order.')
       if (fields.ideas_bots || fields.ideas_bot !== undefined)
         requireValid(fields.ideas_bots?.length && fields.ideas_bots[0] === fields.ideas_bot &&
           fields.ideas_bots.every(known), 'Choose available Bots for task ideas.')
@@ -93,10 +131,10 @@ export function taskChange(raw: TaskChange, known: (bot: string) => boolean): Ta
       return { kind, fields, before: before as TaskPreferences }
     }
     case 'goal': {
-      const { title, why, status, due, lead, helpers, review, adds, measure, milestones, known_to_all } =
+      const { title, why, status, due, lead, helpers, review, adds, measure, milestones, known_to_all, color } =
         raw.fields
       requireValid(
-        text(title, 200) && ['active', 'paused', 'achieved', 'let_go'].includes(status),
+        text(title, 200) && goalStates.includes(status),
         'Enter a goal title.',
       )
       requireValid(
@@ -117,18 +155,14 @@ export function taskChange(raw: TaskChange, known: (bot: string) => boolean): Ta
         'Choose a lead, weekday and time for check-ins.',
       )
       requireValid(['ask', 'auto'].includes(adds) && typeof known_to_all === 'boolean')
+      requireValid(!color || taskColors.includes(color), 'Choose a color from the list.')
       requireValid(
         !measure ||
           ([measure.start, measure.target, measure.now].every(Number.isFinite) &&
             measure.start !== measure.target),
         'Enter a target different from the starting value.',
       )
-      requireValid(
-        Array.isArray(milestones) &&
-          milestones.length <= 30 &&
-          new Set(milestones.map((m) => m.id)).size === milestones.length,
-      )
-      const fields: GoalFields = {
+      const fields: GoalChange = {
         title: text(title, 200),
         why: text(why, 300),
         status,
@@ -138,16 +172,19 @@ export function taskChange(raw: TaskChange, known: (bot: string) => boolean): Ta
         adds,
         known_to_all,
         review: review ? { day: review.day, time: review.time } : null,
-        measure: measure
-          ? { start: measure.start, target: measure.target, now: measure.now, unit: text(measure.unit, 20) }
-          : null,
-        milestones: milestones.map((m) => {
-          requireValid(text(m.title, 120) && typeof m.done === 'boolean', 'Name each milestone.')
-          return { id: id(m.id), title: text(m.title, 120), due: date(m.due), done: m.done }
-        }),
+        ...(measure !== undefined && { measure: measure
+          ? { start: measure.start, target: measure.target, now: measure.now, unit: text(measure.unit, 20),
+              ...(measure.source !== undefined && { source: measureSource(measure.source, known) }) }
+          : null }),
+        milestones: goalMilestones(milestones),
+        ...(color && { color }),
       }
       return { kind, fields, task: raw.task ? reference(raw.task) : undefined }
     }
+    case 'goalAnswer':
+      return { kind, task: reference(raw.task), fields: goalAnswer(raw.fields) }
+    case 'deleteGoal':
+      return { kind, id: id(raw.id) }
     case 'section': {
       const name = text(raw.section.name, 60),
         color = raw.section.color
@@ -165,6 +202,11 @@ export function taskChange(raw: TaskChange, known: (bot: string) => boolean): Ta
           ...(icon !== undefined && { icon }), ...(bot !== undefined && { bot }), ...(adds && { adds }) },
         remove: raw.remove === true,
       }
+    }
+    case 'sectionOrder': {
+      requireValid(Number.isSafeInteger(raw.rev) && raw.rev >= 0 && Array.isArray(raw.ids) &&
+        raw.ids.length > 1 && raw.ids.length <= 256 && new Set(raw.ids).size === raw.ids.length)
+      return { kind, rev: raw.rev, ids: raw.ids.map(id) }
     }
     case 'prepare': {
       requireValid(typeof raw.enabled === 'boolean')

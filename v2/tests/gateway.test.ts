@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { phoneNote } from '../src/shared/phoneNote'
+import { phoneResultHeader } from '../src/shared/phone'
 import { promptReview } from '../src/shared/questions'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
@@ -851,6 +853,29 @@ test('only a capable Hermes owner receives the batch opt-in for chat turns', asy
   await service.send({...prompt('voice'), sid:'stored', voice:true})
   const sent = clients[0].calls.filter(c => c.method === 'prompt.submit')
   assert.deepEqual(sent.map(c => c.params.clarify_batch), [undefined,true,undefined])
+})
+
+test('a message about calling tells the Bot it can propose one, outside the visible text', async t => {
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.list') return { sessions: [] }
+    if (method === 'session.create') return newSession
+    if (method === 'prompt.submit') return { status:p.queued ? 'queued' : 'started', ref:{session_id:'stored'}, admission_id:p.input_id }
+    throw Error(method)
+  })
+  t.after(() => service.close())
+  const text = 'Call Example Bistro for a table'
+  await service.send({...prompt('off'), text})
+  service.phoneReady = () => true
+  await service.send({...prompt('ready'), text, sid:'stored'})
+  await service.send({...prompt('other'), sid:'stored'})
+  await service.send({...prompt('spoken'), text, sid:'stored', voice:true})
+  await service.send({...prompt('waiting'), text, sid:'stored', queued:true, mode:'queue'})
+  await service.send({...prompt('result'), text:phoneResultHeader+'\nTo: +12125550142\nGoal: Call back', sid:'stored'})
+  const sent = clients[0].calls.filter(c => c.method === 'prompt.submit').map(c => c.params)
+  assert.equal(sent.length, 6)
+  assert.equal(sent[1].text, text)
+  assert.equal(sent[1].api_text, text+'\n\n'+phoneNote())
+  for (const row of [sent[0], ...sent.slice(2)]) assert.doesNotMatch(JSON.stringify(row), /can place AI phone calls/)
 })
 
 test('plain queued text keeps Hermes edit controls when the gateway supports batch questions', async t => {
@@ -1822,6 +1847,23 @@ test('shared task events refresh Tasks and runner detection preserves user jobs 
   } finally { service.close() }
 })
 
+test('Stop and Send interrupts the reply that runs now and skips the queue', async t => {
+  let running = true
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.resume') return { ...newSession, running, pending: running
+      ? [{ admission_id: 'waiting', status: 'queued', text: 'Later' }, { admission_id: 'now', status: 'started', text: 'Hold' }] : [] }
+    if (method === 'prompt.submit') return { status: 'started', ref: { session_id: p.session_id }, admission_id: 'next' }
+    throw Error('Unexpected ' + method)
+  })
+  t.after(() => service.close())
+  await service.send({ ...prompt('chosen'), sid: 'stored', stopReply: true })
+  running = false
+  await service.send({ ...prompt('ended'), sid: 'stored', stopReply: true })
+  await assert.rejects(service.send({ ...prompt('both'), sid: 'stored', stopReply: true, queued: true }))
+  const sends = clients.flatMap(client => client.calls).filter(call => call.method === 'prompt.submit').map(call => call.params)
+  assert.deepEqual(sends.map(p => [p.input_id, p.interrupt_admission_id, p.queued]), [['chosen', 'now', undefined], ['ended', undefined, undefined]])
+})
+
 test('a reviewed share submits only to the same visible idle side chat, with no fallback creation', async t => {
   const row = { title: 'Paper', id: 'stored', session_id: 'stored', source: 'gui', started_at: 1 }
   let listed = true
@@ -1958,4 +2000,111 @@ test('incomplete remote history still uses the gateway picker and keeps its curs
   const page = await service.sessions({ profile: 'default', scope: 'stored' })
   assert.equal(page.next_cursor, 'older')
   assert.equal(storedId(page.sessions[0]), 'local-project')
+})
+
+test('a draft in a folder that is not a project starts its chat in that folder', async () => {
+  let cwd = '/Users/me/print'
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.create') return { ...newSession, message_count: 0, revision: 4, execution_generation: 2, info: { source: 'gui', title: null, cwd: p.cwd } }
+    if (method === 'session.resume') return { ...newSession, revision: 5, execution_generation: 2 }
+    return {}
+  })
+  service.foundFolder = async (_profile, path) => path === '/Users/me/print' ? cwd : ''
+  const project = { id: '/Users/me/print', name: 'print', key: '/Users/me/print', folder: true }
+  assert.equal((await service.startChat({ profile: 'default', id: 'draft-folder-1', fresh: true, project })).sid, 'stored')
+  const calls = clients.flatMap(c => c.calls)
+  assert.deepEqual(calls.filter(c => c.method === 'session.create').map(c => c.params),
+    [{ request_id: 'draft-folder-1', cwd: '/Users/me/print', cwd_explicit: true }])
+  assert.equal(calls.some(c => c.method === 'projects.list'), false)
+  cwd = ''
+  await assert.rejects(service.startChat({ profile: 'default', id: 'draft-folder-2', fresh: true, project }), /folder changed/)
+})
+test('a setting on a new draft opens one named chat, and a busy chat takes its effort for the next reply', async () => {
+  let running = false
+  const { service, clients } = fixture((method, p) => {
+    if (method === 'session.create') return { ...newSession, message_count: 0, revision: 4, execution_generation: 2, info: { source: 'gui', title: null } }
+    if (method === 'session.resume') return { ...newSession, running, revision: 5, execution_generation: 2 }
+    if (method === 'session.mutate') return { session_id: 'stored', revision: 5, operation: p.operation, title: (p.payload as Params).title }
+    return {}
+  })
+  const made = await service.startChat({ profile: 'default', id: 'draft-setting-1', fresh: true, draftTitle: 'Print notes' })
+  assert.equal(made.sid, 'stored')
+  assert.equal(made.generation, 2)
+  const calls = clients.flatMap(c => c.calls)
+  assert.deepEqual(calls.filter(c => c.method === 'session.create').map(c => c.params.request_id), ['draft-setting-1'])
+  assert.equal(calls.some(c => c.method === 'prompt.submit'), false)
+  await assert.rejects(service.startChat({ profile: 'default', id: '../x', fresh: true }), /Reopen the draft/)
+  running = true
+  await assert.rejects(service.sessionChange({ profile: 'default', sid: 'stored', action: 'reasoning', effort: 'high' }), /current turn/)
+  await service.sessionChange({ profile: 'default', sid: 'stored', action: 'reasoning', effort: 'high', waiting: true })
+  assert.deepEqual(clients.flatMap(c => c.calls).filter(c => c.method === 'config.set').map(c => c.params),
+    [{ session_id: 'stored', key: 'reasoning', value: 'high' }])
+  await assert.rejects(service.sessionChange({ profile: 'default', sid: 'stored', action: 'reasoning', effort: 'loud', waiting: true }), /Unsupported/)
+})
+
+// The painted copy is the last few rows. Whether a reply was written to another
+// Bot is often only known from a row further up, so they are classified first.
+for (const side of ['answering', 'asking'] as const) {
+  test('the first painted frame keeps a long exchange off the ' + side + ' Bot’s chat', async t => {
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const trigger = side === 'answering'
+      ? { role: 'user', display_kind: 'internal_notification', platform_message_id: 'bot:0f1e2d3c',
+          content: 'Message from 🤖 Herald (@herald): Please confirm the fictional seed order.' }
+      : { role: 'user', display_kind: 'process_complete',
+          content: '[IMPORTANT: Background process proc_sample finished (exit code 0).\nCommand: python /tmp/dm_delivery.py --run-delivery --target herald\nOutput:\n{"status":"settled","reply":"Twelve fictional packets are confirmed."}\n]' }
+    const steps = Array.from({ length: 8 }, (_, i) => [
+      { role: 'assistant', content: '',
+        tool_calls: [{ id: 'call-' + i, type: 'function', function: { name: 'read_file', arguments: '{}' } }] },
+      { role: 'tool', content: 'fictional ledger', tool_call_id: 'call-' + i, name: 'read_file' },
+    ]).flat()
+    const rows = [
+      { role: 'user', content: 'When do the fictional seeds arrive?' },
+      { role: 'assistant', content: 'The seeds arrive on Friday.' },
+      trigger, ...steps,
+      { role: 'assistant', content: 'Herald, the fictional seed order is confirmed.' },
+    ].map((row, i) => ({ ...row, text: row.content, row_id: i + 1, timestamp: 1798000000 + i }))
+    const page = () => ({ session_id: 'stored', rows, available: true })
+    const { service, events } = fixture((method, p) => {
+      if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', message_count: rows.length }] }
+      if (method === 'session.resume') return settledSnapshot()
+      if (method === 'session.transcript') return p.limit === 18 ? page() : wait.then(page)
+      throw Error(method)
+    })
+    t.after(() => service.close())
+    await service.preview('default')
+    const result = service.open({ profile: 'default', opening: 'cold' })
+    await new Promise(resolve => setImmediate(resolve))
+    release()
+    const early = events.find(e => e.kind === 'openingHistory')
+    assert.ok(early && early.kind === 'openingHistory')
+    assert.deepEqual(early.rows.map(r => r.text), ['When do the fictional seeds arrive?', 'The seeds arrive on Friday.'])
+    await result
+  })
+}
+
+test('a first frame from a window that starts mid-turn leaves out what it cannot attribute', async t => {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const rows = [
+    { role: 'assistant', content: 'Herald, the fictional seed order is confirmed.' },
+    { role: 'user', content: 'When do the fictional seeds arrive?' },
+    { role: 'assistant', content: 'The seeds arrive on Friday.' },
+  ].map((row, i) => ({ ...row, text: row.content, row_id: i + 40, timestamp: 1798000000 + i }))
+  const page = () => ({ session_id: 'stored', rows, available: true, next_cursor: 'earlier' })
+  const { service, events } = fixture((method, p) => {
+    if (method === 'session.list') return { sessions: [{ id: 'stored', title: 'Bot Chat', message_count: 60 }] }
+    if (method === 'session.resume') return settledSnapshot()
+    if (method === 'session.transcript') return p.limit === 18 ? page() : wait.then(page)
+    throw Error(method)
+  })
+  t.after(() => service.close())
+  await service.preview('default')
+  const result = service.open({ profile: 'default', opening: 'cold' })
+  await new Promise(resolve => setImmediate(resolve))
+  release()
+  const early = events.find(e => e.kind === 'openingHistory')
+  assert.ok(early && early.kind === 'openingHistory')
+  assert.deepEqual(early.rows.map(r => r.text), ['When do the fictional seeds arrive?', 'The seeds arrive on Friday.'])
+  await result
 })

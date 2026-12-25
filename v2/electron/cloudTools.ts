@@ -1,4 +1,5 @@
 import { record } from '../src/shared/identity'
+import { knownSizes } from '../src/shared/cloudPrices'
 import {
   cloudLabels,
   type CloudForm,
@@ -75,6 +76,7 @@ export function agentsFrom(raw: unknown, depth = 0): CloudAgent[] {
       id,
       name: label(v.name, v.display_name, v.slug) ?? id,
       status: label(v.status, v.state) ?? 'unknown',
+      ...((v.isSleeping ?? v.is_sleeping ?? v.sleeping) === true ? { sleeping: true } : {}),
       health: label(v.dashboardGatewayState, v.dashboard_gateway_state, v.gatewayState, v.health),
       address: cloudAddress(v.dashboardUrl ?? v.dashboard_url ?? v.gatewayUrl ?? v.gateway_url ?? v.url),
       size: label(size.key, size.name, v.size, v.tier, v.plan),
@@ -181,6 +183,19 @@ const safeFields: Record<CloudAction, string[]> = {
   update_env: [],
   set_feature: ['enabled'],
 }
+/** Portal lists a size's or region's values in its description: "'standard' (default, 2 GB) or 'pro' (4 GB)". */
+export function describedChoices(description: string) {
+  const choices: string[] = []
+  let initial: string | undefined
+  for (const [, key, note] of description.matchAll(/'([A-Za-z0-9_-]+)'\s*\(([^)]*)\)/g)) {
+    if (choices.includes(key)) continue
+    choices.push(key)
+    if (/\bdefault\b/i.test(note)) initial ??= key
+  }
+  if (choices.length < 2) return
+  const stated = description.match(/[Dd]efaults? (?:to|is) '?([A-Za-z0-9_-]+)'?/)?.[1]
+  return { choices, initial: initial ?? (stated && choices.includes(stated) ? stated : undefined) }
+}
 export function cloudForms(actions: CloudSchema): CloudForm[] {
   return [...actions].flatMap(([name, branch]) => {
     if (!Object.hasOwn(cloudLabels, name)) return []
@@ -204,7 +219,14 @@ export function cloudForms(actions: CloudSchema): CloudForm[] {
               ? 'number'
               : 'string'
       const choices = array(spec.enum).flatMap((v) => (number(v) != null ? [String(v)] : (label(v) ?? [])))
-      const candidate = spec.default
+      const described = !choices.length && type === 'string' && (key === 'size' || key === 'region')
+        ? describedChoices(label(spec.description?.toString().replace(/\s+/g, ' ').slice(0, 512)) ?? '') : undefined
+      if (described) {
+        choices.push(...described.choices)
+        // The sizes in the description are examples. Portal also sells ones it leaves out.
+        if (key === 'size') choices.push(...knownSizes.filter((size) => !choices.some((known) => known.toLowerCase() === size)))
+      }
+      const candidate = spec.default ?? described?.initial
       const initial =
         typeof candidate === 'boolean' || number(candidate) != null ? String(candidate) : label(candidate)
       fields.push({

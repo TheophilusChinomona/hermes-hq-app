@@ -107,6 +107,8 @@ test('browse and filter across Bots, group the same folder and send via its chos
  await expect(drawer.locator('.project-conversation').filter({hasText:'Poster review'}).locator('.session-working')).toHaveCount(0)
  await page.emulateMedia({reducedMotion:'no-preference',colorScheme:'dark'})
  await expect(working.locator('.spin')).toHaveCSS('animation-name','spin')
+ // The project's search field moves this row under the resting pointer, where its buttons take room.
+ await page.mouse.move(1,1)
  await drawer.locator('.session-preview').scrollIntoViewIfNeeded()
  await expect(drawer.locator('.session-preview')).toBeInViewport({ratio:1})
  await drawer.screenshot({path:'test-results/project-chats.png',scale:'css'})
@@ -259,9 +261,10 @@ test('a shared folder pools visible chats, preserves the default and keeps proje
   await page.keyboard.press('Escape')
   const projects=await projectOptions(page,'Book release')
   const choice=projects.getByLabel('Default Bot',{exact:true})
-  await expect(choice).toHaveValue('ask')
-  await expect(choice.locator('option')).toHaveCount(2)
-  await expect(projects).toContainText('Saved Bot unavailable')
+  // Any Bot can be the default for a shared folder. It gets the project when its first chat starts.
+  await expect(choice).toHaveValue('atlas')
+  await expect(choice.locator('option', { hasText: /^(Jasper|Atlas|Ask every time)$/ })).toHaveCount(3)
+  await expect(projects).not.toContainText('Saved Bot unavailable')
   await projects.getByRole('button', { name: 'Appearance and new chat defaults' }).press('Enter')
   const emoji = projects.getByLabel('Custom project emoji')
   for (const colorScheme of ['light','dark'] as const) {
@@ -323,7 +326,7 @@ test('QA03 All Bots combines persisted filters, groups and detail while mutation
   const menu = (name: string) => page.getByRole('menuitem', {name, exact: true})
   const filter = sessions.getByLabel('Filter all chats')
   const settings = sessions.getByRole('button', {name: /^Sort and group chats/})
-  async function option(category: string, label: string) {
+  async function option(category: string, label: string | RegExp) {
     await settings.press('Enter')
     await menu(category).press('ArrowRight')
     const role = category === 'Sort by' || category === 'Group by' ? 'menuitemradio' : 'menuitemcheckbox'
@@ -339,7 +342,7 @@ test('QA03 All Bots combines persisted filters, groups and detail while mutation
   await option('Group by', 'Bot')
   await option('Row detail', 'Bot faces')
   await expect(print.locator('.face')).toHaveCount(0)
-  await option('Status filter', 'Idle')
+  await option('Status filter', /^Idle \(\d+\)$/)
   await option('Folder filter', '/Books')
   await expect(settings).toHaveAccessibleName(/2 filters/)
   await expect(print).toBeVisible()
@@ -349,7 +352,7 @@ test('QA03 All Bots combines persisted filters, groups and detail while mutation
   const before = storedReads()
   expect(before).toBeGreaterThan(0)
   await filter.selectOption('week')
-  await expect(sessions).toContainText('No matching chats.')
+  await expect(sessions).toContainText('No chats match these filters.')
   await filter.selectOption('older')
   await expect(print).toBeVisible()
   await filter.selectOption('all')

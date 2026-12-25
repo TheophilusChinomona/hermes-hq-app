@@ -92,7 +92,9 @@ test('linked memo to OpenClaw stays with the selected draft, previews locally an
     await stop.press('Enter')
     await expect(page.locator('html')).toHaveAttribute('data-live', '0')
     await expect(sheet.locator('audio')).toBeVisible()
-    await expect(sheet.getByRole('button', { name: /Send memo|transcript|Transcribe/i })).toHaveCount(0)
+    // The words already typed can go with it.
+    await expect(sheet.getByRole('button', { name: 'Send memo' })).toBeVisible()
+    await expect(sheet.getByRole('button', { name: /transcript|Transcribe/i })).toHaveCount(0)
     await expect(sheet.getByRole('switch')).toHaveCount(0)
     const add = sheet.getByRole('button', { name: 'Add to draft' })
     await expect(add).toBeFocused()
@@ -171,7 +173,8 @@ test('linked memo from OpenClaw to Hermes requires explicit Send even after a lo
     await fakeInput(page)
     await page.locator('#composer').fill('Keep on OpenClaw')
     const { chat, record, sheet, mic } = await linkForMemo(page, 'Jasper')
-    await record.click()
+    // The keyboard opens the recorder idle. A pointer press would already record.
+    await record.press('Enter')
     await expect(sheet).toContainText('Jasper · Local Hermes · Main chat')
     const box = (await mic.boundingBox())!
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
@@ -270,7 +273,7 @@ test('removed and unconfirmed linked memos never return on reconnect or reload',
     expect(sends()[0].params).toMatchObject({
       agentId: 'maple',
       sessionKey: 'agent:maple:main',
-      message: '',
+      message: 'Voice memo (no transcript)',
       attachments: [{ fileName: 'voice-memo.wav', mimeType: 'audio/wav' }],
     })
     expect(server.calls.some((c) => ['prompt.submit', 'file.attach'].includes(c.method))).toBe(false)
@@ -432,7 +435,9 @@ test('individual and whole OpenClaw links use the owning account without changin
     await page.keyboard.press('Escape')
     await button(page, 'Manage linked Bots').click()
     await all.click()
-    await expect(maple).toBeDisabled()
+    // All Bots includes it, and it can still be left out.
+    await expect(maple).toBeChecked()
+    await expect(maple).toBeEnabled()
     await page.keyboard.press('Escape')
     await expect(linked(page).locator('.bot-button')).toHaveCount(2)
     await page.reload()
@@ -466,7 +471,7 @@ test('individual and whole OpenClaw links use the owning account without changin
   }
 })
 
-test('linked OpenClaw uses chat presentation without activating host links, files or drafts', async ({
+test('linked OpenClaw uses chat presentation without activating host files, sessions or drafts', async ({
   hq: { page, resize, server },
 }, info) => {
   const studio = await gateway(false)
@@ -521,17 +526,24 @@ test('linked OpenClaw uses chat presentation without activating host links, file
     await expect(chat.locator('.linked-source, select')).toHaveCount(0)
     await expect(chat.locator('.composer-dock .compose-bar textarea')).toHaveAttribute('rows', '1')
     await expect(log).toHaveAttribute('aria-live', 'off')
-    await expect(log.locator('.message.user .bubble').last()).toHaveText('Keep **literal** text.')
+    await expect(log.locator('.message.user .bubble').last()).toHaveText('Keep literal text.')
+    await expect(log.locator('.message.user .bubble').last().locator('strong')).toHaveText('literal')
     await expect(log.locator('.assistant .markdown strong')).toHaveText('Friday')
     await expect(log.locator('.assistant .markdown li')).toHaveText(['Blue', 'Gold'])
     const joined = log.locator('.message.assistant.joined .bubble')
     await expect(joined.locator('td')).toHaveText(['Blue', '3'])
     await expect(joined.locator('.code-block code')).toContainText('const proofs = 3')
     await expect(joined).toContainText('Notes · Source · Sample')
-    await expect(joined.locator('a, img, .inline-image, .link-chip, .file-chip')).toHaveCount(0)
-    await expect(joined.getByRole('button')).toHaveCount(1)
+    // Only the web address is live. The paths, the picture and the brain page
+    // belong to another gateway and never came as files, so they stay words.
+    await expect(joined.locator('a')).toHaveText(['Source'])
+    await expect(joined.locator('img, .inline-image, .link-chip, .file-chip')).toHaveCount(0)
+    await expect(joined.getByRole('button')).toHaveText([/Expand table/, 'Copy'])
     await expect(log).not.toContainText('Private chain')
-    await expect(log.locator('[data-message-menu]')).toHaveCount(0)
+    await joined.focus()
+    await joined.press('Shift+F10')
+    await expect(page.getByRole('menuitem', { name: /Branch|Regenerate|Library|Forward|Pin/ })).toHaveCount(0)
+    await page.keyboard.press('Escape')
     await composer.fill('Draft for Nova')
     await composer.dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })
     await composer.press('Shift+Enter')
@@ -756,6 +768,12 @@ test('signing in inside Add Bots keeps the picker, handles an instant reply and 
     expect(studio.calls.filter((c) => c.method === 'chat.send')).toHaveLength(1)
     expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
     expect(app.windows()).toHaveLength(1)
+    // The words also outlast a quit.
+    const { page: next } = await hq.relaunch()
+    await linked(next).getByRole('button', { name: /Maple/ }).click()
+    await expect(next.getByRole('dialog', { name: 'Maple · Main chat' }).getByRole('textbox')).toHaveValue(
+      'Keep after reload',
+    )
   } finally {
     studio.close()
   }

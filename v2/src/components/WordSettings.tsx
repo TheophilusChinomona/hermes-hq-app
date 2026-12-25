@@ -1,11 +1,13 @@
+import { computerText } from '../computerText'
 import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { pref, useHQ } from '../store'
 import { liveWordsKey, wordsMode, type Recognition, type LanguageStatus } from '../shared/liveWords'
+import { languageOptions } from '../shared/speechLanguages'
 import { Row, Select, Spinner, Toggle } from './ui'
 
+/** What this Mac can choose before its own list is known, or before macOS 26. */
 const languages: [string, string][] = [
-  ['system', 'System language'],
   ['en-US', 'English (US)'],
   ['en-GB', 'English (UK)'],
   ['en-AU', 'English (Australia)'],
@@ -26,10 +28,26 @@ const languages: [string, string][] = [
   ['tr-TR', 'Türkçe'],
   ['ar-SA', 'العربية'],
 ]
+let known: string[] = []
+function useSpeechLanguages() {
+  const [offered, fill] = useState(known)
+  useEffect(() => {
+    if (known.length) return
+    let active = true
+    void window.hq.call('speechLanguages', undefined).then((ids) => {
+      known = ids
+      if (active) fill(ids)
+    }).catch(() => {}) // The usual languages stay.
+    return () => { active = false }
+  }, [])
+  return offered
+}
 function SpeechModel({ language }: { language: string }) {
   const [model, show] = useState<LanguageStatus>()
   const [busy, wait] = useState(false)
   const [error, fail] = useState(false)
+  const offered = useSpeechLanguages()
+  const options = languageOptions(offered, language, navigator.languages, languages)
   async function check(install = false) {
     wait(true)
     fail(false)
@@ -53,7 +71,7 @@ function SpeechModel({ language }: { language: string }) {
         right={
           <Select
             label={uiText("Speech language")}
-            options={languages}
+            options={options}
             value={language}
             change={(recognitionLanguage) => pref({ recognitionLanguage })}
           />
@@ -85,6 +103,19 @@ function SpeechModel({ language }: { language: string }) {
       >
         Speech model
       </Row>
+    </>
+  )
+}
+
+/** OpenClaw has no speech service for apps, so there is only this Mac to choose. */
+export function ClawWordSettings() {
+  const language = useHQ((s) => s.prefs.recognitionLanguage)
+  return (
+    <>
+      <Row detail={computerText("This Mac turns your speech into words. OpenClaw receives the words, and a voice memo’s recording when it fits.")}>
+        {computerText("Recognized on this Mac")}
+      </Row>
+      <SpeechModel key={language} language={language || 'system'} />
     </>
   )
 }

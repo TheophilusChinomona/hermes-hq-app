@@ -73,7 +73,7 @@ test('OpenClaw memory import, Wiki and Dreaming on a small Mac window', async ({
     await expect(page.getByText(/Brushes\.md/)).toBeVisible()
     await expect(page.getByText(/Paint\.md/)).toHaveCount(0)
     await click('Import files')
-    await expect(item('1 migrated')).toBeVisible()
+    await expect(item('1 file imported')).toBeVisible()
     expect(studio.calls.find((c) => c.method === 'migrations.memory.apply')?.params).toMatchObject({
       agentId: 'main',
       providerId: 'papers',

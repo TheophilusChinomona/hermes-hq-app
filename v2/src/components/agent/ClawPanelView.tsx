@@ -1,15 +1,22 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { allowance } from '../../shared/allowance'
 import { useUsageDirection } from '../useUsage'
+import { usageSource } from '../../gatewayUsage'
 import { windowHidden } from '../../windowVisibility'
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { ChevronLeft, Ellipsis, ExternalLink, RefreshCw, Search } from 'lucide-react'
-import { useHQ } from '../../store'
+import { ChevronRight, Copy, Ellipsis, ExternalLink, Inbox, Pause, Play, RefreshCw, Search } from 'lucide-react'
+import { get, set, useHQ } from '../../store'
 import { errorText } from '../../shared/identity'
+import { wordsText } from '../../shared/clawWords'
 import {
   clawTools,
+  addValue,
+  completions,
+  fieldShown,
+  suggestions,
   type ClawAction,
   type ClawInput,
   type ClawPanel,
@@ -21,7 +28,17 @@ import {
 import type { FeatureProps } from './AgentHub'
 import { anchor, copy, Button, Menu, Row, Section, Select, Spinner, Toggle, type MenuPoint } from '../ui'
 import { ClawBoard } from './ClawBoard'
+import { ClawDashboard } from './ClawDashboard'
+import { ClawToolFeed } from './ClawToolFeed'
+import { ClawDreamScene } from './ClawDreamScene'
+import { Countdown, OrderField } from './ClawFields'
+import { ClawHead } from './ClawHead'
+import { Face } from '../Face'
+import { ClawLog } from './ClawLog'
 import { ReportChart, ReportTable } from './ClawReport'
+import { ScheduleField } from './ClawSchedule'
+import { ClawPing } from './ClawPing'
+import { ClawProviderWindows } from './ClawProviderWindows'
 import './clawPanel.css'
 const LivePanel = lazy(() => import('./ClawLivePanel'))
 
@@ -213,18 +230,24 @@ function FilePreview({ value }: { value: string }) {
 function Field({
   field,
   value,
+  zone = '',
   change,
   preview,
   onTogglePreview,
 }: {
   field: ClawField
   value: string
+  zone?: string
   change: (v: string) => void
   preview: boolean
   onTogglePreview: () => void
 }) {
-  const { label, help, kind } = field
+  const { kind } = field
+  const label = uiText(field.label)
+  const help = field.help && uiText(field.help)
+  if (kind === 'schedule') return <ScheduleField field={field} value={value} zone={zone} change={change} />
   if (kind === 'checklist') return <CheckList field={field} value={value} change={change} />
+  if (kind === 'order') return <OrderField field={field} value={value} change={change} />
   if (kind === 'toggle')
     return (
       <Row
@@ -238,11 +261,15 @@ function Field({
     return (
       <Row
         detail={help}
-        right={<Select label={label} value={value} options={field.options || []} change={change} />}
+        right={<Select label={label} value={value} options={(field.options || []).map(([id, name]) => [
+          id,
+          field.ours === true || (Array.isArray(field.ours) && field.ours.includes(id)) ? uiText(name) : name,
+        ])} change={change} />}
       >
         {label}
       </Row>
     )
+  const offered = field.suggest ? suggestions(field.suggest, value) : completions(field.complete, value)
   const props = {
     'aria-label': label,
     className: 'field',
@@ -276,6 +303,22 @@ function Field({
           />
         )}
       </label>
+      {offered.length > 0 && (
+        <div className="claw-suggest" role="group" aria-label={uiText('Suggestions')}>
+          <small className="muted">{uiText('Suggestions')}</small>
+          {offered.map((name) => (
+            <button
+              key={name}
+              type="button"
+              className="secondary"
+              aria-label={field.suggest ? uiText('Add label %@').replace('%@', () => name) : undefined}
+              onClick={() => change(field.suggest ? addValue(value, name) : name)}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
       {field.markdown && (
         <div className="claw-actions">
           <button
@@ -292,6 +335,8 @@ function Field({
     </Row>
   )
 }
+const rowDetail = (entry: ClawRow) =>
+  entry.words ? wordsText(entry.words) : entry.ours && entry.detail ? uiText(entry.detail) : entry.detail
 const tones = { good: 'Working', idle: 'Offline', wait: 'Needs you', bad: 'Problem' }
 const Tone = ({ tone }: { tone: NonNullable<ClawRow['tone']> }) => (
   <i className="claw-tone" data-tone={tone} role="img" aria-label={uiText(tones[tone])} />
@@ -313,7 +358,7 @@ function Tucked({ title, actions, begin }: { title: string; actions: ClawAction[
         <Menu
           at={at}
           close={() => show(undefined)}
-          items={actions.map((a) => ({ label: a.label, danger: a.danger, action: () => begin(a) }))}
+          items={actions.map((a) => ({ label: uiText(a.label), danger: a.danger, action: () => begin(a) }))}
         />
       )}
     </>
@@ -345,9 +390,12 @@ type Props = {
   // Open another section of this gateway.
   go?: (section: ClawTool) => void
   protect: FeatureProps['protect']
+  // Chooses another section, beside this page's own controls.
+  picker?: ReactNode
 }
-export function ClawPanelView({ section, profile, sessionKey, lock, protect, go }: Props) {
+export function ClawPanelView({ section, profile, sessionKey, lock, protect, go, picker }: Props) {
   const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const bots = useHQ((s) => s.bots)
   const [panel, display] = useState<ClawPanel>()
   const [busy, wait] = useState(true)
   const [error, fail] = useState('')
@@ -360,6 +408,8 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
   const [review, show] = useState<ClawReview>()
   const [progress, report] = useState('')
   const [notice, notify] = useState('')
+  // Counts the reads a person asked for, not the ones on a timer.
+  const [reads, countRead] = useState(0)
   const mounted = useRef(0)
   const reqSeq = useRef(0)
   const inFlight = useRef(0)
@@ -396,6 +446,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
       }
       if (result.panel) {
         const nextPanel = result.panel
+        if (!background) countRead((n) => n + 1)
         display((prev) => (background ? { ...nextPanel, notice: prev?.notice } : nextPanel))
         frame.current = nextPanel.id
         livePage.current = nextPanel.live ? nextPanel.id : undefined
@@ -534,8 +585,9 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
       if (scroll) scroll.scrollTop = 0
       else ref.current.scrollIntoView({ block: 'start' })
       if (editing)
+        // The page’s own controls come first in the document. Start in the form or the review.
         ref.current
-          .querySelector<HTMLElement>(review ? 'button:not(:disabled)' : 'input,textarea,select,button')
+          .querySelector<HTMLElement>(':scope > fieldset ' + (review ? 'button:not(:disabled)' : ':is(input,textarea,select,button)'))
           ?.focus()
     }
   }, [control, review, panel?.id, busy])
@@ -551,6 +603,16 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
       fill(values)
     } else submit(action, values)
   }
+  const starting = useHQ((s) => s.startForm === 'agent')
+  useEffect(() => () => { if (get().startForm === 'agent') set({ startForm: undefined }) }, [])
+  useEffect(() => {
+    if (!starting || section !== 'agentManager' || !panel || busy) return
+    set({ startForm: undefined })
+    const create = panel.groups.flatMap((group) => group.rows).flatMap((row) => row.actions ?? [])
+      .find((action) => action.edit && action.label === 'Create agent')
+    // Without management access the list itself says what this connection can do.
+    if (create && !editing) begin(create)
+  }, [starting, section, panel, busy])
   function cancel() {
     if (review && panel)
       void window.hq
@@ -560,7 +622,17 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
     else reset()
     fail('')
   }
-  function item(entry: ClawRow, i: number) {
+  // The gateway names a bot by its ID. Say its name, unless two bots share one or the row is titled with it.
+  const called = (value: string | undefined, title = '') =>
+    value?.replace(/(^| · )@([a-z0-9][\w-]*)(?= · |$)/gi, (all, gap: string, id: string) => {
+      const name = bots.find((b) => b.id === id)?.name
+      return !name || name === title || bots.filter((b) => b.name === name).length > 1 ? all : gap + name
+    })
+  // On Gateway status the headings and these lists are HQ's own words. Other rows can be names from the gateway.
+  const heading = (label: string) => section === 'status' ? uiText(label) : called(label) ?? label
+  const mine = (group: string) => section !== 'status' ? undefined
+    : group === 'Warnings' ? 'detail' : ['Gateway activity', 'Connection details'].includes(group) ? 'title' : undefined
+  function item(entry: ClawRow & { allowanceFill?: number }, i: number, own?: 'title' | 'detail') {
     const tucked = (entry.actions || []).filter((a) => a.tucked)
     const actions = (entry.actions || []).filter((a) => !a.tucked)
     const target = go && entry.open
@@ -571,15 +643,83 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
       !entry.body &&
       !entry.bars &&
       !entry.audio &&
-      !actions[0].edit
+      !entry.copy &&
+      !actions[0].edit &&
+      !actions[0].here
         ? actions[0]
         : undefined
+    const buttons = primary ? [] : actions
+    // Beside the row's own name a switch needs only its verb. Its full name stays for VoiceOver.
+    const shown = (a: ClawAction) => {
+      const verb = /^(Enable|Disable|Manage|Edit) (.+)$/.exec(a.label)
+      return uiText(verb && verb[2] === entry.title ? verb[1] : a.label)
+    }
+    // One or two short choices sit at the end of a plain row. Anything longer goes under it.
+    const inline =
+      buttons.length > 0 &&
+      buttons.length <= 2 &&
+      buttons.reduce((n, a) => n + shown(a).length, 0) <= 26 &&
+      !target && !entry.diagnostics && !entry.controlUi && !entry.ask && !entry.body &&
+      !entry.table && !entry.chart && !entry.bars && !entry.audio
+    const choices = buttons.map((a) => (
+      <button
+        key={a.id}
+        aria-label={shown(a) === uiText(a.label) ? undefined : uiText(a.label)}
+        title={a.here && a.hint ? uiText(a.hint) : a.hint}
+        className={a.main ? 'primary' : 'secondary' + (a.danger ? ' danger' : '')}
+        onClick={() => begin(a)}
+      >
+        {shown(a)}
+      </button>
+    ))
+    const bot = entry.bot ? bots.find((b) => b.id === entry.bot) : undefined
+    const acts = !!(entry.diagnostics || target || primary)
+    const chip = entry.status && (
+      <span className="claw-chip" data-tone={entry.status.tone}>{uiText(entry.status.label)}</span>
+    )
     return (
       <div key={i} className={'claw-item' + (entry.ask ? ' claw-ask' : '')}>
         <Row
-          leading={entry.tone && <Tone tone={entry.tone} />}
-          right={tucked.length ? <Tucked title={entry.title} actions={tucked} begin={begin} /> : undefined}
-          detail={entry.detail}
+          className={inline ? 'claw-inline' : undefined}
+          leading={bot || entry.emoji || entry.tone ? (
+            <>
+              {bot ? <Face bot={bot} size={28} /> : entry.emoji && <span className="claw-emoji" aria-hidden="true">{entry.emoji}</span>}
+              {entry.tone && <Tone tone={entry.tone} />}
+            </>
+          ) : undefined}
+          right={tucked.length || entry.copy || chip || inline ? (
+            <>
+              {chip}
+              {inline && choices}
+              {entry.copy && (
+                <Button
+                  plain
+                  icon={Copy}
+                  size={16}
+                  label={entry.copy.text === entry.title
+                    ? uiText(entry.copy.label) + ': ' + entry.title
+                    : uiText(entry.copy.label)}
+                  onClick={() => void copy(entry.copy!.text)}
+                />
+              )}
+              {tucked.length > 0 && <Tucked title={entry.title} actions={tucked} begin={begin} />}
+              {acts && <ChevronRight className="muted" size={16} aria-hidden="true" />}
+            </>
+          ) : undefined}
+          detail={
+            entry.until ? (
+              <>
+                {entry.detail && <>{called(rowDetail(entry), entry.title)}<br /></>}
+                <Countdown until={entry.until} />
+              </>
+            ) : (
+              <>
+                {own === 'detail' && entry.detail ? uiText(entry.detail) : called(rowDetail(entry), entry.title)}
+                {entry.meter !== undefined && <progress className="claw-allowance" data-tone={entry.meter >= 90 ? 'bad' : entry.meter >= 75 ? 'wait' : undefined} value={entry.meter} max={100} aria-hidden="true" />}
+                {entry.allowanceFill !== undefined && <progress className="claw-allowance" value={entry.allowanceFill} max={100} aria-hidden="true" />}
+              </>
+            )
+          }
           action={
             entry.diagnostics
               ? () => void copy(entry.diagnostics!)
@@ -590,18 +730,25 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                   : undefined
           }
         >
-          {entry.title}
+          {entry.ours || own === 'title' ? uiText(entry.title) : called(entry.title)}
         </Row>
         {entry.diff && entry.body ? (
           <Patch value={entry.body} />
         ) : entry.markdown && entry.body ? (
           <FilePreview value={entry.body} />
         ) : (
-          entry.body && (
+          entry.body && (entry.fold ? (
+            <details className="claw-raw">
+              <summary>{uiText('Show details')}</summary>
+              <div className="claw-text" tabIndex={0}>
+                {entry.body}
+              </div>
+            </details>
+          ) : (
             <div className="claw-text" tabIndex={0}>
               {entry.body}
             </div>
-          )
+          ))
         )}
         {entry.table && <ReportTable table={entry.table} />}
         {entry.chart && <ReportChart chart={entry.chart} title={entry.title} />}
@@ -609,19 +756,10 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
         {entry.audio && (
           <audio aria-label={uiText("Speech preview")} controls src={'data:audio/mpeg;base64,' + entry.audio} />
         )}
-        {((!primary && actions.length > 0) || entry.controlUi) && (
+        {((!inline && choices.length > 0) || entry.controlUi) && (
           <div className="claw-actions">
             {entry.controlUi && <ControlUiButton profile={profile} failed={fail} />}
-            {!primary && actions.map((a) => (
-              <button
-                key={a.id}
-                title={a.hint}
-                className={a.main ? 'primary' : 'secondary' + (a.danger ? ' danger' : '')}
-                onClick={() => begin(a)}
-              >
-                {a.label}
-              </button>
-            ))}
+            {!inline && choices}
           </div>
         )}
       </div>
@@ -629,15 +767,17 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
   }
   const query = filter.trim().toLowerCase()
   const direction = useUsageDirection()
+  const providerWindows = useHQ((s) => usageSource(s.host) === 'status')
   const groups = panel?.groups
     .map((group) => ({
       ...group,
       rows: group.rows.map(entry => entry.allowanceLeft == null ? entry : {
-        ...entry, detail: allowance(entry.allowanceLeft, Number.isInteger(entry.allowanceLeft) ? 0 : 1, direction).text,
+        ...entry, words: undefined, detail: allowance(entry.allowanceLeft, Number.isInteger(entry.allowanceLeft) ? 0 : 1, direction).text,
+        allowanceFill: allowance(entry.allowanceLeft, 0, direction).fill,
       }).filter(
         (entry) =>
           !query ||
-          [group.title, entry.title, entry.detail, entry.body, ...(entry.actions || []).map((a) => a.label)]
+          [group.title, entry.title, called(entry.title), entry.detail, called(rowDetail(entry)), entry.status && uiText(entry.status.label), entry.body, ...(entry.actions || []).map((a) => a.label)]
             .join(' ')
             .toLowerCase()
             .includes(query),
@@ -645,38 +785,51 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
     }))
     .filter((group) => group.rows.length || group.lane)
   const lanes = groups?.filter((g) => g.lane) ?? []
+  // Each provider's windows, where the gateway's own plan limits would be. They say the same and more, so only one shows.
+  const windowsAt = section === 'status' && !panel?.back && !query
+    ? ['Plan limits', 'Gateway activity', 'Gateway host', 'Connection', 'Activity', 'Channel summary', 'Connection details'].map((title) => groups?.find((g) => g.title === title)).find(Boolean)
+    : undefined
   return (
     <div className="claw-panel" ref={ref}>
-      {panel && !editing && (
-        <div className="claw-navigation">
-          {panel.back && (
-            <button
-              className="secondary"
-              disabled={busy}
-              onClick={() => void run({ profile, page: panel.id, action: 'back' })}
-            >
-              <ChevronLeft size={14} />
-              {panel.back}
-            </button>
-          )}
-          <span className="muted">{panel.access}</span>
-          {panel.refreshAfter && (
-            <button className="secondary" disabled={busy} onClick={() => pause(!paused)}>
-              {paused ? 'Resume updates' : 'Pause updates'}
-            </button>
-          )}
-          {!panel.live && (
-            <Button
-              plain
-              icon={RefreshCw}
-              label={uiText("Refresh OpenClaw view")}
-              disabled={busy}
-              onClick={() => void run({ profile, page: panel.id, action: 'refresh' })}
-            />
-          )}
-        </div>
-      )}
-      {busy && !passive.current && <Spinner />}
+      <ClawHead
+        section={section}
+        picker={picker}
+        back={panel?.back && !editing ? {
+          label: panel.back,
+          title,
+          disabled: busy,
+          action: () => void run({ profile, page: panel.id, action: 'back' }),
+        } : undefined}
+        status={panel && uiText(
+          panel.access !== 'Management access' ? panel.access : paused ? 'Updates paused' : panel.refreshAfter ? 'Updates on its own' : '',
+        )}
+      >
+        {panel && !editing && (
+          <>
+            {panel.refreshAfter && (
+              <Button
+                plain
+                icon={paused ? Play : Pause}
+                size={15}
+                label={uiText(paused ? 'Resume updates' : 'Pause updates')}
+                disabled={busy}
+                onClick={() => pause(!paused)}
+              />
+            )}
+            {!panel.live && (
+              <Button
+                plain
+                icon={RefreshCw}
+                size={15}
+                label={uiText("Refresh OpenClaw view")}
+                disabled={busy}
+                onClick={() => void run({ profile, page: panel.id, action: 'refresh' })}
+              />
+            )}
+          </>
+        )}
+      </ClawHead>
+      {busy && !passive.current && <div className={'claw-loading' + (panel ? '' : ' claw-first')}><Spinner /></div>}
       {busy && progress && (
         <p className="agent-note" role="status">
           {progress}
@@ -699,12 +852,12 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
       )}
       {error && (
         <div className="agent-banner danger" role="alert">
-          {error}
+          {errorWords(error)}
         </div>
       )}
       {(notice || (panel?.notice && !editing && !panel.live)) && (
         <p className="agent-note" role="status">
-          {notice || panel?.notice}
+          {uiText(notice || panel?.notice || '')}
         </p>
       )}
       {!panel && !busy && (
@@ -714,6 +867,35 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
       )}
       {panel && (
         <fieldset disabled={busy}>
+          {panel.dashboard && (
+            <ClawDashboard
+              key={panel.dashboard.key}
+              panel={panel}
+              profile={profile}
+              hidden={editing}
+              begin={begin}
+              row={item}
+            />
+          )}
+          {panel.feed && (
+            <ClawToolFeed
+              key={panel.feed.id}
+              feed={panel.feed}
+              hidden={editing}
+              inspect={(action, runId) => submit(action, { runId })}
+            />
+          )}
+          {panel.scene && <ClawDreamScene scene={panel.scene} profile={profile} hidden={editing} />}
+          {panel.log && (
+            <ClawLog
+              key={panel.log.key}
+              log={panel.log}
+              profile={profile}
+              paused={paused}
+              hidden={editing}
+              save={submit}
+            />
+          )}
           {panel.live ? (
             <Suspense fallback={<Spinner />}>
               <LivePanel key={panel.id} page={panel.id} view={panel.live} profile={profile} />
@@ -721,7 +903,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
           ) : review ? (
             <>
               <Section title={'Review · ' + review.heading}>
-                <Row detail={review.explanation}>
+                <Row detail={uiText(review.explanation)}>
                   {title} · @{profile}
                 </Row>
                 {review.items.map(([label, value], i) => (
@@ -743,7 +925,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                     void run({ profile, action: 'confirm', page: panel.id, token: review.token })
                   }
                 >
-                  {review.heading}
+                  {uiText(review.heading)}
                 </button>
               </div>
             </>
@@ -768,18 +950,25 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                 submit(control, values)
               }}
             >
-              <Section title={control.label}>
-                {control.hint && <Row>{control.hint}</Row>}
-                {control.fields.map((field) => (
+              <Section title={uiText(control.label)}>
+                {control.hint && <Row>{uiText(control.hint)}</Row>}
+                {control.fields.filter((field) => fieldShown(field, control.fields, values)).map((field) => (
                   <Field
                     key={field.key}
                     field={field}
                     value={values[field.key]}
+                    zone={values.tz}
                     preview={!!previews[field.key]}
                     onTogglePreview={() =>
                       setPreviews((prev) => ({ ...prev, [field.key]: !prev[field.key] }))
                     }
-                    change={(v) => fill({ ...values, [field.key]: v })}
+                    change={(v) =>
+                      fill({
+                        ...values,
+                        ...Object.fromEntries((field.clears ?? []).map((key) => [key, ''])),
+                        [field.key]: v,
+                      })
+                    }
                   />
                 ))}
               </Section>
@@ -788,11 +977,11 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                   {uiText("Cancel")}
                 </button>
                 <button className="primary" type="submit">
-                  {control.edit ? uiText("Review changes") : control.label}
+                  {control.edit ? uiText("Review changes") : uiText(control.label)}
                 </button>
               </div>
             </form>
-          ) : (
+          ) : panel.dashboard || panel.log ? null : (
             <>
               {panel.access === 'Chat access' && (
                 <p className="agent-note">
@@ -805,7 +994,7 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                   <input
                     type="search"
                     aria-label={uiText("Filter results")}
-                    placeholder={'Filter ' + title}
+                    placeholder={uiText('Filter this page')}
                     value={filter}
                     onChange={(e) => find(e.target.value)}
                   />
@@ -814,9 +1003,12 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
               {groups
                 ?.filter((g) => !g.lane)
                 .map((group, i) => (
-                  <Section key={i} title={group.rows[0]?.title === group.title ? undefined : group.title}>
-                    {group.rows.map(item)}
-                  </Section>
+                  <Fragment key={i}>
+                    {windowsAt === group && <ClawProviderWindows profile={profile} reads={reads} />}
+                    {!(windowsAt && group.title === 'Plan limits' && providerWindows) && <Section title={group.rows[0]?.title === group.title ? undefined : group.ours ? uiText(group.title) : heading(group.title)}>
+                      {group.rows.map((entry, i) => item(entry, i, mine(group.title)))}
+                    </Section>}
+                  </Fragment>
                 ))}
               {lanes.length > 0 && (
                 <ClawBoard
@@ -827,7 +1019,14 @@ export function ClawPanelView({ section, profile, sessionKey, lock, protect, go 
                   move={(action, target) => submit(action, { target })}
                 />
               )}
-              {!groups?.length && <p className="agent-note">{uiText("No matching records")}</p>}
+              {section === 'status' && !panel.back && !query && <ClawPing profile={profile} />}
+              {!groups?.length && (panel.empty && !query ? (
+                <div className="claw-empty">
+                  <Inbox size={24} aria-hidden="true" />
+                  <strong>{uiText(panel.empty.title)}</strong>
+                  {panel.empty.detail && <p>{uiText(panel.empty.detail)}</p>}
+                </div>
+              ) : <p className="agent-note">{uiText("No matching records")}</p>)}
             </>
           )}
         </fieldset>

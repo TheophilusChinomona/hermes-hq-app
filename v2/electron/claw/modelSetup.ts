@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { label, parts, rows, text, type Data } from './fields'
+import { label, ours, parts, rows, text, type Data } from './fields'
 import { row, screen, type Page } from './page'
 import { wizard } from './wizard'
 
 export function guidedSetup(p: Page) {
-  if (!p.can('openclaw.setup.detect', 'admin')) return
-  p.group('Model setup', [row('@' + p.profile, 'Find models and sign-in options on this gateway.',
-    p.link('Guided setup', screen('Guided setup', setup)))])
+  const onboarding = wizard(p, 'Run full CLI onboarding wizard…', 'wizard.start', {flow:'setup'},
+    'Start the first-time setup for this whole gateway. It asks about models, channels and other settings, one step at a time.')
+  p.group('Model setup', [
+    p.can('openclaw.setup.detect', 'admin') && row('@' + p.profile, 'Find models and sign-in options on this gateway.',
+      p.link('Guided setup', screen('Guided setup', setup))),
+    !!onboarding && ours(row('OpenClaw Onboarding', 'Set up this gateway from the beginning.', onboarding)),
+  ])
 }
 
 async function setup(p: Page) {

@@ -4,7 +4,7 @@ import { notificationPreview } from '../src/shared/notificationPreview'
 
 export type Deadline = { id: string; at: number; title: string }
 type Batch = { schedule: { key: string; body: string; at: number }[]; keep: string[] }
-type Driver = { syncTasks: (json: string) => Promise<string[]> }
+export type Driver = { syncTasks: (json: string) => Promise<string[]> }
 export function reminderKey(d: Deadline) {
   return (
     'hq.task.' +
@@ -42,6 +42,20 @@ export class QuitReminders {
   private previous = new Set<string>()
   private deadlines?: Map<string, string>
   private opened = new Set<string>()
+  keys() {
+    return [...this.previous]
+  }
+  /** Take back everything a removed gateway scheduled. */
+  async clear() {
+    this.batch = undefined
+    this.deadlines = undefined
+    this.clearing = this.clearing.then(async () => {
+      if (!this.previous.size) return
+      await this.driver.syncTasks(JSON.stringify({ keep: [], schedule: [] }))
+      this.remember([])
+    })
+    await this.clearing
+  }
   accepts(key: string) {
     return /^hq\.task\.[a-f0-9]{64}$/.test(key) && !this.opened.has(key) && this.previous.has(key)
   }
@@ -58,6 +72,7 @@ export class QuitReminders {
   constructor(
     private driver: Driver,
     private file: string,
+    private prepare?: () => void,
   ) {
     try {
       const saved = JSON.parse(readFileSync(file, 'utf8'))
@@ -98,6 +113,7 @@ export class QuitReminders {
   }
   private remember(keys: string[]) {
     this.previous = new Set(keys)
+    this.prepare?.()
     writeFileSync(this.file, JSON.stringify([...this.previous]), { mode: 0o600 })
   }
   suspend() {

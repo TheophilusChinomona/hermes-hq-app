@@ -2,7 +2,9 @@
 // chat header, Bot Info, the voice sheet). The first match wins; the words carry the state and the tone
 // only reinforces it. Mute is a notification preference, never a status (C22).
 
-export type StatusKey = 'link' | 'waking' | 'unreachable' | 'approval' | 'reply' | 'computer' | 'working' | 'idle'
+import { uiText } from '../shared/localization'
+
+export type StatusKey = 'link' | 'attention' | 'waking' | 'browser' | 'unreachable' | 'approval' | 'reply' | 'computer' | 'working' | 'idle'
 export type StatusTone = 'secondary' | 'orange' | 'tint'
 export type StatusSurface = 'row' | 'header' | 'info'
 export interface BotState {
@@ -14,6 +16,10 @@ export interface BotState {
   approval?: { summary?: string } | null
   awaitingReply?: boolean
   usingComputer?: boolean
+  /** A standing problem in words (sign-in, quota, no provider, blocked). */
+  attention?: string
+  /** What the bot's browser is doing; a draft keeps its own line. */
+  browserLine?: string
   /** What a running turn is doing. */
   working?: 'thinking' | 'command' | 'writing' | null
   model?: string | null
@@ -31,15 +37,17 @@ const WORKING: Record<NonNullable<BotState['working']>, string> = { thinking: 'T
 export function activeAgo(lastActive: number, now = Date.now()): string {
   const minutes = Math.max(0, Math.floor((now - lastActive) / 60000))
   if (minutes < 1) return 'Active now'
-  if (minutes < 60) return `Active ${minutes} min ago`
-  const hours = Math.round(minutes / 60)
-  if (hours < 24) return `Active ${hours} h ago`
-  const days = Math.round(hours / 24)
-  return days === 1 ? 'Active yesterday' : `Active ${days} days ago`
+  if (minutes < 60) return uiText('Active %@ min ago').replace('%@', String(minutes))
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return uiText('Active %@ hr ago').replace('%@', String(hours))
+  const start = (at: number) => new Date(at).setHours(0, 0, 0, 0)
+  const days = Math.round((start(now) - start(lastActive)) / 86_400_000)
+  return days <= 1 ? 'Active yesterday' : uiText('Active %@ days ago').replace('%@', String(days))
 }
 
 export function botStatus(state: BotState, surface: StatusSurface = 'row', now = Date.now()): BotStatus {
   if (state.link && state.link !== 'online') return { key: 'link', text: state.link === 'offline' ? 'Offline' : 'Reconnecting…', tone: 'secondary' }
+  if (state.attention && !state.waking) return { key: 'attention', text: state.attention, tone: 'orange' }
   if (state.waking) return { key: 'waking', text: 'Waking up…', tone: 'secondary', spinner: true }
   if (state.reachable === false) return { key: 'unreachable', text: 'Can’t reach this bot', tone: 'secondary', desaturate: true }
   if (state.approval) {
@@ -47,6 +55,7 @@ export function botStatus(state: BotState, surface: StatusSurface = 'row', now =
     return { key: 'approval', text: summary ? `Waiting for your approval: ${summary}` : 'Waiting for your approval', tone: 'orange' }
   }
   if (state.awaitingReply) return { key: 'reply', text: 'Waiting for your reply', tone: 'orange' }
+  if (state.browserLine) return { key: 'browser', text: state.browserLine, tone: 'tint' }
   if (state.usingComputer) return { key: 'computer', text: 'Using its computer', tone: 'tint', glyph: 'display' }
   if (state.working) return { key: 'working', text: surface === 'header' ? WORKING[state.working] : 'Working…', tone: 'tint' }
   if (surface === 'header') return { key: 'idle', text: [state.model, state.effort].filter(Boolean).join(' · '), tone: 'secondary' }

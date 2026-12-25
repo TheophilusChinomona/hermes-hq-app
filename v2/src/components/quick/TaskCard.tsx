@@ -1,20 +1,26 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { refreshTaskReminders } from '../TaskReminders'
 import { useResource, Button, Feedback } from '../ui'
 import type { QuickAction } from '../../shared/quickActions'
 import type { HQTask } from '../../shared/tasks'
+import { gatewayScope } from '../../sessionReads'
 import { errorText } from '../../shared/identity'
-import { get, navigate, useHQ } from '../../store'
+import { noteList } from '../../moreDetails'
+import { get, navigate, toast, useHQ } from '../../store'
 import { taskCalendar } from '../../shared/taskSchedule'
 import { taskGroups } from '../../shared/taskViews'
 import { Choices } from './FavoriteFields'
 import { verifyFavorite } from './launch'
 import { favoriteSize } from './targets'
+import { goalKept } from '../../goalMemory'
 import { goalProgress, quickTaskFields, taskTarget, waitingOnYou } from './taskModel'
 
 type Props = { a: QuickAction; tick: number; refresh: () => void; close?: () => void }
+
+const here = () => gatewayScope(get().host, get().gatewayTabs?.id)
 
 export function TaskCard({ a, tick, refresh, close }: Props) {
   const online = useHQ(s => s.status === 'online')
@@ -23,6 +29,7 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
   const { timezone, language } = useHQ(s => s.prefs)
   const calendar = taskCalendar(language, timezone)
   const { value, error, loading, reload } = useResource(() => window.hq.call('tasks', { profile: 'default' }), [tick, online], true)
+  useEffect(() => { if (value) noteList({ tasks: value.enabled === false ? undefined : value.tasks }) }, [value])
   const [draft, change] = useState('')
   const [assignee, assign] = useState<string>()
   const [together, share] = useState(false)
@@ -64,14 +71,28 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
         if (get().status !== 'online' || get().host?.readOnly) throw Error('Reconnect to a writable gateway first.')
         const profiles = get().bots.filter(b => !b.hidden && !b.members).map(b => b.id)
         const fields = quickTaskFields(draft, bot, section, view, latest, profiles, calendar, together)
-        await window.hq.call('taskCreate', { profile: 'default', fields })
+        const gateway = here()
+        const saved = await window.hq.call('taskCreate', { profile: 'default', fields })
         change('')
+        if (saved.queued) toast('Task queued. It will sync when connected.')
+        else toast(uiText('Added “%@”').replace('%@', () => saved.title), { label: uiText('Undo'), run: () => void undoAdd(saved, gateway) })
       }
       refreshTaskReminders()
       refresh()
       if (!task) close?.()
     } catch (e) { fail(errorText(e)); reload() }
     finally { pending.current = false; working(false) }
+  }
+
+  // The notice outlives the card, so its result is a notice too.
+  async function undoAdd(task: HQTask, gateway: string) {
+    try {
+      if (here() !== gateway) throw Error('The gateway changed. Refresh and try again.')
+      await window.hq.call('taskChange', { profile: 'default', change: { kind: 'delete', items: [{ id: task.id, rev: task.rev }] } })
+      toast('Task removed')
+      refreshTaskReminders()
+      refresh()
+    } catch (e) { toast(e) }
   }
 
   if (!value) return <Feedback error={error} loading={loading} reload={reload} />
@@ -81,7 +102,7 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
     <p role="alert">{a.taskViewName || a.taskView || 'This task list'} is unavailable. Choose another list in Edit.</p>
     <button className="link" onClick={reload}>{uiText("Refresh lists")}</button>
   </>
-  const goalInfo = goal && goalProgress(goal, value, calendar)
+  const goalInfo = goal && goalProgress(goal, value, calendar, Date.now(), goalKept()[goal.id])
   const name = (profile: string) => bots.find(b => b.id === profile)?.name || profile
   const size = favoriteSize(a)
   const limit = size === 'large' || size === 'extra-large' ? 8 : size === 'small' ? 2 : 4
@@ -140,6 +161,6 @@ export function TaskCard({ a, tick, refresh, close }: Props) {
       </form>}
     {!add && <button className="link" onClick={() => navigate('tasks', 'default', undefined, goal ? 'goals' : view)}>
       {goal ? uiText("Open Goals") : uiText("Open Tasks")}{visible.length > limit ? ' · ' + visible.length : ''}</button>}
-    {(failure || error) && <p className="error" role="alert">{failure || error}</p>}
+    {(failure || error) && <p className="error" role="alert">{errorWords(failure || error)}</p>}
   </>
 }

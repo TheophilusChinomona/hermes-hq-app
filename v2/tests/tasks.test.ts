@@ -45,7 +45,7 @@ test('HQ task fields stay separate from gateway-managed data and from unrelated 
     {},
     { title: ' ' },
     { bot: '../other' },
-    { status: 'working' },
+    { status: 'later' },
     { keep_open: false },
     { status: 'done', keep_open: true },
     { due: 'yesterday' },

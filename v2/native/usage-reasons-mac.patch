@@ -1,0 +1,94 @@
+diff --git a/HermesKit/Chat/ModelCatalog.swift b/HermesKit/Chat/ModelCatalog.swift
+index 6665a1c..6b34273 100644
+--- a/HermesKit/Chat/ModelCatalog.swift
++++ b/HermesKit/Chat/ModelCatalog.swift
+@@ -40,6 +40,8 @@ nonisolated struct ModelProviderRow: Hashable, Sendable {
+     var usage: ProviderUsage? = nil
+     var plan: PlanUsage? = nil
+     var limit: ProviderLimit? = nil
++    /// Why there is no number, from the HQ add-on.
++    var usageReason: UsageReason? = nil
+     /// [v0.23.6] Window-plan cost multipliers against a base model (`usage_basis`, `usage_basis_name`, `usage_free_models`, `usage_multipliers`).
+     var usageBasis: String? = nil
+     var usageBasisName: String? = nil
+@@ -93,6 +95,7 @@ nonisolated struct ModelOptions: Hashable, Sendable {
+             out.usage = ProviderUsage(json: row["usage"])
+             out.plan = PlanUsage(json: row["plan_usage"])
+             out.limit = ProviderLimit(json: row["limit"])
++            out.usageReason = row["usage_note"]?.string.flatMap(UsageReason.init(rawValue:))
+             out.usageBasis = row["usage_basis"]?.string
+             out.usageBasisName = row["usage_basis_name"]?.string
+             out.usageFreeModels = (row["usage_free_models"]?.array ?? []).compactMap(\.string)
+diff --git a/HermesKit/Chat/SidebarUsage.swift b/HermesKit/Chat/SidebarUsage.swift
+index 25dd6e5..36aa377 100644
+--- a/HermesKit/Chat/SidebarUsage.swift
++++ b/HermesKit/Chat/SidebarUsage.swift
+@@ -84,7 +84,7 @@ nonisolated enum SidebarUsage {
+     }
+ 
+     /// Notes that are no news at a glance: the page says them, the foot leaves the plan out.
+-    static let quietNotes: Set<String> = [UsageLimitsModel.notReported, UsageLimitsModel.refilledNote, "Signed out"]
++    static let quietNotes: Set<String> = [UsageLimitsModel.notReported, UsageLimitsModel.refilledNote, "Signed out", UsageReason.unsupported.text]
+ 
+     /// The plans of providers switched on in Settings › Providers. One switched off is in no model menu, so it takes no
+     /// room here either. Usage & Limits still lists every plan.
+@@ -136,7 +136,8 @@ nonisolated enum SidebarUsage {
+ 
+         for item in items {
+             if item.block.gauges.isEmpty {
+-                exhaustedWithoutWindows += 1
++                // A login nobody could read isn't a used-up one.
++                if item.note != UsageLimitsModel.limitsUnavailable { exhaustedWithoutWindows += 1 }
+                 continue
+             }
+             var seenInBlock: Set<String> = []
+diff --git a/HermesKit/Chat/UsageLimits.swift b/HermesKit/Chat/UsageLimits.swift
+index 6a6f46b..7de6196 100644
+--- a/HermesKit/Chat/UsageLimits.swift
++++ b/HermesKit/Chat/UsageLimits.swift
+@@ -366,6 +366,22 @@ nonisolated struct UsageBlock: Hashable, Sendable, Identifiable {
+     var notes: [String]
+ }
+ 
++/// `usage_note` from the HQ add-on on the gateway (hermes-hq-push 0.9.111): why a provider has no number.
++nonisolated enum UsageReason: String, Hashable, Sendable {
++    case afterReply = "after_reply", rejected, throttled, unreachable, failed, unsupported
++
++    var text: String {
++        switch self {
++        case .afterReply: "Shows after the next reply"
++        case .rejected: "Key or sign-in rejected"
++        case .throttled: "Provider is limiting usage checks"
++        case .unreachable: "Couldn’t reach this provider"
++        case .failed: "Couldn’t read limits"
++        case .unsupported: "Doesn’t report limits"
++        }
++    }
++}
++
+ nonisolated enum UsageLimitsModel {
+     static let notReported = "Not reported yet"
+     static let refilledNote = "Refilled"
+@@ -394,6 +410,8 @@ nonisolated enum UsageLimitsModel {
+     /// the warm-up retry; the ordinary event-driven refresh cadence can recover it later.
+     static func canWarmUsage(_ row: ModelProviderRow) -> Bool {
+         guard row.authenticated != false, !row.models.isEmpty, row.limit?.account != true else { return false }
++        // The add-on already said why there is no reading. Asking again in a moment won't change it.
++        guard row.usageReason == nil else { return false }
+         // A missing usage key on an arbitrary API provider is a complete catalog answer, not an endless
+         // pending quota. Built-in subscription backends use inventory's warm-up contract.
+         return warmableSubscriptions.contains(row.slug.lowercased())
+@@ -445,9 +463,12 @@ nonisolated enum UsageLimitsModel {
+                                       gauges: windowGauges(windows.filter { !passed($0.resetsAt, now) }, id: row.slug, now: now), notes: limitNotes))
+             } else if isClaude(row), !row.models.isEmpty, limitNotes.isEmpty {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current,
+-                                      gauges: [], notes: [limitsUnavailable]))
++                                      gauges: [], notes: [row.usageReason?.text ?? limitsUnavailable]))
+             } else if !limitNotes.isEmpty {
+                 out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: limitNotes))
++            } else if let reason = row.usageReason, current || reason != .unsupported {
++                // A provider that never reports limits is named only while the chat uses it.
++                out.append(UsageBlock(id: row.slug, provider: row.slug, title: title, account: nil, current: current, gauges: [], notes: [reason.text]))
+             }
+         }
+         // Stable: the chat's provider first, the rest in the gateway's order.

@@ -18,9 +18,11 @@ import {
   validKey,
   type Data,
   type Values,
+  dated,
 } from './fields'
 import { row, screen, type Page } from './page'
 import { openLink } from './wizard'
+import { answering, followQuestions, justAnswered } from './answered'
 
 const grant = 'questions'
 const resolve = 'question.resolve'
@@ -138,7 +140,18 @@ function questionFields(d: Data) {
       ...(allowed.length ? { secretStoreAllowedHosts: allowed } : {}),
     }
   }
-  return { fields, build }
+  // The first public answer by its label, for the Just answered list.
+  const summary = (v: Values) => {
+    for (const [i, q] of rows(d.questions).entries()) {
+      const values = privateInput(q) ? [] : prompts[i](v)[1]
+      if (values.length)
+        return values
+          .map((given) => text(rows(q.options).find((o) => (string(o.value) || text(o.label)) === given)?.label) || given)
+          .join(', ')
+    }
+    return ''
+  }
+  return { fields, build, summary }
 }
 const sameQuestion = (a: Data, b: Data) =>
   isDeepStrictEqual(a.questions, b.questions) &&
@@ -149,16 +162,17 @@ function detail(id: string) {
   return screen('Waiting for your answer', async (p) => {
     const d = await current(p, id)
     const questions = rows(d.questions)
-    const { fields, build } = questionFields(d)
+    followQuestions(p, [d])
+    const { fields, build, summary } = questionFields(d)
     const optional = questions.every((q) => q.allowEmpty)
     const secret = questions.some(privateInput)
-    const target = parts(d.agentId, d.sessionKey, d.expiresAtMs ? 'Expires ' + date(d.expiresAtMs) : '')
-    const submit = async (params: Data) => {
+    const target = parts(d.agentId && '@' + text(d.agentId), d.sessionKey, dated('Expires', d.expiresAtMs))
+    const submit = async (params: Data, word: string, note = '') => {
       const latest = await current(p, id)
       if (!sameQuestion(d, latest))
         throw Error('This question changed. Refresh and review it again.')
-      await p.call(resolve, { id, ...params }, grant, 25000)
-      return { notice: params.cancel ? 'Question dismissed.' : 'Answer submitted.', next: 'back' as const }
+      await answering(p, d, word, note, () => p.call(resolve, { id, ...params }, grant, 25000))
+      return { notice: params.cancel ? (optional ? 'Question dismissed. Work continues.' : 'Question skipped.') : 'Answer submitted.', next: 'back' as const }
     }
     p.group(
       'Questions',
@@ -189,7 +203,7 @@ function detail(id: string) {
           resolve,
           fields,
           'Answer this request · ' + target,
-          (v) => submit(build(v)),
+          (v) => submit(build(v), 'Answered', summary(v)),
           {
             grant,
             sensitive: secret,
@@ -203,7 +217,10 @@ function detail(id: string) {
           resolve,
           [],
           'Cancel this request without submitting answers · ' + target,
-          () => submit({ cancel: true }),
+          () =>
+            optional
+              ? submit({ cancel: true }, 'Dismissed', 'You can still answer this question later.')
+              : submit({ cancel: true }, 'Skipped'),
           { grant },
         ),
       ),
@@ -237,7 +254,9 @@ function quickAnswers(p: Page, d: Data) {
       async () => {
         const latest = await current(p, text(d.id))
         if (!sameQuestion(d, latest)) throw Error('This question changed. Refresh and review it again.')
-        await p.call(resolve, { id: d.id, answers: { answers: { [id]: [answer] } } }, grant, 25000)
+        await answering(p, d, 'Answered', text(o.label), () =>
+          p.call(resolve, { id: d.id, answers: { answers: { [id]: [answer] } } }, grant, 25000),
+        )
         return 'Answer submitted.'
       },
       { grant, hint: text(o.description) },
@@ -247,7 +266,9 @@ function quickAnswers(p: Page, d: Data) {
 export async function questions(p: Page) {
   if (!p.can('question.list', grant)) return
   p.refreshAfter = 5000
+  p.watch('question.requested', 'question.resolved', 'question.removed')
   const list = await inbox(p)
+  followQuestions(p, list)
   p.group(
     'Waiting for you',
     list.length
@@ -266,9 +287,11 @@ export async function questions(p: Page) {
               p.link('Open question', detail(text(d.id))),
             ),
             tone: 'wait' as const,
+            ...(d.agentId ? { bot: text(d.agentId) } : {}),
             ask: true,
           }
         })
       : [row('No questions waiting')],
   )
+  justAnswered(p, list, (id) => p.link('Answer', detail(id)))
 }

@@ -1,11 +1,13 @@
 import { uiText } from '../shared/localization'
 import { useState, type ReactNode } from 'react'
-import { Cloud, Laptop, Plus, Server, SlidersHorizontal } from 'lucide-react'
+import { AppWindow, Cloud, Laptop, Plus, Server, SlidersHorizontal } from 'lucide-react'
 import { openGateways } from '../native'
 import { errorText } from '../shared/identity'
 import type { GatewaySection } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
 import { set, toast, useHQ } from '../store'
+import { isHermesCloud } from '../shared/browserSetup'
+import { openGatewayDesktop } from './CloudPanel'
 import { gatewayAddress, localGateway } from './Gateways'
 import { anchor, Menu, menuGroups, useResource, type Action, type MenuPoint } from './ui'
 
@@ -68,17 +70,24 @@ export function gatewayChoices(
 
 function GatewayMenu({ at, close }: { at: MenuPoint; close: () => void }) {
   const platform = useHQ((s) => s.host?.platform)
+  const locked = useHQ((s) => !!s.host?.readOnly)
   // Read saved names on every opening. Cached activity never dials a closed gateway.
   const list = useResource(async () => {
     const [saved, groups] = await Promise.all([
       window.hq.call('gatewayList', undefined),
       window.hq.call('gatewayDirectory', { refresh: false }).catch(() => undefined),
     ])
-    return gatewayChoices(saved, groups, platform)
+    const current = saved.gateways.find((gateway) => gateway.id === saved.active)
+    return { choices: gatewayChoices(saved, groups, platform), hosted: platform === 'darwin' && isHermesCloud(current?.base) }
   }, [platform])
   const items = list.loading
     ? [{ label: 'Loading gateways…', disabled: true }]
-    : menuGroups(list.value ?? [{ label: 'Can’t load gateways', disabled: true }], [
+    : menuGroups(list.value?.choices ?? [{ label: 'Can’t load gateways', disabled: true }], [
+        // In use and hosted by Nous: its own Desktop and agent page, one step from the gateway's name.
+        ...(list.value?.hosted ? [
+          ...(locked ? [] : [{ label: uiText('Open Hermes Desktop'), icon: AppWindow, action: () => void openGatewayDesktop() }]),
+          { label: uiText('Manage Agent'), icon: SlidersHorizontal, action: () => set({ gatewayOpen: 'agent' }) },
+        ] : []),
         { label: uiText("Add gateway"), icon: Plus, action: () => openGateways('add') },
         { label: 'Hermes Cloud', icon: Cloud, action: () => openGateways('cloud') },
         { label: uiText("Manage gateways"), icon: SlidersHorizontal, action: () => openGateways() },

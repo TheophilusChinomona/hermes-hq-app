@@ -174,7 +174,11 @@ export async function versionFiles(
   }
   const { raw, list, html, design, result } = await load()
   if (req.action === 'list') return result
-  if (req.expected !== result.revision) throw new Error(conflict)
+  const keeping = req.action === 'keep'
+  if (keeping && (!['made', 'changed', 'outside'].includes(req.kind) || (req.what != null && typeof req.what !== 'string')))
+    throw new Error(invalid)
+  const expected = req.action === 'keep' ? result.revision : req.expected
+  if (expected !== result.revision) throw new Error(conflict)
   let selected: string | undefined
   if (req.action === 'preview' || req.action === 'restore') {
     const version = list.versions.find((v) => v.number === req.number)
@@ -185,11 +189,12 @@ export async function versionFiles(
     if (req.action === 'preview') return { ...result, html: selected, digest: digest(selected) }
     if (req.digest !== digest(selected)) throw new Error(conflict)
   }
-  if (req.action !== 'save' && req.action !== 'restore') throw new Error(invalid)
-  if (req.action === 'save' && !result.changed) return result
-  if (!(await confirm(path, req.action === 'restore' ? req.number : undefined)))
+  if (req.action !== 'save' && req.action !== 'restore' && !keeping) throw new Error(invalid)
+  if (req.action !== 'restore' && !result.changed) return result
+  // Keeping only adds a copy beside the tile, so it does not ask. Everything else does.
+  if (!keeping && !(await confirm(path, req.action === 'restore' ? req.number : undefined)))
     return { ...result, cancelled: true }
-  if ((await load()).result.revision !== req.expected) throw new Error(conflict)
+  if ((await load()).result.revision !== expected) throw new Error(conflict)
   if(req.action==='restore'&&await read(storage.join(folder,'v'+req.number+'.html'))!==selected)throw Error(conflict)
   await storage.folder(folder,true)
   // A synced pin never authorizes an edit. Keep the current design before
@@ -204,10 +209,14 @@ export async function versionFiles(
     if(number>=1e8)throw Error(invalid)
     const file = 'v' + number + '.html'
     await storage.write(storage.join(folder,file),html)
+    const kind = req.action === 'keep' ? req.kind : 'outside'
+    const what = req.action === 'keep' ? req.what?.trim().slice(0, 600) : undefined
     list.versions.push({
       number,
       at: Date.now() / 1000,
-      kind: list.versions.length ? 'outside' : 'first',
+      // The first copy of a tile HQ did not just make is the tile as found.
+      kind: kind === 'outside' && !list.versions.length ? 'first' : kind,
+      ...(what && { what }),
       file,
       design,
     })

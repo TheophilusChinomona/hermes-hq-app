@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { get, pref, useHQ } from '../store'
 import { errorText } from '../shared/identity'
@@ -114,6 +115,6 @@ export function GatewayThemeRows({ profile }: { profile: string }) {
       right={<button className="secondary" disabled={busy || gatewaySkin(skin) !== skin} onClick={()=>request.current('save')}>{uiText("Save to Gateway")}</button>}>
       Share this look
     </Row>}
-    {error ? <p role="alert" className="error">{error}</p> : notice && <p role="status">{notice}</p>}
+    {error ? <p role="alert" className="error">{errorWords(error)}</p> : notice && <p role="status">{notice}</p>}
   </>
 }

@@ -1,5 +1,6 @@
 import { record, string } from '../src/shared/identity'
 import { pluginOrigin } from '../src/shared/plugins'
+import { pluginCategories, publisher, skillFile } from '../src/shared/market'
 import { responseBytes } from './gatewayHttp'
 
 export type Listing = {
@@ -17,11 +18,27 @@ export type Listing = {
   stars?: number
   added: number
   updated: number
+  version: string
+  /** The exact commit Nous reviewed. */
+  sha: string
+  slug: string
+  platforms: string[]
+  requiresHermes: string
+  keys: string[]
+  docs: string
+  /** Empty unless this process may read them. The window asks for them by listing, never by address. */
+  readme: string
+  image: string
 }
 type Market = { rows: Listing[]; unavailable: string[] }
-export type MarketOps = { marketplace: [{ refresh?: boolean }, Market] }
+type Chosen = { kind: Listing['kind']; identifier: string }
+export type MarketOps = {
+  marketplace: [{ refresh?: boolean }, Market]
+  marketReadme: [Chosen, string]
+  marketPicture: [Chosen, string]
+}
 // The catalogs moved with Hermes 1.1. The earlier address stays as a fallback.
-const earlier = 'https://hermes-agent.nousresearch.com'
+const earlier = publisher
 const catalogs = 'https://nousresearch.github.io/hermes-agent/docs/api'
 const addresses = {
   page: ['https://hermesagent.com/marketplace?kind=skills', earlier + '/marketplace?kind=skills'],
@@ -35,6 +52,13 @@ const words = (v: unknown, max = 180) =>
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
     .trim()
     .slice(0, max)
+/** Paragraphs stay, and so does the disclosure that ends a long description. */
+const prose = (v: unknown) =>
+  string(v)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
+    .trim()
+    .slice(0, 40_000)
 const labels = (v: unknown) =>
   Array.isArray(v)
     ? v
@@ -54,7 +78,27 @@ const skillSources = new Set([
   'HuggingFace',
   'Anthropic',
 ])
-// Read only JSON values. Never load scripts, images or links supplied by the catalog.
+const https = (value: unknown) => {
+  const url = URL.parse(string(value).trim())
+  return url?.protocol === 'https:' &&
+    url.hostname &&
+    !url.username &&
+    !url.password &&
+    url.href.length <= 2048
+    ? url
+    : undefined
+}
+const readable = (url?: URL) => {
+  if (!url || url.port) return ''
+  const host = url.hostname
+  return host === 'github.com' ||
+    host === 'gitlab.com' ||
+    host.endsWith('.githubusercontent.com') ||
+    [...publishers].some((home) => new URL(home).hostname === host)
+    ? url.href
+    : ''
+}
+// Read only JSON values. The catalog never supplies scripts. Its pictures and READMEs are read here, from code hosts only.
 export function skillsInPage(html: string) {
   const chunks: string[] = []
   for (const [, chunk] of html.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)) {
@@ -113,8 +157,13 @@ export function listings(input: unknown, kind: Listing['kind']): Listing[] {
       name,
       identifier,
       source: words(source, 500),
-      category: words(r.categoryLabel || r.category) || 'General',
-      description: words(r.description, 1800),
+      category:
+        words(
+          plugin && Object.hasOwn(pluginCategories, string(r.category))
+            ? pluginCategories[string(r.category)]
+            : r.categoryLabel || r.category,
+        ) || 'General',
+      description: prose(r.description),
       author: words(plugin ? r.maintainer : r.author),
       tier: plugin
         ? r.tier === 'official'
@@ -135,6 +184,15 @@ export function listings(input: unknown, kind: Listing['kind']): Listing[] {
       stars: typeof r.stars === 'number' ? count(r.stars) : undefined,
       added: date(r.addedAt),
       updated: date(r.updatedAt ?? r.addedAt),
+      version: words(r.version, 80),
+      sha: /^[a-f0-9]{7,64}$/i.test(string(r.sha)) ? string(r.sha) : '',
+      slug: words(r.slug ?? r.docsPath, 500) || identifier,
+      platforms: labels(r.platforms),
+      requiresHermes: words(r.requiresHermes),
+      keys: labels(cap.requiresEnv),
+      docs: https(r.docsUrl)?.href ?? '',
+      readme: readable(https(plugin ? r.readmeUrl : skillFile(identifier))),
+      image: plugin ? readable(https(r.image)) : '',
     })
     if (rows.length >= 20000) break
   }
@@ -171,6 +229,39 @@ async function firstListing(urls: string[], mb: number, read: (text: string) => 
   }
   return []
 }
+/** A page's README or picture. Every hop must stay on a host the catalog may use. */
+async function readPart(address: string, limit: number) {
+  let next = readable(https(address))
+  const signal = AbortSignal.timeout(20000)
+  for (let hop = 0; next && hop < 4; hop++) {
+    const result = await fetch(next, {
+      redirect: 'manual',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal,
+    })
+    const location = result.headers.get('location')
+    if (result.status >= 300 && result.status < 400 && location) {
+      await result.body?.cancel().catch(() => {})
+      next = readable(https(URL.parse(location, next)?.href))
+      continue
+    }
+    return responseBytes(result, limit)
+  }
+  throw Error('This address can’t be read here.')
+}
+function pictureType(data: Buffer) {
+  const head = data.subarray(0, 12).toString('hex')
+  return head.startsWith('89504e470d0a1a0a')
+    ? 'png'
+    : head.startsWith('ffd8ff')
+      ? 'jpeg'
+      : head.startsWith('47494638')
+        ? 'gif'
+        : /^52494646.{8}57454250/.test(head)
+          ? 'webp'
+          : ''
+}
 async function catalog(kind: Listing['kind']) {
   if (kind === 'Skill') {
     const found = await firstListing(addresses.page, 8, (text) => listings(skillsInPage(text), kind))
@@ -199,8 +290,35 @@ export function marketCatalog() {
     )
     return { rows: rows.flat(), unavailable }
   }
-  return (q: { refresh?: boolean }) =>
+  const load = (q: { refresh?: boolean }) =>
     (pending ??= read(q.refresh === true).finally(() => {
       pending = undefined
     }))
+  // The window names a listing. Its addresses come from the catalog this process read.
+  const find = async (q: Chosen) => {
+    const listed = () =>
+      q && (['Plugin', 'Skill'] as const).includes(q.kind)
+        ? cache.get(q.kind)?.data.find((row) => row.identifier === q.identifier)
+        : undefined
+    const row = listed() ?? (await load({}), listed())
+    if (!row) throw Error('This listing is no longer in the catalog. Refresh it.')
+    return row
+  }
+  return Object.assign(load, {
+    readme: async (q: Chosen) => {
+      const { readme } = await find(q)
+      if (!readme) throw Error('This listing has nothing to read.')
+      const data = await readPart(readme, 2 * 1024 * 1024).catch(() => {
+        throw Error('Couldn’t load this page. Check your internet connection and try again.')
+      })
+      return data.toString('utf8')
+    },
+    picture: async (q: Chosen) => {
+      const { image } = await find(q)
+      if (!image) return ''
+      const data = await readPart(image, 6 * 1024 * 1024)
+      const type = pictureType(data)
+      return type ? 'data:image/' + type + ';base64,' + data.toString('base64') : ''
+    },
+  })
 }

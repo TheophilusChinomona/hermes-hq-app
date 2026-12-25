@@ -1,8 +1,10 @@
 import type { Thread, Message } from './types'
+import { maxChatFiles } from './attachmentLimit'
 
 // Never let a delayed recording send somebody else's draft, a queued message,
 // or a turn in a different session that reused the main chat's key.
-export function canSendMemo(t: Thread | undefined, online: boolean) {
+// `queue` is for a chat that can hold it behind the reply that runs now, as on iPhone.
+export function canSendMemo(t: Thread | undefined, online: boolean, queue = false) {
   return (
     !!t &&
     online &&
@@ -11,19 +13,26 @@ export function canSendMemo(t: Thread | undefined, online: boolean) {
     !t.links?.length &&
     !t.quoted &&
     !t.submitting &&
-    !t.running &&
+    (queue || !t.running) &&
     !t.loading &&
     !t.prompts.length &&
-    !t.queued.length &&
-    !t.held &&
+    (queue || !t.queued.length) &&
+    (queue || !t.held) &&
     !t.error &&
     !t.readonly &&
     !t.archived &&
     !t.promptDisconnected &&
-    !t.rows?.some((row) => row.delivery) &&
+    !t.rows?.some((row) => row.delivery && !(queue && row.delivery === 'queued')) &&
     !t.branch &&
     !t.cachedAt
   )
+}
+/** Typed words, attachments, links and a quoted reply already in the draft go out with the memo, in one message.
+ * A chat command never does. */
+export function canSendWithMemo(t: Thread | undefined, online: boolean, queue = false) {
+  return !!t && !t.draft.trimStart().startsWith('/') && t.files.length < maxChatFiles &&
+    !t.files.some((file) => file.memo || file.missing) &&
+    canSendMemo({ ...t, draft: '', files: [], links: undefined, quoted: undefined }, online, queue)
 }
 export type Memo = { transcript: string; seconds?: number; wave?: number[] }
 export const maxMemoSeconds = 600

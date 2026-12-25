@@ -86,8 +86,8 @@ test('Sessions shows a fast Bot before a delayed Bot and rejects late results af
   const list = page.getByRole('main', { name: 'Sessions' })
   const field = list.getByRole('searchbox', { name: 'Search all chats' })
   try {
+    // Return opens the first match, so the search runs from typing alone.
     await field.fill('cobalt')
-    await field.press('Enter')
     await expect.poll(() => started).toBe(true)
     await expect(list.getByText('Cobalt jasper-blue', { exact: true })).toBeVisible()
     await expect(list.getByText('Cobalt atlas-blue', { exact: true })).toHaveCount(0)

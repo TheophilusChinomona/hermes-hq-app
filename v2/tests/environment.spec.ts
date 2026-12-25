@@ -72,3 +72,43 @@ test('a remote Bot reveals one variable only through fresh Mac approval and a na
     },
   )
 })
+
+test('a known key names its provider and opens the page that issues it', async ({ hq }) => {
+  test.skip(process.platform !== 'darwin')
+  await settingsGateway(
+    hq,
+    async (app) =>
+      app.evaluate((_, base) => {
+        const next = globalThis.fetch
+        globalThis.fetch = async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input)
+          if (url.origin !== base || url.pathname !== '/api/env') return next(input, init)
+          return Response.json({
+            GARDEN_KEY: { is_set: false, is_password: true, url: 'https://garden.example.com/keys' },
+            ORCHARD_KEY: { is_set: false, is_password: true, url: 'file:///Users/me/keys' },
+          })
+        }
+      }, base),
+    async (page) => {
+      await openSettingsResult(page, 'Keys & environment')
+      // The gateway sign-in is over, so what opens now came from this page.
+      await hq.app.evaluate(({ shell }) => {
+        const demo = globalThis as State & { visited: string[] }
+        demo.visited = []
+        shell.openExternal = async (url) => {
+          demo.visited.push(url)
+        }
+      })
+      const visit = settingsButton(page, 'Get a Key')
+      await page.getByRole('button', { name: /ORCHARD_KEY/ }).click()
+      await expect(settingsButton(page, 'Cancel').or(page.getByLabel(/value/i)).first()).toBeVisible()
+      await expect(visit).toHaveCount(0)
+      await openSettingsResult(page, 'Keys & environment')
+      await page.getByRole('button', { name: /GARDEN_KEY/ }).click()
+      await visit.click()
+      await expect
+        .poll(() => hq.app.evaluate(() => (globalThis as State & { visited: string[] }).visited))
+        .toEqual(['https://garden.example.com/keys'])
+    },
+  )
+})

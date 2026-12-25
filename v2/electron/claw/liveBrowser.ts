@@ -1,7 +1,7 @@
 import type WebSocket from 'ws'
 import type { LiveAction, LiveData } from '../../src/shared/clawLive'
 import { record } from '../../src/shared/identity'
-import { browserAddress, browserFrame, imageSize } from './browserImages'
+import { browserAddress, browserFrame, browserLink, imageSize } from './browserImages'
 import { label, parts, pick, rows, safe, text, textField, toggle, validKey, type Data } from './fields'
 import { buffer, socket, streamUrl } from './liveSocket'
 import { row, screen, type Page, type Screen } from './page'
@@ -199,6 +199,7 @@ export function browserSession(p: Page, profile: string, d: Data, control: boole
   p.assert(api, 'admin')
   const targetId = tabId(d)
   let url = address(d)
+  let link = browserLink(d.url)
   const post = (path: string, body: Data = {}) => rpc(p, profile, 'POST', path, { ...body, targetId })
   let generation = 0,
     stream: WebSocket | undefined,
@@ -282,12 +283,17 @@ export function browserSession(p: Page, profile: string, d: Data, control: boole
           if (bytes.length < 65536)
             try {
               const value = record(JSON.parse(bytes.toString('utf8')))
-              if (value.url) url = browserAddress(value.url, true)
+              if (value.url) {
+                url = browserAddress(value.url, true)
+                link = browserLink(value.url)
+              }
             } catch {}
           return
         }
-        const frame = browserFrame(bytes)
-        if (!frame) return
+        const parsed = browserFrame(bytes)
+        if (!parsed) return
+        const { link: shownLink, ...frame } = parsed
+        if (shownLink !== undefined) link = shownLink
         clearTimeout(timer)
         if (!last)
           p.send({
@@ -339,6 +345,16 @@ export function browserSession(p: Page, profile: string, d: Data, control: boole
         busy = false
       }
       return
+    }
+    // Reading the address changes nothing on the page, so watching is enough.
+    if (event.action === 'copyAddress' || event.action === 'openAddress') {
+      if (!link) throw Error('This page has no web address.')
+      if (event.action === 'openAddress') {
+        if (!p.host.browse) throw Error('Opening links is unavailable.')
+        return p.host.browse(link)
+      }
+      if (!p.host.copy) throw Error('Copying is unavailable.')
+      return p.host.copy(link)
     }
     if (!control) throw Error('This browser is view only.')
     if (!shown || !valid(generation)) throw Error('Wait for the browser to connect.')

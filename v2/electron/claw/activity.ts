@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import { millis, record } from '../../src/shared/identity'
-import { at, date, label, parts, pick, rows, text, textField, toggle, type Data, type Values } from './fields'
+import { at, chip, count, date, dayName, label, parts, pick, rows, safe, sentence, text, textField, toggle, type Data, type Values } from './fields'
 import { body, row, screen, type Page } from './page'
 import { agentOf, isConversation, keyOf, openChat, people, sessionSource, sessionTitle } from './sessions'
 import { artifacts } from './artifacts'
-import { audit, inspectLink, runLink } from './audit'
+import { audit, inspectLink, inspectRun, runLink } from './audit'
+import { ToolFeed } from './toolFeed'
 
 const listMethod = 'sessions.list'
 const recapMethod = 'sessions.activitySummary.ensure'
@@ -63,10 +64,10 @@ function pulse(data: Data, sessions: Data[], range: string, edges: number[], fil
   })
   const total = filtered ? sessions.length : (stats.sessions ?? sessions.length)
   const detail = parts(
-    text(total) + (total === 1 ? ' session' : ' sessions'),
+    count(total, 'session'),
     local ? 'From the visible list' : '',
     !filtered && stats.started != null ? text(stats.started) + ' started' : '',
-    !filtered && stats.people != null ? text(stats.people) + ' people' : '',
+    !filtered && stats.people != null ? count(stats.people, 'person', 'people') : '',
     !filtered && stats.running != null ? text(stats.running) + ' running' : '',
     range === 'all' ? 'Last 12 months shown' : '',
   )
@@ -117,17 +118,20 @@ function session(p: Page, d: Data) {
   const summary = record(d.activitySummary)
   const runId = text(at(d, 'observerDigest', 'runId') ?? d.runId)
   const hasImages = d.hasImages || Number(d.imageCount ?? at(d, 'artifactCounts', 'images')) > 0
-  const desc = [
-    parts(agentId, source, d.status, d.gitBranch ?? d.branch, date(stamp(d))),
-    text(summary.headline),
-    label(summary, 'summary', 'text') || label(d, 'lastMessagePreview', 'preview'),
-    parts(summary.state, date(summary.updatedAt)),
-  ]
-    .filter(Boolean)
+  const words = [text(summary.headline), label(summary, 'summary', 'text') || label(d, 'lastMessagePreview', 'preview')]
+    .filter((line, i, all) => line && all.indexOf(line) === i)
     .join('\n')
-  return body(
+  const entry = row(
     sessionTitle(d),
-    desc,
+    parts(
+      '@' + agentId,
+      source === 'OpenClaw' ? '' : sentence(source),
+      d.gitBranch ?? d.branch,
+      date(stamp(d)),
+      summary.state && !['ready', 'complete', 'completed'].includes(text(summary.state).toLowerCase())
+        ? 'Recap ' + text(summary.state).toLowerCase()
+        : '',
+    ),
     openChat(p, d),
     runLink(p, runId),
     p.can('artifacts.list') && p.link('Artifacts', artifacts({ sessionKey: key, agentId })),
@@ -136,6 +140,12 @@ function session(p: Page, d: Data) {
       p.link('Pictures', artifacts({ sessionKey: key, agentId }, true)),
     summary.canEnsure === true && recaps(p, [d], 'Request recap'),
   )
+  return {
+    ...entry,
+    ...(words && { body: safe(words) }),
+    ...(agentId && { bot: agentId }),
+    status: chip(d.status),
+  }
 }
 async function feed(p: Page, v: Values = filters) {
   const edges = boundaries(v.range)
@@ -187,8 +197,7 @@ async function feed(p: Page, v: Values = filters) {
   if (!list.length) p.group('Sessions', [row('No matching conversations')])
   const group = new Map<string, Data[]>()
   for (const entry of list) {
-    const at = stamp(entry)
-    const day = at ? new Date(at).toLocaleDateString(undefined, { dateStyle: 'long' }) : 'Undated'
+    const day = dayName(stamp(entry))
     if (!group.has(day)) group.set(day, [])
     group.get(day)!.push(entry)
   }
@@ -198,10 +207,15 @@ async function feed(p: Page, v: Values = filters) {
       items.map((d) => session(p, d)),
     )
 }
-function live(status = 'all', include = false) {
+function live(status = 'all', include = false, feed = new ToolFeed()) {
   return screen('Live activity', async (p) => {
+    p.watch('sessions.changed')
     p.refreshAfter = 5000
+    feed.attach(p)
+    const inspect = inspectRun(p) || undefined
+    p.feed = () => ({ id: feed.id, events: feed.events, inspect })
     const data = await p.call(listMethod, { ...base, activeOnly: true })
+    feed.name(rows(data.sessions).map((d) => [keyOf(d), parts(agentOf(d), sessionTitle(d))] as const))
     const list = rows(data.sessions).filter(
       (d) =>
         keyOf(d) &&
@@ -211,8 +225,8 @@ function live(status = 'all', include = false) {
     p.group('Live activity', [
       row(
         'Filter activity',
-        status,
-        p.link('Filter activity', (v) => live(v.status, v.include === 'true'), [
+        parts(status === 'all' ? 'Every state' : sentence(status), include ? 'Includes background runs' : 'Conversations only'),
+        p.link('Filter activity', (v) => live(v.status, v.include === 'true', feed), [
           pick('status', 'Status', ['all', 'running', 'done', 'error'], status),
           toggle('include', 'Include scheduled and background runs', include),
         ]),
@@ -237,7 +251,7 @@ async function tasks(p: Page) {
           }
           return body(
             title,
-            [parts(d.agentId, d.cwd, date(d.createdAt)), text(d.tldr), text(d.prompt)]
+            [parts(d.agentId && '@' + d.agentId, d.cwd, date(d.createdAt)), text(d.tldr), text(d.prompt)]
               .filter(Boolean)
               .join('\n'),
             p.edit(

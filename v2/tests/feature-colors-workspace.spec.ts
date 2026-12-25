@@ -23,7 +23,11 @@ test('Tasks keeps More colors in the sidebar and compact menu and honors custom 
       await resize(compact ? 520 : 1440, compact ? 500 : 900)
       if (compact) await page.getByRole('button', { name: /^Task views, / }).press('Enter')
       const views = compact ? page.getByRole('menu') : page.locator('.tasks-views')
-      const row = (name: string) => views.getByRole(compact ? 'menuitem' : 'button', { name, exact: true })
+      // A menu row reads its count after its name, as the lists already did.
+      const row = (name: string) =>
+        views.getByRole(compact ? 'menuitem' : 'button', {
+          name: new RegExp('^' + name + (compact ? '(\\s*\\d+)?$' : '$')),
+        })
       for (const [name, tone] of Object.entries({
         Today: 'orange',
         Upcoming: 'indigo',

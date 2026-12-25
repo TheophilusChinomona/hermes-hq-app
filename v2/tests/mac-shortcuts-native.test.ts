@@ -25,6 +25,15 @@ test(
     const preferred = shortcutKey(account, 'bot', 'design')
     const project = shortcutKey(account, 'project', 'press', 'paper')
     const job = shortcutKey(account, 'job', 'press', JSON.stringify(['proof', 'rev-3']))
+    const linen = {
+      id: 't1',
+      title: 'Order linen',
+      notes: '',
+      tags: [],
+      due: '2027-07-02T09:00:00-05:00',
+      done: false,
+      flagged: true,
+    }
     const answers: Partial<Record<ShortcutRequest['command'], ShortcutResult>> = {
       bots: {
         preferred,
@@ -36,7 +45,9 @@ test(
       projects: { choices: [{ id: project, name: 'Paper', detail: 'Studio · @press' }] },
       jobs: { choices: [{ id: job, name: 'Proof', detail: 'Studio · @press' }] },
       ask: { text: 'Fixture result' },
-      addTask: { text: 'Check paper' },
+      addTask: { text: 'Check paper', tasks: [linen] },
+      taskLists: { choices: [{ id: 'design', name: 'Design', detail: '' }] },
+      taskDetails: { tasks: [linen] },
       getTasks: { values: ['Check paper'] },
       completeTask: { text: 'Check paper' },
       runJob: { text: 'Fixture report' },
@@ -50,6 +61,7 @@ test(
       scope: account.scope,
       generations: () => account.generations,
       writable: () => true,
+      tasks: () => true,
       prepare: (path, message, writable) => shares.forShortcut(path, message, { root, files, writable }),
       emit(event) {
         if (event.kind !== 'macShortcut') return
@@ -62,7 +74,10 @@ test(
         })
       },
     }
-    const broker = new MacShortcuts(() => target)
+    const broker = new MacShortcuts(
+      () => target,
+      () => [target],
+    )
     const native = await nativeShortcuts(root)
     t.after(() => {
       broker.close()
@@ -96,11 +111,30 @@ test(
         ['getTasks', { view: 'all', query: 'paper' }],
         ['completeTask', { name: 'Check paper' }],
         ['runJob', { job, wait: true }],
+        ['taskLists', { gateway: account.scope }],
+        [
+          'addTask',
+          {
+            title: 'Order linen',
+            who: 'me',
+            list: 'design',
+            repeat: 'weekdays',
+            due: '2027-07-02T09:00:00-05:00',
+            timezone: 'America/Chicago',
+            message: 'Order linen',
+            gateway: account.scope,
+          },
+        ],
+        ['taskDetails', { ids: ['t1'], gateway: account.scope }],
       ],
     )
     const [paper] = seen.find((q) => q.command === 'ask')!.files!
     assert.equal(paper.name, 'Paper.txt')
     assert.equal(await readFile(paper.path!, 'utf8'), 'A4')
+    assert.deepEqual(
+      seen.at(-2)!.files!.map((file) => file.name),
+      ['Paper.txt'],
+    )
     assert.equal(
       (await readdir(root)).some((name) => name.startsWith('HQBot-Share-')),
       false,

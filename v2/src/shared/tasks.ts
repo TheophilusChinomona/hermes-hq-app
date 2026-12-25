@@ -22,6 +22,10 @@ import {
 
 // HQ's shared to-do list is maintained by hermes-hq-push. It has its own
 // revisions and assignments, independent of the Hermes Kanban database.
+export const taskStatuses = ['open', 'working', 'ready', 'needs_you', 'done'] as const
+/** The names a status is chosen by, as on the iPhone. */
+export const statusLabels = { open: 'To Do', working: 'Working', ready: 'Ready for You', needs_you: 'Needs You', done: 'Done' }
+export type TaskStatus = (typeof taskStatuses)[number]
 type Owner = 'me' | 'bot' | 'together'
 type Step = { id: string; title: string; who: 'me' | 'bot'; done: boolean }
 export type TaskFields = {
@@ -40,16 +44,17 @@ export type TaskFields = {
   priority?: number
   tags?: string[]
   steps?: Step[]
-  status?: 'open' | 'done'
+  status?: TaskStatus
 }
 // This one-shot response must not become an editable field on the task itself.
-type TaskUpdate = TaskFields & { keep_open?: true }
+// `keep` changes nothing but when the task was last touched, so it leaves Still Need These?.
+type TaskUpdate = TaskFields & { keep_open?: true; keep?: true }
 export type HQTask = Omit<TaskFields, 'status'> & {
   offer?: { kind: 'done'; by: string; text: string; kept: boolean }
   id: string
   rev: number
   title: string
-  status: 'open' | 'working' | 'ready' | 'needs_you' | 'done'
+  status: TaskStatus
   status_note?: string
   prep?: boolean
   log?: StepLog[]
@@ -57,6 +62,7 @@ export type HQTask = Omit<TaskFields, 'status'> & {
   made?: { id: string; title: string; kind: string; ref: string; by?: string }[]
   choices?: string[]
   created_at?: string
+  updated_at?: string
   queued?: boolean
   suggestedTitle?: string
   watch?: string
@@ -82,7 +88,7 @@ export type TaskList = {
   repeats?: string[]
   customRepeat?: boolean
   offline?: boolean
-  pendingEdits?: {key:string; title:string; fields:TaskFields; blocked?:boolean}[]
+  pendingEdits?: {key:string; id?:string; title:string; fields:TaskFields; blocked?:boolean}[]
   warning?: string
   files?: boolean
   fields?: boolean
@@ -93,11 +99,19 @@ type DocumentTarget = {profile:string; id:string; rev:number}
 export type TaskFile = DocumentTarget & { item:string; owner:string; sid?:string }
 export type TaskDocumentInput = DocumentTarget & (
   | { action:'file' }
+  | { action:'shared'; file:string }
   | { action:'link'; title:string; url:string }
   | { action:'preview'|'detach'; item:string }
 )
 export type TaskChatRequest = DocumentTarget & { bot:string; watcher?:string }
+export type GoalChatRequest = DocumentTarget & { bot:string }
+/** When the Bots last looked for ideas, and whether they are looking now. */
+export type IdeasLook = { on: boolean; at: string; ranAt: string; looking: boolean }
 export type TaskDocumentOps = {
+  goalChat: [GoalChatRequest, ListedGoal]
+  taskIdeas: [undefined, IdeasLook]
+  taskIdeasLook: [undefined, { started: boolean }]
+  taskIdeaRestore: [{ id: string }, void]
   taskChatIndex: [undefined, [string, import('./taskChatIndex').TaskChatRow[]][]]
   discardTaskEdit: [{key:string},void]
   taskChat:[TaskChatRequest,HQTask]
@@ -119,7 +133,7 @@ export function taskLink(value:unknown) {
 export type TaskOps = {
   taskReminders: [{ profile: string; previews: boolean }, ReminderTask[]]
   taskChange: [{ profile: string; change: TaskChange; timezone?: string }, TaskList]
-  taskPage: [{ profile: string; id: string }, TaskPage & { remotePage?: string }]
+  taskPage: [{ profile: string; id: string; names?: Record<string, string> }, TaskPage & { remotePage?: string }]
   tasks: [{ profile: string }, TaskList]
   taskListCreate: [{ profile: string; rev: number; name: string }, { id: string; name: string }]
   taskCreate: [{ profile: string; fields: TaskFields; timezone?: string }, HQTask]
@@ -159,14 +173,15 @@ export function taskChatTarget(task:HQTask, available:(id:string)=>boolean, sect
   )
 }
 
-export function taskRequest(task: HQTask, reply = false, watched = false) {
-  const lines = [
-    reply ? 'About “'+task.title+'” (task '+task.id+')' :
-      watched ? 'Can you help me with this task?' :
-      task.who === 'bot' ? 'Please start on this now.' : 'Help me with this: ask me which parts you should take, then start them.',
-  ]
-  if (reply) return [...lines,task.status_note,'My reply'].filter(Boolean).join('\n\n')+'\n'
-  lines.push('', 'About my task “'+task.title+'”')
+const helpQuestion = 'Help me with this: ask me which parts you should take, then start them.'
+// The first words to a Bot that has just been given a task.
+export function startWords(task: Pick<HQTask, 'who'>) {
+  return task.who === 'bot' ? 'Please start on this now.' : helpQuestion
+}
+
+// A question about a task, then the task itself, exactly as the iPhone writes it.
+export function askMessage(question: string, task: HQTask) {
+  const lines = [question.trim(), '', 'About my task “'+task.title+'”']
   if (task.notes?.trim()) lines.push('Notes: '+task.notes.trim())
   if (task.steps?.length) {
     lines.push('Steps:')
@@ -175,6 +190,16 @@ export function taskRequest(task: HQTask, reply = false, watched = false) {
   if (task.status_note) lines.push('Status: '+task.status_note)
   lines.push('(Task id '+task.id+')')
   return lines.join('\n')
+}
+
+// The "Added to Tasks" card asks with the title and ID alone, as on iPhone.
+export function helpMessage(title: string, id: string) {
+  return askMessage(helpQuestion, { title, id } as HQTask)
+}
+
+export function taskRequest(task: HQTask, reply = false, watched = false) {
+  if (reply) return ['About “'+task.title+'” (task '+task.id+')',task.status_note,'My reply'].filter(Boolean).join('\n\n')+'\n'
+  return askMessage(watched ? 'Can you help me with this task?' : startWords(task), task)
 }
 
 export function normalizeTask(input: unknown): HQTask {
@@ -222,6 +247,7 @@ export function normalizeTask(input: unknown): HQTask {
     chat: taskChatLink(t),
     log: taskLog(t.log),
     created_at: string(t.created_at),
+    ...(string(t.updated_at) && { updated_at: string(t.updated_at) }),
     sourceProfile: string(record(t.source).profile) || undefined,
     createdBy: string(t.created_by) || undefined,
     choices: Array.isArray(t.choices) ? t.choices.map(string).filter(Boolean).slice(0, 12) : [],
@@ -321,6 +347,10 @@ export function serializeTaskFields(input: unknown): TaskUpdate {
       throw new Error('Review the request to close this task.')
     return { keep_open: true }
   }
+  if ('keep' in raw) {
+    if (raw.keep !== true || Object.keys(raw).length !== 1) throw new Error('Refresh the task before making changes.')
+    return { keep: true }
+  }
   const out: TaskFields = {}
   function text(value: unknown, max: number) {
     if (typeof value !== 'string' || value.length > max) throw new Error('Invalid task field.')
@@ -377,8 +407,9 @@ export function serializeTaskFields(input: unknown): TaskUpdate {
       throw new Error('Choose a valid due date.')
   }
   if ('status' in raw) {
-    if (raw.status !== 'open' && raw.status !== 'done') throw new Error('Invalid task status.')
-    out.status = raw.status
+    const status = taskStatuses.find((value) => value === raw.status)
+    if (!status) throw new Error('Invalid task status.')
+    out.status = status
   }
   if ('priority' in raw) {
     if (typeof raw.priority !== 'number' || ![0, 1, 2, 3].includes(raw.priority))

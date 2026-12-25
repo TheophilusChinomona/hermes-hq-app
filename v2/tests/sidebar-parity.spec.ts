@@ -57,6 +57,36 @@ test('drag a destination between pins, add from empty rail space and restore the
   expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
 })
 
+test('a gateway list that arrives late joins the open rail menu without taking the keyboard',async({
+  hq:{page,app,resize},
+})=>{
+  await jasper(page)
+  await resize(1260,840)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await page.getByRole('button',{name:'Toggle compact sidebar'}).press('Enter')
+  await app.evaluate(({BrowserWindow,ipcMain})=>{
+    type Handler=(event:unknown,key:string,payload:unknown)=>unknown
+    const handler=(ipcMain as unknown as {_invokeHandlers:Map<string,Handler>})._invokeHandlers.get('hq:call')!
+    const held=globalThis as unknown as {showGateways:()=>void}
+    const ready=new Promise<void>(done=>{held.showGateways=done})
+    BrowserWindow.getAllWindows()[0].webContents.ipc.handle('hq:call',async(event,key:string,payload:unknown)=>{
+      if(key!=='gatewayList')return handler(event,key,payload)
+      await ready
+      return {active:'local',gateways:[{id:'local',name:'Local gateway',kind:'local'}]}
+    })
+  })
+  await rail(page).getByRole('button',{name:'More',exact:true}).press('Shift+F10')
+  const settings=command(page,'Sidebar settings…')
+  await expect(settings).toBeVisible()
+  await expect(command(page,'Switch gateway')).toHaveCount(0)
+  await settings.focus()
+  await app.evaluate(()=>(globalThis as unknown as {showGateways:()=>void}).showGateways())
+  await expect(command(page,'Switch gateway')).toBeVisible()
+  await expect(settings).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog',{name:'Edit pins'})).toBeVisible()
+})
+
 test('blank-space Bot menu changes sorting, grouping and visibility without losing manual order or hidden Bots',async({
   hq:{page,server,resize},
 },info)=>{

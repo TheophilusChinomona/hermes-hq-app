@@ -5,7 +5,9 @@ dependency loader. No request is evaluated as code, interpolated into a command,
 """
 import asyncio
 import contextlib
+import copy
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -679,6 +681,88 @@ def chat_cards():
     return cards
 
 
+def default_card_bot():
+    # Boards are shared, so the primary profile's setting decides, whichever Bot is open. None means it could
+    # not be read.
+    try:
+        import yaml
+        home = Path(os.environ["HERMES_HOME"])
+        if home.parent.name == "profiles":
+            home = home.parent.parent
+        file = home / "config.yaml"
+        config = yaml.safe_load(file.read_text(encoding="utf-8")) if file.is_file() else {}
+        value = ((config or {}).get("kanban") or {}).get("default_assignee")
+        return value.strip() if isinstance(value, str) else ""
+    except Exception:
+        return None
+
+
+def card_field(row, key):
+    # Older boards have no such column.
+    return row[key] if key in row.keys() else None
+
+
+def card_care(row, starts):
+    kind, started = card_field(row, "block_kind"), card_field(row, "started_at")
+    started = starts.get(card_field(row, "current_run_id")) or started
+    return {**({"blockKind": kind[:40]} if isinstance(kind, str) and kind else {}),
+            **({"startedAt": started} if isinstance(started, (int, float)) and started > 0 else {})}
+
+
+def card_facts(row):
+    # When, who, how it went, where it works and which model. Only what the board recorded.
+    facts = {}
+    for name, key in (("createdAt", "created_at"), ("completedAt", "completed_at"), ("failures", "consecutive_failures")):
+        value = card_field(row, key)
+        if type(value) in (int, float) and value > 0:
+            facts[name] = value
+    for name, key, limit in (("createdBy", "created_by", 80), ("model", "model_override", 120),
+                             ("effort", "reasoning_effort", 40), ("workspace", "workspace_path", 1000)):
+        value = card_field(row, key)
+        if isinstance(value, str) and value:
+            facts[name] = safe_text(value)[:limit]
+    return facts
+
+
+def run_starts(conn, rows):
+    ids = [v for v in (card_field(row, "current_run_id") for row in rows) if v is not None]
+    if not ids:
+        return {}
+    import sqlite3
+    with contextlib.suppress(sqlite3.Error):
+        return dict(tuple(r) for r in conn.execute(
+            f"select id, started_at from task_runs where id in ({','.join('?' * len(ids))})", ids))
+    return {}
+
+
+def card_problems(conn, tid):
+    # The dashboard computes these on each read. Never let an older or changed Hermes hide the card itself.
+    try:
+        from plugins.kanban.dashboard import plugin_api as api
+        return clean_problems(api._compute_task_diagnostics(conn, task_ids=[tid]).get(tid) or [])
+    except Exception:
+        return []
+
+
+def clean_problems(found):
+    out = []
+    for item in found[:20]:
+        if not isinstance(item, dict):
+            continue
+        actions = []
+        for action in (item.get("actions") or [])[:6]:
+            if isinstance(action, dict) and action.get("kind") in ("reclaim", "unblock", "cli_hint"):
+                payload = action.get("payload")
+                command = safe_text((payload.get("command") if isinstance(payload, dict) else "") or "")[:1000]
+                actions.append({"kind": action["kind"], "label": safe_text(action.get("label") or action["kind"])[:120],
+                                **({"command": command} if command else {})})
+        count = item.get("count")
+        out.append({"severity": "error" if item.get("severity") in ("error", "critical") else "warning",
+                    "title": safe_text(item.get("title") or "")[:200], "detail": safe_text(item.get("detail") or "")[:4000],
+                    "count": count if type(count) is int and count > 0 else 1, "actions": actions})
+    return out
+
+
 def board(request):
     import sqlite3
     from hermes_cli import kanban_db as db
@@ -785,12 +869,16 @@ def board(request):
             predicate = "status='archived'" if request.get("archived") else "status!='archived'"
             rows = conn.execute(f"select * from tasks where {predicate} order by priority desc,created_at asc,id limit 501 offset ?", (offset,)).fetchall()
             more = len(rows) > 500
+            starts = run_starts(conn, rows[:500])
             for row in rows[:500]:
                 task = db.Task.from_row(row)
                 items.append({"id": task.id, "title": safe_text(task.title)[:512], "assignee": task.assignee,
                               "priority": task.priority, "status": task.status,
-                              "body": safe_text(task.body)[:2200], "result": safe_text(task.result)[:1000]})
-    return {"board": choice, "instance": instance, "boards": boards, "tasks": items, "writable": writable,
+                              "body": safe_text(task.body)[:2200], "result": safe_text(task.result)[:1000],
+                              **card_care(row, starts)})
+    fallback = default_card_bot()
+    return {**({"fallback": fallback} if fallback is not None else {}),
+            "board": choice, "instance": instance, "boards": boards, "tasks": items, "writable": writable,
             "revision": token, "saved": saved, "more": more}
 
 
@@ -813,6 +901,16 @@ def task_detail(request, op):
     def attachment_dir():
         return card_folder(db, slug, tid)
     archive_lanes = ("done", "blocked", "scheduled", "review", "ready", "triage", "todo")
+    refused_move = ("Hermes does not allow that move from the card’s current stage. "
+                    "Check what it depends on, or move it to Ready first.")
+
+    def steady(row):
+        # A running card's claim and heartbeat move on every minute, also while a change is being written.
+        row = copy.copy(row)
+        for field in ("last_heartbeat_at", "claim_expires"):
+            if hasattr(row, field):
+                object.__setattr__(row, field, None)
+        return row
 
     def prior_lane(conn, task):
         if task.status != "archived":
@@ -842,9 +940,10 @@ def task_detail(request, op):
         parents, children = db.parent_ids(conn, tid), db.child_ids(conn, tid)
         # Include the event sequence. Re-archiving an unchanged card must
         # invalidate the first Undo even if both writes occur in one second.
-        last = conn.execute("SELECT MAX(id) FROM task_events WHERE task_id=?", (tid,)).fetchone()[0]
+        # A working Bot's sign of life is not a change to the card.
+        last = conn.execute("SELECT MAX(id) FROM task_events WHERE task_id=? AND kind != 'heartbeat'", (tid,)).fetchone()[0]
         stamps = card_file_stamps(db, slug, tid, files)
-        version = hashlib.sha256(repr((board_instance(db, slug), task, comments, runs, files,
+        version = hashlib.sha256(repr((board_instance(db, slug), steady(task), comments, [steady(run) for run in runs], files,
                                        parents, children, last, stamps)).encode()).hexdigest()
         return task, comments, runs, version, files, parents, children, stamps
 
@@ -857,9 +956,9 @@ def task_detail(request, op):
 
             def validate_locked(connection):
                 require(token == read(connection)[3], "The task changed. Refresh before editing it.")
-                if action == "delete" and files:
+                if action == "delete" and task.status == "archived" and files:
                     connection.execute("DELETE FROM task_attachments WHERE task_id=?", (tid,))
-                if action == "archive":
+                if action == "archive" or action == "delete" and task.status != "archived":
                     # Record the source stage atomically with Hermes' own
                     # archived event. Do not wrap its post-commit effects.
                     db._append_event(connection, tid, "archive_requested", {"from": task.status})
@@ -881,6 +980,7 @@ def task_detail(request, op):
             conn = CheckedCardWrite(raw, validate_locked)
             require((task.status=="archived" and action in ("delete", "restore")) or
                     (task.status!="archived" and (action in ("comment", "reclaim", "attach") or
+                    (task.status=="running" and action in ("assign", "move", "block", "complete", "delete")) or
                     (task.status!="running" and not task.claim_lock))),
                     "This task is running or archived. Refresh after the worker finishes.")
             if action in ("comment", "block", "complete", "reclaim", "requeue"):
@@ -908,7 +1008,8 @@ def task_detail(request, op):
                         "Choose a different stage.")
                 require(lane!="ready" or not db.unsatisfied_parents(conn,tid),
                         "Finish linked dependencies before moving this card to Ready.")
-                require(task.status!="review" or lane=="ready", "Return a review to Ready first.")
+                require(task.status!="review" or lane!="todo", "Return a review to Ready first.")
+                require(task.status!="running" or lane!="review", "Choose a different stage.")
                 # Match the installed dashboard’s transitions, including re-gating
                 # dependent work on reopening and restoring a review’s implementer.
                 from plugins.kanban.dashboard import plugin_api as api
@@ -920,9 +1021,28 @@ def task_detail(request, op):
                     ok = api._drag_to(conn, tid, lane)
                 if not ok and action == "requeue":
                     raise Refusal("Comment saved. Refresh this card before trying to requeue it.")
+                require(ok, refused_move)
             elif action == "delete":
-                require(task.status=="archived" and db.delete_archived_task(conn,tid),
-                        "Archive this card before deleting it.")
+                if task.status != "archived":
+                    # Only an explicit choice for this stage deletes an active card. Hermes
+                    # removes archived cards alone, so it is archived first.
+                    require(change.get("from") == task.status and task.status in (*archive_lanes, "running"),
+                            "Archive this card before deleting it.")
+                    if task.status == "running":
+                        # Stop its worker first. Older Hermes versions leave it running after an archive.
+                        db.reclaim_task(conn, tid, reason="Deleted by the user")
+                    require(db.archive_task(conn, tid), "Hermes did not accept the task change. Refresh the task.")
+
+                    def drop_files(connection):
+                        current = db.get_task(connection, tid)
+                        require(current and current.status == "archived" and not current.claim_lock,
+                                "The task changed. Refresh before editing it.")
+                        if files:
+                            connection.execute("DELETE FROM task_attachments WHERE task_id=?", (tid,))
+                    conn = CheckedCardWrite(raw, drop_files)
+                require(db.delete_archived_task(conn, tid),
+                        "Archive this card before deleting it." if task.status == "archived" else
+                        "The card is in the archive, but Hermes could not delete it. Try again there.")
                 try:
                     clean = clear_card_files(db, raw, slug, tid, files, stamps)
                 except (OSError, sqlite3.Error, ValueError, NotImplementedError, AttributeError, Refusal, RuntimeError):
@@ -936,16 +1056,24 @@ def task_detail(request, op):
                         "Edit sensitive task text in its original client.")
                 ok = db.edit_task(conn, tid, title=title, body=body, priority=priority, board=slug)
             elif action == "assign":
-                ok = db.assign_task(conn, tid, change["assignee"] or None)
+                if task.status == "running":
+                    # As on the iPhone, the running worker gives the card up first.
+                    ok = db.reassign_task(conn, tid, change["assignee"] or None, reclaim_first=True)
+                else:
+                    ok = db.assign_task(conn, tid, change["assignee"] or None)
             elif action == "block":
-                require(task.status == "ready", "Choose a ready task.")
+                require(task.status != "blocked", "Choose a different stage.")
                 ok = db.block_task(conn, tid, reason=text, kind="needs_input")
+                require(ok, refused_move)
             elif action == "unblock":
                 require(task.status in ("blocked", "scheduled"), "Choose a blocked task.")
                 ok = db.unblock_task(conn, tid)
             elif action == "complete":
-                require(task.status in ("blocked", "ready", "review"), "Choose an unfinished task.")
-                ok = db.complete_task(conn, tid, result=text)
+                require(task.status != "done", "Choose an unfinished task.")
+                # Finishing a running card yourself is a deliberate override of its worker, as on the dashboard.
+                force = task.status == "running" and "force" in inspect.signature(db.complete_task).parameters
+                ok = db.complete_task(conn, tid, result=text, **({"force": True} if force else {}))
+                require(ok, refused_move)
             elif action == "archive":
                 require(task.status in archive_lanes and
                         (task.status == "done" or change.get("from") == task.status),
@@ -1002,11 +1130,18 @@ def task_detail(request, op):
         log = db.read_worker_log(tid,board=slug,tail_bytes=20000) if log_file.is_file() and not log_file.is_symlink() else ""
         events = db.list_events(conn,tid)
         title, body = safe_text(task.title), safe_text(task.body)
-        return {"id": tid, "title": title[:512], "body": body[:32000], "result": safe_text(task.result)[:12000],
+        row = conn.execute("select * from tasks where id=?", (tid,)).fetchone()
+        fallback = default_card_bot()
+        return {**card_care(row, run_starts(conn, [row])),
+                "problems": card_problems(conn, tid),
+                "lastError": safe_text(card_field(row, "last_failure_error") or "")[:4000],
+                **({"fallback": fallback} if fallback is not None else {}),
+                "id": tid, "title": title[:512], "body": body[:32000], "result": safe_text(task.result)[:12000],
                 "priority": task.priority, "assignee": task.assignee, "status": task.status,
                 "editable": len(body) <= 32000 and len(title) <= 240 and not task.claim_lock
                 and not contains_secret(task.title) and not contains_secret(task.body),
                 "revision": token, "writable": writable, "log": safe_text(log),
+                **card_facts(row),
                 "restoreLane": prior_lane(conn, task),
                 "skills": task.skills or [], "goalMode": bool(task.goal_mode),
                 "parents": links(parents), "children": links(children),
@@ -1238,8 +1373,24 @@ def environment(request):
                        "present": bool(row.get("is_set")), "password": bool(row.get("is_password")),
                        "advanced": bool(row.get("advanced")), "channel": bool(row.get("channel_managed")),
                        "managed": shared or env_locked(key)})
+        provider = str(row.get("provider") or "")
+        if re.fullmatch("(?i)[a-z0-9][a-z0-9._:-]{0,99}", provider):
+            fields[-1]["provider"] = provider
+        page = str(row.get("url") or "").strip()
+        if re.fullmatch(r"https://[^\s@\\]{1,2000}", page):
+            fields[-1]["url"] = page
     # No values, length, suffix, preview or environment resolution ever leave this helper.
     return {"fields": fields, "revision": rev, "shared": shared}
+
+
+def web_page(value):
+    from urllib.parse import urlsplit
+    text = str(value or "").strip()
+    try:
+        url = urlsplit(text)
+    except ValueError:
+        return None
+    return text if url.scheme in ("https", "http") and url.hostname and not (url.username or url.password) and len(text) <= 2048 else None
 
 
 def channels(request):
@@ -1258,7 +1409,8 @@ def channels(request):
         items.append({"id": row["id"], "name": safe_text(row["name"]), "state": str(row.get("state") or "unknown"),
                       "description": safe_text(row["description"])[:380], "enabled": bool(row["enabled"]),
                       "configured": bool(row["configured"]), "shared": bool(row.get("relay_exclusive")),
-                      "managed": cfg.is_managed() or cfg.get_env_path().is_symlink(), "fields": fields})
+                      "managed": cfg.is_managed() or cfg.get_env_path().is_symlink(), "fields": fields,
+                      "guide": web_page(row.get("docs_url"))})
     edit = request.get("edit")
     if edit is not None:
         platform = next((p for p in items if p["id"] == edit["id"]), None)
@@ -1288,10 +1440,13 @@ def channels(request):
         updated = channels({})
         live = result.get("live") or {}
         updated["applied"] = bool(live.get("applied", result.get("hot_served")))
+        if live.get("applied") is False:
+            updated["restartDetail"] = safe_text(live.get("detail")).strip()[:300]
         updated["needsCredentials"] = str(live.get("state", "")).strip().lower() == "not_configured"
         return updated
     optional = [{"name": row["name"], "title": safe_text(row.get("title")),
-                 "summary": safe_text(row.get("summary"))[:400], "blocked": bool(row.get("blocked"))}
+                 "summary": safe_text(row.get("summary"))[:400], "blocked": bool(row.get("blocked")),
+                 "reason": safe_text(row.get("blocked_reason"))[:500], "command": " ".join(safe_text(row.get("install_command")).split()) if len(str(row.get("install_command") or "")) <= 500 else ""}
                 for row in data.get("available", [])]
     return {"items": items, "revision": rev, "optional": optional}
 
@@ -1463,6 +1618,7 @@ def webhooks(request):
         stale = "A webhook or profile setting changed. Refresh before editing it."
         require(not locked and edit.get("revision") == version, stale)
         name, action = edit["name"], edit["action"]
+        restart = False
         require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", name) and edit.get("confirm") == name,
                 "Review the webhook name before continuing.")
         if action == "receiver":
@@ -1473,8 +1629,9 @@ def webhooks(request):
             platform = next((p for p in catalog["items"] if p["id"] == "webhook"), None)
             require(platform and any(f["key"] == "WEBHOOK_ENABLED" for f in platform["fields"]), stale)
             require(version == hashlib.sha256(repr((environment_version(), wh._load_subscriptions())).encode()).hexdigest(), stale)
-            channels({"edit": {"id": "webhook", "confirm": "webhook", "revision": catalog["revision"],
-                               "enabled": True, "changes": {"WEBHOOK_ENABLED": "true"}, "remove": []}})
+            saved = channels({"edit": {"id": "webhook", "confirm": "webhook", "revision": catalog["revision"],
+                                       "enabled": True, "changes": {"WEBHOOK_ENABLED": "true"}, "remove": []}})
+            restart = not saved.get("applied")
             require(wh._is_webhook_enabled(), "Check the webhook receiver and restart status before trying again.")
         elif action == "create":
             require(wh._is_webhook_enabled(), "Enable the webhook platform in Channels first.")
@@ -1538,7 +1695,7 @@ def webhooks(request):
             wh._mutate_subscriptions(mutate)
         else:
             raise Refusal("Unsupported webhook action.")
-        return webhooks({})
+        return {**webhooks({}), "restart": restart}
     catalog = asyncio.run(list_webhooks())
     items = []
     for row in catalog.get("subscriptions", []):
@@ -1766,7 +1923,7 @@ def shared_tasks(request, home, op):
                         require(watcher == request.get("watcher"),
                                 "The Bot watching this list changed. Refresh Tasks and review it again.")
                     if settings.get("goals") is False:
-                        goal = kind == "goal"
+                        goal = kind in ("goal", "goalAnswer")
                         if kind == "offer":
                             offer = next((item for item in self._read_offers(db) if item.get("id") == change["id"]), None)
                             goal = not offer or offer.get("kind", "list") != "list"
@@ -1888,8 +2045,18 @@ def shared_tasks(request, home, op):
                     blocks.append({"title": label, "text": str(page[key])})
             page["blocks"] = blocks
             return page
-        require(store.get(request["id"]) is not None, "This task is no longer available.")
-        return store.get_page(request["id"])
+        task = store.get(request["id"])
+        require(task is not None, "This task is no longer available.")
+        page = store.get_page(request["id"])
+        # The designed page every HQ app shows. An older add-on, or one without
+        # its template, still has the page's words.
+        try:
+            drawn = companion("task_page").render(task, page, request.get("names") or {})
+            if isinstance(drawn, str) and len(drawn.encode("utf-8")) <= 2 * 1024 * 1024:
+                return {**(page or {}), "remotePage": drawn}
+        except Exception:
+            pass
+        return page
 
     def job_home(bot):
         # Cron edits must stay in this HQ installation, including in portable
@@ -1974,9 +2141,19 @@ def shared_tasks(request, home, op):
             store.update_goal(ref["id"], ref["rev"], fields)
         else:
             store.create_goal(fields)
-        if teams and any(fields.get(k) != old.get(k) for k in ("status", "lead", "review")):
+        if teams and any(k in fields and fields[k] != old.get(k) for k in ("status", "lead", "review")):
             for bot in {old.get("lead"), fields.get("lead")} - {None, ""}:
                 reschedule(lambda: companion("goals").reconcile_checkin_job(store, bot, job_home(bot)))
+
+    def goal_delete(change):
+        # Its tasks stay on the list, with no goal. One already deleted elsewhere is gone all the same.
+        require(hasattr(store, "delete_goal"), "Update the HQ Tasks add-on to delete goals.")
+        old = store.get_goal(change["id"])
+        if not old:
+            return
+        store.delete_goal(change["id"])
+        if teams and old.get("lead"):
+            reschedule(lambda: companion("goals").reconcile_checkin_job(store, old["lead"], job_home(old["lead"])))
 
     def preferences(change):
         previous, patch = store.get_settings(), change["fields"]
@@ -2061,13 +2238,27 @@ def shared_tasks(request, home, op):
                 if key in known:
                     continue
                 clean = {k: fields[k] for k in ("title", "notes", "due", "repeat") if k in fields}
-                store.create({**clean, "who": "me", "prep": False}, created_by="you",
-                             source={"kind": "reminders", "reminder_id": key}, db=db)
+                source = {"kind": "reminders", "reminder_id": key}
+                # A timed repeat keeps the calendar it was made in, as any task added here does.
+                anchor = recurrence_anchor(clean.get("due"), clean.get("repeat"), request.get("timezone"), 1)
+                if anchor:
+                    source[RECURRENCE] = anchor
+                store.create({**clean, "who": "me", "prep": False}, created_by="you", source=source, db=db)
                 known.add(key)
                 added += 1
             if added:
                 store._bump_rev(db)
         return {"known": [], "repeats": repeats, "added": added}
+    if kind == "sectionOrder":
+        require(hasattr(store, "_save_sections"), "Update the Hermes HQ push add-on to manage lists.")
+        with contextlib.closing(store._write_db()) as db, db:
+            sections = {s["id"]: s for s in store._read_sections(db)}
+            require(store.rev() == change["rev"] and len(sections) == len(change["ids"]) and
+                    set(sections) == set(change["ids"]), "Tasks changed in HQ. Refresh before changing a list.")
+            store._save_sections(db, [sections[key] for key in change["ids"]])
+            store._bump_rev(db)
+        return snapshot()
+
     if op == "taskListCreate" or kind == "section":
         # The add-on's public put_sections replaces all lists. Merge inside
         # one write transaction so other clients' edits cannot disappear.
@@ -2103,8 +2294,10 @@ def shared_tasks(request, home, op):
         if op == "taskChange":
             if kind in ("batch", "delete", "promote", "prepare"):
                 batch(change)
-            elif kind == "goal":
+            elif kind in ("goal", "goalAnswer"):
                 goal_change(change)
+            elif kind == "deleteGoal":
+                goal_delete(change)
             elif kind == "idea":
                 ideas = companion("ideas")
                 item = ideas.get(store, change["id"])
@@ -2177,6 +2370,9 @@ def shared_tasks(request, home, op):
                 source[RECURRENCE] = anchor
             return store.create({**fields, "_section_by_id": True}, created_by="you", source=source)
         before = store.get(request["id"]) or {}
+        if fields.pop("keep", None):
+            # The same write the add-on's route makes for a revision with no fields: only the time moves.
+            return displayed_task(store.update_route(request["id"], request["rev"], {}, by="you"))
         if fields.get("keep_open"):
             offer = before.get("offer") or {}
             require(offer.get("kind") == "done" and not offer.get("kept") and before.get("status") != "done",

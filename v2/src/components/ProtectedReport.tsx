@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useRef, useState } from 'react'
 import { LockKeyhole } from 'lucide-react'
 import { toast } from '../store'
@@ -94,7 +95,7 @@ export function ProtectedReport({ area }: { area: React.RefObject<HTMLDivElement
               {uiText("Repeat password")}
               <input className="field" type="password" autoComplete="new-password" ref={second} />
             </label>
-            {error && <p role="alert">{error}</p>}
+            {error && <p role="alert">{errorWords(error)}</p>}
           </div>
         </Dialog>
       )}

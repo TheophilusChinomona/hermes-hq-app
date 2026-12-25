@@ -12,7 +12,16 @@ export function addOnTarget(name: string, version: string, primary: boolean) {
   }
 }
 
-export type PluginPreview = { action: 'inspect'; source: string; profile: string; catalog?: boolean }
+/** Repository installs only: leave it switched off, reinstall over a copy, or keep one exact commit. */
+export type InstallOptions = { enable?: boolean; force?: boolean; ref?: string }
+export const commitPin = (value: string) => value === '' || /^[0-9a-f]{40}$/i.test(value)
+export type PluginPreview = {
+  action: 'inspect'
+  source: string
+  profile: string
+  catalog?: boolean
+  options?: InstallOptions
+}
 export type PluginManagement =
   | PluginPreview
   | { profile: string; action: 'check' | 'updates' | 'summary' | 'prepare-updates' }

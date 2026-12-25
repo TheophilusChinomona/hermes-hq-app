@@ -10,6 +10,7 @@ import { OpenClawChat } from '../electron/openClawChat'
 import { Recovery } from '../electron/recovery'
 import { emptyThread, eventIn } from '../src/shared/messages'
 import { promptReview } from '../src/shared/questions'
+import { wholeChat } from '../src/shared/transcript'
 import { reviewStamp } from '../src/shared/sessionReview'
 import type { DesktopEvent, Ops, Outgoing, Thread } from '../src/shared/types'
 
@@ -158,6 +159,15 @@ test('Directory mode requests compact metadata only and discards unsolicited pre
   assert.equal((await chat.sessions({ profile })).sessions[0].source, 'OpenClaw')
 })
 
+test('The shared Bots list asks a closed gateway for last messages in the same single read', async () => {
+  const { chat, calls } = fixture()
+  const [bot] = await chat.roster({}, 'words')
+  assert.equal(bot.preview, 'Home')
+  const lists = calls.filter((c) => c.method === 'sessions.list')
+  assert.equal(lists.length, 1)
+  assert.equal(lists[0].params.includeLastMessage, true)
+})
+
 test('The latest authenticated socket owns every tab and old disconnects or callbacks are ignored', async () => {
   const { chat, events, sockets, mock } = fixture()
   await chat.roster()
@@ -289,6 +299,21 @@ test('Chat history separates literal user text, model-only blocks, tools, attach
   mock['chat.history'] = () => ({ sessionKey: sid, sessionId: 'new-owner', messages: [] })
   await assert.rejects(chat.history({ ...base, cursor: '12' }), /changed/)
   await assert.rejects(chat.history({ ...base, cursor: '-1' }))
+})
+
+test('an export of a listed OpenClaw chat reads every page of its history, oldest first', async () => {
+  const { chat, mock } = fixture()
+  await chat.roster()
+  const all = Array.from({ length: 130 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'Line ' + i }))
+  mock['chat.history'] = ({ offset, limit }) => {
+    const skip = Number(offset ?? 0), take = Math.min(Number(limit ?? 50), 50)
+    const end = all.length - skip, messages = all.slice(Math.max(0, end - take), end)
+    return { sessionKey: other, sessionId: 'weekend-1', messages, totalMessages: all.length, nextOffset: skip + messages.length, hasMore: skip + messages.length < all.length }
+  }
+  const opened = await chat.open({ profile, sid: other })
+  assert.ok(opened.next)
+  const rows = await wholeChat(opened, (cursor) => chat.history({ profile, sid: other, cursor }), () => true)
+  assert.deepEqual(rows.map((row) => row.text), all.map((row) => row.content))
 })
 
 test('history keeps OpenClaw media names without granting access to remote links or hidden files', async () => {
@@ -617,6 +642,33 @@ test('Attachment sends use only file grants, honor gateway limits, and revalidat
   assert.equal(calls.filter((call) => call.method === 'chat.send').length, 1)
 })
 
+test('A voice memo sends its words from the grant, and the recording only when it fits', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const files = new Files(dir, true)
+  const { chat, calls, frame, policy } = fixture(files)
+  await chat.roster()
+  await chat.open(base)
+  const sent = () => calls.filter((call) => call.method === 'chat.send')
+  const sound = new Uint8Array(12).buffer
+  const memo = await files.memo(sound, { transcript: 'Print the blue proof', seconds: 1 })
+  const forged = { ...memo, memo: { transcript: 'Something else' } }
+  await chat.send({ ...send, text: 'By Friday', files: [forged] })
+  assert.equal(sent()[0].params.message, 'Print the blue proof\n\nBy Friday')
+  assert.deepEqual((sent()[0].params.attachments as Fields[]).map((a) => [a.mimeType, a.fileName, a.sizeBytes]), [
+    ['audio/wav', 'voice-memo.wav', 12],
+  ])
+  frame('final', { message: 'Done' })
+  policy.attachments.maxBytes = 4
+  await chat.send({ ...send, id: 'sample-2', text: '', files: [memo] })
+  assert.equal(sent()[1].params.message, 'Print the blue proof')
+  assert.equal(sent()[1].params.attachments, undefined)
+  frame('final', { runId: 'sample-2', message: 'Done' })
+  const silent = await files.memo(sound, { transcript: '(No speech detected)' })
+  await assert.rejects(chat.send({ ...send, id: 'sample-3', text: '', files: [silent] }), /too large/)
+  assert.equal(sent().length, 2)
+})
+
 test('Delivery stays uncertain across disconnect until the matching gateway receipt and never auto-sends', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'hq-openclaw-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -886,12 +938,16 @@ test('OpenClaw honors projected blocks, snapshots, restored runs and hidden atta
   assert.equal(thread.rows.at(-1)?.files?.length ?? 0, 0)
 })
 
-test('Snoozing hides a session until it wakes while explicit search still finds it', async () => {
+test('A snoozed session is listed with its wake time and stays out of unread, pinned and linked lists', async () => {
   const { chat, mock } = fixture()
-  const item = { key:other, label:'Weekend', snoozedUntil:Date.now()+3600000 }
+  const item = { key:other, label:'Weekend', unread:true, pinned:true, category:'Trips', snoozedUntil:Date.now()+3600000 }
   mock['sessions.list']=()=>({sessions:[item]})
   await chat.roster({})
-  assert.deepEqual((await chat.sessions({ profile })).sessions, [])
+  const [listed] = (await chat.sessions({ profile })).sessions as { claw?: unknown }[]
+  assert.deepEqual(listed.claw, { zone:'other', group:'Trips', wakeAt:item.snoozedUntil })
+  for (const scope of ['unread','pinned','live'] as const)
+    assert.deepEqual((await chat.sessions({ profile, scope })).sessions, [])
+  assert.deepEqual((await chat.sessions({ profile }, true)).sessions, [])
   assert.equal((await chat.sessions({ profile, query:'Weekend' })).sessions[0].id, other)
   item.snoozedUntil=Date.now()-10
   assert.equal((await chat.sessions({ profile })).sessions[0].id, other)
@@ -1266,15 +1322,35 @@ test('shared identity requires enrollment, device permission and a matching ackn
   assert.equal(limited.calls.some(c=>c.method==='agents.update'),false)
 })
 
-test('theme notifications exclude unrelated preferences and connection diagnostics omit payloads',async()=>{
+test('requests, pairing and channel changes refresh the waiting list without their payload',async()=>{
+  const a = fixture(undefined,undefined,['question.list','exec.approval.list','device.pair.list','channels.status'])
+  await a.chat.roster()
+  for(const name of ['question.requested','exec.approval.resolved','device.pair.requested','channels.changed','question.other','node.pair.requested'])
+    a.event(name,{command:'private'})
+  const changes=a.events.filter(e=>e.kind==='clawChange'&&e.page==='attention')
+  assert.equal(changes.length,4)
+  assert.doesNotMatch(JSON.stringify(changes),/private/)
+  a.chat.close()
+})
+
+test('theme notifications exclude unrelated preferences and the event log redacts secrets and skips terminal output',async()=>{
   const a = fixture(undefined,['operator.read'],['themes.list'])
   await a.chat.roster()
   a.event('users.prefs.changed',{keys:['ui.sound']})
-  a.event('users.prefs.changed',{keys:['ui.themeMode'],value:'private'})
+  a.event('users.prefs.changed',{keys:['ui.themeMode'],token:'private',value:'dark'})
+  a.event('terminal.data',{sessionId:'one',data:'typed text'})
   assert.equal(a.events.filter(e=>e.kind==='clawChange'&&e.page==='theme').length,1)
   const wire = a.chat.tools(profile)
-  assert.equal(wire.recentEvents?.().length,2)
-  assert.doesNotMatch(JSON.stringify(wire.recentEvents?.()),/private/)
+  const events = wire.recentEvents?.() ?? []
+  assert.deepEqual(events.map(e=>[e.id,e.name]),[[2,'users.prefs.changed'],[1,'users.prefs.changed']])
+  assert.deepEqual(events[0].payload,{keys:['ui.themeMode'],token:'[redacted]',value:'dark'})
+  assert.deepEqual(wire.recentEvents?.()[0],events[0])
+  assert.doesNotMatch(JSON.stringify(events),/private|typed text/)
+  a.mock['themes.list'] = ()=>['ink','paper']
+  assert.deepEqual(await wire.exact?.('themes.list',{}),['ink','paper'])
+  assert.deepEqual(await wire.request('themes.list',{}),{items:['ink','paper']})
+  for(let i=0;i<160;i++)a.event('users.prefs.changed',{keys:['ui.sound']})
+  assert.equal(wire.recentEvents?.().length,150)
   a.chat.close()
   assert.deepEqual(wire.recentEvents?.(),[])
 })
@@ -1686,4 +1762,30 @@ test('empty authorized roster rejects with NO_AGENTS code', async () => {
     assert.equal((err as { code?: string }).code, 'NO_AGENTS')
     return true
   })
+})
+
+test('a side chat knows the chat it came from, and only one this Bot owns', async () => {
+  const { chat, mock } = fixture()
+  const listing = mock['sessions.list'], history = mock['chat.history']
+  mock['chat.history'] = (p) => ({ ...(history(p) as Fields), sessionKey: p.sessionKey })
+  const side = (extra: Fields) => {
+    mock['sessions.list'] = () => ({ sessions: [...(listing({}) as { sessions: Fields[] }).sessions,
+      { key: 'agent:juniper:side', agentId: profile, label: 'Side', ...extra }] })
+  }
+  const parent = async (extra: Fields) => {
+    side(extra)
+    chat.close()
+    await chat.roster()
+    await chat.sessions({ profile })
+    return (await chat.open({ profile, sid: 'agent:juniper:side' })).parent
+  }
+  assert.deepEqual(await parent({ parentSessionKey: sid }), { sid, main: true })
+  assert.deepEqual(await parent({ spawnedBy: other }), { sid: other, main: false, title: 'Weekend' })
+  assert.deepEqual(await parent({ forkedFrom: other }), { sid: other, main: false, title: 'Weekend' })
+  assert.equal(await parent({ parentSessionKey: 'agent:nova:main' }), undefined)
+  assert.equal(await parent({}), undefined)
+  // A fork made here is remembered when the gateway's list leaves its parent out.
+  chat.forks = { read: () => ({ 'agent:juniper:side': other }), save: () => {} }
+  assert.deepEqual(await parent({}), { sid: other, main: false, title: 'Weekend' })
+  chat.close()
 })

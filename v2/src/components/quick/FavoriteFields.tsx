@@ -1,4 +1,5 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { useState } from 'react'
 import { errorText } from '../../shared/identity'
 import { projectKey } from '../../shared/projectChats'
@@ -68,7 +69,7 @@ export function ProjectChoice({ a, set }: FormProps) {
       />
       {problem && (
         <p className="error" role="alert">
-          {problem}
+          {errorWords(problem)}
         </p>
       )}
       {req.error && <Feedback {...req} />}
@@ -192,7 +193,7 @@ export function FolderChoice({ a, set }: FormProps) {
       {forgotten && <p role="status">{uiText("HQ will ask again the next time you open this folder.")}</p>}
       {error && (
         <p className="error" role="alert">
-          {error}
+          {errorWords(error)}
         </p>
       )}
     </>

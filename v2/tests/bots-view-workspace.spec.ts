@@ -1,14 +1,11 @@
 import { test, expect, jasper } from './support/fixture'
-import { mkdir } from 'node:fs/promises'
 
-const evidence = 'docs/evidence/bots-sort-group'
 test.use({ withWorkspace: true })
 
 test('Bots has a visible keyboard-accessible view menu; flat recency, manual order and sections survive restart', async ({ hq: { page, resize, relaunch, server } }) => {
   await resize(1440, 900)
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
   await jasper(page)
-  await mkdir(evidence, { recursive: true })
   await page.locator('#composer').fill('Keep the studio draft')
   // The before capture is preserved from the RED run on the unchanged base.
   const trigger = page.getByRole('button', { name: 'Filter and sort Bots', exact: true })
@@ -18,7 +15,7 @@ test('Bots has a visible keyboard-accessible view menu; flat recency, manual ord
     await expect(page.getByRole('menuitem', { name, exact: true })).toBeVisible()
   // Pinned faces/rows already belongs to Appearance; do not duplicate it.
   await expect(page.getByRole('menuitem', { name: 'Pinned Bots', exact: true })).toHaveCount(0)
-  await page.screenshot({ path: evidence + '/menu-light.png', scale: 'css' })
+  await page.screenshot({ path: test.info().outputPath('menu-light.png'), scale: 'css' })
   await page.keyboard.press('Escape')
   await expect(trigger).toBeFocused()
   const option = async (menu: string, value: string) => {
@@ -30,7 +27,7 @@ test('Bots has a visible keyboard-accessible view menu; flat recency, manual ord
   await option('Sort by', 'Recent activity')
   await trigger.click()
   await page.getByRole('menuitem', { name: 'Sort by', exact: true }).press('ArrowRight')
-  await page.screenshot({ path: evidence + '/sort-light.png', scale: 'css' })
+  await page.screenshot({ path: test.info().outputPath('sort-light.png'), scale: 'css' })
   await page.keyboard.press('Escape')
   const rows = page.locator('.side-scroll .bot-group .bot-button:not([data-hidden])')
   const sequence = () => rows.evaluateAll(items => items.map(b => b.getAttribute('data-profile')))
@@ -68,7 +65,7 @@ test('Show and Activity filter Bots in place with a visible clear action, includ
     await page.getByRole('menuitemradio', { name: value, exact: true }).press('Enter')
   }
   await option('Show', 'Group chats')
-  await expect(page.getByText('No Bots match these filters.', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'No Group Chats' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Clear Bot filters' })).toBeVisible()
   await page.getByRole('button', { name: 'Clear Bot filters' }).click()
   await expect(page.locator('.bot-button[data-profile="jasper"]')).toBeVisible()
@@ -80,8 +77,7 @@ test('Show and Activity filter Bots in place with a visible clear action, includ
   await trigger.press('Enter')
   await page.getByRole('menuitem', { name: 'Activity', exact: true }).press('ArrowRight')
   await expect(page.getByRole('menuitemradio', { name: 'Active now' })).toBeChecked()
-  await mkdir(evidence, { recursive: true })
-  await page.screenshot({ path: evidence + '/compact-dark.png', scale: 'css' })
+  await page.screenshot({ path: test.info().outputPath('compact-dark.png'), scale: 'css' })
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Clear Bot filters' }).click()
   await page.keyboard.press('Escape')

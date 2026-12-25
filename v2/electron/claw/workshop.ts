@@ -14,6 +14,8 @@ import {
   textField,
   type Data,
   type Values,
+  chip,
+  sentence,
 } from './fields'
 import { body, row, screen, type Page } from './page'
 import { optionalConfig, patch } from './config'
@@ -208,17 +210,16 @@ function proposal(known: Data) {
     const origin = text(at(current, 'origin', 'sessionKey'))
     const originHere = sessionOf(origin, p.profile)
     p.group('Proposal', [
-      row(
+      { ...row(
         title,
         parts(
-          status,
           skillName,
           known.description,
           hash.slice(0, 12),
           degraded,
           date(current.updatedAt ?? known.updatedAt),
         ),
-      ),
+      ), status: chip(status) },
       !!current.goal && body('Goal', string(current.goal)),
       !!current.evidence && body('Evidence', string(current.evidence)),
       row(
@@ -401,7 +402,7 @@ export async function workshop(p: Page) {
   p.group('Skill Workshop', [
     row(
       'Proposals',
-      'Review and refine skills for ' + agentId + '.',
+      'Skills this agent wrote or wants to change, ready for you to check.',
       p.operation(
         'New proposal',
         'skills.proposals.create',
@@ -432,10 +433,10 @@ export async function workshop(p: Page) {
       ),
     ),
     !!base &&
-      row(
+      { ...row(
         'Automatic learning',
         parts(
-          learning ? 'On' : 'Off',
+          'Turns what worked in conversations into proposals.',
           at(base.value, 'cron', 'enabled') === false ? 'Scheduled jobs are disabled on the gateway.' : '',
         ),
         patch(
@@ -448,7 +449,7 @@ export async function workshop(p: Page) {
           undefined,
           true,
         ),
-      ),
+      ), status: chip(learning ? 'on' : 'off') },
   ])
   const d = await p.optional('skills.proposals.list', { agentId })
   const items = rows(d?.proposals).filter((r) => r.id)
@@ -459,11 +460,11 @@ export async function workshop(p: Page) {
         .filter((item) => ((item.status || 'pending') === 'pending') === pending)
         .map((item) => {
           const title = label(item, 'title', 'skillName', 'id')
-          return row(
+          return { ...row(
             title,
-            parts(item.status, item.scanState, item.description, item.degradedState),
+            parts(item.description, item.scanState && 'Scan: ' + sentence(item.scanState).toLowerCase(), item.degradedState),
             p.can('skills.proposals.inspect') && p.link('Review ' + title, proposal(item)),
-          )
+          ), status: chip(item.status || 'pending') }
         }),
     )
   }

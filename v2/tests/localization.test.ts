@@ -32,6 +32,14 @@ test('each Chinese script covers the workspace and preserves placeholders and En
   }
 })
 
+test('read-owner admission errors have both Chinese variants without changing English', () => {
+  for (const key of ['Choose a visible conversation.', 'Choose one linked conversation.', 'Read sync is not enabled for this source.']) {
+    assert.ok(Object.hasOwn(catalog, key), key)
+    for (const lang of ['zh-Hans', 'zh-Hant'] as const) assert.notEqual(uiText(key, lang), key)
+    assert.equal(uiText(key, 'en'), key)
+  }
+})
+
 test('Dock commands keep names that look like labels or replacement patterns', () => {
   const menu = menuState({ ready: true, places: [], canMemo: true, recent: [{ id: 'sample', label: 'Settings $&' }] })
   const labels = dockCommands(menu, () => {}, key => uiText(key, 'zh-Hant')).map(item => item.label)

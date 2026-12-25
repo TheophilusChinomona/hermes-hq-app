@@ -104,7 +104,7 @@ enum ShareItems {
             provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, _ in
                 guard let url else { next.resume(returning: nil); return }
                 do {
-                    let copy = try SharePayload.copy(url, to: folder, proposed: suggested ?? "Shared file", type: type)
+                    let copy = try SharePayload.copy(url, to: folder, proposed: suggested ?? String(localized: "Shared file"), type: type)
                     next.resume(returning: copy)
                 } catch { next.resume(throwing: error) }
             }
@@ -116,6 +116,6 @@ enum ShareItems {
                 else { next.resume(throwing: ShareProblem.unreadable) }
             }
         }
-        return try SharePayload.stage(data, to: folder, proposed: suggested ?? "Photo", type: type)
+        return try SharePayload.stage(data, to: folder, proposed: suggested ?? String(localized: "Photo"), type: type)
     }
 }

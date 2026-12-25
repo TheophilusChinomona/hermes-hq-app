@@ -104,7 +104,8 @@ export class ComposerReferences {
           const file = await this.files.pick(path)
           this.check(s)
           if (file.path !== path || root !== (await this.picked.directory(ref))) throw Error(expired)
-          return file
+          // Like the Attach button, a photo or video leaves as its clean copy.
+          return choice.kind === 'file' ? this.files.choose(path) : file
         }
       }
     } else {

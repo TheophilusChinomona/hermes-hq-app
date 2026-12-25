@@ -65,6 +65,24 @@ export async function sessionIndex(request: Ops['sessions'][0], runs = false, si
   }
 }
 
+// Read every page before writing. The unread index is offset-based, so a
+// chat cleared midway would shift the next page past one that was not.
+export async function unreadPages(
+  read: (cursor?: string) => Promise<{ sessions: SessionRow[]; next_cursor?: string | null }>,
+) {
+  const rows: SessionRow[] = []
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  do {
+    const page = await read(cursor)
+    rows.push(...page.sessions)
+    cursor = page.next_cursor || undefined
+    if (cursor && (seen.has(cursor) || seen.size >= 1000)) throw Error('The unread list changed.')
+    if (cursor) seen.add(cursor)
+  } while (cursor)
+  return rows
+}
+
 export function archivedPage(
   profile: string,
   query: string,

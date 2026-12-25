@@ -6,6 +6,8 @@ export function busyMode(appearance:AdvancedPreferences,fallback:BusyMode):BusyM
  const value=appearance['hqn.sendWhileBusy']
  return value==='queue'||value==='steer'||value==='auto'?value:fallback
 }
+/** Only a Hermes chat can start background work. The saved choice stays as it is on OpenClaw. */
+export function availableMode(mode:BusyMode,openClaw:boolean):BusyMode{return openClaw&&mode==='auto'?'steer':mode}
 export function oppositeMode(mode:BusyMode):BusyMode{return mode==='queue'?'steer':'queue'}
 export function conversationText(text:string){
  const value=text.trim()
@@ -13,7 +15,8 @@ export function conversationText(text:string){
 }
 export function typedSend(t:Thread,mode:BusyMode){
  if(t.profile.startsWith('room:')||t.files.length||t.links?.length||t.quoted||t.branch||t.held||
-    t.prompts.length||t.queued.length||t.readonly||t.archived||!conversationText(t.draft)||
+    t.prompts.length||t.queued.length||t.rows?.some(row => row.role==='user' && (row.delivery==='queued'||row.delivery==='unknown'))||
+    t.readonly||t.archived||!conversationText(t.draft)||
     t.sid&&!t.modelSession)return
  const chosen=mode==='auto'&&t.sid&&!t.autoGuidance?'steer':mode
  // During a summary there's no live model request to redirect. Keep the

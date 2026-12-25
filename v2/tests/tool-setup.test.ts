@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { computerUse, grantComputerUse, installTool, toolJob, toolModels, toolOptions } from '../electron/serviceSettings'
+import { computerUse, grantComputerUse, startToolSetup, toolJob, toolModels, toolOptions, toolSetupStatus } from '../electron/serviceSettings'
 import { GatewayHttpError, type GatewayHttp, type HttpRequest } from '../electron/gatewayHttp'
 import { allowsRead } from '../src/shared/readOnly'
 
@@ -15,10 +15,10 @@ const provider = {
 }
 
 test('a provider explains itself, and only secure key pages can open', async () => {
-  const [full, old] = await toolOptions(async () => ({ name: q.name, providers: [provider, { name: 'Local' }] }), q)
-  assert.deepEqual([full.badge, full.about, full.status, full.setup], ['paid', 'Many models', 'needs_setup', 'fal'])
-  assert.deepEqual(full.keys.map((k) => [k.label, k.url]), [['FAL API key', 'https://keys.example.com/'], ['OTHER_KEY', ''], ['THIRD_KEY', '']])
-  assert.deepEqual([old.badge, old.about, old.setup, old.nous, old.keys], ['', '', '', false, []])
+  const { providers: [full, old] } = await toolOptions(async () => ({ name: q.name, providers: [provider, { name: 'Local' }] }), q)
+  assert.deepEqual([full.badge, full.tag, full.status, full.setup], ['paid', 'Many models', 'needs_setup', 'fal'])
+  assert.deepEqual(full.keys.map((k) => [k.name, k.prompt, k.url]), [['FAL_KEY', 'FAL API key', 'https://keys.example.com/'], ['OTHER_KEY', '', ''], ['THIRD_KEY', '', '']])
+  assert.deepEqual([old.badge, old.tag, old.setup, old.nous, old.keys], ['', '', '', false, []])
 })
 
 test('models carry speed, strengths, price and the default when Hermes sends them', async () => {
@@ -38,15 +38,18 @@ test('installing sends the step Hermes named and follows only that run', async (
     if (r.path.endsWith('/config')) return { name: q.name, providers: [provider, { name: 'Local' }] }
     return r.method === 'POST' ? { name: 'tools-post-setup', pid: 7 } : status
   }
-  const job = await installTool(http, { ...q, provider: 'FAL' })
+  const setup = { ...q, provider: 'FAL', setup: 'fal' }
+  const follow = async () => toolSetupStatus(http, { profile: 'otto', ...(await startToolSetup(http, setup)) })
+  const first = await startToolSetup(http, setup)
   assert.deepEqual(calls.at(-1)?.body, { key: 'fal' })
-  assert.deepEqual(await toolJob(http, { profile: 'otto', ...job }), { running: true, ok: false, line: 'Fetching' })
+  assert.deepEqual(await toolSetupStatus(http, { profile: 'otto', ...first }), { running: true, done: false, line: 'Fetching' })
+  await assert.rejects(toolSetupStatus(http, { profile: 'ivy', ...first }), /Open this toolset again/)
   status = { running: false, exit_code: 1, pid: 7, lines: ['=== tools-post-setup started now ===', 'No space left'] }
-  assert.deepEqual(await toolJob(http, { profile: 'otto', ...job }), { running: false, ok: false, line: 'No space left' })
+  assert.deepEqual(await toolSetupStatus(http, { profile: 'otto', ...first }), { running: false, done: false, line: 'No space left' })
   status = { running: true, pid: 9 }
-  await assert.rejects(toolJob(http, { profile: 'otto', ...job }), /Another setup/)
-  await assert.rejects(installTool(http, { ...q, provider: 'Local' }), /nothing to install/)
-  assert.equal(allowsRead('installTool', { ...q, provider: 'FAL' }), false)
+  await assert.rejects(follow(), /Another setup/)
+  await assert.rejects(startToolSetup(http, { ...q, provider: 'Local', setup: 'fal' }), /changed/)
+  assert.equal(allowsRead('startToolSetup', setup), false)
   assert.equal(allowsRead('grantComputerUse', { profile: 'otto' }), false)
 })
 
@@ -61,7 +64,11 @@ test('computer use readiness is shown when reported and skipped on an older gate
   const status = await computerUse(http(mac), { profile: 'otto' })
   assert.deepEqual([status?.accessibility, status?.screenRecording, status?.canGrant], [true, false, true])
   assert.deepEqual(status?.problems, ['Daemon: Not running'])
-  assert.equal((await grantComputerUse(http(mac), { profile: 'otto' })).job, 'computer-use-grant')
+  const job = await grantComputerUse(http(mac), { profile: 'otto' })
+  assert.deepEqual(job, { job: 'computer-use-grant', pid: 3 })
+  assert.deepEqual(await toolJob(http({ running: true, pid: 3, lines: ['old', '=== computer-use-grant started now ===', 'Waiting'] }), { profile: 'otto', ...job }),
+    { running: true, ok: false, line: 'Waiting' })
+  await assert.rejects(toolJob(http({ running: true, pid: 4 }), { profile: 'otto', ...job }), /Another setup/)
   await assert.rejects(grantComputerUse(http({ ...mac, installed: false }), { profile: 'otto' }))
   await assert.rejects(grantComputerUse(http({ ...mac, platform: 'linux', can_grant: false }), { profile: 'otto' }))
   assert.equal(posts.length, 1)

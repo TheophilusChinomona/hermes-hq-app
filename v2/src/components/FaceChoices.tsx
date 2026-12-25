@@ -54,14 +54,17 @@ export function FaceThemes({
   head,
   basic,
   photo,
+  disabled = false,
   choose,
   useBasic,
 }: {
   head: Head
   basic: { shape: string; color: string; selected: boolean }
   photo: boolean
+  disabled?: boolean
   choose: PickHead
-  useBasic: () => void
+  /** Left out where only drawn faces can be saved. */
+  useBasic?: () => void
 }) {
   return (
     <>
@@ -74,6 +77,7 @@ export function FaceThemes({
             <button
               type="button"
               key={theme}
+              disabled={disabled}
               aria-pressed={selected}
               onClick={() => {
                 if (!selected) choose(next)
@@ -84,10 +88,10 @@ export function FaceThemes({
             </button>
           )
         })}
-        <button type="button" aria-pressed={basic.selected && !photo} onClick={useBasic}>
+        {useBasic && <button type="button" disabled={disabled} aria-pressed={basic.selected && !photo} onClick={useBasic}>
           <Face bot={basic} still size={36} />
           Basic
-        </button>
+        </button>}
       </div>
     </>
   )
@@ -254,14 +258,26 @@ function FaceIdeas({
   )
 }
 
+/** Under the swatches: with a photo in the preview, the color shows only in the chat. */
+export function PhotoColorNote() {
+  return (
+    <p className="face-color-note">
+      {uiText("Your photo stays. Color changes the chat accent; other face changes replace the photo.")}
+    </p>
+  )
+}
+
 export function FaceParts(props: {
   head: Head
+  changeColor?: PickHead
+  colorOnly?: boolean
+  photo?: boolean
   choose: PickHead
   profile: string
   about: string
   round: number
 }) {
-  const { head, choose } = props
+  const { head, choose, colorOnly } = props
   const { theme } = head
   const wide = theme === 'hq' || theme === 'shape' || theme === 'matrix'
   const current = offeredColor(head.color)
@@ -298,8 +314,8 @@ export function FaceParts(props: {
   )
   return (
     <>
-      {theme === 'glyph' && <Glyph head={head} choose={choose} />}
-      {wide && (
+      {!colorOnly && theme === 'glyph' && <Glyph head={head} choose={choose} />}
+      {!colorOnly && wide && (
         <Variants
           head={head}
           choose={choose}
@@ -309,7 +325,7 @@ export function FaceParts(props: {
           labels={FORM_LABELS}
         />
       )}
-      {theme === 'robot' && (
+      {!colorOnly && theme === 'robot' && (
         <Variants
           head={head}
           choose={choose}
@@ -319,7 +335,7 @@ export function FaceParts(props: {
           labels={SHAPE_LABELS}
         />
       )}
-      {theme === 'dots' && (
+      {!colorOnly && theme === 'dots' && (
         <Variants
           head={head}
           choose={choose}
@@ -342,11 +358,12 @@ export function FaceParts(props: {
             data-face-color={color}
             aria-pressed={current === color}
             style={{ background: theme === 'hq' ? hqSwatch(color) : color === 'ink' ? inkFill : headInk({ ...head, color }) }}
-            onClick={() => choose({ ...head, color })}
+            onClick={() => (props.changeColor ?? choose)({ ...head, color })}
           />
         ))}
       </div>
-      {theme === 'robot' && (
+      {props.photo && <PhotoColorNote />}
+      {!colorOnly && theme === 'robot' && (
         <>
           <Variants
             head={head}
@@ -366,7 +383,7 @@ export function FaceParts(props: {
           />
         </>
       )}
-      {theme !== 'matrix' && (
+      {!colorOnly && theme !== 'matrix' && (
         <div className="box face-extras">
           {theme === 'hq' ? (
             <Row
@@ -400,7 +417,7 @@ export function FaceParts(props: {
           )}
         </div>
       )}
-      <FaceIdeas {...props} />
+      {!colorOnly && <FaceIdeas {...props} />}
     </>
   )
 }

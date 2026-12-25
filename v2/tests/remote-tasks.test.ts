@@ -90,6 +90,9 @@ function makeFixture(opts?: { owner?: () => string | undefined }) {
         created_at: '2026-01-02T00:00:00Z',
         steps: Array.isArray(body.steps) ? body.steps : [],
         made: [],
+        source: body.source,
+        due: body.due,
+        repeat: body.repeat,
       }
       tasks.push(item)
       return item
@@ -130,6 +133,13 @@ function makeFixture(opts?: { owner?: () => string | undefined }) {
     if (m === 'PATCH' && p === '/goals/g1') {
       goals[0] = { ...goals[0], ...body, rev: goals[0].rev + 1 }
       return goals[0]
+    }
+    const goalMatch = p.match(/^\/goals\/([^/]+)$/)
+    if (goalMatch && m === 'DELETE') {
+      const idx = goals.findIndex((g) => g.id === goalMatch[1])
+      if (idx < 0) throw new GatewayHttpError(404, 'Not found')
+      goals.splice(idx, 1)
+      return { ok: true }
     }
     if (m === 'POST' && p.match(/^\/tasks\/([^/]+)\/attach$/)) {
       const item = tasks.find((t) => t.id === p.split('/')[2])!
@@ -214,6 +224,24 @@ test('remoteTasks translates 409/404 errors and rejects owner changes', async ()
 
   ownerId = undefined
   await assert.rejects(() => adapter.ops.tasks({ profile: 'default' }), /Reconnect to this gateway/)
+})
+
+test('remoteTasks deletes a goal, accepts one that is already gone and reports a refusal', async () => {
+  const { adapter, calls, setFailOnce } = makeFixture()
+  const remove = (id: string) => adapter.ops.taskChange({ profile: 'default', change: { kind: 'deleteGoal', id } })
+  setFailOnce(500, 'Server error')
+  await assert.rejects(remove('g1'), /Server error/)
+  // An add-on with no delete route answers 404 while the goal is still listed.
+  setFailOnce(404)
+  await assert.rejects(remove('g1'), /Update the HQ Tasks add-on/)
+  const after = await remove('g1')
+  assert.deepEqual(after.goals, [])
+  assert.equal(after.tasks.length, 1)
+  assert.deepEqual((await remove('g1')).goals, [])
+  const sent = calls.filter((c) => c.path.includes('/goals/'))
+  assert.ok(sent.every((c) => c.method === 'DELETE' && c.path.endsWith('/goals/g1') && c.body === undefined))
+  await assert.rejects(remove('../tasks'), /check the changes/)
+  assert.equal(calls.filter((c) => c.path.includes('/goals/')).length, sent.length)
 })
 
 test('remoteTasks handles goals, sections, promote, ideas, offers, chatLink, and remote document preview refusal', async () => {
@@ -362,4 +390,73 @@ test('partial bulk changes stop at the first failure and a queued write cannot c
   owner = 'replacement'
   await assert.rejects(late, /connection changed/)
   assert.deepEqual(sent, ['a', 'b'])
+})
+
+test('reminders import once on a remote gateway and a failed run says what was saved', async () => {
+  const { calls, adapter, setFailOnce } = makeFixture()
+  const row = (id: string, title: string, repeat?: string) => ({ id, fields: { title, who: 'me' as const, ...(repeat && { repeat }) } })
+  assert.deepEqual(await adapter.reminders().then(state => state.known), [])
+  const paper = { id: 'paper-1', fields: { title: 'Ask about linen', notes: 'Choose A4.', who: 'me' as const, due: '2028-05-09', repeat: 'weekly' } }
+  assert.equal((await adapter.reminders([paper])).added, 1)
+  assert.deepEqual(calls.find(c => c.method === 'POST')?.body, { title: 'Ask about linen', notes: 'Choose A4.', due: '2028-05-09',
+    repeat: 'weekly', who: 'me', prep: false, source: { kind: 'reminders', reminder_id: 'paper-1' } })
+  assert.deepEqual((await adapter.reminders()).known, ['paper-1'])
+  assert.equal((await adapter.reminders([paper, row('paper-2', 'Confirm printer')])).added, 1)
+  assert.equal(calls.filter(c => c.method === 'POST').length, 2)
+  const zone = process.env.TZ
+  process.env.TZ = 'America/New_York'
+  try {
+    await adapter.reminders([{ id: 'paper-timed', fields: { title: 'Water the press', who: 'me', due: '2028-05-09T09:00:00-04:00', repeat: 'daily' } }])
+  } finally { if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone }
+  assert.deepEqual((calls.filter(c => c.method === 'POST').at(-1)?.body as Record<string, unknown>).source, { kind: 'reminders', reminder_id: 'paper-timed',
+    hq_recurrence: { due: '2028-05-09T09:00:00-04:00', repeat: 'daily', zone: 'America/New_York', rev: 1 } })
+  await assert.rejects(adapter.reminders([row('paper-3', 'Fold the proof', 'every:1:hours')]), /Review these reminders/)
+  await assert.rejects(adapter.reminders([]), /Review the selected reminders/)
+  setFailOnce(500, 'Offline')
+  await assert.rejects(adapter.reminders([row('paper-4', 'Trim')]), /Offline/)
+  assert.deepEqual((await adapter.reminders()).known, ['paper-1', 'paper-2', 'paper-timed'])
+})
+
+test('a remote reminder import stops when the gateway changes', async () => {
+  let identity = 'one'
+  const { adapter, calls } = makeFixture({ owner: () => identity })
+  const work = adapter.reminders([{ id: 'paper-1', fields: { title: 'Ask about linen', who: 'me' } }])
+  identity = 'two'
+  await assert.rejects(work, /connection changed/)
+  assert.equal(calls.filter(c => c.method === 'POST').length, 0)
+})
+
+test('a Task Page asks with the reader’s Bot names and keeps its size limit', async () => {
+  const asked: { path: string; query?: Record<string, string>; limit?: number }[] = []
+  const adapter = remoteTasks(async () => ({ enabled: true, rev: 1, pages: true, tasks: [{ id: 't1', rev: 1, title: 'Proof', who: 'bot', bot: 'jasper' }] }),
+    { known: id => ['default', 'jasper'].includes(id) }, () => 'owner',
+    async (q, limit) => { asked.push({ path: q.path, query: q.query, limit }); return Buffer.from('<p class="summary">Ready</p>') })
+  const page = await adapter.ops.taskPage({ profile: 'jasper', id: 't1', names: { jasper: 'Jasper', ghost: 'Ghost' } })
+  assert.equal(page.remotePage, '<p class="summary">Ready</p>')
+  assert.deepEqual(asked, [{ path: '/api/plugins/hermes-hq-push/tasks/t1/page', query: { names: '{"jasper":"Jasper"}' }, limit: 2 * 1024 * 1024 }])
+})
+
+test('lists move by sending the whole order, and Keep sends a revision with no fields', async () => {
+  const { calls, adapter } = makeFixture()
+  const first = await adapter.ops.tasks({ profile: 'default' })
+  await adapter.ops.taskListCreate({ profile: 'default', rev: first.rev, name: 'Home' })
+  const list = await adapter.ops.tasks({ profile: 'default' })
+  const ids = list.sections!.map((s) => s.id).reverse()
+  const move = (rev: number, ids: string[]) =>
+    adapter.ops.taskChange({ profile: 'default', change: { kind: 'sectionOrder', rev, ids } })
+  await assert.rejects(move(list.rev - 1, ids), /changed in HQ/)
+  await assert.rejects(move(list.rev, [ids[0], 'gone']), /changed in HQ/)
+  await assert.rejects(move(list.rev, [ids[0], ids[0]]), /check the changes/)
+  const next = await move(list.rev, ids)
+  assert.deepEqual(next.sections?.map((s) => s.name), ['Home', 'Work'])
+  // A list's own settings travel with it.
+  assert.equal(next.sections?.[1].color, 'blue')
+
+  calls.length = 0
+  await adapter.ops.taskUpdate({ profile: 'default', id: 't1', rev: 1, fields: { keep: true } })
+  const patch = calls.find((c) => c.method === 'PATCH')!
+  assert.deepEqual(patch.body, { rev: 1 })
+  assert.equal(calls.some((c) => c.path.includes('/prep-job/')), false)
+  await assert.rejects(adapter.ops.taskUpdate({ profile: 'default', id: 't1', rev: 1, fields: { keep: true, title: 'x' } }), /Refresh/)
+  await assert.rejects(adapter.ops.taskCreate({ profile: 'default', fields: { keep: true } as never }), /title/)
 })

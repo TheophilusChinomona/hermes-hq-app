@@ -4,8 +4,9 @@ import { isForeground, narrowQuery, overlayQuery } from './shared/notifications'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
 
 export function viewingChats(s: State, focused: boolean): Viewing[] {
-  if (!focused || s.status !== 'online' || !s.host || s.host.engine === 'openclaw' ||
-      s.host.readOnly || s.preview || s.viewer) return []
+  if (!focused || s.status !== 'online' || !s.host || s.preview || s.viewer) return []
+  if (s.modal === 'linkedChat') return s.linkedViewing && !s.gatewayOpen ? [s.linkedViewing] : []
+  if (s.host.engine === 'openclaw' || s.host.readOnly) return []
   const chats: Viewing[] = []
   for (const key of [s.key, s.reply?.key]) {
     if (!key || !isForeground(key, s, focused)) continue

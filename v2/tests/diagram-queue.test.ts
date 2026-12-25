@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DiagramQueue } from '../src/components/diagramQueue'
 import { diagramTheme, observeTheme } from '../src/components/diagramTheme'
-import { closedDiagramFence } from '../src/shared/diagram'
+import { closedDiagramFence, diagramScale } from '../src/shared/diagram'
 
 const colors = { bg: '#fff', fg: '#111', accent: '#36c', line: '#777' }
 
@@ -156,4 +156,19 @@ test('a single observer samples colors once per appearance for six mounted diagr
   for (const off of stop) off()
   page.dispatchEvent(new Event('visibilitychange'))
   assert.deepEqual([reads, notifications, disconnected], [3, 18, 1])
+})
+
+test('an exported diagram is three times its size until it would pass the pixel or canvas limits', () => {
+  assert.equal(diagramScale(400, 200), 3)
+  for (const [w, h] of [
+    [2_000, 1_500],
+    [9_000, 4_000],
+    [12_000, 90],
+    [80, 20_000],
+  ]) {
+    const scale = diagramScale(w, h)
+    assert.ok(scale > 0 && scale < 3)
+    assert.ok(w * h * scale * scale <= 16_000_001)
+    assert.ok(Math.max(w, h) * scale <= 16_384.001)
+  }
 })

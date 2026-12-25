@@ -6,10 +6,11 @@ import { MacShortcuts, type ShortcutWindow } from '../electron/macShortcuts'
 import {
   shortcutKey,
   shortcutTarget,
+  shortcutWrites,
   type ShortcutEvent,
   type ShortcutRequest,
 } from '../src/shared/macShortcuts'
-import { taskFromShortcut, taskTitles, taskToComplete } from '../src/shared/shortcutTasks'
+import { shortcutTask, taskFromShortcut, taskListChoices, taskTitles, taskToComplete } from '../src/shared/shortcutTasks'
 import { allowsRead } from '../src/shared/readOnly'
 import type { TaskList } from '../src/shared/tasks'
 import legacy from './mac/ShortcutsV1.json' with { type: 'json' }
@@ -310,6 +311,16 @@ test('shortcut task assignment and scheduling use the editor field checks', () =
   assert.throws(() => taskFromShortcut(list, { ...data, list: 'Unknown' }), /existing task list/)
 })
 
+test('Siri files a task in one of your lists by its id and reads it back as a reminder', () => {
+  assert.deepEqual(taskListChoices(list), [{ id: 'press', name: 'Design', detail: '' }])
+  assert.equal(taskFromShortcut(list, { title: 'Print', who: 'me', list: 'press' }).section, 'press')
+  assert.deepEqual(shortcutTask({ id: 't1', rev: 1, title: 'Print', status: 'done', priority: 1, tags: ['a'], due: '2027-07-02', done_at: '2027-07-01T10:00:00Z' }), {
+    id: 't1', title: 'Print', notes: '', tags: ['a'], done: true, flagged: true, due: '2027-07-02', finished: '2027-07-01T10:00:00Z',
+  })
+  for (const command of ['taskLists', 'taskDetails'] as const) assert.equal(shortcutWrites(command), false)
+  assert.equal(shortcutWrites('addTask'), true)
+})
+
 test('task shortcuts honor local day boundaries, search fields and unambiguous completion', () => {
   const titles = (view: string, query = '') =>
     taskTitles(
@@ -374,6 +385,16 @@ test('multi-gateway queries combine scoped choices and actions ignore last focus
   await s.call('gateways')
   assert.deepEqual((s.answers.at(-1)?.result as { choices: { id: string }[] }).choices.map(c => c.id),
     ['current', 'studio'])
+  // Siri's own request goes to the window used last, or to another one that has Tasks.
+  const preferred = async () => {
+    await s.call('gateways')
+    return (s.answers.at(-1)?.result as { preferred?: string }).preferred
+  }
+  assert.equal(await preferred(), undefined)
+  studio.tasks = () => true
+  assert.equal(await preferred(), 'studio')
+  s.target.tasks = () => true
+  assert.equal(await preferred(), 'current')
   await s.call('getTasks', { gateway: 'studio' })
   const last = s.events.at(-1)!
   assert(last.kind === 'macShortcut' && last.request.scope === 'studio')

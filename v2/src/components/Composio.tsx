@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { useFirstMatch } from './useFirstMatch'
 import { PageActionField } from './PageActionField'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react'
@@ -7,6 +8,7 @@ import type { Ops } from '../shared/types'
 import { Button, Feedback, Row, Section, Select, Toggle, useResource } from './ui'
 import { useAction, Refresh } from './agent/Workspace'
 import { AgentSearch } from './agent/Config'
+import { ToolActions } from './ToolActions'
 import { filterApps, pageSize, suggestions, useComposioPages } from './composioCatalog'
 import { CatalogEntry } from './CatalogEntry'
 type Query = Ops['composio'][0]
@@ -405,6 +407,7 @@ function Catalog({
   const more =
     start + shown.length < results.length ||
     (!narrowed && !!catalog.cursor && !catalog.loading && !catalog.error)
+  const openFirst = useFirstMatch(panel, shown.length && !catalog.loading ? query : '', 'button.row')
   const count = results.length.toLocaleString() + (results.length === 1 ? ' app' : ' apps')
 
   useLayoutEffect(() => {
@@ -461,6 +464,7 @@ function Catalog({
               type(v)
               setPage(0)
             }}
+            submit={openFirst}
           />
           {connect && (
             <button className="secondary" onClick={() => connect('')}>
@@ -592,7 +596,7 @@ function Catalog({
           </Row>
         )}
       </Section>
-      <PageActionField page="connect-apps" query={search} search={v => { type(v); setPage(0) }} />
+      <PageActionField page="connect-apps" query={search} search={v => { type(v); setPage(0) }} first={openFirst} />
     </div>
   )
 }
@@ -791,11 +795,7 @@ function Toolkit({
       </Section>
       {tools && (
         <Section title={'Tools · ' + tools.length}>
-          {tools.map((tool, i) => (
-            <Row key={i} detail={tool.description}>
-              {tool.name}
-            </Row>
-          ))}
+          <ToolActions tools={tools} />
         </Section>
       )}
     </>

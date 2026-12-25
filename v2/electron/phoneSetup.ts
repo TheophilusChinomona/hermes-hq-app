@@ -1,19 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import {
   phoneText,
+  type PhoneCheck,
   type PhoneChoices,
   type PhoneDirectory,
   type PhoneSettings,
   type SavedPhone,
 } from '../src/shared/phone'
-import { digest, phoneWebhook, samplehost } from './samplehost'
+import { digest, phoneUnread, phoneWebhook, samplehost, type AssistantDetails } from './samplehost'
 
-export type PhoneAccount = { key: string; setup?: SavedPhone; callback?: string }
+export type PhoneAccount = { key: string; setup?: SavedPhone; callback?: string; sendResults?: boolean }
 const changed = 'Phone settings changed. Refresh and review them again.'
 export const destinationList = (countries: string[]) =>
   countries.length ? countries.join(', ') : 'Check allowed destinations in samplehost'
 export const phoneRates =
   'samplehost charges may include voice minutes, AI, voicemail detection and recording. Check rates in the portal before continuing.'
+
+/** Slower or less reliable than the settings Optimize applies. The limits are the iPhone's. */
+function untuned({ telephony, transcriptionModel }: AssistantDetails) {
+  const { noise_suppression: noise, greeting_delay_ms: greeting, user_idle_timeout_secs: idle, user_idle_reply_secs: reply } = telephony
+  const above = (value: unknown, limit: number) => typeof value === 'number' && value > limit
+  return (!!transcriptionModel && transcriptionModel !== 'deepgram/flux') || (typeof noise === 'string' && !!noise && noise !== 'aicoustics') ||
+    above(greeting, 1000) || above(reply, 6) || (typeof idle === 'number' && idle < 60)
+}
 
 export async function setupStatus(
   api: samplehost,
@@ -21,21 +30,38 @@ export async function setupStatus(
   directory: PhoneDirectory,
 ): Promise<PhoneSettings> {
   const setup = account.setup
-  const checks = [{ label: 'Active phone number', ok: !!directory.numbers.length }]
+  const checks: PhoneCheck[] = [{
+    label: 'Active phone number', ok: !!directory.numbers.length,
+    ...(directory.numbers.length ? { hint: 'Choose an active number in this account.', fix: 'number' }
+      : { hint: 'Buy or activate a voice number in the samplehost portal, then refresh.', fix: 'portal' }),
+  }]
   if (setup) {
     const number = directory.numbers.find((n) => n.id === setup.number)
     const connection = directory.connections.find((c) => c.id === setup.connection)
+    // A read that fails says nothing about the setup. It is never shown as a fault with something to change.
+    const unread = new Set<string>()
+    const read = <T>(name: string, work: Promise<T>) => work.catch((error) => {
+      if (phoneUnread(error)) unread.add(name)
+      return undefined
+    })
     const [line, app, assistant] = await Promise.all([
-      api.number(setup.number).catch(() => undefined),
-      api.application(setup.connection).catch(() => undefined),
-      api.assistant(setup.assistant).catch(() => undefined),
+      read('line', api.number(setup.number)),
+      read('app', api.application(setup.connection)),
+      read('assistant', api.assistant(setup.assistant)),
     ])
-    const outbound = app?.outbound ? await api.outbound(app.outbound).catch(() => undefined) : undefined
+    const outbound = app?.outbound ? await read('outbound', api.outbound(app.outbound)) : undefined
+    const needs: Record<string, string[]> = {
+      'Active phone number': ['line'], 'Number linked to the selected voice connection': ['line'],
+      'Active connection with HTTPS events': ['app'], 'Active outbound voice profile': ['app', 'outbound'],
+      'Compatible phone assistant': ['assistant'], 'Recording matches this Mac': ['assistant'],
+    }
     checks[0].ok = number?.name === setup.from && line?.from === setup.from
     checks.push(
       {
         label: 'Number linked to the selected voice connection',
         ok: number?.connection === setup.connection && line?.connection === setup.connection,
+        hint: 'Link the number again, or choose the connection it uses now.',
+        fix: number && app ? 'link' : directory.numbers.length ? 'number' : 'portal',
       },
       {
         label: 'Active connection with HTTPS events',
@@ -45,6 +71,8 @@ export async function setupStatus(
           !!app?.enabled &&
           app.name === setup.connectionName &&
           app.webhookValid,
+        hint: 'Turn the connection on with a public HTTPS event address, or choose another Voice API connection.',
+        fix: 'connection',
       },
       {
         label: 'Active outbound voice profile',
@@ -52,24 +80,46 @@ export async function setupStatus(
           !!outbound &&
           outbound.id === connection?.outbound &&
           directory.outbound.some((o) => o.id === outbound.id && o.enabled),
+        hint: 'Attach an enabled outbound voice profile to this connection.',
+        fix: 'connection',
       },
       {
         label: 'Compatible phone assistant',
         ok: !!assistant?.enabled && assistant.compatible && assistant.name === setup.label,
+        ...(assistant && !assistant.enabled
+          ? { hint: 'Turn on telephony for this assistant in the samplehost portal, or choose another one.', fix: 'portal' as const }
+          : { hint: 'Choose an assistant that takes instructions during a call.', fix: 'assistant' as const }),
       },
-      { label: 'Recording matches this Mac', ok: assistant?.recording === setup.recording },
+      {
+        label: 'Recording matches this Mac', ok: assistant?.recording === setup.recording,
+        hint: 'Set recording ' + (setup.recording ? 'on' : 'off') + ' for this assistant everywhere it is used.',
+        fix: assistant?.enabled ? 'recording' : 'assistant',
+      },
     )
     if (outbound)
       checks.push({
         label: 'Allowed destinations · ' + destinationList(outbound.countries),
         ok: !!outbound.countries.length,
+        hint: 'Allow the countries you call in this outbound profile in the samplehost portal.',
+        fix: 'portal',
       })
     if (number?.country && outbound?.countries.length && !outbound.countries.includes(number.country))
-      checks.push({ label: 'This profile does not allow calls to ' + number.country + '.', ok: false })
+      checks.push({ label: 'This profile does not allow calls to ' + number.country + '.', ok: false,
+        hint: 'Other destinations may work. Add this country to the profile in the samplehost portal.', fix: 'portal' })
     if (assistant && !assistant.compatible)
-      checks.push({ label: 'Realtime models may ignore call instructions or guidance', ok: false })
+      checks.push({ label: 'Realtime models may ignore call instructions or guidance', ok: false,
+        hint: 'Choose another model for this assistant in the samplehost portal.', fix: 'portal' })
     if (assistant?.interruptions === false)
-      checks.push({ label: 'Recipient interruptions are off in samplehost', ok: false })
+      checks.push({ label: 'Recipient interruptions are off in samplehost', ok: false,
+        hint: 'Optimize this assistant so people can talk over it.', fix: 'optimize' })
+    else if (assistant?.enabled && untuned(assistant))
+      checks.push({ label: 'Assistant call settings', ok: true, hint: 'These settings can be tuned for smoother conversations.', fix: 'optimize' })
+    for (const check of checks)
+      if (!check.ok && needs[check.label]?.some((name) => unread.has(name))) {
+        check.unknown = true
+        check.hint = 'Couldn’t check this right now. Try again.'
+        delete check.fix
+      }
   }
   return { connected: true, setup, checks, directory }
 }

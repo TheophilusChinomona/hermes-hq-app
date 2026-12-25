@@ -1,0 +1,251 @@
+/* Update sheets for Hermes and HQ's add-ons, and the step list they share with Hermes Cloud. */
+.dialog.update-sheet {
+  width: 460px;
+}
+.update-sheet .dialog-footer {
+  flex-wrap: wrap;
+}
+.update-summary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: var(--gap-compact) 0 var(--inset-panel);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.update-summary > svg {
+  color: var(--blue);
+}
+.update-summary > svg:is([data-end='updated'], [data-end='upToDate']) {
+  color: var(--positive);
+}
+.update-summary
+  > svg:is([data-end='cantUpdate'], [data-end='unchanged'], [data-end='unconfirmed'], [data-end='failed']) {
+  color: var(--usage-warning);
+}
+.update-summary h3 {
+  font-size: var(--type-heading);
+}
+.update-summary strong {
+  font-variant-numeric: tabular-nums;
+}
+.update-summary p {
+  max-width: 44ch;
+  color: var(--muted);
+  font-size: var(--type-control);
+  line-height: 1.5;
+}
+.update-place {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  user-select: text;
+}
+.step-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  border-radius: var(--radius-group);
+  background: var(--soft);
+}
+.step-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: var(--inset-row);
+}
+.step-list svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--quiet);
+}
+.step-list [data-state='done'] > svg {
+  color: var(--positive);
+}
+.step-list [data-state='failed'] > svg {
+  color: var(--danger);
+}
+.step-list .row-body {
+  flex: 1;
+  min-width: 0;
+}
+.step-list .row-body small {
+  display: block;
+  color: var(--muted);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.step-list li > small,
+.step-elapsed {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
+}
+.step-list :is([data-state='waiting'], [data-state='skipped']) .row-body > span {
+  color: var(--muted);
+}
+.step-elapsed {
+  margin-top: var(--gap-compact);
+  text-align: center;
+}
+.update-changes ul {
+  margin: 0;
+  padding: 10px 12px 10px 28px;
+  font-size: var(--type-control);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.update-sheet .section {
+  margin-top: var(--inset-panel);
+}
+.update-stop {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--gap-compact);
+  margin-top: var(--inset-panel);
+}
+.update-stop p {
+  flex-basis: 100%;
+  font-size: var(--type-control);
+}
+.gateway-update {
+  flex-shrink: 0;
+  margin-right: var(--gap-compact);
+}
+.gateways-dialog .row-body small.gateway-version,
+.gateway-directory .row-body small.gateway-version {
+  color: var(--muted);
+  white-space: normal;
+}
+.gateways-dialog .row-body small.gateway-version[data-available],
+.gateway-directory .row-body small.gateway-version[data-available] {
+  color: color-mix(in srgb, var(--blue) 80%, var(--text));
+}
+.gateway-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gateway-state[data-state]::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--positive);
+}
+.gateway-state[data-state='down']::before {
+  background: var(--danger);
+}
+.gateway-logs {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: var(--radius-group);
+  background: var(--soft);
+}
+.gateway-logs button {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  overflow: hidden;
+  flex-shrink: 0;
+  padding: 4px 6px;
+  border-radius: var(--radius-small);
+  color: var(--text);
+  font: var(--type-caption) / 1.5 var(--mono);
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.gateway-logs button[data-open] {
+  -webkit-line-clamp: unset;
+}
+.gateway-logs button:hover {
+  background: var(--hover);
+}
+.gateway-logs [data-level='error'] {
+  color: var(--danger);
+}
+.gateway-logs [data-level='warning'] {
+  color: var(--usage-warning);
+}
+.dialog.diagnostics-dialog {
+  width: 560px;
+}
+.diagnostics-dialog .dialog-footer {
+  flex-wrap: wrap;
+}
+.diagnostics-dialog .section {
+  margin-top: var(--inset-panel);
+}
+.diagnostic-value {
+  max-width: 60%;
+  text-align: right;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.diagnostic-heading .row-body > span {
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-weight: 600;
+}
+.diagnostic-text {
+  font: var(--type-caption) / 1.5 var(--mono);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.diagnostic-report {
+  padding: var(--inset-row);
+  font-size: var(--type-control);
+}
+.diagnostic-report pre {
+  margin-top: 4px;
+  color: var(--muted);
+  font: var(--type-caption) / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.platform-note {
+  padding: var(--inset-row);
+  border-top: 1px solid var(--stroke);
+  color: var(--muted);
+  font-size: var(--type-caption);
+}
+.diagnostics-dialog .hint {
+  margin-top: var(--gap-compact);
+}
+.gateway-instructions + .step-list {
+  margin-top: var(--gap-standard);
+}
+.update-span {
+  font-variant-numeric: tabular-nums;
+}
+.update-changes {
+  list-style: none;
+  margin: 0;
+  padding: var(--inset-row);
+  padding-top: 0;
+  display: grid;
+  gap: var(--gap-compact);
+  font-size: var(--type-control);
+  line-height: 1.45;
+  user-select: text;
+}
+.update-changes li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--gap-standard);
+}
+.update-changes small {
+  flex: none;
+  min-width: 48px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}

@@ -131,16 +131,20 @@ export async function remoteJob(q:JobRequest,http:GatewayHttp):Promise<JobRespon
     return {id}
   }
   if(q.action==='builtins')return {blueprints:builtins}
+  if(q.action==='working')return {}
   if(q.action==='catalog'){
     const [blueprints,delivery]=await Promise.allSettled([read('blueprints'),read('delivery-targets')])
     const available=blueprints.status==='fulfilled'?templates(blueprints.value):[]
     const targets:[string,string][]=[]
+    const needsHome:[string,string][]=[]
     if(delivery.status==='fulfilled')for(const row of rows(delivery.value.targets)){
       const name=string(row.id)
-      if(row.home_target_set===true&&/^[\w-]{1,128}$/.test(name))targets.push([name,safeText(row.name)||name])
+      if(!/^(?:bot-chat:)?[\w-]{1,128}$/.test(name))continue
+      if(row.home_target_set===true)targets.push([name,safeText(row.name)||name])
+      else if(row.home_target_set===false)needsHome.push([name,safeText(row.name)||name])
     }
-    return {targets,blueprints:available.length?available:builtins,
-      warning:blueprints.status==='rejected'?'Blueprints could not load.':delivery.status==='rejected'?'Extra delivery targets could not load.':undefined}
+    return {targets,...(needsHome.length&&{needsHome}),...(delivery.status==='rejected'&&{targetsFailed:true as const}),blueprints:available.length?available:builtins,
+      warning:blueprints.status==='rejected'?'Blueprints could not load.':undefined}
   }
   if(q.action==='blueprint'||q.action==='instantiate'){
     const item=q.action==='instantiate'?q.review:q
@@ -197,7 +201,11 @@ export async function remoteJob(q:JobRequest,http:GatewayHttp):Promise<JobRespon
   if(q.action==='run'){
     if(q.expected !== undefined && runVersion(job) !== q.expected) throw Error('This schedule changed. Choose the job again.')
     if(job.manual_run_at||job.state==='running')throw Error('A run has already been requested. Refresh to check its status.')
-    if(job.state==='completed'||job.state==='expired')throw Error('This job has finished. Check Jobs.')
+    if(job.state==='completed'||job.state==='expired'){
+      if(q.again!==true)throw Error('This job has finished. Check Jobs.')
+      // It has no schedule left to pause again.
+      return write(endpoint+'/trigger',undefined,'POST',id)
+    }
     if(job.enabled!==false && job.state!=='paused') return write(endpoint+'/trigger',undefined,'POST',id)
     // A forced run can resume a paused schedule. Restore it even if the
     // trigger response is lost, without firing again or pausing a replacement.

@@ -1,7 +1,10 @@
-/** Preserve roster order and identity; extra pins stay reachable as ordinary rows. Pins the owner has dragged into
- *  place (pinned-order.ts) come first in that order; a pin never placed keeps its roster place after them. */
+/** How many pins show as faces. The rest go to a Pinned block as rows. */
+export const maxTiles = 6
+
+/** Every pin, with roster identity kept. Pins the owner has dragged into place come first in that order; a pin never
+ *  placed keeps its roster place after them. */
 export const pinnedTiles = <T extends {pinned?:boolean}>(rows:readonly T[],enabled:boolean,keyOf?:(row:T)=>string,order:readonly string[]=[]):T[] =>
-  enabled ? orderPins(rows.filter(row=>row.pinned),keyOf,order).slice(0,6) : []
+  enabled ? orderPins(rows.filter(row=>row.pinned),keyOf,order) : []
 
 function orderPins<T>(rows:readonly T[],keyOf:((row:T)=>string)|undefined,order:readonly string[]):T[] {
   if(!keyOf || !order.length) return rows.slice()

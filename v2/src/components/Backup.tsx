@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useRef, useState } from 'react'
 import { Download, Upload, RotateCcw } from 'lucide-react'
 import {
@@ -218,7 +219,7 @@ export function Backup() {
             )}
             {error && (
               <p className="error" role="alert">
-                {error}
+                {errorWords(error)}
               </p>
             )}
             {busy && (

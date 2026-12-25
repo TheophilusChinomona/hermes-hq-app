@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron'
+import type { Event, WebContents, WebContentsWillFrameNavigateEventParams } from 'electron'
 import { inlinePageURL } from '../src/shared/inlinePage'
 
 // A separate document lets a reply run its own scripts without loosening the
@@ -23,7 +23,11 @@ export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
   addEventListener('message', function receive(event) {
     if (event.source !== parent) return
     const preview = typeof event.data?.tile === 'string'
-    const html = preview ? event.data.tile : event.data
+    // Only the page viewer offers hermes.send. HQ checks and confirms every prompt.
+    const talks = typeof event.data?.talks === 'string'
+    const html = preview ? event.data.tile : talks ? event.data.talks : event.data?.page ?? event.data
+    // Proves to HQ that a link came from the reader's own click, not the page's script.
+    const links = typeof event.data?.links === 'string' ? event.data.links : ''
     if (typeof html !== 'string') return
     removeEventListener('message', receive)
     // Keep the response policy and opaque origin when replacing the parser.
@@ -38,6 +42,9 @@ export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
     const composedPath = uncurry(Event.prototype.composedPath)
     const matches = uncurry(Element.prototype.matches)
     const some = uncurry(Array.prototype.some)
+    const readAttribute = uncurry(Element.prototype.getAttribute)
+    // isTrusted cannot be replaced on an event the browser made.
+    const trusted = e => e.isTrusted === true
     const host = parent
     const postParent = uncurry(host.postMessage)
     const keyGet = typeof KeyboardEvent !== 'undefined' ? getDesc(KeyboardEvent.prototype, 'key')?.get : undefined
@@ -79,13 +86,20 @@ export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
     })
     addEventListener('click', e => {
       try {
+        let href = ''
         if (some(composedPath(e), el => {
           try {
-            return matches(el, 'a[href]:not([href^="#"]),area[href],input[type=file]')
+            if (!matches(el, 'a[href]:not([href^="#"]),area[href],input[type=file]')) return false
+            // A link that cannot be read is still blocked.
+            try { if (matches(el, 'a[href]')) href = readAttribute(el, 'href') } catch {}
+            return true
           } catch {
             return false
           }
-        })) preventDefault(e)
+        })) {
+          preventDefault(e)
+          if (links && href && trusted(e)) postParent(host, {__proto__: null, hqOpen: href, links}, '*')
+        }
       } catch {
         preventDefault(e)
       }
@@ -106,6 +120,42 @@ export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
         stopImmediate(e)
       }
     }, true)
+    if (talks) {
+      const PromiseType = Promise
+      const text = String
+      const waiting = {__proto__: null}
+      const closest = uncurry(Element.prototype.closest)
+      const attribute = uncurry(Element.prototype.getAttribute)
+      const at = uncurry(Array.prototype.at)
+      const isElement = el => { try { return matches(el, '*') } catch { return false } }
+      let last = 0
+      const send = prompt => new PromiseType(resolve => {
+        const id = ++last
+        waiting[id] = resolve
+        postParent(host, {hqSend: id, prompt: text(prompt ?? '')}, '*')
+      })
+      define(window, 'hermes', {value: Object.freeze({send}), configurable: false, writable: false})
+      addEventListener('message', e => {
+        try {
+          if (sourceOf(e) !== host) return
+          const data = dataOf(e)
+          const id = data?.hqSent
+          if (typeof id !== 'number' || !waiting[id]) return
+          const resolve = waiting[id]
+          delete waiting[id]
+          resolve(data.result)
+        } catch {}
+      })
+      addEventListener('click', e => {
+        try {
+          const el = at(composedPath(e), 0)
+          const control = e.isTrusted && isElement(el) && closest(el, '[data-hermes-send]')
+          if (!control) return
+          preventDefault(e)
+          void send(attribute(control, 'data-hermes-send'))
+        } catch {}
+      }, true)
+    }
     if (preview) {
       setTimeout(() => {
         try {
@@ -122,9 +172,29 @@ export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
   })
 </script>`
 
-export function bindInlinePage(web: WebContents) {
+// One OpenClaw dashboard widget. An unknown or closed id serves nothing.
+export const clawFrameURL = 'hq-plugin://claw/'
+// A sandbox also needs a guard against replacing its own document. A widget may
+// not start a page of its own either, which would begin without HQ's limits.
+export function guardFrames(event: Event<WebContentsWillFrameNavigateEventParams>) {
+  if (event.isMainFrame) return
+  const widget = [event.initiator?.url, event.frame?.parent?.url].some((url) => url?.startsWith(clawFrameURL))
+  const nested = widget && !event.url.startsWith(clawFrameURL)
+  if (
+    nested ||
+    (event.url !== inlinePageURL &&
+      !event.url.startsWith(clawFrameURL) &&
+      event.url !== 'about:srcdoc' &&
+      event.url !== 'about:blank')
+  )
+    event.preventDefault()
+}
+
+export function bindInlinePage(web: WebContents, widget?: (url: string) => Response | undefined) {
   const { protocol } = web.session
   protocol.handle('hq-plugin', (request) => {
+    if (request.method === 'GET' && request.url.startsWith(clawFrameURL))
+      return widget?.(request.url) ?? new Response(null, { status: 404 })
     if (request.url !== inlinePageURL || request.method !== 'GET') return new Response(null, { status: 404 })
     return new Response(inlinePageShell, {
       headers: {
@@ -139,15 +209,6 @@ export function bindInlinePage(web: WebContents) {
       },
     })
   })
-  // A sandbox also needs a guard against replacing its own document.
-  web.on('will-frame-navigate', (event) => {
-    if (
-      !event.isMainFrame &&
-      event.url !== inlinePageURL &&
-      event.url !== 'about:srcdoc' &&
-      event.url !== 'about:blank'
-    )
-      event.preventDefault()
-  })
+  web.on('will-frame-navigate', guardFrames)
   web.once('destroyed', () => protocol.unhandle('hq-plugin'))
 }

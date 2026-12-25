@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { geminiChoices, geminiModel, geminiVoices, type GeminiSettings } from '../shared/geminiLive'
+import { geminiChoices, geminiModel, type GeminiSettings } from '../shared/geminiLive'
 import { uiText } from '../shared/localization'
 import { Row, Select, Toggle, useResource } from './ui'
 
@@ -17,15 +17,10 @@ export function GeminiLiveSettings({ profile, value, locked, save }: {
   const saveModel = async () => {
     if (geminiModel(model) && await save({ model })) type(undefined)
   }
-  const voices = geminiVoices.includes(value.voice) ? geminiVoices : [value.voice, ...geminiVoices]
   const listed = useResource(() => window.hq.call('geminiModels', { profile }), [profile])
   const models = geminiChoices(listed.value ?? [], value.model)
   return (
     <>
-      <Row right={<Select label={uiText('Gemini Live voice')} value={value.voice} disabled={locked}
-        options={voices.map((name): [string, string] => [name, name])} change={(voice) => void save({ voice })} />}>
-        {uiText('Gemini Live voice')}
-      </Row>
       <Row detail={uiText('How long Gemini waits after you stop talking.')}
         right={<Select label={uiText('Reply speed')} value={value.pace} disabled={locked}
           options={[['patient', uiText('Patient')], ['balanced', uiText('Balanced')], ['snappy', uiText('Quick')]]}

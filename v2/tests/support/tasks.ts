@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { ElectronApplication, Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir } from 'node:fs/promises'
@@ -117,6 +117,56 @@ print(json.dumps({"task": row, "listRev": store.rev()}))
     },
   )
   return JSON.parse(output)
+}
+
+// The fixture gateway answers only its socket. These are the add-on's HTTP routes that Tasks uses on this Mac,
+// answered by the real store in the disposable home.
+export async function answerTasks(app: ElectronApplication, dir: string) {
+  if (!local || !hasTasks) throw new Error('Install the HQ Tasks add-on to run this check.')
+  const home = join(dir, '.hermes')
+  await app.evaluate(
+    (_, { python, home }) => {
+      const { execFileSync } = process.getBuiltinModule('node:child_process')
+      const root = '/api/plugins/hermes-hq-push'
+      const previous = globalThis.fetch
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input)
+        const path =
+          url.hostname === '127.0.0.1' && url.pathname.startsWith(root) ? url.pathname.slice(root.length) : ''
+        if (path === '/tasks/ideas' && (init?.method ?? 'GET') === 'GET')
+          return Response.json({ on: true, at: '07:30', ran_at: '', looking: false })
+        const goal = init?.method === 'PATCH' && /^\/goals\/([^/]+)$/.exec(path)
+        if (!goal) return previous(input, init)
+        const saved = execFileSync(
+          python,
+          [
+            '-I',
+            '-c',
+            `
+import json, sys
+from pathlib import Path
+home = Path(sys.argv[1])
+sys.path.insert(0, str(home / "plugins/hermes-hq-push"))
+import tasks
+store = tasks.Store(home / "plugin-data/hermes-hq-push/tasks.db")
+patch = json.load(sys.stdin)
+print(json.dumps(store.update_goal(sys.argv[2], patch.pop("rev"), patch)))
+`,
+            home,
+            decodeURIComponent(goal[1]),
+          ],
+          {
+            input: String(init.body),
+            env: { HOME: home, HERMES_HOME: home },
+            encoding: 'utf8',
+            timeout: 10_000,
+          },
+        )
+        return Response.json(JSON.parse(saved))
+      }
+    },
+    { python: local.python, home },
+  )
 }
 
 export async function taskAction(page: Page, name: string) {

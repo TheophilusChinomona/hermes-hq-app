@@ -1,6 +1,10 @@
 import { useLayoutEffect } from 'react'
 import { get, pref, toast, useHQ } from './store'
 import { wallpaper, type Place, type Wallpapers } from './shared/wallpaper'
+import { drawnBackdrop, type Backdrop } from './shared/backdrops'
+import { desktopKey } from './shared/macTheme'
+import { isOpenClaw } from './shared/availability'
+import { wallpaperURL } from './wallpaperArt'
 import './wallpaper.css'
 
 // Only small settings and a picture revision go through preferences. The
@@ -76,8 +80,8 @@ export async function choosePicture(place: Place, file: File) {
   pref({
     wallpapers: {
       ...settings,
-      [place]: { ...settings?.[place], photo: photo.id },
-      ...(place === 'chat' && { follow: false }),
+      [place]: { ...settings?.[place], photo: photo.id, preset: undefined, color: undefined },
+      ...(place === 'chat' && { follow: false, lookLines: false }),
     },
   })
 }
@@ -108,17 +112,53 @@ function usePicture(place: Place, id: string | undefined, blur: boolean, follow:
   }, [place, id, blur, follow])
 }
 
+/** Both looks of a built-in wallpaper. The style sheet shows the one for the current appearance. */
+export function backdropLayers(
+  choice: { preset?: Backdrop; color?: string },
+  dark: boolean,
+  size: 'full' | 'tile' | 'soft' = 'full',
+) {
+  const drawn = drawnBackdrop(choice, dark)
+  if (drawn) return drawn
+  const url = choice.preset && wallpaperURL(choice.preset, dark, size)
+  return url ? 'url("' + new URL(url, document.baseURI).href + '")' : 'none'
+}
+function useBuiltIn(place: Place, preset: Backdrop | undefined, color: string | undefined, blur: boolean) {
+  useLayoutEffect(() => {
+    if (!preset && !color) return
+    const style = document.documentElement.style
+    const name = '--' + place + '-picture'
+    for (const look of ['light', 'dark'] as const)
+      style.setProperty(
+        name + '-' + look,
+        backdropLayers({ preset, color }, look === 'dark', blur ? 'soft' : 'full'),
+      )
+    style.setProperty(name, 'var(' + name + '-now)')
+    return () => {
+      for (const part of ['', '-light', '-dark']) style.removeProperty(name + part)
+    }
+  }, [place, preset, color, blur])
+}
+/** OpenClaw's desktop look draws its own lines behind chats, as on the iPhone. */
+export const useContourLines = () =>
+  useHQ((s) => isOpenClaw(s.host) && s.prefs.appearance[desktopKey] === true)
+
 export function useWallpapers() {
+  const lines = useContourLines()
   const wallpapers: Wallpapers | undefined = useHQ((s) => s.prefs.wallpapers)
   const chatStyle = useHQ((s) => s.prefs.chatStyle)
   const app = wallpaper({ wallpapers, chatStyle }, 'app')
-  const chat = wallpaper({ wallpapers, chatStyle }, 'chat')
+  const chat = wallpaper({ wallpapers, chatStyle }, 'chat', lines)
   usePicture('app', app.photo, app.blur, false)
   usePicture('chat', chat.photo, chat.blur, chat.follow)
+  useBuiltIn('app', app.preset, app.color, app.blur)
+  useBuiltIn('chat', chat.preset, chat.color, chat.blur)
   useLayoutEffect(() => {
     const root = document.documentElement
-    root.dataset.appBackground = app.kind
-    root.dataset.chatBackground = chat.kind
+    // Words on a built-in wallpaper need the same backing as on a photo.
+    const surface = (kind: string) => (kind === 'preset' || kind === 'color' ? 'photo' : kind)
+    root.dataset.appBackground = surface(app.kind)
+    root.dataset.chatBackground = surface(chat.kind)
     root.dataset.softCards = app.kind === 'plain' ? 'off' : (wallpapers?.cards ?? 'tinted')
     root.style.setProperty('--app-dim', app.dim + '%')
     root.style.setProperty('--chat-dim', chat.dim + '%')

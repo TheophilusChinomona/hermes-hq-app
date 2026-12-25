@@ -3,7 +3,7 @@ import { config, patch } from './config'
 import { at, numberField, parts, pathPatch, pick, safe, sensitive, sensitiveEnv, strings, text, textField, toggle, validKey, type Data } from './fields'
 import { row, screen, type Page, type Screen } from './page'
 
-function field(schema: Data, current: unknown, title: string) {
+export function field(schema: Data, current: unknown, title: string) {
   const options = strings(schema.enum)
   const initial = current ?? schema.default
   if (options.length && options.length === (schema.enum as unknown[]).length)
@@ -13,7 +13,7 @@ function field(schema: Data, current: unknown, title: string) {
   if (schema.type === 'string') return textField('value', title, initial)
 }
 
-function parse(schema: Data, value: string) {
+export function parse(schema: Data, value: string) {
   if (schema.type === 'boolean') return value === 'true'
   if (schema.type === 'number' || schema.type === 'integer') {
     const n = Number(value)

@@ -1,0 +1,103 @@
+diff --git a/App/Pages/MoreUsage.swift b/App/Pages/MoreUsage.swift
+--- a/App/Pages/MoreUsage.swift
++++ b/App/Pages/MoreUsage.swift
+@@ -883,7 +883,7 @@
+                     Divider().padding(.horizontal, dp(5))
+                 }
+                 if let selected {
+-                    UsageAccountCard(block: selected, now: now)
++                    UsageAccountCard(block: selected, now: now, direction: direction)
+                         .id(selected.id)
+                         .padding(.vertical, dp(8))
+                         .transition(.opacity)
+@@ -1140,6 +1140,7 @@
+ private struct UsageAccountCard: View {
+     let block: UsageBlock
+     let now: Date
++    let direction: UsageBarDirection
+ 
+     var body: some View {
+         VStack(alignment: .leading, spacing: dp(12)) {
+@@ -1147,7 +1148,7 @@
+             VStack(spacing: 0) {
+                 ForEach(block.windows) { window in
+                     if window.gauge.id != block.gauges.first?.id { Divider().padding(.horizontal, dp(7)) }
+-                    UsageWindowRow(gauge: window.gauge, now: now).id(window.id)
++                    UsageWindowRow(gauge: window.gauge, now: now, direction: direction).id(window.id)
+                 }
+             }
+             if !block.shares.isEmpty && block.gauges.contains(where: { $0.left < 1 }) {
+@@ -1161,9 +1162,10 @@
+     }
+ }
+ 
+-private struct UsageWindowRow: View {
++struct UsageWindowRow: View {
+     let gauge: UsageGauge
+     let now: Date
++    let direction: UsageBarDirection
+     @State private var exact = false
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+     @Environment(\.dynamicTypeSize) private var typeSize
+@@ -1183,9 +1185,13 @@
+         .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: exact)
+     }
+ 
+     private var summary: String {
++        Self.summary(gauge, now: now, exact: exact, direction: direction)
++    }
++
++    static func summary(_ gauge: UsageGauge, now: Date, exact: Bool, direction: UsageBarDirection) -> String {
+         let reset = gauge.resetsAt.map { "Resets " + (exact ? $0.formatted(date: .abbreviated, time: .shortened) : UsageDates.until($0, now: now)) } ?? gauge.reset
+-        return [gauge.meterTitle, gauge.text(.left), gauge.text(.used), reset]
++        return [gauge.meterTitle, gauge.text(direction), reset]
+             .compactMap { $0 }.joined(separator: ", ")
+     }
+ 
+@@ -1197,7 +1203,7 @@
+                 Text(gauge.meterTitle)
+                     .font(Font.hq(.headline))
+                     .frame(maxWidth: .infinity, alignment: .leading)
+-                Text(gauge.text(.used))
++                Text(gauge.text(direction))
+                     .font(Font.hq(.subheadline))
+                     .fixedSize()
+             }
+diff --git a/Tests/Pages/More/ExpandedUsageDirectionTests.swift b/Tests/Pages/More/ExpandedUsageDirectionTests.swift
+new file mode 100644
+--- /dev/null
++++ b/Tests/Pages/More/ExpandedUsageDirectionTests.swift
+@@ -0,0 +1,33 @@
++import Testing
++import Foundation
++@testable import HermesHQNative
++
++@MainActor struct ExpandedUsageDirectionTests {
++    @Test(arguments: [UsageBarDirection.left, .used])
++    func expandedWindowSpeaksOnlyItsSelectedDirection(direction: UsageBarDirection) {
++        let now = Date(timeIntervalSince1970: 1_800_000_000)
++        var gauge = UsageGauge(id: "session", title: "Session", left: 0.8)
++        gauge.resetsAt = now.addingTimeInterval(3600)
++        let summary = UsageWindowRow.summary(gauge, now: now, exact: false, direction: direction)
++        #expect(summary.contains(direction == .left ? "80% left" : "20% used"))
++        #expect(!summary.contains(direction == .left ? "used" : "left"))
++        #expect(summary.contains("Resets"))
++        #expect(direction.fill(left: gauge.left) == (direction == .left ? 0.8 : 1 - 0.8))
++        #expect(!gauge.warning && !gauge.low)
++    }
++
++    @Test(arguments: [0.0, 0.08, 0.8, 1.0])
++    func untimedAndModelCapsKeepTheirReadingAndRisk(left: Double) {
++        var gauge = UsageGauge(id: "model", title: "Studio", left: left)
++        gauge.modelOnly = true
++        for direction in UsageBarDirection.allCases {
++            let summary = UsageWindowRow.summary(gauge, now: .distantPast, exact: false, direction: direction)
++            #expect(summary.contains(gauge.text(direction)))
++            #expect(summary.contains("Model limit"))
++            #expect(!summary.contains("Resets"))
++        }
++        #expect(gauge.left == left)
++        #expect(gauge.warning == (left < 0.25))
++        #expect(gauge.low == (left < 0.1))
++    }
++}

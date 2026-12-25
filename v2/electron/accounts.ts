@@ -3,8 +3,10 @@ import { SSHGateway } from './sshGateway'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { createRemoteSession, isRemoteCredentials, type RemoteCredentials } from './remoteAuth'
+import { accessHeaders, createRemoteSession, isRemoteCredentials, validAccess, type RemoteCredentials } from './remoteAuth'
 import { isOpenClawCredentials, openClawAddress, type OpenClawCredentials } from './openClawTransport'
+import { isHermesCloud } from '../src/shared/browserSetup'
+import type { AccessToken } from '../src/shared/gateways'
 import type { RemoteGatewayState } from '../src/shared/types'
 
 type Cipher = {
@@ -17,7 +19,9 @@ type Cipher = {
 function isDeviceGrant(device: unknown): device is OpenClawCredentials {
   return isOpenClawCredentials(device) && !!device.deviceToken
 }
-type ClawAccount = { base: string; device: OpenClawCredentials }
+type ClawAccount = { base: string; device: OpenClawCredentials; access?: AccessToken }
+// A service token only travels over an encrypted connection.
+const validClawAccess = (base: string, access?: AccessToken) => access === undefined || (base.startsWith('wss://') && validAccess(access))
 type Account = { id: string; name: string; credentials: RemoteCredentials | ClawAccount | SSHRecord }
 type Saved = { active: string; accounts: Account[] }
 const locked = 'HQ couldn’t open your saved gateways. Unlock Keychain and reopen HQ.'
@@ -72,7 +76,7 @@ export class GatewayAccounts {
           (a) =>
             typeof a.name === 'string' && /^[0-9a-f-]{36}$/.test(a.id) &&
             ('device' in a.credentials
-              ? openClawAddress(a.credentials.base) === a.credentials.base && isDeviceGrant(a.credentials.device)
+              ? openClawAddress(a.credentials.base) === a.credentials.base && isDeviceGrant(a.credentials.device) && validClawAccess(a.credentials.base, a.credentials.access)
               : 'ssh' in a.credentials ? isSSHRecord(a.credentials) : isRemoteCredentials(a.credentials)),
         ) ||
         (data.active && !data.accounts.some((a) => a.id === data.active))
@@ -134,6 +138,7 @@ export class GatewayAccounts {
         base: credentials.base,
         ...('ssh' in credentials?{transport:'ssh' as const}:{}),
         ...('device' in credentials ? { engine: 'openclaw' as const } : {}),
+        ...(!('ssh' in credentials) && credentials.access ? { access: true as const } : {}),
       })),
     }
   }
@@ -226,8 +231,8 @@ export class GatewayAccounts {
   }
   // Adding another device on an existing endpoint must never inherit its
   // chats or approvals. Only an explicit sign-in for that saved device can.
-  addOpenClaw(base: string, device: OpenClawCredentials, name: string, existing?: string, stayInPicker = false) {
-    if (openClawAddress(base) !== base || !isDeviceGrant(device)) throw Error('Incomplete OpenClaw sign-in.')
+  addOpenClaw(base: string, device: OpenClawCredentials, name: string, existing?: string, stayInPicker = false, access?: AccessToken) {
+    if (openClawAddress(base) !== base || !isDeviceGrant(device) || !validClawAccess(base, access)) throw Error('Incomplete OpenClaw sign-in.')
     if (existing) {
       const previous = this.openClaw(existing)
       if (previous.base !== base || previous.device.privateKey !== device.privateKey || (previous.device.tlsFingerprint && previous.device.tlsFingerprint !== device.tlsFingerprint))
@@ -235,14 +240,14 @@ export class GatewayAccounts {
     }
     const id = existing || randomUUID()
     const label = name.trim().slice(0, 64) || (existing && this.name(existing)) || new URL(base).hostname
-    const entry = {id, name: label, credentials: {base,device}}
+    const entry = {id, name: label, credentials: {base,device,...(access ? { access: { client: access.client, secret: access.secret } } : {})}}
     this.save({active:stayInPicker ? this.read().active : id,accounts:[entry,...this.read().accounts.filter(a=>a.id!==id)]})
     return id
   }
   rotateOpenClaw(id: string, previous: ClawAccount, device: OpenClawCredentials) {
     if (this.openClaw(id) !== previous || (device.management&&!previous.device.management) || previous.device.privateKey !== device.privateKey || previous.device.tlsFingerprint !== device.tlsFingerprint || !isDeviceGrant(device))
       throw Error('The sign-in changed. Reconnect.')
-    const credentials = {base:previous.base,device}
+    const credentials = {...previous,device}
     const index = this.read()
     this.save({...index,accounts:index.accounts.map(a=>a.id===id?{...a,credentials}:a)})
     return credentials
@@ -253,6 +258,28 @@ export class GatewayAccounts {
     if(!label || label.length>64 || /[\u0000-\u001f\u007f]/.test(label)) throw Error('Use a gateway name between 1 and 64 characters.')
     this.save({...this.read(),accounts:this.read().accounts.map(a=>a===account?{...a,name:label}:a)})
   }
+  access(id: string) {
+    const credentials = this.find(id).credentials
+    if ('ssh' in credentials || isHermesCloud(credentials.base) || credentials.base.startsWith('ws://'))
+      throw Error('This gateway doesn’t use Cloudflare Access.')
+    return credentials.access
+  }
+  /** Saves or removes the service token and keeps the sign-in. The next session carries the change. */
+  async setAccess(id: string, change: { client: string; secret?: string } | null) {
+    // An empty secret keeps the saved one, so a mistyped client ID can be fixed alone.
+    const access = change && { client: change.client, secret: change.secret || this.access(id)?.secret || '' }
+    this.access(id)
+    if (access) accessHeaders(access)
+    await this.sessions.get(id)?.settled()
+    this.access(id)
+    const index = this.read()
+    this.save({ ...index, accounts: index.accounts.map((a) => {
+      if (a.id !== id || 'ssh' in a.credentials) return a
+      const { access: _old, ...rest } = a.credentials
+      return { ...a, credentials: { ...rest, ...(access ? { access } : {}) } as RemoteCredentials | ClawAccount }
+    }) })
+    this.dropSession(id)
+  }
   remove(id: string) {
     this.find(id)
     const { accounts, active } = this.read()
@@ -260,7 +287,7 @@ export class GatewayAccounts {
     this.dropSession(id)
     this.release(id)
   }
-  session(id: string):ReturnType<typeof createRemoteSession> & {ssh?:SSHGateway} {
+  session(id: string):Omit<ReturnType<typeof createRemoteSession>, 'settled'> & {ssh?:SSHGateway} {
     const cached = this.sessions.get(id)
     if (cached) return cached
     const original = this.find(id).credentials

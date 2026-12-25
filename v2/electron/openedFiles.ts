@@ -6,7 +6,7 @@ import {safeArtifactPath,type ArtifactRef} from '../src/shared/artifacts'
 import type {FilePreview} from '../src/shared/types'
 import type {RemoteFiles} from './remoteFiles'
 
-type Handle={path:string;root:string;name:string;stamp?:string;ref?:ArtifactRef;owner?:string;links:Map<string,string>}
+type Handle={path:string;root:string;name:string;stamp?:string;ref?:ArtifactRef;owner?:string;read?:()=>Promise<Buffer>;links:Map<string,string>}
 const limit=150*1024*1024
 const unavailable='Reopen the original file before continuing.'
 const invalid='This note is outside the selected folder or is no longer linked.'
@@ -50,7 +50,7 @@ export class OpenedFiles{
   }
   private remember<T extends FilePreview>(preview:T,entry:Omit<Handle,'links'|'name'>):T{
     const sourceId=randomUUID()
-    const links=preview.type==='text'&&preview.data&&/\.(?:md|markdown|mdx|txt)$/i.test(preview.name)?
+    const links=!entry.read&&preview.type==='text'&&preview.data&&/\.(?:md|markdown|mdx|txt)$/i.test(preview.name)?
       noteLinks(preview.data,entry.path,entry.root):new Map<string,string>()
     this.entries.set(sourceId,{...entry,links,name:preview.name})
     if(this.entries.size>100)this.entries.delete(this.entries.keys().next().value!)
@@ -65,6 +65,11 @@ export class OpenedFiles{
     if(!this.remote)return preview
     return this.remember(preview,{path:ref.path,root,ref,owner:this.remote.identity(ref)})
   }
+  // A file from a linked chat. Only its own reader can fetch it again, and that
+  // reader checks the open chat each time.
+  linked<T extends FilePreview>(preview:T,read:()=>Promise<Buffer>):T{
+    return this.remember(preview,{path:preview.name,root:'',read})
+  }
   page(token:string,profile:string,path:string){
     const {ref}=this.get(token)
     if(!ref||ref.profile!==profile||ref.path!==path||!/\.html?$/i.test(path))throw Error(unavailable)
@@ -75,7 +80,7 @@ export class OpenedFiles{
   // that destination after rechecking the chosen source and the viewer grant.
   async saveCopy(token:string,destination:string){
     const item=this.get(token)
-    if(item.ref){
+    if(item.ref||item.read){
       const data=await this.bytes(token)
       if(this.get(token)!==item)throw Error(unavailable)
       return writeFile(destination,data,{mode:0o600})
@@ -112,6 +117,11 @@ export class OpenedFiles{
   }
   async bytes(token:string){
     const item=this.get(token)
+    if(item.read){
+      const data=await item.read()
+      if(this.get(token)!==item)throw Error(unavailable)
+      return data
+    }
     if(item.ref&&this.remote)return this.remote.bytes(item.ref,limit)
     if(await realpath(item.path)!==item.path)throw Error(unavailable)
     const file=await open(item.path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))

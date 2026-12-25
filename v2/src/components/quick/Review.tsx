@@ -1,5 +1,6 @@
 import { thisComputer } from '../../shared/computer'
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { useState } from 'react'
 import { useHQ } from '../../store'
 import { errorText } from '../../shared/identity'
@@ -124,7 +125,7 @@ export function Review({ action, run, close, completed }: Props) {
             ))}
             {error ? (
               <p className="error" role="alert">
-                {error}
+                {errorWords(error)}
               </p>
             ) : (
               <div className="qa-step">

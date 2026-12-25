@@ -298,7 +298,7 @@ test.describe('Marketplace', () => {
       await expect(plugins).toHaveAccessibleDescription('Installed plugins')
       await plugins.click()
       const dialog = page.getByRole('dialog', { name: 'Settings' })
-      await expect(dialog.getByRole('button', { name: 'Paper Disabled', exact: true })).toBeVisible()
+      await expect(dialog.getByRole('button', { name: 'Paper Off', exact: true })).toBeVisible()
       await expect(dialog).not.toContainText(/Ink|Plugin catalog|Browse catalog/)
       expect(studio.calls.some(({ method }) => method.startsWith('plugins.catalog.'))).toBe(false)
     } finally {

@@ -112,9 +112,13 @@
   scrollbar-width: none;
 }
 .pin-rows{margin:var(--gap-standard) 0}
-.bot-children {position:relative;display:grid;padding:0 2px 4px 36px;gap:1px}
-.bot-children:before{content:'';position:absolute;inset:0 auto 9px 24px;width:1px;background:var(--line)}
-.bot-children button{min-width:0;justify-content:flex-start;gap:var(--gap-compact);padding:6px 8px;color:var(--muted);font-size:var(--type-control);border-radius:var(--radius-small)}
+.bot-children {--chat-line:var(--line);position:relative;display:grid;padding:0 2px 4px 39px;gap:1px}
+.bot-children .chat-line{--on:1;--lit:1;position:absolute;left:-17px;top:0;overflow:visible;pointer-events:none;color:var(--chat-line)}
+.chat-line :is(path,circle){opacity:var(--on);transition:opacity var(--motion-fade) var(--ease-out)}
+.bot-children button:is(:hover,:focus-visible,[aria-current=true]) .chat-line :is(path,circle){opacity:var(--lit)}
+.chat-line .waiting{color:var(--more-orange)}
+.bot-children[data-line=dividers] button+button:before{content:'';position:absolute;inset:-1px 0 auto 8px;height:1px;background:var(--line)}
+.bot-children button{position:relative;min-width:0;justify-content:flex-start;gap:var(--gap-compact);padding:6px 8px;color:var(--muted);font-size:var(--type-control);border-radius:var(--radius-small)}
 .bot-children button svg{flex:none}
 .bot-children button.unread{color:var(--text);font-weight:550}
 .bot-children button:is(:hover,[aria-current=true]){background:var(--hover);color:var(--text)}
@@ -134,6 +138,24 @@
   position: relative;
   min-width: 0;
   margin: 2px 0;
+}
+/* A row under files dragged from the Finder. It blinks as the held chat opens. */
+[data-file-drop] {
+  border-radius: var(--radius-field);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  outline: 2px solid var(--accent-ink);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-file-drop='open'] {
+    animation: file-drop-open 160ms linear 2;
+  }
+  @keyframes file-drop-open {
+    50% {
+      background: transparent;
+      outline-color: transparent;
+    }
+  }
 }
 .bot-entry.tile {
   width: 37.5%;
@@ -246,6 +268,29 @@
 }
 .bot-text small.attention {
   color: var(--blue);
+}
+.bot-text small.problem {
+  color: var(--usage-warning);
+}
+.bot-text:has(> .bot-time) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--gap-compact);
+  align-content: center;
+}
+.bot-text:has(> .bot-time) small {
+  grid-area: 2 / 1 / auto / -1;
+}
+.bot-time {
+  grid-area: 1 / 2;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.unread .bot-time {
+  color: var(--accent-ink);
 }
 .bot-name svg {
   margin-left: 5px;
@@ -449,6 +494,13 @@
   gap: 4px;
   white-space: nowrap;
 }
+.roster-note { margin: 4px 0 8px; padding: 10px 12px; border-radius: var(--radius-group); background: var(--hover); font-size: var(--type-caption); line-height: 1.45; overflow-wrap: anywhere; }
+.roster-note p + p { margin-top: 2px; color: var(--muted); }
+.roster-note-actions { display: flex; flex-wrap: wrap; gap: var(--gap-compact); margin-top: 8px; }
+.roster-empty { display: grid; justify-items: center; gap: var(--gap-compact); padding: 24px 16px; text-align: center; color: var(--muted); font-size: var(--type-control); }
+.roster-empty h3 { color: var(--text); }
+.roster-empty button { margin-top: 4px; }
+.group-new { margin-top: 12px; }
 .waiting-faces {
   flex: none;
 }
@@ -543,6 +595,10 @@
   pointer-events: none;
   animation: toast-enter var(--motion-fade) var(--ease-snap);
 }
+/* A notice must not cover Reconnect. */
+body:has(.offline-bar) > .toast {
+  bottom: 124px;
+}
 .shell > .offline-bar .offline-actions {
   display: flex;
   align-items: center;
@@ -554,6 +610,15 @@
 .shell > .offline-bar button.pill {
   box-shadow: var(--shadow);
   font-size: var(--type-control);
+}
+.shell > .offline-bar .offline-next {
+  padding: 5px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--pop);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: var(--type-caption);
+  font-variant-numeric: tabular-nums;
 }
 .shell > .offline-bar .offline-reauth,
 .shell > .offline-bar .offline-reauth:hover:not(:disabled) {

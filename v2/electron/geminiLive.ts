@@ -1,7 +1,9 @@
 import WS from 'ws'
 import { GeminiCaptions } from '../src/shared/geminiCaptions'
 import { record, string } from '../src/shared/identity'
-import { callId, wireHistory, type Handoff, type LiveEvent, type VoiceControl } from '../src/shared/liveVoice'
+import {
+  callId, voiceLost as lost, wireHistory, type Handoff, type LiveEvent, type VoiceControl,
+} from '../src/shared/liveVoice'
 import { maskSecrets } from '../src/shared/maskSecrets'
 import { SpokenResult } from '../src/shared/spokenResult'
 
@@ -23,7 +25,6 @@ const handoffs = ['ask_hermes', 'steer_hermes', 'cancel_hermes']
 const setupTime = 15000
 const quotaMessage =
   'This Gemini key is out of quota for this model. Pick another Live model or check billing at aistudio.google.com.'
-const lost = 'Live voice disconnected. Check your connection before starting again.'
 /** Loudness of the microphone that is a voice, and the quiet after which it is a new start. The same on iPhone. */
 const voiceLoudness = (0.06 * 42) / 128
 const voicePause = 900
@@ -182,6 +183,10 @@ export class GeminiLive {
     }
     if (status === 'not_sent')
       return this.tell({ kind: 'system', text: 'The request was not sent. ' + words + ' Tell the user in one short line.' })
+    this.report(words)
+  }
+  /** Long results go out in parts, so Gemini says all of them. */
+  private report(words: string) {
     for (let at = 0; at < words.length; ) {
       let end = Math.min(at + 1400, words.length)
       if (end < words.length) {
@@ -193,9 +198,11 @@ export class GeminiLive {
       at = end
     }
   }
-  /** Words of HQ itself, such as a request for approval. */
-  say(text: string) {
-    const words = maskSecrets(text).replace(/\s+/g, ' ').trim().slice(0, 1400).replace(/[\uD800-\uDBFF]$/, '')
+  /** Words of HQ itself, such as a request for approval. `result`: the Bot's reply, after its call was settled. */
+  say(text: string, result = false) {
+    const all = maskSecrets(text).replace(/\s+/g, ' ').trim()
+    if (result) return this.report(all.slice(0, 4000))
+    const words = all.slice(0, 1400).replace(/[\uD800-\uDBFF]$/, '')
     if (words) this.tell({ kind: 'system', text: 'Say this to the user now, word for word, then listen: ' + words })
   }
   close() {

@@ -74,6 +74,14 @@ test('read-aloud recovers only the unplayed sentences and output loss stops a pe
   await expect(root).toHaveAttribute('data-spoken', 'Another sample! Last sample.')
   await expect(root).toHaveAttribute('data-voice', 'Local')
   expect(calls).toEqual(['A first sample.', 'Another sample!'])
+  // The voice that failed is left alone for half an hour, so a reply doesn't wait for it again.
+  await play()
+  await expect(root).toHaveAttribute('data-spoken', text)
+  expect(calls).toHaveLength(2)
+  await page.evaluate(() => {
+    const now = Date.now
+    Date.now = () => now() + 31 * 60_000
+  })
   delayed = true
   await play()
   await expect.poll(() => calls.length).toBe(3)

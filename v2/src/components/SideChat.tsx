@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { useEffect, useRef, useState } from 'react'
 import { Copy, RefreshCw, Trash2, X } from 'lucide-react'
 import { sideLimit, sideSelection, type SideRequest, type SideState } from '../shared/clawSide'
@@ -253,7 +254,7 @@ export function SideChat({ t }: { t: Thread }) {
                 }
               >
                 <span role="alert" className="danger">
-                  {turn.error}
+                  {errorWords(turn.error)}
                 </span>
               </Row>
             ) : (
@@ -274,7 +275,7 @@ export function SideChat({ t }: { t: Thread }) {
         ))}
         {failure && (
           <p className="error" role="alert">
-            {failure}
+            {errorWords(failure)}
           </p>
         )}
       </div>

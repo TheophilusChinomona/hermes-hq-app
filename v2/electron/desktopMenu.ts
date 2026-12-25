@@ -1,6 +1,7 @@
 import type {MenuItemConstructorOptions as Item,Rectangle} from 'electron'
 import {placeNumber,type DesktopMenu} from '../src/shared/desktop'
 import {record} from '../src/shared/identity'
+import {chatMenu,chatMenuItems} from '../src/shared/chatMenu'
 
 export function menuState(value:DesktopMenu):DesktopMenu{
  const v=record(value)
@@ -19,6 +20,7 @@ export function menuState(value:DesktopMenu):DesktopMenu{
  return {canUseTasks:v.canUseTasks===true,canUseFavorites:v.canUseFavorites===true,canMemo:v.canMemo===true,
   recent,editing:v.editing===true,ready:v.ready===true,places,terminal:v.terminal===true,tasks:v.tasks===true,botChat:v.botChat===true,
   recordingShortcut:v.recordingShortcut===true,
+  chat:chatMenu(v.chat),
   talk:v.talk==='muted'||v.talk==='live'?v.talk:undefined}
 }
 type Dispatch=(action:string)=>void
@@ -41,6 +43,12 @@ export function goCommands(s:DesktopMenu,dispatch:Dispatch):Item[]{
    key('Next Tab','desk.nextTab','CmdOrCtrl+Shift+]'),
    ...(s.terminal?[key('New Terminal Tab','desk.newTab','CmdOrCtrl+T')]:[]),
  ]
+}
+export function chatCommands(s:DesktopMenu,dispatch:Dispatch,text?:(key:string)=>string,mac=process.platform==='darwin'):Item[]{
+ return chatMenuItems(s.chat,s.talk,text).flatMap(group=>[{type:'separator' as const},...group.map(({label,action,accelerator,enabled,checked}):Item=>({
+   id:'hq-command:'+action,label,enabled,accelerator:mac?accelerator:accelerator?.replace('Control+Command','Ctrl+Alt'),
+   ...(checked===undefined?{}:{type:'checkbox' as const,checked}),click:()=>dispatch(action),
+ }))])
 }
 export function dockCommands(s:DesktopMenu,dispatch:Dispatch,text:(key:string)=>string=key=>key):Item[]{
  const memo=s.recent?.find(x=>!x.room)

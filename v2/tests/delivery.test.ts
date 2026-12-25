@@ -30,6 +30,11 @@ test('delivery rejects a stale, replaced, cancelled or unrelated acknowledgement
   const send={...entry,admission:'token'}
   const ack={admission_id:'token',ref:{session_id:'s',profile_id:'f'},sequence:12,authority_epoch:1,execution_generation:3,status:'terminal',outcome:'completed'} as PromptReceiptResult
   assert.ok(acknowledged(send,ack))
+  const interrupted={...ack,outcome:'interrupted'}
+  assert.ok(acknowledged(send,interrupted))
+  assert.ok(acknowledged(send,{...interrupted,steer_evidence:'consumed'}))
+  assert.ok(!acknowledged(send,{...interrupted,steer_evidence:'needs_confirmation'}))
+  assert.ok(!acknowledged(send,{...interrupted,steer_evidence:'unknown'}))
   for(const outcome of ['replaced','rejected','cancelled','expired'])assert.ok(!acknowledged(send,{...ack,outcome}))
   assert.ok(!acknowledged(send,{...ack,status:'unknown'}))
   assert.ok(!acknowledged(send,{...ack,admission_id:'other'}))

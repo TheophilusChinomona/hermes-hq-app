@@ -6,6 +6,7 @@
 #include <node_api.h>
 #import "mac/ReminderSchedule.h"
 #import "mac/MacPush.h"
+#import "mac/AlertRank.h"
 typedef struct {
     napi_async_work work;
     napi_deferred deferred;
@@ -17,7 +18,9 @@ static void reconcile(napi_env env, void *context) {
     @autoreleasepool {
         Sync *job = context;
         NSDictionary *request = (__bridge_transfer NSDictionary *)job->input;
-        NSArray *accepted = HQReconcileReminders(UNUserNotificationCenter.currentNotificationCenter, request, 3);
+        NSArray *accepted = HQReconcileReminders(UNUserNotificationCenter.currentNotificationCenter, request,
+            // The person may still be answering macOS's own question.
+            [request[@"ask"] isEqual:@YES] ? 90 : 3);
         job->output = (__bridge_retained void *)accepted;
     }
 }
@@ -66,7 +69,8 @@ static napi_value syncTasks(napi_env env,napi_callback_info info) {
                 ![item[@"at"] isKindOfClass:NSNumber.class] ||
                 CFGetTypeID((__bridge CFTypeRef)item[@"at"]) == CFBooleanGetTypeID() ||
                 ![item[@"key"] isKindOfClass:NSString.class] ||
-                ![item[@"body"] isKindOfClass:NSString.class]) {
+                ![item[@"body"] isKindOfClass:NSString.class] ||
+                (item[@"title"] && ![item[@"title"] isKindOfClass:NSString.class])) {
                 napi_throw_type_error(env,NULL,"Invalid reminder request");return NULL;
             }
         }
@@ -86,6 +90,9 @@ NAPI_MODULE_INIT() {
     napi_property_descriptor push[] = {
         {"pushTopic", NULL, pushTopic, NULL, NULL, NULL, napi_default, NULL},
         {"pushPermission", NULL, pushPermission, NULL, NULL, NULL, napi_default, NULL},
+        {"alertPermission", NULL, alertPermission, NULL, NULL, NULL, napi_default, NULL},
+        {"alertApp", NULL, alertApp, NULL, NULL, NULL, napi_default, NULL},
+        {"rankAlert", NULL, rankAlert, NULL, NULL, NULL, napi_default, NULL},
         {"observePush", NULL, observePush, NULL, NULL, NULL, napi_default, NULL},
         {"localPush", NULL, localPush, NULL, NULL, NULL, napi_default, NULL},
     };

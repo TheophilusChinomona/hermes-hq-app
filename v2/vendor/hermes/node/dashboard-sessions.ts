@@ -8,6 +8,13 @@ export type DashboardHistory = (sid: string, limit: number, cursor?: string) => 
 
 const changed = 'The conversation changed. Reopen it before continuing.'
 
+/** A connection speaks only for its own Bot. The Jobs count is the one exception: it lists every Bot's
+ * jobs over the primary connection and checks which Bot the gateway answered for (`scoped`). */
+export function wrongProfile(own: string, method: string, params: Record<string, unknown>) {
+  if (params.profile == null || params.profile === own) return false
+  return !(own === 'default' && method === 'cron.manage' && params.action === 'list')
+}
+
 /** A standalone dashboard addresses live RPCs by a transient runtime id. HQ keeps
  * the stored id everywhere outside this socket, including for inbound events. */
 export class DashboardSessions {
@@ -22,7 +29,7 @@ export class DashboardSessions {
 
   async request(method: string, original: Params, send: Send, history?: DashboardHistory) {
     const params = { ...original }
-    if (params.profile != null && params.profile !== this.profile) throw Error('Hermes profile changed. Reopen this conversation.')
+    if (wrongProfile(this.profile, method, params)) throw Error('Hermes profile changed. Reopen this conversation.')
     const sid = typeof params.session_id === 'string' ? params.session_id : ''
 
     if (method === 'session.transcript') {

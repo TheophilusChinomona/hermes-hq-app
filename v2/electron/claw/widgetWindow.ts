@@ -1,3 +1,4 @@
+import { say } from '../dialogText'
 import { BrowserWindow, dialog, session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { record, string } from '../../src/shared/identity'
@@ -45,6 +46,21 @@ const base =
 const framePolicy =
   base +
   "sandbox allow-scripts; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; frame-src 'none'; worker-src 'none'"
+// One widget inside HQ's own page. The page is the host here, so a policy that
+// names the gateway's Control UI as the only ancestor would blank the frame.
+export function widgetDocument(content: string, policy: string) {
+  const kept = policy
+    .split(',')
+    .map((part) =>
+      part
+        .split(';')
+        .filter((d) => d.trim() && !/^\s*frame-ancestors(\s|$)/i.test(d))
+        .join(';'),
+    )
+    .filter((part) => part.trim())
+    .join(',')
+  return page(hardenFrameHtml(content), kept ? framePolicy + ', ' + allowGuardInPolicy(kept) : framePolicy)
+}
 function page(html: string, policy: string) {
   return new Response(html, {
     headers: isolatedHeaders(policy),
@@ -91,7 +107,7 @@ export async function widgetWindow(
       type: 'question',
       message: title,
       detail: view.title + '\n\n' + detail,
-      buttons: ['Cancel', 'Continue'],
+      buttons: [say('Cancel'), say('Continue')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,

@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  pluginOrigin, countsForPluginBadge, addOnTarget,
+  pluginOrigin,
+  commitPin,
+  countsForPluginBadge,
+  addOnTarget,
   type PluginManagement,
   type PluginReport,
   type UpdateItem,
@@ -67,6 +70,9 @@ function activation(result: PluginsManageResult) {
     ...(result.cleared_memory_provider ? ['Hermes also cleared the active memory provider.'] : []),
   ]
 }
+const installedAlready = (error: unknown) =>
+  (error as { code?: unknown })?.code === 4090 ||
+  /already installed/i.test(error instanceof Error ? error.message : String(error ?? ''))
 class Refused extends Error {
   constructor(readonly refusal: PluginRefusal) {
     super(refusal.reason)
@@ -88,11 +94,20 @@ type Prepared = {
 export type PluginOutcomes = [string, 'current' | 'computer'][]
 type OutcomeFile = { read(): PluginOutcomes | undefined; save(rows: PluginOutcomes): void }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-export function pluginManager(hermes: Hermes, owner?: (profile: string) => string | undefined, file?: OutcomeFile) {
+export function pluginManager(
+  hermes: Hermes,
+  owner?: (profile: string) => string | undefined,
+  file?: OutcomeFile,
+) {
   const outcomes = new Map<string, 'current' | 'computer'>()
   let loaded = false
   function persist() {
-    if (loaded) try { file?.save([...outcomes]) } catch { /* keep session state */ }
+    if (loaded)
+      try {
+        file?.save([...outcomes])
+      } catch {
+        /* keep session state */
+      }
   }
   const previews = new Map<string, Prepared>()
   const locks = new Set<string>()
@@ -100,27 +115,35 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
     const profile = q.profile
     const identity = owner ? owner(profile) : profile
     const checkOwner = () => {
-      if (!identity || (owner && identity !== owner(profile))) throw Error('Reconnect and review this Bot again.')
+      if (!identity || (owner && identity !== owner(profile)))
+        throw Error('Reconnect and review this Bot again.')
     }
     checkOwner()
     const client = hermes.client(profile)
-    if (!loaded && file) try {
-      for (const [id, state] of file.read() ?? [])
-        if (!outcomes.has(id) && (state === 'current' || state === 'computer')) outcomes.set(id, state)
-      loaded = true
-    } catch { /* retry after the keychain unlocks */ }
+    if (!loaded && file)
+      try {
+        for (const [id, state] of file.read() ?? [])
+          if (!outcomes.has(id) && (state === 'current' || state === 'computer')) outcomes.set(id, state)
+        loaded = true
+      } catch {
+        /* retry after the keychain unlocks */
+      }
     const prefix = digest(JSON.stringify([identity, profile])) + '.'
     const key = (match: string) => prefix + digest(match)
     function reconcile(rows: AgentPluginRow[]) {
-      const targets = new Set(rows.filter(p => p.update_available).map(p => key(signature(p))))
+      const targets = new Set(rows.filter((p) => p.update_available).map((p) => key(signature(p))))
       const size = outcomes.size
       for (const id of outcomes.keys()) if (id.startsWith(prefix) && !targets.has(id)) outcomes.delete(id)
       if (size !== outcomes.size) persist()
     }
     const outcome = (p: AgentPluginRow) => outcomes.get(key(signature(p)))
-    const batchRows = (rows: AgentPluginRow[]) => available(rows).filter(p => !outcome(p) && countsForPluginBadge(p.name))
+    const batchRows = (rows: AgentPluginRow[]) =>
+      available(rows).filter((p) => !outcome(p) && countsForPluginBadge(p.name))
     function note(match: string, result: PluginsManageResult) {
-      const computer = !result.ok && !result.scan_blocked && !result.consent_required &&
+      const computer =
+        !result.ok &&
+        !result.scan_blocked &&
+        !result.consent_required &&
         title(result.error).includes('declares new Python dependencies')
       const previous = outcomes.get(key(match))
       if (result.ok && result.unchanged) outcomes.set(key(match), 'current')
@@ -138,8 +161,14 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
         return result
       } catch (error) {
         checkOwner()
-        if (params.action === 'update' && error instanceof Error && error.message.includes('declares new Python dependencies'))
+        if (
+          params.action === 'update' &&
+          error instanceof Error &&
+          error.message.includes('declares new Python dependencies')
+        )
           return { ok: false, error: 'This plugin declares new Python dependencies.' } as PluginsManageResult
+        if (params.action === 'install' && installedAlready(error))
+          return { ok: false, error: 'already installed' } as PluginsManageResult
         const refusal = pluginRefusal(error)
         if (refusal) throw new Refused(refusal)
         throw Error('Hermes could not confirm this plugin request. Check the installed list before retrying.')
@@ -184,7 +213,14 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               ? 'Choose a catalog name.'
               : 'Use a GitHub owner and repository, with an optional plugin subfolder.',
           )
-        const from = catalog ? { catalog_name: source } : { identifier: source }
+        const options = catalog ? {} : (q.options ?? {})
+        const { enable = true, force = false } = options
+        const ref = options.ref ?? ''
+        if (typeof enable !== 'boolean' || typeof force !== 'boolean')
+          throw Error('Choose the install options again.')
+        if (typeof ref !== 'string' || !commitPin(ref))
+          throw Error('Must be a full 40-character commit SHA (branches and tags are not accepted).')
+        const from = catalog ? { catalog_name: source } : { identifier: source, ...(ref ? { ref } : {}) }
         const result = await ask({ action: 'inspect', ...from })
         if (
           !result.ok ||
@@ -199,7 +235,13 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               : 'Hermes could not verify a Bot plugin at this source.',
             safeLines(result.warnings),
           )
+        if (ref && result.sha.toLowerCase() !== ref.toLowerCase())
+          return blocked('Hermes found a different commit than the one you pinned. Check the SHA.', [
+            'Commit ' + result.sha,
+          ])
         const facts = [source, 'Commit ' + result.sha, ...safeLines(result.warnings)]
+        if (ref) facts.push('Pinned to this commit. It refuses updates until re-pinned.')
+        if (force) facts.push('Replaces the installed copy, if there is one.')
         if (result.desktop) facts.push('This installs only the Bot component.')
         if (result.capabilities)
           facts.push(
@@ -210,7 +252,8 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
         const params: PluginsManageParams = {
           ...from,
           action: 'install',
-          enable: true,
+          enable,
+          ...(force ? { force } : {}),
           inspected_sha: result.sha,
           ...(result.capabilities?.hash
             ? { capability_consent: { sha: result.sha, hash: result.capabilities.hash } }
@@ -218,7 +261,9 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
         }
         return prepare(
           { params, title: 'Install ' + (title(result.agent_name) || source), source },
-          'This installs and enables code on @' + profile + '. Only continue if you trust its source.',
+          (enable ? 'This installs and enables code on @' : 'This installs code, switched off, on @') +
+            profile +
+            '. Only continue if you trust its source.',
           facts,
         )
       }
@@ -275,9 +320,12 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
         const plugins = rows.map((p) => {
           const held = outcome(p)
           const requiredVersion = addOnTarget(p.name, p.version, profile === 'default')
-          return { ...entry(p), updatable: eligible.has(p) && !held,
+          return {
+            ...entry(p),
+            updatable: eligible.has(p) && !held,
             ...(requiredVersion && held !== 'computer' ? { requiredVersion } : {}),
-            ...(held === 'current' ? { available: '' } : held === 'computer' ? { needsComputer: true } : {}) }
+            ...(held === 'current' ? { available: '' } : held === 'computer' ? { needsComputer: true } : {}),
+          }
         })
         const lines = (checked?.check_results || [])
           .filter((row) => row.needs_fixing || row.update_available == null)
@@ -411,9 +459,18 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               : blocked(error.message)
           }
           if (item.match && item.params.action === 'update' && note(item.match, result))
-            return { ...blocked('Hermes requires review of new Python dependencies on its computer.'),
-              computer: [item.params.name!] }
+            return {
+              ...blocked('Hermes requires review of new Python dependencies on its computer.'),
+              computer: [item.params.name!],
+            }
           if (!result.ok) {
+            if (item.params.action === 'install' && installedAlready(result.error))
+              return blocked(
+                item.params.catalog_name
+                  ? item.source + ' is already installed. Open Apps & extensions to turn it on.'
+                  : item.source +
+                      ' is already installed. Turn on Replace If Already Installed to install it again.',
+              )
             if (
               result.consent_required &&
               item.params.action === 'update' &&
@@ -423,7 +480,9 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
               const sha = validSha(result.sha) ? result.sha : undefined
               if (checkedCurrent?.catalog_sha && sha && checkedCurrent.catalog_sha !== sha)
                 throw Error('The plugin changed. Review it again.')
-              const expectedSha = checkedCurrent?.catalog_sha ? (sha ?? checkedCurrent.catalog_sha) : undefined
+              const expectedSha = checkedCurrent?.catalog_sha
+                ? (sha ?? checkedCurrent.catalog_sha)
+                : undefined
               const capHash =
                 sha && typeof result.capabilities?.hash === 'string' && result.capabilities.hash
                   ? result.capabilities.hash
@@ -449,7 +508,12 @@ export function pluginManager(hermes: Hermes, owner?: (profile: string) => strin
                 .slice(0, 30)
                 .map((v) => title(v.severity) + ' · ' + title(v.description)),
             ]
-            if (result.scan_blocked && result.scan_verdict === 'caution' && item.params.action === 'update' && !item.params.force)
+            if (
+              result.scan_blocked &&
+              result.scan_verdict === 'caution' &&
+              item.params.action === 'update' &&
+              !item.params.force
+            )
               return force(
                 'Update Anyway',
                 'The Hermes safety check found something to review. Nothing was changed. Update only if you trust this plugin.',

@@ -1,5 +1,5 @@
 import { wordsMode } from './liveWords'
-import {clawSections,desktopTools,sessionWorkspaceKey} from './clawSections'
+import { clawSections, desktopTools, sessionWorkspaceKey } from './clawSections'
 import { isSetupArea } from './modelSetup'
 import type { AgentPage } from './agent'
 import type { HostInfo } from './types'
@@ -17,15 +17,44 @@ export function isOpenClaw(host?: HostInfo) {
 
 export function canOpenPreference(host: HostInfo | undefined, tab: string) {
   if (tab === 'Device Access') return host?.platform === 'darwin' && !isOpenClaw(host)
-  return !isOpenClaw(host) || ['General', 'Appearance', 'Chat & browser', 'Typing & shortcuts', 'Notifications', 'Voice & microphone', 'Backup & recovery', 'About HQ Bot'].includes(tab)
+  return (
+    !isOpenClaw(host) ||
+    [
+      'General',
+      'Appearance',
+      'Chat & browser',
+      'Typing & shortcuts',
+      'Notifications',
+      'Voice & microphone',
+      'Backup & recovery',
+      'About HQ Bot',
+    ].includes(tab)
+  )
 }
 
-export function canUseMicrophone(host:HostInfo|undefined,prefs:Parameters<typeof wordsMode>[0]){
-  return canRecord(host,prefs.gatewayTranscription,wordsMode(prefs,host?.platform==='darwin'))
+type VoicePreferences = Parameters<typeof wordsMode>[0]
+// OpenClaw has no transcription service for apps. Its chats always use speech
+// recognition on this Mac, whatever is chosen for a Hermes gateway.
+export function voiceWords(host: HostInfo | undefined, prefs: VoicePreferences) {
+  if (isOpenClaw(host)) return host?.platform === 'darwin' ? ('mac' as const) : ('clip' as const)
+  return wordsMode(prefs, host?.platform === 'darwin')
+}
+export function transcribesOnGateway(host: HostInfo | undefined, prefs: VoicePreferences) {
+  return !isOpenClaw(host) && !!prefs.gatewayTranscription
+}
+export function canUseMicrophone(host: HostInfo | undefined, prefs: VoicePreferences) {
+  return canRecord(host, prefs.gatewayTranscription, voiceWords(host, prefs))
 }
 
 export function canRecord(host: HostInfo | undefined, gatewayTranscription?: boolean, recognition?: string) {
-  return !!host && !isOpenClaw(host) && !host.readOnly && (!isRemote(host) || gatewayTranscription === true || (host.platform==='darwin'&&recognition==='mac'))
+  if (isOpenClaw(host)) return !host!.readOnly && host!.platform === 'darwin' && recognition === 'mac'
+  return (
+    !!host &&
+    !host.readOnly &&
+    (!isRemote(host) ||
+      gatewayTranscription === true ||
+      (host.platform === 'darwin' && recognition === 'mac'))
+  )
 }
 
 export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?: string) {
@@ -35,8 +64,13 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
     const workspaceKey = sessionWorkspaceKey(query)
     const target = workspaceKey ? 'sessionWorkspace' : query
     if (catalogs) {
-      if (target && catalogs.tools && Object.values(desktopTools).some(tool=>tool===target) &&
-          !catalogs.tools.includes(target)) return false
+      if (
+        target &&
+        catalogs.tools &&
+        Object.values(desktopTools).some((tool) => tool === target) &&
+        !catalogs.tools.includes(target)
+      )
+        return false
       if (query === 'jobs' || query === 'schedules') return catalogs.jobs !== false
       if (query === 'projects') return catalogs.projects !== false
       if (query === 'skills') return catalogs.skills
@@ -49,14 +83,22 @@ export function canOpenAgent(host: HostInfo | undefined, page: AgentPage, query?
   if (!isRemote(host)) return true
   if (query?.startsWith('field/')) return false
   switch (page) {
+    case 'settings':
+      return true
     case 'memory':
       return query === 'learning'
     case 'system':
-      return !query||query.startsWith('schema/')||query==='maintenance'||query==='gateway-usage'||query==='safety'||query==='machines'
+      return (
+        !query ||
+        query.startsWith('schema/') ||
+        ['maintenance', 'gateway-usage', 'logs', 'safety', 'machines'].includes(query)
+      )
     case 'model':
-      return !query || query==='provider-accounts'||query==='custom-endpoints'||isSetupArea(query)
+      return !query || query === 'provider-accounts' || query === 'custom-endpoints' || isSetupArea(query)
     case 'channels':
-      return !query || ['catalog','webhooks','pairing'].includes(query) || /^[A-Z_][A-Z0-9_]{0,159}$/.test(query)
+      return (
+        !query || ['catalog', 'webhooks', 'pairing'].includes(query) || /^[A-Z_][A-Z0-9_]{0,159}$/.test(query)
+      )
     case 'keys':
     case 'profile':
     case 'extensions':

@@ -1,14 +1,17 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
-import { BookOpen, MessagesSquare, Palette, Star } from 'lucide-react'
+import { BookOpen, History, MessagesSquare, Palette, Star } from 'lucide-react'
 import { highlightsRelease } from '../shared/whatsNew'
 import { modal, useHQ } from '../store'
 import { Dialog, Row, Section } from './ui'
 import { HQ2Guide } from './HQ2Guide'
+import { BuildNotes } from './BuildNotes'
+import { buildNotes } from '../buildNotes'
 import { themesFor } from '../shared/macTheme'
 
 export function WhatsNew({ close = () => modal() }: { close?: () => void }) {
   const [guide, showGuide] = useState(false)
+  const [builds, showBuilds] = useState(false)
   const shortcut = useHQ((s) => (s.host?.platform === 'darwin' ? '⌘N' : 'Ctrl+N'))
   const claw = useHQ((s) => s.host?.engine === 'openclaw')
   useEffect(() => {
@@ -63,9 +66,11 @@ export function WhatsNew({ close = () => modal() }: { close?: () => void }) {
             >
               {uiText("HQ 2 guide")}
             </Row>
+            {buildNotes.length > 0 && <Row icon={History} action={() => showBuilds(true)}>{uiText("See every build")}</Row>}
           </Section>
         </div>
       </Dialog>
+      {builds && <BuildNotes close={() => showBuilds(false)} />}
       {guide && <HQ2Guide close={() => showGuide(false)} />}
     </>
   )

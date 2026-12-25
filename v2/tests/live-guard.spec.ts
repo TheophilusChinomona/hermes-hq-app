@@ -59,6 +59,9 @@ test('sends the release check to the proven Bot only, including after a reopen',
     await checkLiveChat(launch)
     expect(writes(server).map(({ profile, method, sid }) => [profile, method, sid])).toEqual(
       Array(3).fill(['toast', 'prompt.submit', 'toast-main']))
+    // The Jobs count reads each Bot once a launch, also when a chat opens another Bot's connection.
+    const lists = server.calls.filter((call) => call.method === 'cron.manage').map(({ profile, params }) => params.profile ?? profile)
+    expect(lists.sort()).toEqual(server.profiles.flatMap(({ name }) => [name, name]).sort())
   }, false)
 })
 test('control: without the guard, the original script writes to the main Bot', async () => {
@@ -74,6 +77,11 @@ test('control: without the guard, the original script writes to the main Bot', a
       expect(writes(server).map(({ profile, method, sid }) => [profile, method, sid])).toEqual([['default', 'prompt.submit', 'default-main']])
     } finally { await app.close() }
   }, false)
+})
+test('only the exact background job list counts as a read', () => {
+  const calls = ['list', 'add', 'remove', 'pause', 'resume', 'run', undefined].map((action) =>
+    ({ profile: 'default', method: 'cron.manage', params: { action } }))
+  expect(writes({ calls } as unknown as Fixture)).toHaveLength(calls.length - 1)
 })
 test('a missing Bot stops the run', async () => {
   await rig('missing', async (r) => {

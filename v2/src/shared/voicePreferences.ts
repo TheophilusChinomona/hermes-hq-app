@@ -13,7 +13,12 @@ export function memoSpeed(value: unknown) {
 }
 export function defaultEngine(p: Pick<Preferences, 'appearance'>): VoiceEngine | 'standard' {
   const engine = p.appearance[engineKey]
-  return engine === 'gpt-live' || engine === 'grok-live' || engine === 'elevenlabs-live' || engine === 'gemini-live' ? engine : 'standard'
+  return engine === 'gpt-live' ||
+    engine === 'grok-live' ||
+    engine === 'elevenlabs-live' ||
+    engine === 'gemini-live'
+    ? engine
+    : 'standard'
 }
 export function talkEngine(p: Pick<Preferences, 'appearance' | 'talkEngine'>, profile: string) {
   return p.talkEngine?.[profile] ?? defaultEngine(p)
@@ -22,6 +27,11 @@ export function talkEngine(p: Pick<Preferences, 'appearance' | 'talkEngine'>, pr
 // A synced preference alone never authorizes sending text for synthesis.
 export function gatewayVoiceEnabled(p: Pick<Preferences, 'appearance' | 'gatewaySpeech'>) {
   return !!p.gatewaySpeech && p.appearance[replyKey] !== 'iphone'
+}
+/** The person's own choice, else the gateway's voice.auto_tts, else off. */
+export function readsAloud(p: Pick<Preferences, 'appearance' | 'gatewayReadsReplies'>) {
+  const chosen = p.appearance[autoReadKey]
+  return typeof chosen === 'boolean' ? chosen : p.gatewayReadsReplies === true
 }
 export function autoReadable(row: Message) {
   return row.role === 'assistant' && voiceTextAllowed(row)

@@ -1,7 +1,9 @@
+import { say } from './dialogText'
+import { onThisComputer } from '../src/shared/computer'
 import {ManagedTiles} from './managedTiles'
 import {liveSources,liveTileSource} from '../src/shared/dashboard'
 import { createHash, randomUUID } from 'node:crypto'
-import { realpath, stat } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -14,10 +16,12 @@ import { safeArtifactPath } from '../src/shared/artifacts'
 import {
   tileSizes,
   tilePage,
+  sameTile,
   tileSource,
   tileSymbols,
   type TileSnapshot,
   type VersionRequest,
+  type VersionResult,
   webLink,
   type Tile,
   type TileBoard,
@@ -333,7 +337,7 @@ export function tileOperations(
     if (!isAbsolute(local)) throw new Error('Open this tile’s chat and pin a file with a full path.')
     return local
   }
-  async function authorizeLocalTile(pin: Tile, local: string, ref: { profile: string; id: string; expectedSource?: string }) {
+  async function authorizeLocalTile(pin: Tile, local: string, ref: { profile: string; id: string; expectedSource?: string; quiet?: boolean }, ask = true) {
     if (!safeArtifactPath(local)) throw new Error('This file cannot be opened as a tile.')
     const real = await realpath(local)
     if (real !== local || !safeArtifactPath(real) || !(await stat(real)).isFile())
@@ -342,6 +346,9 @@ export function tileOperations(
     if (granted) return granted
     const validated = await files.validate(local, pin.profile, pin.sessionId || undefined).catch(() => undefined)
     if (validated && validated === real) return validated
+    if (!ask) return
+    // A read nobody asked for just now never opens a question.
+    if (ref.quiet) throw new Error('Open this tile in Tiles first.')
     // A synced pin arriving from another device confers no automatic read
     // permission on this Mac. Require an explicit native confirmation and bind
     // the approved file's identity into ArtifactGrants.
@@ -352,12 +359,12 @@ export function tileOperations(
       const clean = (v: string) => v.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]+/g, ' ').trim().slice(0, 512)
       const response = await dialog.showMessageBox(window, {
         type: 'question',
-        buttons: ['Cancel', 'Allow tile'],
+        buttons: [say('Cancel'), say('Allow tile')],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        message: 'Allow this synced tile for @' + clean(target.profile) + ' to read this file?',
-        detail: clean(filePath) + '\n\nThis tile was pinned on another device and has not been approved on this Mac yet.',
+        message: say('Allow this synced tile for @%@ to read this file?', clean(target.profile)),
+        detail: clean(filePath) + '\n\n' + say(onThisComputer('This tile was pinned on another device and has not been approved on this Mac yet.', process.platform)),
       })
       return response.response === 1 && !window.isDestroyed()
     })
@@ -371,7 +378,7 @@ export function tileOperations(
     commit?.()
     return real
   }
-  async function tilePreview(ref: { profile: string; id: string; media?:boolean; expectedSource?: string }) {
+  async function tilePreview(ref: { profile: string; id: string; media?:boolean; expectedSource?: string; quiet?: boolean }) {
     const pin=source(ref)
     const live=pin.kind==='file'&&liveTileSource(pin.value)
     if(live){
@@ -394,7 +401,7 @@ export function tileOperations(
     if(remote){
       return remote.preview({profile:pin.profile,sid:pin.sessionId||'',path:local},!!ref.media)
     }
-    const path = await authorizeLocalTile(pin, local, ref)
+    const path = (await authorizeLocalTile(pin, local, ref))!
     if (files.hasCustomLimit()) files.checkSize((await stat(path)).size)
     const preview=await files.inspectTile(path,!!ref.media)
     // Only local documents in the selected Bot's managed directory may
@@ -402,7 +409,71 @@ export function tileOperations(
     if(dirname(path)===tileRoot?.(ref.profile))return {...preview,managedTile:true}
     return preview
   }
+  // Hermes saves a page by moving a new file into place, which ends the tile's own approval. The page can still be
+  // copied beside itself on the word of this Bot's chats, as pageVersions does. Its preview stays closed.
+  async function rewritten(pin: Tile, local: string, error: unknown) {
+    const seen = error instanceof Error && error.message.startsWith('This file changed.') &&
+      await files.validate(local, pin.profile).catch(() => undefined)
+    if (seen !== local) throw error
+    return seen
+  }
+  // One keep at a time for each tile, so the copy made before a change lands before the one made after it.
+  const keeping = new Map<string, Promise<unknown>>()
+  function keepVersion(req: Extract<VersionRequest, { action: 'keep' }>) {
+    const work = (keeping.get(req.id) ?? Promise.resolve()).then(() => keepNow(req))
+    const settled = work.then(() => {}, () => {}).finally(() => {
+      if (keeping.get(req.id) === settled) keeping.delete(req.id)
+    })
+    keeping.set(req.id, settled)
+    return work
+  }
+  async function keepNow(req: Extract<VersionRequest, { action: 'keep' }>): Promise<VersionResult> {
+    // Its new chat can take the tile over while the page is copied. It is still the same page.
+    const held = available.get(req.id)
+    const pin = source(held && sameTile(tileSource(held), req.expectedSource) ? { ...req, expectedSource: undefined } : req)
+    const original = tileSource(pin)
+    const same = (now?: Tile) => !!now && sameTile(tileSource(now), original)
+    const path = filePath(pin)
+    const unused = async () => false
+    const attempt = async () => {
+      if (remote)
+        return gatewayVersions(remote, { profile: req.profile, path, sid: pin.sessionId || '' }, req, unused,
+          () => same(available.get(req.id)))
+      // A background save never asks for access. A tile not yet allowed on this Mac is left alone.
+      const authorized = await authorizeLocalTile(pin, path, req, false).catch((error) => rewritten(pin, path, error))
+      return authorized ? versionFiles(authorized, req, unused)
+        : { current: 0, versions: [], revision: '', changed: true, cancelled: true }
+    }
+    let result: VersionResult
+    for (let i = 0; ; i++) {
+      try {
+        result = await attempt()
+        break
+      } catch (error) {
+        // The file or its history moved while it was read. Look again.
+        if (i >= 2 || !(error instanceof Error && error.message.includes('its history changed'))) throw error
+        await new Promise((done) => setTimeout(done, 250))
+      }
+    }
+    if (result.current > 0) {
+      // The version that shows is also on the synced pin. A lost race is corrected by the next look.
+      for (let i = 0; i < 2; i++) {
+        const board = await tiles({ action: 'list' })
+        const now = board.pins.find((p) => p.id === req.id)
+        if (!now || now.version === result.current || !same(now)) break
+        try {
+          await tiles({ action: 'version', id: req.id, expectedSource: tileSource(now), version: result.current,
+            at: board.at, expectedRevision: board.revision })
+          break
+        } catch (error) {
+          if (!(error instanceof Error && error.message === conflict)) throw error
+        }
+      }
+    }
+    return result
+  }
   async function tileVersions(req: VersionRequest) {
+    if (req.action === 'keep') return keepVersion(req)
     const pin = source(req)
     const path = filePath(pin)
     const original = tileSource(pin)
@@ -418,10 +489,20 @@ export function tileOperations(
       const ref={profile:req.profile,path,sid}
       return gatewayVersions(remote,ref,req,confirm,()=>tileSource(source(req))===original)
     }
-    const authorized = await authorizeLocalTile(pin, path, req)
-    return versionFiles(authorized,req,confirm)
+    const authorized = (await authorizeLocalTile(pin, path, req))!
+    if (req.action !== 'restore') return versionFiles(authorized, req, confirm)
+    const granted = await grants?.resolve(pin, path)
+    const result = await versionFiles(authorized, req, confirm)
+    // A restore puts a new file in place, which ends the tile's approval. It passes on to the very copy the person
+    // confirmed: the file is identified first, then its words are checked, so nothing written since can inherit it.
+    if (granted && !result.cancelled && tileSource(source(req)) === original) {
+      const approve = await grants?.prepare(pin, path)
+      if (createHash('sha256').update(await readFile(path, 'utf8')).digest('hex') === req.digest) approve?.()
+    }
+    return result
   }
   async function pageVersions(req:VersionRequest){
+    if(req.action==='keep')throw Error('Select a saved file tile.')
     // An unpinned page must already have been chosen or opened in chat.
     // Its version directory never becomes a general folder grant.
     if(remote){
@@ -441,15 +522,15 @@ export function tileOperations(
       if(!window||window.isDestroyed())throw Error('Reopen the page first.')
       const response = await dialog.showMessageBox(window,{
         type: 'question',
-        buttons: ['Cancel', number ? 'Restore version' : 'Save version'],
+        buttons: [say('Cancel'), say(number ? 'Restore version' : 'Save version')],
         defaultId: 0,
         cancelId: 0,
-        message: number ? 'Replace this file with version ' + number + '?' : 'Save a version of this tile?',
+        message: number ? say('Replace this file with version %@?', String(number)) : say('Save a version of this tile?'),
         detail:
-          (remote?'On the gateway · '+req.profile+'\n':'')+path +
+          (remote?say('On the gateway · %@',req.profile)+'\n':'')+path +
           '\n\n' +
-          (number ? 'Restoring also replaces live data with the saved data. ' : '') +
-          'History is stored in a .versions folder next to this file.',
+          (number ? say('Restoring also replaces live data with the saved data.') + ' ' : '') +
+          say('History is stored in a .versions folder next to this file.'),
       })
       return response.response === 1 && !window.isDestroyed()
     }

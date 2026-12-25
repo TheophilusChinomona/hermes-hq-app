@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { crc32, deflateSync } from 'node:zlib'
 import { ComposerReferences } from '../electron/composerReferences'
 import { Files } from '../electron/files'
 import { Folders } from '../electron/folders'
@@ -130,6 +131,36 @@ test('a session file cannot follow a symlink, move between profiles or outlive i
   await assert.rejects(files.attach(client, chat.sid, [item], 'send', chat.profile), /reference changed/)
   book.forget(chat.profile)
   assert.throws(() => files.grant(item.id))
+})
+test('a photo chosen from a folder leaves without its notes, like one from Attach', async (t) => {
+  const { project, files, book, folders } = await studio(t)
+  const chunk = (type: string, body: Buffer) => {
+    const size = Buffer.alloc(4),
+      sum = Buffer.alloc(4)
+    size.writeUInt32BE(body.length)
+    sum.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type), body])))
+    return Buffer.concat([size, Buffer.from(type), body, sum])
+  }
+  const path = join(project, 'bench.png')
+  await writeFile(
+    path,
+    Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0])),
+      chunk('tEXt', Buffer.from('Place\0GPS 10.5')),
+      chunk('IDAT', deflateSync(Buffer.alloc(2))),
+      chunk('IEND', Buffer.alloc(0)),
+    ]),
+  )
+  const { grant } = await folders.open(chat.profile, project)
+  const photo = await book.pick({ ...chat, grant, choice: { kind: 'file', path: 'bench.png' } })
+  assert.notEqual(photo.path, path)
+  assert.equal((await files.bytesFor(photo)).includes('GPS'), false)
+  await writeFile(join(project, 'notes.txt'), 'Plain notes')
+  assert.equal(
+    (await book.pick({ ...chat, grant, choice: { kind: 'file', path: 'notes.txt' } })).path,
+    join(project, 'notes.txt'),
+  )
 })
 test('Git attachments are scoped, inert, split by index and revalidated after recovery, with clean filters disabled', async (t) => {
   const { dir, project, files, book, folders, owner } = await studio(t)

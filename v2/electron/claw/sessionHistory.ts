@@ -204,7 +204,7 @@ export function sessionHistory(s: Data) {
                       throw Error(
                         'The gateway did not identify a new conversation. Check your sessions before retrying.',
                       )
-                    p.wire.changedSession?.(key, fork ? 'new' : 'history')
+                    p.wire.changedSession?.(key, fork ? 'new' : 'history', fork ? sessionKey : undefined)
                     const editor = safe(reply.editorText, 160000)
                     const count = Array.isArray(reply.editorAttachments) ? reply.editorAttachments.length : 0
                     return {

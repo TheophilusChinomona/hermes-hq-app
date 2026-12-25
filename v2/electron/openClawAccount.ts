@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import type { GatewayAccounts } from './accounts'
 import type { DesktopEvent, Ops } from '../src/shared/types'
 import type { OpenClawLogin } from '../src/shared/gateways'
-import { certificatePin, openClawSetup } from '../src/shared/openClaw'
+import { certificatePin, openClawSetup, unencryptedOpenClaw } from '../src/shared/openClaw'
+import { accessHeaders } from './remoteAuth'
 import type { Files } from './files'
 import { OpenClawChat } from './openClawChat'
 import { createOpenClawCredentials, openClawAddress, OpenClawTransport } from './openClawTransport'
@@ -25,7 +26,7 @@ export function openClawClient(
         onCredentials(device) {
           saved = accounts.rotateOpenClaw(id, saved, device)
         },
-      })
+      }, accessHeaders(saved.access))
     },
     emit,
     files,
@@ -102,6 +103,11 @@ export class OpenClawSignIn {
     if (tlsFingerprint && !base.startsWith('wss://'))
       throw Error('Use a secure OpenClaw address for a pinned certificate.')
     if (previous && previous.base !== base) throw Error('Add a new gateway to change the address.')
+    if (!previous && unencryptedOpenClaw(base) && input.cleartext !== true)
+      throw Error('Confirm the unencrypted connection to this gateway first.')
+    const access = input.access ?? previous?.access
+    if (access && !base.startsWith('wss://')) throw Error('Use a secure OpenClaw address with Cloudflare Access.')
+    const headers = accessHeaders(access)
     signal.throwIfAborted()
     accounts.prepareSignIn()
     const now = this.now()
@@ -124,7 +130,7 @@ export class OpenClawSignIn {
     this.pending = gateway
       ? undefined
       : { base, tlsFingerprint, key: device.privateKey, expires: this.now() + signInCacheTtlMs }
-    const client = new OpenClawTransport(base, device)
+    const client = new OpenClawTransport(base, device, {}, headers)
     const cancel = () => client.close()
     signal.throwIfAborted()
     signal.addEventListener('abort', cancel, { once: true })
@@ -136,7 +142,7 @@ export class OpenClawSignIn {
         throw Error(
           'OpenClaw did not issue a device token. Check device pairing on your gateway and try again.',
         )
-      const id = accounts.addOpenClaw(base, client.credentials, name, gateway, input.stayInPicker === true)
+      const id = accounts.addOpenClaw(base, client.credentials, name, gateway, input.stayInPicker === true, access)
       this.clear()
       return id
     } finally {
@@ -149,8 +155,8 @@ export class OpenClawSignIn {
 // This is a positive list. In particular, no Hermes RPC, plugin, host shell,
 // credential, profile editor or shared preference operation can fall through.
 export const openClawOperations = new Set<keyof Ops>([
-  'reviewAppUpdate', 'clawUpdates', 'guideBookmark',
-  'clawCommands','clawTheme','clawRead','clawAnalytics','clawUsageDetail','clawUsage','clawSide','clawTool','clawLive',
+  'reviewAppUpdate', 'clawUpdates', 'clawAttention', 'guideBookmark',
+  'jobAttention','clawCommands','clawTheme','clawRead','clawAnalytics','clawUsageDetail','clawUsage','clawSide','clawSession','clawJob','clawTool','clawFrame','clawAsk','clawLive',
   'localRoster',
   'host',
   'edit',
@@ -160,57 +166,86 @@ export const openClawOperations = new Set<keyof Ops>([
   'open',
   'history',
   'replyAudience',
+  'replyRetry',
   'verifySession',
   'sessions',
   'send',
   'answer',
+  'answerCard',
+  'orderCheckout',
+  'dismissQuestionCard',
   'rename',
   'modelControls',
   'modelChange',
+  'startChat',
   'sessionChange',
   'sessionAction',
   'recentChats',
   'keepChats',
   'clearChats',
+  'offlineCopies',
+  'offlinePicture',
+  'camera',
   'draftIndex',
   'draftFiles',
   'restoreFiles',
   'recoveryList',
   'recoveryRemove',
   'recoveryDraft',
+  'outbox',
+  'outboxDraft',
+  'memoTake',
+  'memoTakes',
   'recoveryReview',
   'recoveryCheck',
   'gatewayReadOnly',
   'gatewayRename',
   'gatewayList',
+  'gatewayAccess',
   'cloud',
   'sshInspect',
   'sshConnect',
   'gatewayProbe',
   'gatewayAdd',
+  'signInUpdate',
+  'hermesUpdate',
+  'diagnostics',
+  'gatewayWake',
+  'gatewayVersion',
+  'gatewayReconnect',
   'openClawFind',
   'openClawInspect',
   'openClawAdd',
   'gatewayCancel',
   'clipboardText',
+  'clipboardImage',
+  'arrival',
   'gatewayBackground',
   'gatewayPresence',
   'gatewayTabs',
   'gatewayDirectory',
+  'gatewayChildren',
   'gatewayBrowse',
   'linkedBots',
   'linkedSidebar',
   'gatewaySessions',
+  'gatewayRequests',
   'linkedChat',
+  'linkedProfile',
   'gatewayUse',
   'gatewayRemove',
+  'gatewayPending',
+  'gatewaySignOut',
   'openWorkspace',
   'desktopMenu',
   'menuCommands',
   'systemChat',
   'shareMenuSettings',
+  'notificationAccess',
   'closeWindow',
+  'lookUp',
   'liveTool',
+  'keepAwake',
   'hardware',
   'relaunch',
   'attachmentLimit',
@@ -218,6 +253,8 @@ export const openClawOperations = new Set<keyof Ops>([
   'browserHistory',
   'browserSnapshot',
   'linkPreview',
+  'cardPhoto',
+  'placePicture',
   'pick',
   'stage',
   'inspect',
@@ -225,17 +262,32 @@ export const openClawOperations = new Set<keyof Ops>([
   'mediaClose',
   'mediaWindow',
   'memoAudio',
+  'stageMemo',
+  // Speech is recognized on this Mac. OpenClaw never receives a live stream.
+  'liveWords',
+  'languageModel',
+  'speechLanguages',
+  'textLanguage',
+  'macSpeech',
+  'microphoneAccess',
   'fileExport',
+  'cancelTransfer',
+  'filePreview',
   'fileRelease',
   'linkedNote',
   'savePhoto',
   'showFile',
   'notices',
   'external',
+  'linkBrowsers',
   'shareText',
   'export',
   'notify',
   'clearNotices',
+  'resetReminder',
+  'liveProgress',
+  'liveProgressChoice',
+  'alertFaces',
   // These only use this Mac. Each window's own account still decides what it can send.
   'dockIcon',
   'shareTable',

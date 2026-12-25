@@ -24,7 +24,7 @@ import {
 import {
   modal,
   navigate,
-  openAgent,
+  showAgentPage,
   settings,
   set,
   useHQ,
@@ -122,6 +122,7 @@ function parent(route: SettingsRoute): SettingsRoute {
     case 'settings':
       return ['#models', '#memory'].includes(route.query || '') ? route : { page: 'settings' }
     case 'keys':
+      if (route.query?.startsWith('add/')) return { page: 'model', query: 'custom-endpoints' }
       return { page: 'preferences', tab: 'Vault & keys' }
     case 'setup':
     case 'console':
@@ -225,7 +226,6 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
       : route.page === 'system' && route.query?.startsWith('sessionWorkspace/') ? 'Session workspace'
       : isOpenClaw(host) && route.page === 'system' && route.query && Object.hasOwn(clawSections, route.query)
         && !(current && same(current.route, route)) ? clawSections[route.query as ClawSection]
-      : remote && route.page === 'system' && route.query?.startsWith('schema/') ? 'Gateway settings'
       : route.page === 'extensions' && route.query === 'hq-updates' ? 'HQ add-on updates'
       : route.page === 'extensions' && route.query === 'updates'
         ? 'Plugin updates'
@@ -326,7 +326,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             : route.page === 'system' && route.query?.startsWith('sessionWorkspace/')
               ? 'sessionWorkspace'
               : route.query
-        openAgent(route.page, nextQuery, id)
+        showAgentPage(route.page, nextQuery, id)
       }
     })
   }
@@ -368,7 +368,6 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     if (focusSearch.current) return
     const focus = route.page === 'preferences' ? route.focus :
       route.page === 'settings' && !query?.startsWith('#') ? query :
-      route.page === 'system' && query?.startsWith('schema/') ? query.slice(7) :
       route.page === 'extensions' && query === 'plugins' ? 'Plugins' :
       route.page === 'session' && query === 'reasoning' ? 'Conversation reasoning' :
       route.page === 'session' && query === 'context' ? 'Context window' :
@@ -376,7 +375,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
     if (focus && !reviewOpen) {
       const label = CSS.escape(focus)
       const find = () => {
-        const key = body.querySelector(`[data-prerequisite="${label}"]`) ? 'terminal.backend' : label
+        const key = body.querySelector<HTMLElement>(`[data-prerequisite="${label}"]`)?.dataset.owner ?? label
         const item = route.page === 'settings' ? body.querySelector<HTMLElement>(`[data-key="${key}"]`) : null
         const control = route.page === 'settings' ?
           item?.querySelector<HTMLElement>(`[aria-label="${CSS.escape(uiText(fieldLabel(focus)))}"]:enabled, input:checked`) ??
@@ -564,7 +563,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             )}
             {config.error && config.data && (
               <p className="agent-banner danger" role="alert">
-                {config.error}
+                {uiText(config.error)}
                 <button disabled={config.saving} onClick={config.refresh}>
                   <RefreshCw size={13} />
                   Reload and compare
@@ -574,7 +573,7 @@ export default function AgentHub({ bot, t, local = false }: { bot: Bot; t?: Thre
             {config.notice && (
               <p className="agent-banner" role="status">
                 <Check size={15} />
-                {config.notice}
+                {uiText(config.notice)}
               </p>
             )}
             <fieldset

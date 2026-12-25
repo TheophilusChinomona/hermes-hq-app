@@ -45,9 +45,10 @@ export function close(server: Fixture) {
   for (const socket of server.gateway.clients) socket.terminate()
   server.gateway.close()
 }
-// HQ lists plugins itself in the background. Only that exact read is allowed.
+// HQ lists plugins, jobs and waiting chats itself in the background. Only those exact reads are allowed.
 const isRead = ({ method, params }: Fixture['calls'][number]) =>
-  reads.test(method) || (method === 'plugins.manage' && params.action === 'list')
+  reads.test(method) || method === 'session.active_list' ||
+  (['plugins.manage', 'cron.manage'].includes(method) && params.action === 'list')
 export const writes = (server: Fixture) => server.calls.filter((call) => !isRead(call))
   .map(({ profile, method, params }) => ({ profile, method, sid: params.session_id, text: params.text }))
 export const remove = (server: Fixture, id: string) => {

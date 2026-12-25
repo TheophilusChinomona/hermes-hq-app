@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { openAgent, useHQ, workProfile } from '../store'
 import { isOpenClaw } from '../shared/availability'
 import { useResource, Feedback, Row, Section, Select } from './ui'
+import { connectorText } from '../shared/moreAlerts'
 import type { FeatureProps } from './agent/AgentHub'
 
 function useHealth(active: boolean, first?: string) {
@@ -32,9 +33,7 @@ function useHealth(active: boolean, first?: string) {
   }, [active, online, data.value])
   return { ...data, refresh, profiles }
 }
-export function ConnectorAlert({ open, close }: { open: boolean; close: () => void }) {
-  const data = useHealth(open)
-  const count = data.value?.issues.length
+export function ConnectorAlert({ count, close }: { count: number; close: () => void }) {
   if (!count) return null
   return (
     <div className="place-option">
@@ -44,7 +43,7 @@ export function ConnectorAlert({ open, close }: { open: boolean; close: () => vo
           openAgent('extensions', 'health', workProfile())
         }}
       >
-        {count === 1 ? '1 connector needs attention' : count + ' connectors need attention'}
+        {connectorText(count)}
       </button>
     </div>
   )

@@ -53,6 +53,12 @@
   grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 12px 6px;
 }
+.face-options .face-color-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: var(--type-caption);
+  text-align: left;
+}
 .face-extras, .face-ideas {
   margin-top: 16px;
   font-size: var(--type-control);
@@ -572,9 +578,6 @@
 .call-controls .hang-up:hover:not(:disabled) {
   background: var(--hang-up-hover);
 }
-#paused-voice:empty {
-  display: none;
-}
 :is(.voice-dialog, .memo-sheet) > .toast {
   position: static;
   transform: none;
@@ -655,4 +658,34 @@
   padding: var(--gap-compact);
   border-radius: var(--radius-field);
   flex: none;
+}
+/* Turns off every control while a linked Bot saves, without taking part in the layout. */
+.dialog > .linked-page {
+  display: contents;
+}
+.linked-identity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.linked-identity small {
+  color: var(--muted);
+}
+.dialog .linked-note {
+  margin: 10px 0;
+}
+.build-notes details + details {
+  border-top: 1px solid var(--line);
+}
+.build-notes summary {
+  cursor: default;
+}
+.build-notes details[open] {
+  padding-bottom: 14px;
+}
+.build-installed {
+  margin-left: 8px;
+  color: var(--accent-ink);
+  font-size: var(--type-caption);
+  font-weight: 550;
 }

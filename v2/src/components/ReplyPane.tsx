@@ -1,4 +1,5 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import { conversationFrame } from '../threadViews'
 import { threadBody } from '../shared/threads'
 import { visibleQuestions } from '../shared/questions'
@@ -78,7 +79,7 @@ export function ReplyPane({ bot, reply }: { bot: Bot; reply: NonNullable<State['
           )}
           {t.error && (
             <div className="feedback">
-              {t.error}
+              {errorWords(t.error)}
               <button onClick={() => void loadChat(key)}>{uiText("Try again")}</button>
             </div>
           )}

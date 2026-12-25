@@ -46,6 +46,16 @@ internal data class Usage(
     val summary: String?,
 )
 
+/** `usage_note` from the HQ add-on on the gateway (hermes-hq-push 0.9.111): why a row has no number. */
+internal enum class Reason(val wire: String, val text: String) {
+    AfterReply("after_reply", "Shows after the next reply"),
+    Rejected("rejected", "Key or sign-in rejected"),
+    Throttled("throttled", "Provider is limiting usage checks"),
+    Unreachable("unreachable", "Couldn’t reach this provider"),
+    Failed("failed", "Couldn’t read limits"),
+    Unsupported("unsupported", "Doesn’t report limits"),
+}
+
 internal data class Plan(val name: String?, val paused: Boolean, val gauges: List<Gauge>)
 internal data class Cooldown(val account: Boolean, val resetsAt: Long?, val modelResets: List<Long?>)
 
@@ -60,12 +70,15 @@ internal data class Provider(
     val usage: Usage?,
     val plan: Plan?,
     val limit: Cooldown?,
+    val reason: Reason? = null,
+    val seen: Map<String, LastKnown> = emptyMap(),
 ) {
     val slug get() = key.slug
     val signedIn get() = key.authenticated != false
     val builtInSingle get() = signedIn && !custom && usage?.pooled != true
     val onDemand get() = builtInSingle && usage?.demand == true
-    val pending get() = signedIn && !custom && configured && plan == null && limit?.account != true &&
+    // The add-on already said why there is no reading. Asking again in a moment won't change it.
+    val pending get() = signedIn && !custom && configured && reason == null && plan == null && limit?.account != true &&
         usage?.demand != true && usage?.unavailable != true && usage?.lastKnown == null &&
         (usage == null || usage.logins.any { it.state == "unknown" && it.windows.isEmpty() })
 
@@ -267,11 +280,17 @@ private fun JSONObject.provider(): Provider? {
             ?.takeIf { it.length in 1..128 }?.trim()?.lowercase() }
     }.orEmpty()
     val id = identity(slug, key.name, route, login, key.plan, custom.toString())
+    // One of several logins has no place for a dated reading in Hermes's own row. The add-on sends it beside the row.
+    val dated = optJSONObject("usage_seen")
+    val seen = dated?.keys()?.asSequence()?.take(64)?.mapNotNull { login ->
+        dated.optJSONObject(login)?.lastKnown()?.let { identity(login) to it }
+    }?.toMap().orEmpty()
     return Provider(
         key, id, providerTitle(slug, name, custom), aliases, custom,
         (optJSONArray("models")?.length() ?: 0) > 0, opt("is_current") == true,
         if (demand && usage?.pooled == false) usage.copy(demand = true) else usage,
         rawPlan?.plan(), optJSONObject("limit")?.limit(),
+        Reason.entries.firstOrNull { it.wire == opt("usage_note") }, seen,
     )
 }
 

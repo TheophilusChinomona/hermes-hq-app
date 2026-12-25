@@ -3,7 +3,9 @@ import { useState } from 'react'
 import { useHQ } from '../../store'
 import type { Ops } from '../../shared/types'
 import type { ToolLevel } from '../../../electron/mcpPolicies'
-import { Dialog, Row, Section, Select, Toggle } from '../ui'
+import { ChevronsUpDown } from 'lucide-react'
+import { allOn, lastLevels, setAllLevels, setAllOn } from '../../shared/toolLevels'
+import { anchor, Dialog, Menu, Row, Section, Select, Toggle, type MenuPoint } from '../ui'
 import { useAction } from './Workspace'
 import { AgentSearch } from './Config'
 const names: Record<ToolLevel, string> = {
@@ -29,6 +31,9 @@ export function ToolPolicies({ name, profile }: { name: string; profile: string 
 function Editor({ name, profile, close }: { name: string; profile: string; close: () => void }) {
   const [data, load] = useState<Ops['mcpPolicies'][1]>()
   const [draft, change] = useState<Record<string, ToolLevel>>({})
+  // The level each tool had before it was switched off in this edit.
+  const [last, remember] = useState<Record<string, ToolLevel>>({})
+  const [picking, pick] = useState<MenuPoint>()
   const [review, confirm] = useState(false)
   const [query, type] = useState('')
   const [filter, select] = useState('')
@@ -43,10 +48,15 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
           (!filter || filter === (draft[t.name] || t.level)) &&
           (t.name + ' ' + t.description).toLowerCase().includes(query.toLowerCase()),
       )
+  const put = (next: Record<string, ToolLevel>) => {
+    remember(lastLevels(tools, draft, last))
+    change(next)
+  }
   const discover = () =>
     action.run(async () => {
       load(await window.hq.call('mcpPolicies', { profile, name, action: 'discover' }))
       change({})
+      remember({})
       confirm(false)
     })
   const save = () =>
@@ -62,6 +72,7 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
       })
       load({ ...result, tools: result.tools.map((t, i) => ({ ...t, description: tools[i].description })) })
       change({})
+      remember({})
       confirm(false)
     }, 'Tool permissions verified. Start a new conversation to use the updated tool list.')
   const leave = () => {
@@ -129,6 +140,31 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                     </Row>
                   </>
                 )}
+                {!review && !query && !filter && tools.length > 0 && (
+                  <Row
+                    detail={uiText("Turn every tool on or off")}
+                    right={
+                      <span className="tool-all">
+                        {data.asks && (
+                          <button className="secondary" aria-haspopup="menu" aria-expanded={!!picking} aria-label={uiText("Set permission for all tools")}
+                            onClick={(e) => pick(picking ? undefined : anchor(e))}>
+                            {uiText("Set All")} <ChevronsUpDown size={13} />
+                          </button>
+                        )}
+                        <Toggle label={uiText("All Tools")} on={allOn(tools, draft)}
+                          change={(on) => put(setAllOn(tools, draft, last, on, data.asks))} />
+                      </span>
+                    }
+                  >
+                    {uiText("All Tools")}
+                  </Row>
+                )}
+                {picking && data.asks && (
+                  <Menu at={picking} close={() => pick(undefined)} items={options.map(([level, label]) => ({
+                    label: uiText(label),
+                    action: () => put(setAllLevels(tools, draft, level as ToolLevel)),
+                  }))} />
+                )}
                 {!shown.length && <p>{tools.length ? uiText("No matching tools.") : 'No tools were reported.'}</p>}
                 {shown.map((tool) => {
                   const value = draft[tool.name] || tool.level
@@ -143,7 +179,7 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                             label={'Permission for ' + tool.name}
                             options={options}
                             value={value}
-                            change={(level) => change({ ...draft, [tool.name]: level as ToolLevel })}
+                            change={(level) => put({ ...draft, [tool.name]: level as ToolLevel })}
                           />
                         ) : (
                           <Row
@@ -153,7 +189,7 @@ function Editor({ name, profile, close }: { name: string; profile: string; close
                                 on={value !== 'blocked'}
                                 disabled={tool.stored !== 'always_allow' && value === 'blocked'}
                                 change={(on) =>
-                                  change({ ...draft, [tool.name]: on ? tool.stored : 'blocked' })
+                                  put({ ...draft, [tool.name]: on ? tool.stored : 'blocked' })
                                 }
                               />
                             }

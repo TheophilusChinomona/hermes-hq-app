@@ -1,7 +1,10 @@
 import { uiText } from '../shared/localization'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Maximize2, Minimize2, Play, Square } from 'lucide-react'
+import type { PageSendResult } from '../shared/pageAsk'
 import { inlinePageURL } from '../shared/inlinePage'
+import { linkTarget } from '../shared/linkTarget'
+import { openWebLink } from '../store'
 
 export function RunPageButton({
   active,
@@ -43,10 +46,12 @@ export function FencedPage({ html, source }: { html: string; source: ReactNode }
 
 // Keep one frame in one place in the tree. Opening its containing dialog in
 // the top layer resizes the viewport without restarting the page or the game.
-export function InlinePage({ source, name, previewFallback, dismissParentOnEscape = false }: {
+export function InlinePage({ source, name, previewFallback, talk, dismissParentOnEscape = false }: {
   source: string
   name: string
   previewFallback?: ReactNode
+  /** Gives the page hermes.send. Every prompt comes here to be checked and confirmed. */
+  talk?: (prompt: unknown) => Promise<PageSendResult>
   dismissParentOnEscape?: boolean
 }) {
   const preview = previewFallback !== undefined
@@ -57,6 +62,9 @@ export function InlinePage({ source, name, previewFallback, dismissParentOnEscap
   const [ended, end] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
   const timer = useRef<number>(undefined)
+  const talking = useRef(talk)
+  const [links] = useState(() => crypto.randomUUID())
+  useLayoutEffect(() => { talking.current = talk })
   useLayoutEffect(() => {
     // Starting a game can grow the reply below the visible chat. Reveal the
     // footer once, without following a delayed read after focus has moved.
@@ -72,13 +80,20 @@ export function InlinePage({ source, name, previewFallback, dismissParentOnEscap
       }
       if (event.data === 'hq-page-running') window.clearTimeout(timer.current)
       if (preview && event.data === 'hq-page-empty') end(true)
+      const { hqSend: id, prompt, hqOpen, links: proof } = (typeof event.data === 'object' && event.data) || {}
+      // Only a click the reader made carries the proof. A script in the page cannot open an address.
+      if (!preview && proof === links && typeof hqOpen === 'string' && linkTarget(hqOpen)?.kind === 'web') openWebLink(hqOpen)
+      if (talking.current && Number.isSafeInteger(id)) {
+        const page = frame.current.contentWindow
+        void talking.current(prompt).then((result) => page?.postMessage({ hqSent: id, result }, '*'))
+      }
     }
     window.addEventListener('message', receive)
     return () => {
       window.clearTimeout(timer.current)
       window.removeEventListener('message', receive)
     }
-  }, [preview, dismissParentOnEscape])
+  }, [preview, links, dismissParentOnEscape])
   const runner = (
     <iframe
       ref={frame}
@@ -100,7 +115,7 @@ export function InlinePage({ source, name, previewFallback, dismissParentOnEscap
           return
         }
         sent.current = event.currentTarget
-        event.currentTarget.contentWindow?.postMessage(preview ? { tile: source } : source, '*')
+        event.currentTarget.contentWindow?.postMessage(preview ? { tile: source } : talk ? { talks: source, links } : { page: source, links }, '*')
       }}
     />
   )

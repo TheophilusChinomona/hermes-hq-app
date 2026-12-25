@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stringFlags, writeStrings } from './native-strings.mjs'
 
 export function shareDocument(bundleID) {
   const type = bundleID + '.share-document'
@@ -32,6 +33,8 @@ function plist(path, data) {
   writeFileSync(path, value)
 }
 
+export const shareSources = ['mac/SharePayload.swift', 'share/Items.swift', 'share/ShareList.swift', 'share/ShareViewController.swift']
+
 // Embed only after Electron's signing pass. Re-sign the parent without
 // recursing so neither its entitlements nor the extension's are replaced.
 export function installShare({ bundle, bundleID, productName, version, icon, temp, signer }) {
@@ -45,6 +48,8 @@ export function installShare({ bundle, bundleID, productName, version, icon, tem
   const signature = signer
     ? ['--sign', signer, '--options', 'runtime', '--timestamp']
     : ['--sign', '-', '--timestamp=none']
+  const strings = join(temp, 'share-strings')
+  mkdirSync(strings)
   mkdirSync(join(contents, 'MacOS'), { recursive: true })
   mkdirSync(join(contents, 'Resources'), { recursive: true })
   copyFileSync(icon, join(contents, 'Resources', 'Share.icns'))
@@ -60,6 +65,7 @@ export function installShare({ bundle, bundleID, productName, version, icon, tem
     CFBundleIdentifier: bundleID + '.share',
     CFBundlePackageType: 'XPC!',
     CFBundleInfoDictionaryVersion: '6.0',
+    CFBundleDevelopmentRegion: 'en',
     CFBundleVersion: version,
     CFBundleShortVersionString: version,
     LSMinimumSystemVersion: '13.0',
@@ -92,12 +98,12 @@ export function installShare({ bundle, bundleID, productName, version, icon, tem
     '-e',
     '-Xlinker',
     '_NSExtensionMain',
-    join(source, 'mac/SharePayload.swift'),
-    join(source, 'share/Items.swift'),
-    join(source, 'share/ShareViewController.swift'),
+    ...stringFlags(strings),
+    ...shareSources.map((name) => join(source, name)),
     '-o',
     executable,
   )
+  writeStrings(join(contents, 'Resources'), strings)
   run('/usr/bin/codesign', '--force', ...signature, '--entitlements', rights, extension)
   // Keep automation on the parent only. Preserve Electron's existing
   // runtime entitlements, including on a signed preview.

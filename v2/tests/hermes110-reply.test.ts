@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { typedSend } from '../src/shared/busyMode'
 import { emptyThread, toMessages } from '../src/shared/messages'
-import { quoteMarkdown, refusesReply, replyRow, replyTarget, restoreQuote, submitReply } from '../src/shared/replyTo'
+import { quoteMarkdown, refusesReply, replyRow, replyTarget, restoreQuote, submitReply, validReply } from '../src/shared/replyTo'
 import type { Message } from '../src/shared/types'
 
 const saved: Message = { id: 'row:42', role: 'assistant', text: 'Two samples fit.\nThe third is late.', time: 1 }
@@ -62,4 +62,11 @@ test('a reply waits its turn, keeps its quote in the draft and links back after 
   const [row] = toMessages([{ role: 'user', content: 'Which one?', row_id: 50, display_metadata: { reply_to: reply } }])
   assert.equal(row.text, 'Which one?')
   assert.equal(row.replyContext?.id, replyRow(reply).replyContext?.id)
+})
+
+test('a reply target from outside is copied field by field or dropped', () => {
+  assert.deepEqual(validReply({ ...reply, extra: 'x' }), reply)
+  for (const bad of [undefined, 'x', { ...reply, author: 'system' }, { ...reply, excerpt: ' ' },
+    { ...reply, excerpt: 'x'.repeat(2001) }, { ...reply, row_id: 1.5 }, { ...reply, row_id: '42' }])
+    assert.equal(validReply(bad), undefined)
 })

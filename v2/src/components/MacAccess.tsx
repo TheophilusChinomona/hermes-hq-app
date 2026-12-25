@@ -1,6 +1,7 @@
 import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlarmClock,
   ArrowUpRight,
   CalendarDays,
   ChevronLeft,
@@ -26,6 +27,7 @@ import {
 } from '../shared/macAccess'
 import { useHQ } from '../store'
 import type { FeatureProps } from './agent/AgentHub'
+import { PushAddOn } from './AddOnSheet'
 import { Button, Row, Section, Spinner, Toggle } from './ui'
 import './MacAccess.css'
 
@@ -36,6 +38,7 @@ const icons = {
   location: MapPin,
   photos: Images,
   drafts: Mail,
+  alarms: AlarmClock,
   music: Music,
 }
 const outcome = {
@@ -53,26 +56,29 @@ const permission = {
 }
 const date = (time: number) =>
   new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+// 2024-01-01 was a Monday.
+const weekday = (day: string) =>
+  new Date(2024, 0, 1 + ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].indexOf(day)).toLocaleDateString(undefined, { weekday: 'short' })
 function focusKind(label?: string) {
   return accessKinds.find((kind) => macSharing[kind].title === label)
 }
 function choices(kind: AccessKind) {
   return Object.entries(macSharing[kind].choices).map(([id, label]) => ({
     id: (kind + '.' + id) as AccessGrant,
-    label,
+    label: uiText(label),
   }))
 }
 function summary(kind: AccessKind, grants: AccessGrant[]) {
   const enabled = choices(kind).filter(({ id }) => grants.includes(id))
-  if (!enabled.length) return 'Off'
+  if (!enabled.length) return uiText('Off')
   if (kind === 'location') return enabled.filter(({ id }) => id !== 'location.locked').at(-1)?.label
-  if (enabled.length === choices(kind).length) return 'On'
+  if (enabled.length === choices(kind).length) return uiText('On')
   return enabled.map((item) => item.label).join(', ')
 }
 
 export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protect'> & { focus?: string }) {
   const host = useHQ((s) => s.host)
-  const [page, go] = useState<AccessKind | 'recent' | 'mail' | undefined>(focusKind(focus))
+  const [page, go] = useState<AccessKind | 'recent' | 'mail' | undefined>(focus === 'mail' || focus === 'alarms' ? focus : focusKind(focus))
   const [view, show] = useState<AccessView>()
   const [draft, edit] = useState<Pick<AccessView, 'grants' | 'revision'>>()
   const [confirm, ask] = useState('')
@@ -147,7 +153,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
   )
   const warning = error ? (
     <p role="alert" className="danger">
-      {error}
+      {uiText(error)}
     </p>
   ) : view?.notice ? (
     <p className="settings-note" role="status">
@@ -197,11 +203,11 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
       )}
       {warning}
       {page === 'mail' ? (
-        <Section title={uiText("Email drafts")}>
+        <Section title={uiText('Email & text drafts')}>
           {view.drafts.length === 0 && <Row>{uiText("No pending drafts")}</Row>}
           {view.drafts.map((d) => (
             <div className="mac-mail" key={d.id}>
-              <Row detail={d.profile + ' · ' + date(d.at)}>{d.subject || 'No subject'}</Row>
+              <Row detail={d.profile + ' · ' + date(d.at)}>{d.kind === 'text' ? uiText('Text message') : d.subject || 'No subject'}</Row>
               <Row detail={d.to.join(', ')}>To</Row>
               {d.cc.length > 0 && <Row detail={d.cc.join(', ')}>Cc</Row>}
               {d.attachments?.map(file => (
@@ -234,7 +240,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                       disabled={busy || readOnly}
                       onClick={() => void invoke({ action: 'compose', id: d.id })}
                     >
-                      Review in Mail
+                      {uiText(d.kind === 'text' ? 'Review in Messages' : 'Review in Mail')}
                     </button>
                   </>
                 )}
@@ -261,7 +267,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                   .filter(Boolean)
                   .join(' · ')}
               >
-                {macRequests[r.op]}
+                {uiText(macRequests[r.op])}
               </Row>
             ))}
           </Section>
@@ -284,8 +290,8 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
         </>
       ) : isAccessKind(page) ? (
         <>
-          <p className="settings-note">{macSharing[page].note}</p>
-          <Section title={macSharing[page].title + ' · ' + account} action={reload}>
+          <p className="settings-note">{uiText(macSharing[page].note)}</p>
+          <Section title={uiText(macSharing[page].title) + ' · ' + account} action={reload}>
             {choices(page).map(({ id, label }) => (
               <Row
                 key={id}
@@ -314,7 +320,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                 {label}
               </Row>
             ))}
-            {page !== 'drafts' && (
+            {page !== 'drafts' && page !== 'alarms' && (
               <Row
                 icon={ArrowUpRight}
                 detail={permission[view.permissions[page] ?? 'unavailable']}
@@ -324,6 +330,23 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
               </Row>
             )}
           </Section>
+          {page === 'alarms' && view.alarms.length > 0 && (
+            <Section title={uiText('Set by Bots')}>
+              {view.alarms.map((alarm) => (
+                <Row key={alarm.id}
+                  detail={[alarm.profile, alarm.ringing ? uiText('Ringing now') : date(alarm.at),
+                    alarm.repeat.length === 7 ? uiText('Every day') : alarm.repeat.map((day) => weekday(day)).join(', ')].filter(Boolean).join(' · ')}
+                  right={
+                    <button className={alarm.ringing ? 'primary' : 'secondary'} disabled={busy}
+                      onClick={() => void invoke({ action: alarm.ringing ? 'alarmStop' : 'alarmCancel', id: alarm.id })}>
+                      {uiText(alarm.ringing ? 'Stop' : 'Cancel')}
+                    </button>
+                  }>
+                  {[alarm.time, alarm.label || uiText(alarm.kind === 'timer' ? 'Timer' : 'Alarm')].filter(Boolean).join(' · ')}
+                </Row>
+              ))}
+            </Section>
+          )}
           <p className="settings-note">
             Applies to all Bots on {account}. New access requires approval on this Mac.
           </p>
@@ -349,7 +372,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
           {view.drafts.length > 0 && (
             <Section>
               <Row icon={Mail} detail={view.drafts.length + ' waiting for review'} action={() => go('mail')}>
-                Review email drafts
+                {uiText('Review drafts')}
               </Row>
             </Section>
           )}
@@ -357,7 +380,7 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
             {accessKinds.map((kind) => (
               <Row
                 key={kind}
-                label={macSharing[kind].title}
+                label={uiText(macSharing[kind].title)}
                 icon={icons[kind]}
                 action={() => {
                   go(kind)
@@ -365,10 +388,11 @@ export function MacAccessSettings({ protect, focus }: Pick<FeatureProps, 'protec
                 }}
                 detail={summary(kind, view.grants)}
               >
-                {macSharing[kind].title}
+                {uiText(macSharing[kind].title)}
               </Row>
             ))}
           </Section>
+          <PushAddOn />
           <Section title={uiText("Activity")}>
             <Row
               action={() => go('recent')}

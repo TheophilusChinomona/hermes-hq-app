@@ -25,7 +25,7 @@ export function LinkChip({href}:{href:string}){
   if(!safe||!enabled)return null
   const url=new URL(safe)
   const preview=value?.href===href?value.preview:undefined
-  return <button className="link-chip" ref={link} title={safe} onClick={()=>openWebLink(safe)}>
+  return <button className="link-chip" data-link={safe} ref={link} title={safe} onClick={()=>openWebLink(safe)}>
     {preview?.icon?<img width={18} height={18} src={preview.icon} onError={()=>update({href,preview:{title:preview.title}})} alt=""/>:<Globe size={18} aria-hidden="true"/>}
     <span><strong>{preview?.title||url.host}</strong><small>{preview?.title?url.host:url.host+url.pathname}</small></span>
   </button>

@@ -142,6 +142,12 @@ test(
         /Archive this card/,
       )
       assert.equal((await ops.agentTask(scope)).status, 'blocked')
+      const spare = (await ops.agentBoard({ ...request, create: { instance: renamed.instance, id: randomUUID(), title: 'Spare card', body: '' } })).saved!
+      const spareScope = { ...request, id: spare.id }
+      const open = await ops.agentTask(spareScope)
+      assert(open.createdAt && open.createdBy === 'user')
+      assert.equal((await ops.agentTask({ ...spareScope, change: { action: 'delete', revision: open.revision, from: open.status } })).status, 'deleted')
+      await assert.rejects(ops.agentTask(spareScope), /no longer on the board/)
       const requeued = await ops.agentTask({
         ...scope,
         change: { action: 'requeue', revision: blocked.revision, text: 'Ready for review' },

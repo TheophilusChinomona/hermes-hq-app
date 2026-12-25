@@ -11,9 +11,11 @@ import {
   type AccessKind,
   type AccessView,
   type MacAccessInput,
+  type MacMail,
   type MacRequestEvent,
 } from '../src/shared/macAccess'
 import { record, string } from '../src/shared/identity'
+import type { MacAlarms } from './macAlarms'
 import { GatewayHttpError, type GatewayHttp } from './gatewayHttp'
 import { PrivateRecord, type SecureCipher } from './privateRecord'
 import {
@@ -63,9 +65,9 @@ function valid(raw: unknown): raw is Data {
     Array.isArray(d.recent)
   )
 }
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+export const accountDigest = (value: string) => createHash('sha256').update(value).digest('hex')
 export function macFile(dir: string, identity: string, cipher: SecureCipher) {
-  return new PrivateRecord(join(dir, 'device-access', digest(identity)), cipher, valid)
+  return new PrivateRecord(join(dir, 'device-access', accountDigest(identity)), cipher, valid)
 }
 export type MacBridge = (request: Record<string, unknown>) => Promise<Record<string, unknown>>
 type Host = {
@@ -77,7 +79,8 @@ type Host = {
   visible: () => boolean
   approve: () => Promise<void>
   privacy: (kind: AccessKind) => Promise<void>
-  updated?: (draft?: boolean) => void
+  updated?: (draft?: MacMail) => void
+  alarms?: Pick<MacAlarms, 'answer' | 'view' | 'stop' | 'cancel'>
 }
 const route = '/api/plugins/hermes-hq-push/device-access/'
 // Removing a saved account is possible with its window closed or offline.
@@ -133,7 +136,9 @@ const disconnected = 'Could not reach Device Access. Reconnect and check the gat
 const stamp = () => Date.now()
 const day = 86400000
 const requestLifetime = 600000
-const changes = new Set(['reminders.create', 'reminders.update', 'calendar.create', 'music.control', 'drafts.create'])
+const changes = new Set(['reminders.create', 'reminders.update', 'calendar.create', 'alarms.set', 'alarms.timer', 'alarms.cancel', 'music.control', 'drafts.create'])
+/** Nothing in System Settings guards these. */
+const ownKinds: AccessKind[] = ['drafts', 'alarms']
 const expired = (request: DeviceRequest, since: number) => {
   const now = stamp()
   return (
@@ -182,6 +187,7 @@ export class MacAccess {
   private closed = false
   private saving = false
   private lifecycle = new AbortController()
+  private prepared?: StoredMail
   private composing = new Set<string>()
   private writable() {
     if (this.closed) return false
@@ -245,6 +251,7 @@ export class MacAccess {
             ? value
             : 'unavailable'
       }
+      permissions.alarms = this.host.alarms ? 'allowed' : 'unavailable'
     }
     this.pruneDrafts()
     const { revision, grants, recent, drafts } = this.data
@@ -256,6 +263,7 @@ export class MacAccess {
         ...draft,
         ...(attachments && { attachments: attachments.map(({ name, bytes }) => ({ name, bytes })) }),
       })),
+      alarms: this.host.alarms?.view(accountDigest(this.host.account)) ?? [],
       available: !!native,
       permissions,
       notice: this.notice || undefined,
@@ -269,7 +277,7 @@ export class MacAccess {
       case 'status':
         break
       case 'privacy':
-        if (!isAccessKind(q.kind) || q.kind === 'drafts') throw Error('Choose an available permission.')
+        if (!isAccessKind(q.kind) || ownKinds.includes(q.kind)) throw Error('Choose an available permission.')
         await this.host.privacy(q.kind)
         break
       case 'stop':
@@ -293,7 +301,7 @@ export class MacAccess {
           this.save({ drafts: current.drafts.filter((item) => item.id !== draft.id) })
         else {
           this.ensure(this.generation)
-          if (!this.host.native || this.composing.has(draft.id)) throw Error('Check this draft in Mail.')
+          if (!this.host.native || this.composing.has(draft.id)) throw Error(draft.kind === 'text' ? 'Check this draft in Messages.' : 'Check this draft in Mail.')
           this.composing.add(draft.id)
           try {
             const result = await callMac(
@@ -301,13 +309,18 @@ export class MacAccess {
               { action: 'compose', draft },
               this.lifecycle.signal,
             )
-            if (result.status !== 'done') throw Error('Open a mail app on this Mac and try again.')
+            if (result.status !== 'done') throw Error(draft.kind === 'text' ? 'Set up Messages on this Mac and try again.' : 'Open a mail app on this Mac and try again.')
           } finally {
             this.composing.delete(draft.id)
           }
         }
         break
       }
+      case 'alarmStop':
+      case 'alarmCancel':
+        if (typeof q.id !== 'string') throw Error('That alarm wasn’t found.')
+        this.host.alarms?.[q.action === 'alarmStop' ? 'stop' : 'cancel'](accountDigest(this.host.account), q.id)
+        break
       case 'sync':
         this.ensure(this.generation)
         this.synced = ''
@@ -333,7 +346,7 @@ export class MacAccess {
           await this.host.approve()
           this.ensure(generation)
           for (const kind of accessKinds) {
-            if (kind === 'drafts' || !more.some((key) => key.startsWith(kind + '.'))) continue
+            if (ownKinds.includes(kind) || !more.some((key) => key.startsWith(kind + '.'))) continue
             const scopes = grants.filter((key) => key.startsWith(kind + '.')).map((key) => key.split('.')[1])
             const { permission } = await callMac(
               native,
@@ -437,7 +450,7 @@ export class MacAccess {
       if (!this.data.registered) this.save({ registered: true })
       const result = await call('PUT', '', {
         access: accessWire(grants),
-        account: digest(this.host.account),
+        account: accountDigest(this.host.account),
         name: 'Mac',
         platform: 'mac',
       })
@@ -527,7 +540,9 @@ export class MacAccess {
         ...(typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? { count } : {}),
       }
       this.save({ recent: this.data.recent.map((row) => (row === entry ? completed : row)) })
-      this.host.updated?.(op === 'drafts.create' && response.status === 'done')
+      const draft = this.prepared
+      this.prepared = undefined
+      this.host.updated?.(response.status === 'done' ? draft : undefined)
     }
   }
   private async answer(r: DeviceRequest, generation: number): Promise<DeviceReply> {
@@ -550,18 +565,22 @@ export class MacAccess {
         try {
           draft = mailDraft(r)
         } catch {
-          return failed('Check the email recipients, subject and body.')
+          return failed(r.args.kind === 'text' ? 'That draft needs someone to send it to and words to send.' : 'Check the email recipients, subject and body.')
         }
         this.save({ drafts: [draft, ...this.data.drafts] })
+        this.prepared = draft
         return {
           status: 'done',
           result: {
             draft: 'waiting',
-            kind: 'email',
+            kind: draft.kind ?? 'email',
             note: 'Waiting for review on this Mac. Only the user can send it.',
           },
         }
       }
+      if (r.op.startsWith('alarms.'))
+        return this.host.alarms?.answer(accountDigest(this.host.account), r.profile, r.op, r.args) ??
+          unavailable('Alarms are unavailable on this Mac.')
       const kind = r.op.split('.')[0] as AccessKind
       const native = this.host.native!
       const signal = this.lifecycle.signal
@@ -588,7 +607,7 @@ export class MacAccess {
           op: r.op,
           scopes,
           args: r.args,
-          device: digest(
+          device: accountDigest(
             JSON.stringify([
               this.host.account,
               this.data.device,

@@ -124,7 +124,8 @@ test('Projects reuses membership for active chats and skips Bots without project
   await resize(1060, 610)
   const sessions = await workspace(page)
   const projects = sessions.getByRole('button', { name: 'Projects', exact: true })
-  const working = sessions.locator('.project-directory .session-working')
+  // Atlas’s chat is in no project, so it works under Home.
+  const working = sessions.locator('[data-project]:not([data-project="home"]) .session-working')
   await projects.click()
   await expect(working).toBeVisible()
   await sessions.getByRole('button', { name: 'Chats', exact: true }).click()

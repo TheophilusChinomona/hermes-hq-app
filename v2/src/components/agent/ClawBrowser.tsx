@@ -1,9 +1,11 @@
 import { uiText } from '../../shared/localization'
+import { errorWords } from '../../shared/errorWords'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { ArrowLeft, ArrowRight, ArrowUp, RotateCw, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUp, Copy, ExternalLink, RotateCw, X } from 'lucide-react'
 import type { LiveAction, LiveView } from '../../shared/clawLive'
 import type { ShellPhase } from '../../shared/shells'
 import { errorText } from '../../shared/identity'
+import { toast } from '../../store'
 import { Button, Spinner } from '../ui'
 import { viewerVisibility } from '../viewerVisibility'
 import { command, type SurfaceProps } from './liveCommand'
@@ -234,6 +236,27 @@ export function ClawBrowser({
         <strong className="ellipsis" title={address}>
           {view.name}
         </strong>
+        <Button
+          plain
+          icon={Copy}
+          size={16}
+          label={uiText("Copy URL")}
+          disabled={!/^https?:/.test(address)}
+          onClick={() => {
+            fail('')
+            void submit({ action: 'copyAddress' })
+              .then(() => toast(uiText("Copied to clipboard")))
+              .catch((e) => fail(errorText(e)))
+          }}
+        />
+        <Button
+          plain
+          icon={ExternalLink}
+          size={16}
+          label={uiText("Open in your browser")}
+          disabled={!/^https?:/.test(address)}
+          onClick={() => send({ action: 'openAddress' })}
+        />
         <span role="status">{note}</span>
         {image?.fallback && (
           <button className="secondary" onClick={() => send({ action: 'snapshot' })}>
@@ -335,7 +358,7 @@ export function ClawBrowser({
           </select>
         </form>
       )}
-      {error && <span role="alert">{error}</span>}
+      {error && <span role="alert">{errorWords(error)}</span>}
     </div>
   )
 }

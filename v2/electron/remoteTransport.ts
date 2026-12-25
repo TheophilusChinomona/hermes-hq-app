@@ -1,4 +1,4 @@
-import WS from 'ws'
+import { MeasuredSocket } from './measuredSocket'
 import type { AccessToken } from '../src/shared/gateways'
 import { proxiedTlsConnection, resolveProxyRule } from './networkProxy'
 import { accessHeaders, isPrivateCleartextHost } from './remoteAuth'
@@ -73,12 +73,14 @@ function dashboardTarget(url:URL,profile:string,ticket:string,access?:AccessToke
     instance_id: 'dashboard',
     dashboardProfile: profile,
     ...(useCustomSocket ? {dashboardSocket:()=>{
-      const socket=new WS(url.href,{
+      const socket=new MeasuredSocket(url.href,{
         ...(access ? {headers:accessHeaders(access)} : {}),
         ...(createConnection ? {createConnection} : {}),
         followRedirects:false,
         handshakeTimeout:20_000,
       })
+      // The client listens for the first error only. A later one must not end the app.
+      socket.on('error',()=>{})
       return socket as unknown as WebSocket
     }}:{}),
   }

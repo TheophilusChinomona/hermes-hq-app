@@ -23,6 +23,8 @@ test('one skill switch follows the Bot’s saved state and preserves the current
   const apps = page.getByRole('dialog', { name: 'Skills', exact: true })
   const calendar = apps.locator('.app-name').filter({ hasText: 'calendar' })
   await expect(calendar).toContainText('Disabled for Jasper (@jasper)')
+  // Details are extra. When Hermes can't send them the list still works, and says so.
+  await expect(apps.getByText('Couldn’t load what these skills do.')).toBeVisible()
   await calendar.press('Enter')
   await resize(520, 500)
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })

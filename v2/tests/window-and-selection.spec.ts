@@ -17,7 +17,7 @@ const portal = {
 }
 async function openPortals(page: Page) {
   const tools = toolbox(page)
-  await tools.open('Live workspace')
+  await tools.open('Gateway status')
   await tools.view('portals')
   await expect(page.locator('.claw-panel')).toContainText('Dev site')
   return tools

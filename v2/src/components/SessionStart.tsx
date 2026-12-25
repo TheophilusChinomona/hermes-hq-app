@@ -1,15 +1,15 @@
 import { uiText } from '../shared/localization'
 import { useState } from 'react'
-import { ArrowUp, ChevronDown, Folder, FolderOpen, FolderPlus, MoreHorizontal, Pencil } from 'lucide-react'
+import { ArrowUp, ChevronDown, Folder, FolderOpen, MoreHorizontal, Pencil } from 'lucide-react'
 import { mainBotProfile } from '../shared/identity'
-import { projectKey } from '../shared/projectChats'
 import type { Bot, Thread } from '../shared/types'
-import { changeSessionDraft, modal, openAgent, openSessionDraft, pref, set, toast, useHQ } from '../store'
+import { changeSessionDraft, modal, openSessionDraft, pref, set, toast, useHQ } from '../store'
 import { canStartChat } from '../shared/chatStarters'
 import { localMainBot } from '../shared/mainBot'
 import { setNewChatBot } from './ChatKeys'
 import { Face } from './Face'
-import { anchor, Button, Menu, type Action, type MenuPoint, useResource } from './ui'
+import { anchor, Button, Menu, type Action, type MenuPoint } from './ui'
+import { ProjectDialog, ProjectMenu, changeDraftBot } from './ProjectChoice'
 import './sessionStart.css'
 
 function SessionArt({ bots }: { bots: Bot[] }) {
@@ -79,7 +79,7 @@ export function SessionHeading({ bot }: { bot?: Bot }) {
             hint: b.id === main ? 'Main Bot' : undefined,
             choice: 'radio',
             checked: bot?.id === b.id,
-            action: () => b.id !== bot?.id && changeSessionDraft(key, b.id),
+            action: () => { if (b.id !== bot?.id) void changeDraftBot(key, b.id) },
           }))}
         />
       )}
@@ -212,6 +212,7 @@ export function ChooseSessionBot() {
 
 export function SessionProject({ thread }: { thread: Thread }) {
   const [at, show] = useState<MenuPoint>()
+  const [all, showAll] = useState(false)
   const project = thread.draftProject
   const locked = useHQ((s) => !!s.recording)
   return (
@@ -230,47 +231,8 @@ export function SessionProject({ thread }: { thread: Thread }) {
         <span className="ellipsis">{project?.name || uiText("Project")}</span>
         <ChevronDown size={14} />
       </button>
-      {at && <ProjectMenu thread={thread} at={at} close={() => show(undefined)} />}
+      {at && <ProjectMenu thread={thread} at={at} close={() => show(undefined)} all={() => showAll(true)} />}
+      {all && <ProjectDialog thread={thread} close={() => showAll(false)} />}
     </>
   )
-}
-
-function ProjectMenu({ thread, at, close }: { thread: Thread; at: MenuPoint; close: () => void }) {
-  const { profile, draftProject } = thread
-  const key = useHQ((s) => s.key)
-  const { value, loading, error } = useResource(() => window.hq.rpc(profile, 'projects.list', {}), [profile])
-  const items: Action[] = [
-    {
-      label: uiText("No project"),
-      icon: Folder,
-      choice: 'radio',
-      checked: !draftProject,
-      action: () => changeSessionDraft(key, profile),
-    },
-  ]
-  if (loading) items.push({ label: 'Loading projects…', disabled: true })
-  if (error) items.push({ label: 'Couldn’t load projects. Reopen to retry.', disabled: true })
-  for (const project of value?.projects ?? []) {
-    if (project.archived) continue
-    items.push({
-      label: project.name,
-      detail: project.primary_path ?? undefined,
-      icon: FolderOpen,
-      choice: 'radio',
-      checked: project.id === draftProject?.id,
-      action: () =>
-        changeSessionDraft(key, profile, {
-          id: project.id,
-          name: project.name,
-          key: projectKey(project, profile),
-        }),
-    })
-  }
-  items.push({
-    label: uiText("New project"),
-    icon: FolderPlus,
-    divider: true,
-    action: () => openAgent('projects', 'new', profile),
-  })
-  return <Menu at={at} items={items} close={close} />
 }

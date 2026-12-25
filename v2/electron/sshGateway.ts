@@ -4,7 +4,8 @@ import { Readable, Transform, type Duplex } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
 import type { Socket } from 'node:net'
 import type { Client, ClientChannel } from 'ssh2'
-import WS from 'ws'
+import type WS from 'ws'
+import { MeasuredSocket } from './measuredSocket'
 import type { GatewayConnection } from '../vendor/hermes/node/gateway-client'
 import { openSSH, type SSHLogin } from './sshIdentity'
 import { readHostToken } from './sshHostToken'
@@ -665,7 +666,7 @@ export class SSHGateway {
         channel.destroy()
         throw Error(offlineSSH)
       }
-      const socket = new WS(target, {
+      const socket = new MeasuredSocket(target, {
         createConnection: () => channel as unknown as Socket,
         handshakeTimeout: 20000,
         followRedirects: false,

@@ -56,6 +56,11 @@ export class HistoryThumbnails {
     this.cachedBytes = 0
   }
 
+  /** Where an offered picture lives. For the encrypted offline copy only. */
+  place(id: string) {
+    return this.tickets.get(id)?.path
+  }
+
   resolve(id: string) {
     const ticket = this.tickets.get(id)
     if (!ticket || !ticket.current()) return

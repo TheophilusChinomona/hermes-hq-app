@@ -1,3 +1,5 @@
+import type { BrowserActivity } from './browserActivity'
+import { uiText } from './localization'
 import type { GoalSnapshot } from '../../vendor/hermes/gateway-contract.generated'
 import type { TeammateWait } from './chatActivity'
 import { liveHelper, type Helper } from './helpers'
@@ -208,4 +210,33 @@ export function browsing(rows: Message[], running: boolean) {
   for (let i = rows.length - 1; i >= 0 && rows[i].role !== 'user'; i--)
     if (rows[i].role === 'tool' && browserTool.test(rows[i].name || '')) return true
   return false
+}
+
+/** Who has the bot's browser and which site it is on, in the iPhone card's words. */
+export function browserEntry(
+  row: BrowserActivity | undefined,
+  name: string,
+  inTurn: boolean,
+): ActivityEntry | undefined {
+  if (!row)
+    return inTurn ? { kind: 'browser', title: 'Browsing', words: 'Browsing', running: true } : undefined
+  const attention = row.asking && row.control === 'bot'
+  const named = (text: string, value: string) => uiText(text).replace('%@', () => value)
+  const words = attention
+    ? named('%@ needs you in its browser', name)
+    : row.control === 'person'
+      ? named('You’re using %@’s browser', name)
+      : row.control === 'waiting'
+        ? uiText('Handing you the browser…')
+        : row.host
+          ? named('Browsing %@', row.host)
+          : uiText('Using its browser')
+  return {
+    kind: 'browser',
+    title: uiText('Browser'),
+    words,
+    running: !attention,
+    value: attention ? uiText('Needs you') : row.host,
+    ...(attention ? { attention } : {}),
+  }
 }

@@ -209,6 +209,7 @@ function fixture(extended = false, hermes?: boolean) {
         open: async (input) => {
           state.opened.push(input.sid)
           if (input.sid === 'side') return { ...state.chat, sid: input.sid }
+          if (input.sid === 'owned') return state.chat
           assert.deepEqual(input, { profile: 'main' })
           return state.chat
         },
@@ -337,7 +338,9 @@ test('the linked client accepts only the chosen main chat and text, with no borr
   await assert.rejects(links.request(open), /link changed/)
   await enable()
   await assert.rejects(links.request({ ...open, id: 'work' }), /link changed/)
-  assert.deepEqual((await links.request(open))?.rows, [{ role: 'assistant', text: 'Hi' }])
+  const opened = await links.request(open)
+  assert.match(opened!.rows[0].key!, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(opened?.rows.map(({ key, ...row }) => row), [{ role: 'assistant', text: 'Hi' }])
   await assert.rejects(links.request({ ...send, token: 'stale' }), /link changed/)
   state.readOnly = true
   await assert.rejects(links.request(send), /read-only/)
@@ -444,6 +447,28 @@ test('passive presence cannot cancel a picker refresh or overwrite an edit on an
   assert.equal(next.sources.find((s) => s.id === 'shop')?.bots[0].name, 'Updated')
 })
 
+test('linked terminal acceptance retains its request when the history read lags storage', async () => {
+  const { links, enable, open, send, state, sent } = fixture(false, true)
+  await enable()
+  await links.request(open)
+  state.status = 'terminal'
+  const view = await links.request({ ...send, text: 'Continue' })
+  assert.deepEqual(view?.rows.map(row => row.text), ['Hi', 'Continue'])
+  const lagging = await links.request({ action: 'read', token: open.token, scope: view?.scope, owner: view?.owner })
+  assert.deepEqual(lagging?.rows.map(row => row.text), ['Hi', 'Continue'])
+  const id = sent[0].id
+  state.chat = { ...state.chat, rows: [...state.chat.rows,
+    { id: 'row:11', role: 'user', text: 'Continue', time: 11, run: id }] }
+  const refreshed = await links.request({ action: 'read', token: open.token, scope: view?.scope, owner: view?.owner })
+  assert.deepEqual(refreshed?.rows.map(row => row.text), ['Hi', 'Continue'])
+  assert.equal(refreshed?.rows.at(-1)?.historyUntil, undefined)
+  const again = await links.request({ action: 'read', token: open.token, scope: refreshed?.scope, owner: refreshed?.owner })
+  assert.deepEqual(again?.rows.map(row => row.text), ['Hi', 'Continue'])
+  // Reopening a separate lease reads only the stored row, never a global
+  // retained-send registry shared with a previous account or conversation.
+  links.close()
+})
+
 test('acceptance locks out repeated sends until a reply and handles a final before the receipt', async () => {
   for (const status of ['started', 'queued', 'terminal']) {
     const { links, enable, open, send, state, sent } = fixture()
@@ -470,7 +495,7 @@ test('acceptance locks out repeated sends until a reply and handles a final befo
     for (let i = 0; i < 40; i++) {
       const view = await links.request({ ...send, text: 'Note ' + i })
       assert.equal(view?.running, false)
-      assert.deepEqual(view?.rows.slice(-2), [
+      assert.deepEqual(view?.rows.slice(-2).map(({ key, ...row }) => row), [
         { role: 'user', text: 'Note ' + i },
         { role: 'assistant', text: 'Quick reply' },
       ])

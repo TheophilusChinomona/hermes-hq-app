@@ -1,5 +1,5 @@
 import {canReturnToSearch,returnToSearch} from './searchReturn'
-import {useEffect,useState} from 'react'
+import {useEffect,useMemo,useState} from 'react'
 import {flushSync} from 'react-dom'
 import {placeNumber,stepTextSize,type DesktopMenu} from './shared/desktop'
 import {isDivider,visibleRail} from './shared/rail'
@@ -10,6 +10,7 @@ import {get,useHQ,command,modal,current,closeBrowser,closeReply,guardBotInfo,req
 import {canUseMicrophone,canOpenWork} from './shared/availability'
 import {readOnlyMessage} from './shared/readOnly'
 import {pageCommand} from './pageCommands'
+import {chatMenuAction,chatMenuState,useChatRow,watchChatRow} from './chatMenu'
 
 function textField(active:Element|null){
  return active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement ||
@@ -117,7 +118,7 @@ export function desktopAction(action:string){
  const click=(selector:string)=>document.querySelector<HTMLButtonElement>(selector)?.click()
  if(s.modal==='voice' || (s.liveTalkKey && (action==='desk.talkMute'||action==='desk.talkEnd'))){
    if(action==='desk.talkMute')click('.call-controls [data-mute]')
-   if(action==='desk.talkEnd')click('.call-controls .hang-up')
+   if(action==='desk.talkEnd')click('.call-controls :is(.hang-up,[data-end])')
    return
  }
  if(blocked()||!s.bots.length)return
@@ -136,6 +137,7 @@ export function desktopAction(action:string){
     })
     return
  }
+ if(action.startsWith('desk.chat.'))return chatMenuAction(action.slice('desk.chat.'.length))
  if(action.startsWith('desk.go.'))return openRail(action.slice('desk.go.'.length))
  switch(action){
  case 'desk.dictate':return void window.dispatchEvent(new Event('hq-dictate'))
@@ -208,7 +210,6 @@ export function desktopAction(action:string){
     return
  }
  case 'desk.delete':case 'desk.archive':{
-    if(action==='desk.delete'&&s.host?.engine==='openclaw')return
     if(s.noChat||s.workspace||s.manage||s.browserOpen||s.reply||s.recording||typing())return
     if(s.host?.readOnly)return toast(readOnlyMessage)
     if(!current()?.requested||!current()?.sid||s.key===keyFor(s.active))return toast('Choose a side chat in Sessions first.')
@@ -231,6 +232,10 @@ function handleKey(e:KeyboardEvent){
    e.preventDefault();desktopAction(e.shiftKey?'desk.previousTab':'desk.nextTab');return
  }
  if(s.noChat||s.workspace)return
+ // Home alone goes to the top of what is loaded. With the command key it goes on to the first message.
+ if(e.key==='Home'&&!e.shiftKey&&!e.altKey&&(s.host?.platform==='darwin'?e.metaKey&&!e.ctrlKey:e.ctrlKey&&!e.metaKey&&!typing())){
+    e.preventDefault();window.dispatchEvent(new Event('hq-first-message'));return
+ }
  if(e.key==='Enter'&&e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey&&s.host?.platform==='darwin'&&
    (!textField(document.activeElement)||document.activeElement===messageField())){
     e.preventDefault();e.stopPropagation();desktopAction('desk.actions');return
@@ -262,6 +267,10 @@ export function useDesktopKeys(){
  const talk=useHQ(s=>s.modal==='voice'||s.liveTalkKey?s.talkMuted?'muted':'live':undefined)
  const ready=useHQ(s=>s.status!=='connecting'||s.bots.length>0)
  const [editing,mark]=useState(false)
+ const row=useChatRow()
+ // Compared as text: a streaming reply must not redraw the app shell.
+ const chat=useHQ(s=>JSON.stringify(chatMenuState(s,row)))
+ const chatMenu=useMemo(()=>chat?JSON.parse(chat) as DesktopMenu['chat']:undefined,[chat])
  const recordingShortcut=useHQ(s=>s.recordingShortcut)
  useEffect(()=>{
     if(!window.hq||window.hq.utility)return
@@ -269,6 +278,7 @@ export function useDesktopKeys(){
       if(event.kind==='navigate'&&event.action.startsWith('desk.'))desktopAction(event.action)
     })
     const check=()=>mark(typing())
+    const unwatch=watchChatRow()
     window.addEventListener('focusin',check)
     window.addEventListener('focusout',check)
     window.addEventListener('input',check)
@@ -276,6 +286,7 @@ export function useDesktopKeys(){
     window.addEventListener('dblclick',titleDoubleClick)
     return ()=>{
        end()
+       unwatch()
        window.removeEventListener('focusin',check)
        window.removeEventListener('focusout',check)
        window.removeEventListener('input',check)
@@ -287,7 +298,7 @@ export function useDesktopKeys(){
  const entries=recent.slice(0,2)
  const firstBot=recent.find(b=>!b.members)
  if(firstBot&&!entries.includes(firstBot))entries.push(firstBot)
- const menu:DesktopMenu={ready,editing,recordingShortcut,recent:entries.map(b=>({id:b.id,label:b.name,room:!!b.members})),talk,tasks:page==='tasks',terminal:page==='terminal',
+ const menu:DesktopMenu={ready,editing,recordingShortcut,recent:entries.map(b=>({id:b.id,label:b.name,room:!!b.members})),talk,chat:chatMenu,tasks:page==='tasks',terminal:page==='terminal',
     canUseTasks:canOpenWork(host,'tasks'),canUseFavorites:canOpenWork(host,'quick-actions'),
     canMemo:canUseMicrophone(host,prefs),
     botChat:prefs.newChatKey?.mode==='botChat',

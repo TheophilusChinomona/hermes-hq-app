@@ -46,7 +46,37 @@ test('create, rename, section, pin and hide a Bot', async ({ hq: { page, server 
     .click()
   await actions()
   await page.getByRole('menuitem', { name: 'Unhide' }).click()
+  // It comes back with its pin and, unpinned, to its section.
+  await expect(page.locator('.pin-grid')).toContainText('Garden')
+  await actions()
+  await page.getByRole('menuitem', { name: 'Unpin Bot', exact: true }).click()
   await expect(page.locator('.bot-group').filter({ hasText: 'Backyard' })).toContainText('Garden')
+
+  // A rename keeps the section's id. Filing a pinned Bot keeps its pin.
+  const saved = () => server.profiles.find((x) => x.name === 'garden-notes')!.ui_meta!['hermes-bots'] as Record<string, unknown>
+  const id = saved().sectionId
+  expect(id).toBeTruthy()
+  const rename = async (from: string, to: string) => {
+    await page.getByTitle(from, { exact: true }).or(page.locator('.group-title').filter({ hasText: from })).first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: /Rename/ }).click()
+    await page.getByLabel('Section name').fill(to)
+    await button(page, 'Save').click()
+  }
+  await rename('Backyard', 'Pinned')
+  await expect(page.getByRole('alert')).toContainText('already a heading in the Bots list')
+  await page.getByLabel('Section name').fill('Orchard')
+  await button(page, 'Save').click()
+  await expect(page.locator('.bot-group').filter({ hasText: 'Orchard' })).toContainText('Garden')
+  expect(saved()).toMatchObject({ sectionId: id, sectionName: 'Orchard' })
+  await actions()
+  await page.getByRole('menuitem', { name: 'Pin Bot', exact: true }).click()
+  await expect(page.locator('.pin-grid')).toContainText('Garden')
+  await actions()
+  await page.getByRole('menuitem', { name: 'Move to section' }).click()
+  await page.getByRole('menuitemradio', { name: 'Unassigned' }).click()
+  await expect.poll(() => saved().sectionId).toBe(null)
+  expect(saved().pinned).toBe(true)
+  await expect(page.locator('.pin-grid')).toContainText('Garden')
 })
 test('search, keyboard movement, mouse menus, and settings tabs', async ({ hq: { page } }) => {
   await button(page, 'Search').click()
@@ -78,7 +108,7 @@ test('search, keyboard movement, mouse menus, and settings tabs', async ({ hq: {
     if (tab === 'Vault & keys') await expect(dialog).toContainText('Notes account')
     if (tab === 'Usage') await expect(dialog).toContainText('Studio local')
   }
-  await dialog.getByLabel('Theme').selectOption('light')
+  await dialog.getByLabel('Theme', { exact: true }).selectOption('light')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await dialog.getByRole('button', { name: 'Typing & shortcuts' }).click()
   await dialog.getByRole('switch', { name: 'Send with ⌘ Return' }).click()

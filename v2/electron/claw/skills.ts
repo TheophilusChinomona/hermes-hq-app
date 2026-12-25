@@ -1,4 +1,5 @@
 import { record, string } from '../../src/shared/identity'
+import type { ClawRow } from '../../src/shared/clawTools'
 import {
   at,
   label,
@@ -7,7 +8,10 @@ import {
   pick,
   pretty,
   rows,
+  safe,
   secretField,
+  sentence,
+  some,
   strings,
   text,
   textField,
@@ -40,13 +44,18 @@ function hubUpdate(p: Page, slug?: string) {
     { danger: true, timeout: 95000 },
   )
 }
+const stage = (s: Data): ClawRow['status'] =>
+  s.disabled ? { label: 'Off' }
+    : s.eligible === false ? { label: 'Missing requirements', tone: 'wait' }
+    : { label: 'Ready', tone: 'good' }
 const state = (s: Data) =>
   parts(
-    s.disabled ? 'Disabled' : s.eligible === false ? 'Missing requirements' : 'Ready',
     s.blockedByAllowlist ? 'Blocked by allowlist' : '',
     s.blockedByAgentFilter ? 'Blocked for this agent' : '',
     s.platformIncompatible ? 'Incompatible platform' : '',
   )
+// Where a skill came from, without the gateway’s own name in front.
+const from = (s: Data) => sentence(text(s.source).replace(/^openclaw-/, ''))
 function installed(key: string, title: string) {
   return screen(title, async (p) => {
     const data = await p.call('skills.status', agent(p))
@@ -62,9 +71,9 @@ function installed(key: string, title: string) {
       (item) => label(item, 'slug', 'requestedSlug') === (slug || key),
     )
     p.group('Skill', [
-      row(
+      { ...row(
         name,
-        parts(state(s), s.source, s.description, hub.installedVersion, s.primaryEnv),
+        parts(state(s), from(s), s.description, hub.installedVersion, s.primaryEnv),
         p.operation(
           s.disabled ? 'Enable skill' : 'Disable skill',
           'skills.update',
@@ -75,7 +84,7 @@ function installed(key: string, title: string) {
         ),
         !!slug && hubUpdate(p, slug),
         !!s.homepage && openLink(p, text(s.homepage), 'skills.status', 'write', 'Open homepage'),
-      ),
+      ), status: stage(s) },
       !!verdict &&
         row(
           'Security review',
@@ -352,7 +361,7 @@ export async function skillManager(p: Page) {
             text(at(curator, 'counts', 'active') ?? 0) + ' active',
             text(at(curator, 'counts', 'stale') ?? 0) + ' stale',
             text(at(curator, 'counts', 'archived') ?? 0) + ' archived',
-            rows(curator.overlaps).length + ' overlaps',
+            some(rows(curator.overlaps).length, 'overlap'),
           ),
         ),
       ])
@@ -361,11 +370,11 @@ export async function skillManager(p: Page) {
     'Installed skills',
     skills.map((s) => {
       const name = label(s, 'name', 'skillKey')
-      return row(
+      return { ...row(
         name,
-        parts(state(s), s.source, s.description),
+        parts(state(s), from(s), s.description),
         p.link('Manage ' + name, installed(skillKey(s), name)),
-      )
+      ), ...(s.emoji ? { emoji: safe(s.emoji, 8) } : {}), status: stage(s) }
     }),
   )
 }

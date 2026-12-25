@@ -3,6 +3,7 @@ import { maxKeys, validSize, type ShellSize } from '../../src/shared/shells'
 import type { LiveAction } from '../../src/shared/clawLive'
 import { label, parts, rows, safe, text, type Data } from './fields'
 import { row, screen, type Page } from './page'
+import { terminalSession } from './terminalTabs'
 
 export class TerminalOffset {
   constructor(private offset?: number) {}
@@ -53,13 +54,13 @@ export function quoteUpload(path: string, shell: string, native = false) {
   if (name === 'fish') path = path.replaceAll('\\', '\\\\')
   return "'" + path.replaceAll("'", "'\\''") + "'"
 }
-const title = (d: Data) => label(d, 'title', 'shell', 'sessionId')
+export const title = (d: Data) => label(d, 'title', 'shell', 'sessionId')
 const stamp = (d: Data) =>
   JSON.stringify([d.sessionId, d.title, d.shell, d.owner, d.agentId, d.attached, d.startedAt, d.createdAt])
-async function list(p: Page) {
+export async function list(p: Page) {
   return rows((await p.call('terminal.list', {}, 'admin')).sessions).filter((d) => !!text(d.sessionId))
 }
-async function verify(p: Page, d: Data) {
+export async function verify(p: Page, d: Data) {
   const matches = (await list(p)).filter((t) => t.sessionId === d.sessionId)
   if (matches.length !== 1 || stamp(d) !== stamp(matches[0]))
     throw Error('Terminal ownership changed. Refresh before taking control.')
@@ -67,13 +68,17 @@ async function verify(p: Page, d: Data) {
 function session(info: Data) {
   return screen('Terminal', (p) => terminalSession(p, info))
 }
-export function terminalSession(p: Page, info: Data) {
+// One shell on a live page. Several can be open at once, each with its own replay and input order.
+export function shellStream(p: Page, info: Data) {
   p.assert('terminal.attach', 'admin')
   const sessionId = text(info.sessionId)
   if (!sessionId || !p.wire.listen) throw Error('The gateway does not support live terminals.')
+  const send = (data: import('../../src/shared/clawLive').LiveData) => p.send(data, sessionId)
   const upload = p.can('terminal.upload', 'admin') && !!p.host.terminalFiles
+  let attempts = 0
   let connected = false,
     ended = false,
+    lost = false,
     attaching = false,
     sending = false,
     uploading = false
@@ -85,7 +90,7 @@ export function terminalSession(p: Page, info: Data) {
     delivered = 0,
     inFlight = 0
   const status = (phase: 'connecting' | 'connected' | 'stopped' | 'ended', message: string, reset = false) =>
-    p.send({ kind: 'status', phase, message, reset })
+    send({ kind: 'status', phase, message, reset })
   const output = (data: string) => {
     if (!data) return
     const bytes = new TextEncoder().encode(data)
@@ -94,7 +99,7 @@ export function terminalSession(p: Page, info: Data) {
       stop('Output is too fast. Reconnect to replay the terminal.')
       return
     }
-    p.send({ kind: 'output', data: bytes })
+    send({ kind: 'output', data: bytes })
   }
   function stop(message: string, exited = false) {
     connected = false
@@ -109,7 +114,10 @@ export function terminalSession(p: Page, info: Data) {
     if (attaching) {
       waiting += content.length
       if (waiting > 2048 * 1024 || buffered.length >= 2048) {
-        stop('Too much output arrived during replay. Reopen this terminal.', true)
+        // Give up on this attempt. Reconnect asks for a fresh replay.
+        attempts++
+        attaching = false
+        stop('Too much output arrived during replay. Reconnect to try again.')
         return
       }
       buffered.push(payload)
@@ -129,6 +137,7 @@ export function terminalSession(p: Page, info: Data) {
     if (label(d, 'sessionId', 'id') !== sessionId) return
     if (name === 'terminal.data') receive(d)
     if (name === 'terminal.exit') {
+      lost = d.reason === 'detached'
       stop(
         d.reason === 'detached'
           ? 'Another operator took control.'
@@ -142,16 +151,14 @@ export function terminalSession(p: Page, info: Data) {
       )
     }
   })
-  p.signal.addEventListener(
-    'abort',
-    () => {
-      ended = true
-      connected = false
-      buffered = []
-      off()
-    },
-    { once: true },
-  )
+  function drop() {
+    ended = true
+    connected = false
+    buffered = []
+    off()
+    p.signal.removeEventListener('abort', drop)
+  }
+  p.signal.addEventListener('abort', drop, { once: true })
   async function resize() {
     if (!size || !connected || ended || !p.can('terminal.resize', 'admin')) return
     await p.call(
@@ -161,7 +168,6 @@ export function terminalSession(p: Page, info: Data) {
       10000,
     )
   }
-  let attempts = 0
   async function attach() {
     if (ended || attaching) return
     const attempt = ++attempts
@@ -172,7 +178,7 @@ export function terminalSession(p: Page, info: Data) {
     status('connecting', 'Syncing terminal…')
     try {
       const result = await p.call('terminal.attach', { sessionId }, 'admin', 15000)
-      if (ended) return
+      if (ended || attempts !== attempt) return
       if (result.sessionId && result.sessionId !== sessionId) throw Error('The terminal changed.')
       shell = text(result.shell) || shell
       offset = new TerminalOffset(typeof result.seq === 'number' ? result.seq : undefined)
@@ -269,7 +275,7 @@ export function terminalSession(p: Page, info: Data) {
             paths.push(quoteUpload(string(response.path), shell, response.uploadPathStyle === 'native'))
           }
           assertReady()
-          if (paths.length) p.send({ kind: 'paths', value: paths.join(' ') })
+          if (paths.length) send({ kind: 'paths', value: paths.join(' ') })
         } finally {
           uploading = false
         }
@@ -279,17 +285,22 @@ export function terminalSession(p: Page, info: Data) {
         throw Error('Choose a terminal action.')
     }
   }
-  p.bind({
-    view: {
-      kind: 'terminal',
-      name: safe(title(info)),
-      detail: safe(parts(info.shell, info.cwd, info.owner)),
-      upload,
-    },
+  return {
     handle,
-  })
+    drop,
+    upload,
+    ended: () => ended,
+    // Another operator holds it now, so connecting again has to ask.
+    lost: () => lost,
+  }
 }
 
+export async function openShell(p: Page) {
+  const result = await p.call('terminal.open', { cols: 80, rows: 24 }, 'admin')
+  if (!text(result.sessionId))
+    throw Error('The gateway did not return a terminal session. Refresh before creating another.')
+  return result
+}
 export async function terminals(p: Page) {
   if (!p.can('terminal.attach', 'admin') || !p.can('terminal.input', 'admin')) {
     p.group('Terminal', [
@@ -303,12 +314,7 @@ export async function terminals(p: Page) {
     'terminal.open',
     [],
     'Open a shell on this gateway. Commands run with its account permissions.',
-    async () => {
-      const result = await p.call('terminal.open', { cols: 80, rows: 24 }, 'admin')
-      if (!text(result.sessionId))
-        throw Error('The gateway did not return a terminal session. Refresh before creating another.')
-      return { notice: 'Terminal opened.', next: session(result) }
-    },
+    async () => ({ notice: 'Terminal opened.', next: session(await openShell(p)) }),
     { sensitive: true },
   )
   if (create)

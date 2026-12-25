@@ -1,6 +1,8 @@
 import { uiText } from '../shared/localization'
-import { useLayoutEffect, useRef, Fragment } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, Fragment } from 'react'
 import {
+  ArrowDown,
+  ArrowUp,
   Bot,
   CalendarDays,
   CheckCheck,
@@ -8,17 +10,20 @@ import {
   List,
   ListChecks,
   Plus,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Target,
   type LucideIcon,
 } from 'lucide-react'
-import { ViewMenu, type Action } from './ui'
+import { favoriteAction } from './favoriteAction'
+import { keyboardContext, Menu, menuGroups, ViewMenu, type Action, type MenuPoint } from './ui'
 import { swatches } from '../shared/types'
 import { workIcons } from './WorkSymbols'
 import { taskTones } from '../icons/catalog'
 import type { TaskList } from '../shared/tasks'
-import type { TaskView } from '../shared/taskViews'
+import type { Calendar } from '../shared/taskSchedule'
+import { taskCounts, type TaskView } from '../shared/taskViews'
 
 const views: [Exclude<TaskView, `list:${string}`>, string, LucideIcon][] = [
   ['today', 'Today', Sun],
@@ -36,6 +41,7 @@ export function viewTitle(view: TaskView) {
 
 export function TaskNavigation({
   list,
+  dates,
   heading,
   active,
   busy,
@@ -43,8 +49,11 @@ export function TaskNavigation({
   switchView,
   launch,
   newList,
+  editList,
+  moveList,
 }: {
   list: TaskList
+  dates: Calendar
   heading?: string
   active?: TaskView
   busy: boolean
@@ -52,7 +61,11 @@ export function TaskNavigation({
   switchView: (view: TaskView) => void
   launch: (panel: 'goals' | 'suggestions') => void
   newList?: () => void
+  /** Missing on a read-only gateway. */
+  editList?: (id: string) => void
+  moveList?: (id: string, by: number) => void
 }) {
+  const [menu, show] = useState<{ id: string; at: MenuPoint }>()
   const nav = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const rail = nav.current
@@ -65,6 +78,7 @@ export function TaskNavigation({
       rail.scrollTop = button.offsetTop - 8
   }, [active, list.sections, heading])
 
+  const main = useMemo(() => taskCounts(list, dates), [list, dates])
   const counts = new Map<string, number>()
   for (const task of list.tasks) {
     if (task.section && task.status !== 'done') counts.set(task.section, (counts.get(task.section) || 0) + 1)
@@ -103,6 +117,7 @@ export function TaskNavigation({
     planning.push({
       key: 'goals',
       label: uiText("Goals"),
+      hint: main.goals ? String(main.goals) : undefined,
       leading: <Target size={17} data-hq-tone={taskTones.goals} />,
       disabled: pending,
       action: () => launch('goals'),
@@ -120,7 +135,7 @@ export function TaskNavigation({
     {
       title: '',
       items: views.map(([key, label, Icon]) =>
-        item(key, label, <Icon size={17} data-hq-tone={taskTones[key]} />),
+        item(key, label, <Icon size={17} data-hq-tone={taskTones[key]} />, key in main ? main[key as keyof typeof main] : 0),
       ),
     },
     { title: 'My lists', items: lists },
@@ -132,6 +147,8 @@ export function TaskNavigation({
     )
     return <ViewMenu as="span" label={uiText("Task views")} title={heading} items={items} />
   }
+  const position = list.sections?.findIndex((l) => l.id === menu?.id) ?? -1
+  const chosen = list.sections?.[position]
   return (
     <div className="tasks-views" ref={nav} role="group" aria-label={uiText("Task views")}>
       {groups.map(({ title, items }) => (
@@ -145,7 +162,13 @@ export function TaskNavigation({
               aria-pressed={checked}
               className={key === 'new' ? 'new-task-list' : undefined}
               disabled={disabled}
+              aria-description={hint && uiText("%@ open").replace('%@', hint)}
               onClick={action}
+              onKeyDown={key.startsWith('list:') ? keyboardContext : undefined}
+              onContextMenu={key.startsWith('list:') ? (e) => {
+                e.preventDefault()
+                show({ id: key.slice(5), at: { x: e.clientX, y: e.clientY } })
+              } : undefined}
             >
               {leading}
               <span className="ellipsis">{label}</span>
@@ -154,6 +177,15 @@ export function TaskNavigation({
           ))}
         </Fragment>
       ))}
+      {menu && chosen && <Menu at={menu.at} close={() => show(undefined)} items={menuGroups(
+        editList ? [{ label: uiText("Edit List…"), icon: SlidersHorizontal, disabled: pending, action: () => editList(chosen.id) }] : [],
+        [favoriteAction({ kind: 'tasks', view: `list:${chosen.id}`, name: chosen.name })],
+        moveList ? [
+          ...(position > 0 ? [{ label: uiText("Move Up"), icon: ArrowUp, disabled: pending, action: () => moveList(chosen.id, -1) }] : []),
+          ...(position < list.sections!.length - 1
+            ? [{ label: uiText("Move Down"), icon: ArrowDown, disabled: pending, action: () => moveList(chosen.id, 1) }] : []),
+        ] : [],
+      )} />}
     </div>
   )
 }

@@ -259,7 +259,7 @@ export async function skillLibrary(p: Page, scope = 'all', sessionKey = '') {
   p.group('Skill library', [
     row(
       scope === 'all' ? 'All skills' : scope === 'mine' ? 'My skills' : 'Team skills',
-      parts(title, data.defaultSelectionNotice),
+      parts(title, data.defaultSelectionNotice) || 'Skills people on this gateway wrote or installed.',
       selection(p, choices, scope, sessionKey),
       canMake(p),
     ),

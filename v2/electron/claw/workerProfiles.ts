@@ -142,11 +142,12 @@ export function profileSettings(
       const orphaned = Object.keys(defaults).filter((k) => defaults[k] === id)
       const edit = isConfigured && profileEditor(p, base, profiles, id)
       return row(
-        parts(live ? label(live, 'label', 'name') : '', id),
+        (live && label(live, 'label', 'name')) || id,
         parts(
+          live && label(live, 'label', 'name') ? id : '',
           profile.provider,
           at(profile, 'settings', 'class'),
-          live ? (live.readyWorkers ?? 0) + ' ready' : 'Unavailable on gateway',
+          live ? (live.readyWorkers ? live.readyWorkers + ' ready' : 'None ready') : 'Unavailable on gateway',
           !isConfigured ? 'Managed by gateway' : '',
         ),
         ...(live ? actions(id) : []),

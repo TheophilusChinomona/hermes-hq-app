@@ -12,6 +12,10 @@
 .rich-toolbar>span,.empty-table{color:var(--muted);font-size:var(--type-control)}
 .rich-toolbar input{min-width:110px;flex:1}
 .rich-toolbar .secondary[aria-pressed=true]{background:var(--text);color:var(--surface)}
+.working-grid td[data-linked] button > span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .working-grid{--row-gutter:48px;flex:1;min-height:0;overflow:auto;border-block:1px solid var(--line)}
 .working-grid table{border-spacing:0;width:100%;font-size:var(--type-body);text-align:start}
 .working-grid th,.working-grid td{padding:0;border-block-end:1px solid var(--line);text-align:start}

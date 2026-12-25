@@ -11,6 +11,10 @@ export type ArtifactSource={profile:string;sid:string;title:string;time:number}
 export type ArtifactRecord=ArtifactSource&{file:Attachment;count:number;author:string;link?:boolean}
 export type ArtifactResult={profile:string;items:ArtifactRecord[];scanned:number;failed:number;cached:boolean;warning?:string}
 export type ArtifactQuery={profile:string;cacheOnly?:boolean;force?:boolean}
+// What the Files list can show before anyone opens a file. A picture that is gone says so.
+export type ArtifactThumbnail={type:'image'|'page'|'missing';data:string}
+export const picturePreview=(path:string)=>/\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(path)
+export const pagePreview=(path:string)=>/\.html?$/i.test(path)
 export const artifactID=(profile:string,path:string)=>JSON.stringify([profile,path])
 export const artifactKey=(ref:ArtifactRef)=>JSON.stringify([ref.profile,ref.sid,ref.path])
 

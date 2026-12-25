@@ -1,7 +1,8 @@
 import { publicRepository } from '../src/shared/projectRequests'
 import { record, string } from '../src/shared/identity'
+import { checksOf, readPullStatus, sizeOf } from '../src/shared/pullStatus'
 import type { Ops } from '../src/shared/types'
-import type { GatewayHttp } from './gatewayHttp'
+import { GatewayHttpError, unreadableResponse, type GatewayHttp } from './gatewayHttp'
 
 const root = '/api/plugins/hermes-hq-push/sessions/'
 const identifier = (s: string) =>
@@ -58,7 +59,29 @@ function facts(value: unknown) {
         ]
       })
     : []
+  // The iPhone's file rows: the counts, or why there is no diff to show.
+  const amount = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0)
+  const changes = (Array.isArray(item.files) ? item.files.slice(0, 50) : []).flatMap((raw) => {
+    const { path, additions, deletions, binary, patch, patch_cut } = record(raw)
+    if (!identifier(string(path))) return []
+    return [
+      {
+        path: string(path),
+        ...(binary === true
+          ? { note: 'binary' as const }
+          : {
+              counts: '+' + amount(additions) + ' −' + amount(deletions),
+              ...(!patch && patch_cut === true && { note: 'large' as const }),
+            }),
+      },
+    ]
+  })
+  const tally = checksOf(item.checks),
+    size = sizeOf(item.size)
   return {
+    ...(tally && { tally }),
+    changes,
+    more: changes.length && size ? Math.max(0, size.files - changes.length) : 0,
     patches,
     failed: checks.state === 'failed',
     number:
@@ -120,16 +143,26 @@ export async function reviewProject(
     profile,
     path: root + 'pr-status',
     method: 'POST',
-    body: { sessions: [{ profile, id: q.id }], fresh: true, detail: true },
+    body: { sessions: [{ profile, id: q.id }], fresh: true, ...(q.brief !== true && { detail: true }) },
   })
   const match =
     Array.isArray(result.sessions) &&
     result.sessions.find((r) => record(r).profile === profile && record(r).id === q.id)
   if (!match) throw Error('The gateway did not return this chat’s review status.')
   const item = record(match)
+  const items = (Array.isArray(item.items) && item.items.length ? item.items : [item]).slice(0, 25)
+  const leadIndex = items.findIndex((entry) => {
+    const { number, branch, repo } = record(entry)
+    return item.number
+      ? number === item.number
+      : !number && !!item.branch && branch === item.branch && repo === item.repo
+  })
+  const { state, number } = facts(item)
   return {
+    lead: { state, number },
     manual: item.manual === true,
-    items: (Array.isArray(item.items) && item.items.length ? item.items : [item]).slice(0, 25).map(facts),
+    items: items.map(facts),
+    ...(leadIndex > 0 && { leadIndex }),
   }
 }
 export async function updateProjectReview(service: GatewayHttp, q: Ops['projectReviewChange'][0]) {
@@ -200,4 +233,90 @@ export async function mergedChats(http: GatewayHttp, { profile, ids }: Ops['merg
       ? [row.id]
       : []
   })
+}
+
+const missingRoute = (error: unknown) => error instanceof GatewayHttpError && error.status === 404
+
+// The mark of each chat listed on a coding project. A chat the add-on leaves out stays out of the answer.
+export async function chatPulls(
+  http: GatewayHttp,
+  { profile, ids, fresh }: Ops['chatPulls'][0],
+): Promise<Ops['chatPulls'][1]> {
+  if (!Array.isArray(ids) || ids.length > 32 || ids.some((id) => !identifier(id)))
+    throw Error('Choose up to 32 saved project chats.')
+  if (!ids.length) return { supported: true, chats: {} }
+  let response: Record<string, unknown>
+  try {
+    response = await http({
+      profile,
+      path: root + 'pr-status',
+      method: 'POST',
+      // Asking GitHub again is only for a few chats at a time.
+      body: {
+        sessions: ids.map((id) => ({ profile, id })),
+        ...(fresh === true && ids.length <= 4 && { fresh: true }),
+      },
+    })
+  } catch (error) {
+    if (missingRoute(error)) return { supported: false }
+    throw error
+  }
+  if (!Array.isArray(response.sessions)) throw Error('Pull request status is unavailable.')
+  const wanted = new Set(ids)
+  return {
+    supported: true,
+    chats: Object.fromEntries(
+      response.sessions.flatMap((value) => {
+        const row = record(value),
+          id = string(row.id)
+        return row.profile === profile && wanted.has(id) ? [[id, readPullStatus(row)]] : []
+      }),
+    ),
+  }
+}
+
+async function linkedRepositories(http: GatewayHttp, profile: string) {
+  try {
+    const { repos } = await http({ profile, path: root + 'pr-repos' })
+    return Array.isArray(repos) ? repos.map(record) : undefined
+  } catch (error) {
+    // An older gateway answers an unknown address with its own web page.
+    if (missingRoute(error) || (error instanceof GatewayHttpError && error.message === unreadableResponse))
+      return undefined
+    throw error
+  }
+}
+export async function projectRepository(
+  http: GatewayHttp,
+  { profile, project }: Ops['projectRepository'][0],
+): Promise<Ops['projectRepository'][1]> {
+  if (!identifier(project)) throw Error('Choose a project folder.')
+  const repos = await linkedRepositories(http, profile)
+  if (!repos) return { supported: false }
+  const linked = string(repos.find((repo) => repo.project === project)?.path)
+  return { supported: true, ...(linked && { linked }) }
+}
+
+// Turning on Coding project links the project's own folder, as the iPhone does. Nothing is linked twice.
+export async function linkProjectFolder(
+  http: GatewayHttp,
+  { profile, project }: Ops['projectAutoLink'][0],
+): Promise<Ops['projectAutoLink'][1]> {
+  if (!folder(project)) throw Error('Choose a project folder.')
+  const repos = await linkedRepositories(http, profile)
+  if (!repos) return 'unsupported'
+  if (repos.some((repo) => repo.project === project)) return 'linked'
+  try {
+    const result = await http({
+      profile,
+      path: root + 'pr-repos',
+      method: 'PUT',
+      body: { path: project, project, public_repo: null },
+    })
+    if (record(result.repo).project !== project) throw Error('Refresh to verify the repository link.')
+    return 'linked'
+  } catch (error) {
+    if (error instanceof GatewayHttpError && error.status === 422) return 'notRepository'
+    throw error
+  }
 }

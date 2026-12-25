@@ -167,6 +167,28 @@ test('sign-in checks secure storage before redeeming a setup code or replacing a
   assert.deepEqual(readFileSync(file), before)
 })
 
+test('an unencrypted private gateway needs consent before anything is sent, and only once', async (t) => {
+  const { open } = vault(t)
+  const app = open()
+  const signIn = new OpenClawSignIn()
+  const seen: string[] = []
+  t.mock.method(OpenClawTransport.prototype, 'connect', async function (this: OpenClawTransport) {
+    seen.push('connect')
+    throw Error('Unreachable')
+  })
+  const signal = new AbortController().signal
+  const input = { address: 'ws://192.168.0.2:18789', method: 'token' as const, secret: 'fictional-token', name: 'Studio' }
+  await assert.rejects(signIn.connect(app, input, signal), /unencrypted/)
+  assert.deepEqual(seen, [])
+  await assert.rejects(signIn.connect(app, { ...input, cleartext: true }, signal), /Unreachable/)
+  await assert.rejects(signIn.connect(app, { ...input, address: 'ws://studio.example.com', cleartext: true }, signal), /wss:/)
+  assert.equal(seen.length, 1)
+  // Signing in again to the saved address was accepted before.
+  const gateway = app.addOpenClaw(openClawAddress(input.address), device(), 'Studio')
+  await assert.rejects(signIn.connect(app, { ...input, gateway }, signal), /Unreachable/)
+  assert.equal(open().list().gateways[0].base, 'ws://192.168.0.2:18789/')
+})
+
 test('legacy overrides cannot shadow gateway identity or survive a local edit',async t=>{
   const {root,cipher}=vault(t)
   const path=join(root,'bot-appearance.bin')
@@ -422,4 +444,28 @@ test('OpenClaw pairing envelopes, copied messages and links keep the encoded end
   await assert.rejects(new OpenClawSignIn().connect(open(), {
     name: 'Sample', address: 'wss://claw.example.org', method: 'setup', secret: envelope, management: true,
   }, new AbortController().signal), /chat access only/)
+})
+
+test('an OpenClaw gateway keeps its Cloudflare Access token through rotation, reauthentication and renaming', async (t) => {
+  const { open, file } = vault(t)
+  const app = open()
+  const access = { client: 'fixture-client', secret: 'fixture-secret' }
+  const first = device()
+  const id = app.addOpenClaw(base, first, 'Studio', undefined, false, access)
+  const row = () => app.list().gateways.find((g) => g.id === id)!
+  assert.equal(row().access, true)
+  app.rotateOpenClaw(id, app.openClaw(id), { ...first, deviceToken: 'next' })
+  app.rename(id, 'Workshop')
+  assert.deepEqual([open().openClaw(id).access, open().openClaw(id).device.deviceToken], [access, 'next'])
+  // Only the client ID changes. The saved secret stays, and is never read back by a window.
+  await app.setAccess(id, { client: 'other-client' })
+  assert.deepEqual(app.access(id), { client: 'other-client', secret: 'fixture-secret' })
+  assert(!JSON.stringify(app.list()).includes('fixture-secret') && !readFileSync(file).includes('fixture-secret'))
+  await app.setAccess(id, null)
+  assert.equal(row().access, undefined)
+  await assert.rejects(app.setAccess(id, { client: 'half' }), /client ID and secret/)
+  const plain = app.addOpenClaw('ws://192.168.1.20:18789/', device(), 'Home')
+  assert.throws(() => app.addOpenClaw('ws://192.168.1.21:18789/', device(), 'Home', undefined, false, access), /Incomplete/)
+  await assert.rejects(app.setAccess(plain, access), /doesn’t use/)
+  assert(openClawOperations.has('gatewayAccess'))
 })

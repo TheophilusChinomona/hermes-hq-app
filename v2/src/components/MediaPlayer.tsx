@@ -1,9 +1,11 @@
 import { uiText } from '../shared/localization'
+import { errorWords } from '../shared/errorWords'
 import {useEffect,useRef,useState} from 'react'
 import {ExternalLink,Film} from 'lucide-react'
 import {errorText} from '../shared/identity'
 import type {Attachment,FilePreview} from '../shared/types'
 import {modal} from '../store'
+import {AudioPlayer} from './AudioPlayer'
 
 export function releasePreview(preview?:FilePreview) {
   if(preview?.sourceId)void window.hq.call('fileRelease',{token:preview.sourceId}).catch(()=>{})
@@ -40,6 +42,24 @@ export function VideoThumb({file}:{file:Attachment}){
   return <span className="video-thumb">{image && image===frames.get(file)?<img alt="" src={image}/>:<Film size={21}/>}</span>
 }
 
+// One chat video plays at a time, and it stops when a full player starts.
+let alone:WeakRef<HTMLVideoElement>|undefined
+export function playAlone(video:HTMLVideoElement){
+  const last=alone?.deref()
+  if(last&&last!==video)last.pause()
+  alone=new WeakRef(video)
+}
+// The full player picks up where the same video was playing in its reply.
+const places=new WeakMap<Attachment,number>()
+export function resumeVideo(file:Attachment,position:number){places.set(file,position)}
+function resume(video:HTMLVideoElement,file:Attachment){
+  const position=places.get(file)
+  if(position===undefined)return
+  places.delete(file)
+  video.currentTime=position
+  void video.play().catch(()=>{})
+}
+
 export function MediaPlayer({file,preview,onDetach}:{file:Attachment;preview:FilePreview;onDetach?:()=>void}){
   const ref=useRef<HTMLMediaElement|null>(null)
   const [error,fail]=useState('')
@@ -64,8 +84,8 @@ export function MediaPlayer({file,preview,onDetach}:{file:Attachment;preview:Fil
   const shared={controls:true,crossOrigin:preview.ticket?'anonymous' as const:undefined,src:preview.data,ref:(element:HTMLMediaElement|null)=>{ref.current=element},
     onError:()=>fail('This recording could not be played. Check the file or try a different format.')}
   return <div className="recording-preview">
-    {preview.type==='video'?<video {...shared} playsInline onLoadedData={e=>frame(e.currentTarget,file)}/>:<audio {...shared}/>}
-    {error?<p role="alert">{error}</p>:preview.ticket&&<button className="secondary" disabled={busy} onClick={()=>void detach()}>
+    {preview.type==='video'?<video {...shared} playsInline onLoadedMetadata={e=>resume(e.currentTarget,file)} onPlay={e=>playAlone(e.currentTarget)} onLoadedData={e=>frame(e.currentTarget,file)}/>:<AudioPlayer preview={preview} player={element=>{ref.current=element}}/>}
+    {error?<p role="alert">{errorWords(error)}</p>:preview.ticket&&<button className="secondary" disabled={busy} onClick={()=>void detach()}>
       <ExternalLink size={15}/>{uiText("Open in separate window")}</button>}
   </div>
 }

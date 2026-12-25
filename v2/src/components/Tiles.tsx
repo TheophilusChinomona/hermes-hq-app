@@ -1,7 +1,8 @@
 import { uiText } from '../shared/localization'
+import { onReturn, useFirstMatch } from './useFirstMatch'
 import { PageActionField } from './PageActionField'
 import { placeTone } from '../icons/catalog'
-import {useEffect,useLayoutEffect,useRef,useState, type MouseEvent} from 'react'
+import {useEffect,useEffectEvent,useLayoutEffect,useRef,useState, type MouseEvent} from 'react'
 import {
   ArrowLeft,
   Undo2,
@@ -18,6 +19,9 @@ import {
   Code,
   CircleDollarSign,
   Copy,
+  FolderOpen,
+  Link,
+  Share,
   History,
   Sparkles,
   type LucideIcon,
@@ -27,6 +31,7 @@ import {
   EyeOff,
   LayoutDashboard,
   MessageCircle,
+  Monitor,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -38,16 +43,27 @@ import {
 import { errorText } from '../shared/identity'
 import { tileName, tileOwner, tilePage, tileSource, webLink, type Tile, type TileBoard, type TileChange, type TilePage } from '../shared/tiles'
 import type { Bot } from '../shared/types'
-import {set,guardWorkspace, navigate, pref, selectBot, toast, useHQ } from '../store'
+import {set,guardWorkspace, navigate, pref, selectBot, toast, useHQ, openOutside } from '../store'
 import {openTileWindow} from './TileMonitor'
 import {TileGrid,positionChange} from './TileGrid'
 import { Button, Dialog, Feedback, Menu, ViewMenu, anchor, keyboardContext, type Action, type MenuPoint } from './ui'
 import { useTileBoard } from './tileData'
+import { favoriteAction } from './favoriteAction'
 import { TileEditor, type TileForm } from './TileEditor'
 import { TilePreview } from './TilePreview'
+import { useTileMakers } from '../tileMakers'
 import { TileRequests } from './TileRequests'
+import { workingOn } from './TileMaking'
 import { TileUpdates, type UpdateTarget } from './TileUpdates'
+import { AddToDesktop } from './AddToDesktop'
+import { prepareWidget } from '../tileWidgets'
 import { TileVersions } from './TileVersions'
+import { keptEvent } from '../tileVersions'
+import { openPin } from './ArtifactPins'
+import { shareAttachment } from './linkMenu'
+import { attachmentOf } from '../shared/messages'
+import { followVersion } from '../tileMakers'
+import { copy } from './ui'
 import './tiles.css'
 const icons: Record<string, LucideIcon> = {
   'rectangle.3.group': LayoutDashboard,
@@ -70,6 +86,9 @@ function PageIcon({ symbol }: { symbol?: string }) {
 }
 
 type Props = { bot: Bot; protect: (kind?: string) => void }
+/** Only a dashboard page has a tile view of its own. Every other file opens in the full viewer. */
+const isPage = (pin: Tile) => /\.(?:html?|tile\.json)$/i.test(pin.value)
+
 type Options = { at: MenuPoint; button: HTMLButtonElement; items: Action[] }
 
 export function Tiles({ bot, protect }: Props) {
@@ -84,12 +103,17 @@ export function Tiles({ bot, protect }: Props) {
   const view=layout==='cards'||layout==='list'?layout:'grid'
   const names=appearance['hq.artifactPins.gridNames']!==false
   const [query, search] = useState('')
+  const [scope, onlyBot] = useState('')
   const [finding, setFinding] = useState(false)
   const [description, describe] = useState('')
   const searching = readOnly || finding
+  const workspace = useRef<HTMLDivElement>(null)
+  const openFirst = useFirstMatch(workspace, query, '.tile-open')
   const [editing, setEditing] = useState(false)
   const [panel, open] = useState<TileForm>()
   const [versions, history] = useState<Tile>()
+  const [placing, place] = useState<Tile>()
+  const widgets = useHQ(s => !!s.host?.tileWidgets)
   const [updates, schedule] = useState<UpdateTarget>()
   const [revision, bump] = useState(0)
   const [preview, inspect] = useState<Tile>()
@@ -113,6 +137,14 @@ export function Tiles({ bot, protect }: Props) {
   useEffect(() => {
     if (resource.value) bump((r) => r + 1)
   }, [resource.value])
+  useEffect(() => {
+    // Keeping a version updates the pin's number, so the next edit needs the new board.
+    document.addEventListener(keptEvent, resource.reload)
+    return () => document.removeEventListener(keptEvent, resource.reload)
+  }, [resource.reload])
+  // A Bot pinned or changed a tile by itself while this page is open.
+  const drawn = useTileMakers(s => s.drawn)
+  useEffect(() => { if (drawn) resource.reload() }, [drawn])
   const pages = board?.pages ?? []
   const owner = (pin: Tile) => tileOwner(bots, pin.profile, board)
   const quickTile=useHQ(s=>s.quickTile)
@@ -121,7 +153,8 @@ export function Tiles({ bot, protect }: Props) {
     set({quickTile:undefined})
     const tile=board?.pins.find(p=>p.id===quickTile&&visiblePin(p))
     if(!tile||!owner(tile))return toast('Tile unavailable.')
-    if(tile.kind==='link' || approved.includes(board!.previewKeys[tile.id]))inspect(tile)
+    if(tile.kind!=='link' && !isPage(tile))showTile(tile)
+    else if(tile.kind==='link' || approved.includes(board!.previewKeys[tile.id]))inspect(tile)
     else toast('Enable the preview in Tiles to view this file.')
   },[board,quickTile,resource.error])
   useEffect(() => { if (readOnly) setEditing(false) }, [readOnly])
@@ -142,7 +175,11 @@ export function Tiles({ bot, protect }: Props) {
     observer.observe(selected)
     return () => observer.disconnect()
   }, [page?.id, !!query.trim()])
-  const all = board?.pins.filter(visiblePin) ?? []
+  const kept = board?.pins.filter(visiblePin) ?? []
+  // Only Bots with tiles here are worth choosing. A Bot whose last tile is gone lets go of the filter.
+  const scopes = [...new Map(kept.map((pin) => [pin.profile, owner(pin)?.name ?? pin.profile]))].sort((a, b) => a[1].localeCompare(b[1]))
+  const chosen = scopes.find(([profile]) => profile === scope)
+  const all = chosen ? kept.filter((pin) => pin.profile === scope) : kept
   const q = query.trim().toLocaleLowerCase()
   const pins = all.filter((pin) =>
     q
@@ -215,6 +252,7 @@ export function Tiles({ bot, protect }: Props) {
         const keys=new Set(added.map(p=>JSON.stringify([p.profile,p.value])))
         if(hidden.some(k=>keys.has(k)))pref({hiddenArtifacts:hidden.filter(k=>!keys.has(k))})
         display(added.filter(p=>p.kind!=='link'),true,next)
+        if (change.profile !== scope) onlyBot('')
         go(change.page)
       }
       if(change.action==='unpin')display([],false,next)
@@ -237,13 +275,21 @@ export function Tiles({ bot, protect }: Props) {
     if (pin.kind === 'link') {
       const url = webLink(pin.value)
       if (!url) return toast('This web link cannot be opened.')
-      void window.hq.call('external', { url: url.href }).catch(toast)
+      openOutside(url.href)
     } else {
       display([pin], true, board!)
-      inspect(pin)
+      if (isPage(pin)) inspect(pin)
+      else openPin(pin)
     }
   }
-  async function versionSaved(pin: Tile, version: number) {
+  function addToDesktop(pin: Tile) {
+    // Choosing this shows the tile here too. Its page is read either way.
+    display([pin], true, board!)
+    place(pin)
+    void prepareWidget(pin).catch(toast)
+  }
+  async function versionSaved(pin: Tile, version: number, restored?: number) {
+    if (restored) void followVersion(pin.id, restored)
     const current = board?.pins.find(p => p.id === pin.id)
     if (current?.version !== version &&
       await save({ action: 'version', id: pin.id, version, expectedSource: tileSource(pin) })) return
@@ -258,7 +304,7 @@ export function Tiles({ bot, protect }: Props) {
     const button = e.currentTarget
     if (options?.button === button) return menu(undefined)
     const position = pages.indexOf(target)
-    const linked = all.filter((p) => p.jobId && owner(p) && tilePage(pages, p) === target.id)
+    const linked = kept.filter((p) => p.jobId && owner(p) && tilePage(pages, p) === target.id)
     const items: Action[] = [
       { label: uiText("Open dashboard window"), icon: PanelsTopLeft, action: () => void openTileWindow(target.id) },
     ]
@@ -290,16 +336,24 @@ export function Tiles({ bot, protect }: Props) {
     }
     menu({ at: anchor(e), button, items })
   }
+  function changing(id: string): Action | undefined {
+    const req = workingOn(id)
+    if (req) return { label: uiText("Changing…"), icon: Sparkles, disabled: !req.sid,
+      action: () => void selectBot(req.profile, req.sid) }
+  }
   function actions(pin: Tile, index: number): Action[] {
     const html = pin.kind === 'file' && /\.html?$/i.test(pin.value)
     const items:Action[]=[
       ...(pin.kind !== 'link' && board && shown.has(board.previewKeys[pin.id]) ? [
         { label: uiText("Hide preview"), icon: EyeOff, action: () => display([pin], false, board) },
       ] : []),
+      ...(widgets && pin.kind === 'file' && /(?:\.html?|\.tile\.json)$/i.test(pin.value) && owner(pin)
+        ? [{ label: uiText('Add to Desktop…'), icon: Monitor, action: () => addToDesktop(pin) }] : []),
       { label: uiText("Edit tile"), icon: Pencil, action: () => open({ kind: 'edit', pin }) },
       ...(html && owner(pin)
         ? [
-            { label: uiText("Change with Bot"), icon: Sparkles, action: () => open({ kind: 'change', pin }) },
+            // A second change would race the first, so the menu opens the chat that is working on it.
+            changing(pin.id) ?? { label: uiText("Change with Bot"), icon: Sparkles, action: () => open({ kind: 'change', pin }) },
             { label: uiText("Duplicate with Bot"), icon: Copy, action: () => open({ kind: 'duplicate', pin }) },
           ]
         : []),
@@ -322,6 +376,14 @@ export function Tiles({ bot, protect }: Props) {
             },
           ]
         : []),
+      ...(pin.kind === 'link'
+        ? [{ label: uiText('Copy link'), icon: Link, action: () => void copy(pin.value) }]
+        : /^~?\//.test(pin.value)
+          ? [
+              ...(owner(pin) ? [{ label: uiText('Share file…'), icon: Share, action: () => void shareAttachment(attachmentOf(pin.value), pin).catch(toast) }] : []),
+              { label: uiText('Copy path'), icon: Copy, action: () => void copy(pin.value) },
+            ]
+          : []),
       ...(pin.jobId && owner(pin)
         ? [{ label: uiText("Manage jobs"), icon: CalendarClock, action: () => navigate('jobs', pin.profile) }]
         : []),
@@ -345,17 +407,42 @@ export function Tiles({ bot, protect }: Props) {
         action: () => open({ kind: 'unpin', pin }),
       },
     ]
-    return readOnly?items.filter(a=>['Versions','Show in chat','Manage jobs','Hide preview'].includes(a.label)):items
+    // Favorites belong to this person, so a read-only gateway keeps the choice.
+    const favorite=favoriteAction({kind:'tile',pin:pin.id,name:tileName(pin)})
+    const kept = ['Versions', 'Show in chat', 'Manage jobs', 'Hide preview', 'Add to Desktop…', 'Copy link', 'Share file…', 'Copy path'].map(label => uiText(label))
+    if(readOnly)return [...items.filter(a=>kept.includes(a.label)),favorite]
+    const edit=items.findIndex(a=>a.label===uiText("Edit tile"))
+    return items.toSpliced(edit+1,0,favorite)
   }
+
+  const shortcut = useEffectEvent((e: KeyboardEvent) => {
+    if (e.defaultPrevented || !e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || (e.metaKey && e.ctrlKey)) return
+    if (panel || preview || versions || updates || options || document.querySelector('dialog[open],[role="menu"]')) return
+    if (e.code === 'KeyT') {
+      if (busy || readOnly) return
+      e.preventDefault()
+      return addTile()
+    }
+    const at = /^Digit([1-9])$/.exec(e.code)
+    const target = at && pages[Number(at[1]) - 1]
+    if (!target) return
+    e.preventDefault()
+    go(target.id)
+  })
+  useEffect(() => {
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
 
   if (!board || !page) return <Feedback {...resource} />
   return (
     <div
       className="tiles-workspace"
+      ref={workspace}
       onKeyDown={(e) => {
         // Let the innermost dialog handle Escape before the workspace shortcut.
         if (e.key !== 'Escape') return
-        if (panel || preview || versions || updates || options) e.stopPropagation()
+        if (panel || preview || placing || versions || updates || options) e.stopPropagation()
         else if (editing) {
           e.stopPropagation()
           setEditing(false)
@@ -395,6 +482,7 @@ export function Tiles({ bot, protect }: Props) {
             placeholder={uiText("Search all tiles")}
             aria-label={uiText("Search all tiles")}
             onChange={(e) => search(e.target.value)}
+            onKeyDown={onReturn(openFirst)}
           />
           {(finding || query) && <Button label={query ? uiText("Clear search") : 'Close search'} icon={X} plain size={15} onClick={endSearch} />}
         </label>}
@@ -418,7 +506,7 @@ export function Tiles({ bot, protect }: Props) {
           </button>
         )}
         {!editing && (
-          <button className="primary" disabled={busy || readOnly} onClick={addTile}>
+          <button className="primary" title="⌥ ⌘ T" disabled={busy || readOnly} onClick={addTile}>
             <Plus size={16} />
             Add Tile
           </button>
@@ -431,7 +519,7 @@ export function Tiles({ bot, protect }: Props) {
               key={p.id}
               data-tile-page={p.id}
               className="tile-tab"
-              title={p.name}
+              title={p.name + (pages.indexOf(p) < 9 && pages.length > 1 ? ' · ⌥ ⌘ ' + (pages.indexOf(p) + 1) : '')}
               aria-pressed={!q && p.id === page.id}
               onClick={() => go(p.id)}
               onContextMenu={(e) => pageOptions(e, p)}
@@ -463,7 +551,7 @@ export function Tiles({ bot, protect }: Props) {
           <ViewMenu
             as="span"
             label={uiText("Tiles view")}
-            title={view === 'grid' ? uiText("Grid") : view === 'cards' ? uiText("Cards") : uiText("List")}
+            title={(view === 'grid' ? uiText("Grid") : view === 'cards' ? uiText("Cards") : uiText("List")) + (chosen ? ' · ' + chosen[1] : '')}
             items={[
               ...['Grid', 'Cards', 'List'].map((label): Action => ({
                 label,
@@ -477,6 +565,14 @@ export function Tiles({ bot, protect }: Props) {
                 checked: names,
                 divider: true,
                 action: () => pref({ appearance: { ...appearance, 'hq.artifactPins.gridNames': !names } }),
+              }] : []),
+              ...(scopes.length > 1 ? [{
+                label: uiText('Bots'),
+                detail: chosen?.[1] ?? uiText('All Bots'),
+                divider: true,
+                sub: [['', uiText('All Bots')], ...scopes].map(([profile, name]): Action => ({
+                  label: name, choice: 'radio', checked: (chosen?.[0] ?? '') === profile, action: () => onlyBot(profile),
+                })),
               }] : []),
             ]}
           />
@@ -503,12 +599,20 @@ export function Tiles({ bot, protect }: Props) {
       ) : (
         <div role="status" className="library-empty">
           <LayoutDashboard size={30} data-hq-tone={placeTone('tiles')} />
-          <h3>{q ? 'No matching tiles' : 'No tiles yet'}</h3>
+          <h3>{q ? 'No matching tiles' : chosen && kept.some((p) => tilePage(pages, p) === page.id)
+            ? uiText('No tiles for %@').replace('%@', () => chosen[1])
+            : all.length ? uiText('This page is empty') : 'No tiles yet'}</h3>
           <p>
             {q
               ? 'Try a different name or Bot.'
-              : 'Add live data, ask a Bot or choose a file.'}
+              : readOnly ? uiText('This gateway is read-only.') : 'Add live data, ask a Bot or choose a file.'}
           </p>
+          {!q && !chosen && !readOnly && (
+            <button className="secondary" onClick={() => navigate('files', bot.id)}>
+              <FolderOpen size={15} />{uiText('Choose from Files')}
+            </button>
+          )}
+          {!q && chosen && <button className="secondary" onClick={() => onlyBot('')}>{uiText('Show all Bots')}</button>}
           {q && (
             <button className="secondary" onClick={() => search('')}>
               {uiText("Clear search")}
@@ -525,6 +629,7 @@ export function Tiles({ bot, protect }: Props) {
           }}
         />
       )}
+      {placing && <AddToDesktop name={tileName(placing)} close={() => place(undefined)} />}
       {versions && (
         <TileVersions pin={versions} close={() => history(undefined)} refresh={versionSaved} />
       )}
@@ -532,12 +637,23 @@ export function Tiles({ bot, protect }: Props) {
         <TileUpdates target={updates} close={close} protect={protect} save={save} busy={busy} error={error} />
       )}
       {!editing && !panel && <PageActionField page="tiles" query={query}
-        search={text => { search(text); setFinding(!!text) }}
+        search={text => { search(text); setFinding(!!text) }} first={openFirst}
         create={{ label: 'Describe a new tile', text: description, write: describe, limit: 4000, review: addTile }} />}
       {preview && (
-        <Dialog label={tileName(preview)} className="tile-preview" header onClose={() => guardWorkspace(()=>inspect(undefined))}>
+        <Dialog label={tileName(preview)} className="tile-preview" header onClose={() => guardWorkspace(()=>inspect(undefined))}
+          footer={widgets && /(?:\.html?|\.tile\.json)$/i.test(preview.value) && preview.kind === 'file' ? <button className="secondary" onClick={() => guardWorkspace(() => { inspect(undefined); addToDesktop(preview) })}>{uiText('Add to Desktop…')}</button> : undefined}>
           <div className="dialog-body">
-            <TilePreview key={tileSource(preview)} pin={preview} full protect={protect} />
+            <TilePreview key={tileSource(preview)} pin={preview} full protect={protect} menu={(e) => {
+              const pin = board.pins.find((p) => p.id === preview.id)
+              if (!pin) return toast(uiText('Tile unavailable.'))
+              const at = anchor(e, false, true)
+              const own = [uiText('Edit tile'), uiText('Remove tile'), uiText('Move earlier'), uiText('Move later')]
+              // The page's own places come after the opened tile, so it closes first.
+              return { at, items: actions(pin, 0).filter((a) => !own.includes(a.label)).map((a) => ({
+                ...a, action: a.action && (() => [uiText('Copy link'), uiText('Copy path'), uiText('Share file…')].includes(a.label)
+                  ? a.action!() : guardWorkspace(() => { inspect(undefined); a.action!() })),
+              })) }
+            }} />
           </div>
         </Dialog>
       )}
