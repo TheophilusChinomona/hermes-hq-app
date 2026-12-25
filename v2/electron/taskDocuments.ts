@@ -1,9 +1,9 @@
-import { constants } from 'node:fs'
-import { open, realpath } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { taskLink, normalizeTaskList, type TaskDocumentInput, type TaskList } from '../src/shared/tasks'
 import type { FilePreview } from '../src/shared/types'
 import type { Files } from './files'
+import { openPlain } from './plainOpen'
 
 type Target = { profile: string; id: string; rev: number }
 export type StoreDocument = Target &
@@ -51,7 +51,7 @@ export function taskDocuments(host: DocumentHost) {
         if (!picked && action === 'shared') throw Error('Choose a task attachment.')
         if (!picked) return {}
         check()
-        const file = await open(picked, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        const file = await openPlain(picked)
         try {
           const before = await file.stat()
           if (!before.isFile() || !before.size || before.size > limit)

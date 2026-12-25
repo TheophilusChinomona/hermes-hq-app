@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { gateway, openStudio, sid, intro } from './support/open-claw'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
@@ -243,7 +244,7 @@ test('OpenClaw pairs in HQ, streams into the selected chat and keeps each gatewa
     const address = dialog.getByLabel('Gateway address')
     await expect(address).toBeFocused()
     await resize(520, 500)
-    await button(page, 'Use this Mac · port 18789').click()
+    await button(page, here('Use this Mac · port 18789')).click()
     await expect(address).toHaveValue('ws://127.0.0.1:18789')
     await button(page, 'Password').click()
     await expect(dialog.getByLabel('Gateway password')).toBeFocused()
@@ -462,9 +463,11 @@ test.describe('OpenClaw in a fresh HQ window', () => {
       })
       await remote.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
       await expect(remote.locator('.chat-title')).toContainText('Nova')
-      const tabs = await remote.evaluate(() => window.hq.call('gatewayTabs', {}))
-      expect(tabs.gateways.map((g) => g.id)).toContain(tabs.id)
-      expect(tabs.available).toBe(true)
+      if (process.platform === 'darwin') {
+        const tabs = await remote.evaluate(() => window.hq.call('gatewayTabs', {}))
+        expect(tabs.gateways.map((g) => g.id)).toContain(tabs.id)
+        expect(tabs.available).toBe(true)
+      }
       await expect(remote.getByText('Choose an available gateway tab.')).toHaveCount(0)
       expect(studio.auth[0].auth).toEqual({ bootstrapToken: 'temporary-grant' })
       expect(studio.auth[1].auth).toEqual({ deviceToken: 'fictional-device' })
@@ -734,7 +737,8 @@ test('a pinned setup code requires fresh fingerprint confirmation after every ed
     .first()
     .click()
   const login = page.getByRole('dialog', { name: 'Connect to OpenClaw' })
-  await expect(login.getByRole('button', { name: 'Find nearby' })).toBeVisible()
+  // Only the Mac app looks for gateways on the network.
+  await expect(login.getByRole('button', { name: 'Find nearby' })).toBeVisible({ visible: process.platform === 'darwin' })
   await button(page, 'Setup code').press('Enter')
   const address = 'wss://unit.invalid/'
   const code = login.getByLabel('OpenClaw setup code')

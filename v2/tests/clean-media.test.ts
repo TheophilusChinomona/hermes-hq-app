@@ -6,6 +6,8 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { powershell } from '../electron/powershell'
+import { viewablePicture } from '../electron/convertPicture'
 import { cleanPicture, withOrientation } from '../electron/cleanPicture'
 import { cleanCopy, locationKept, unreadablePhoto } from '../electron/cleanMedia'
 import { cleanVideo } from '../electron/cleanVideo'
@@ -279,3 +281,56 @@ test(
       assert.equal(cleanPicture(await readFile(converted))!.kind, 'jpeg')
     }),
 )
+
+// 40 × 20, red on the left and blue on the right, marked as taken with the camera on its side.
+function sidewaysTiff() {
+  const [width, height] = [40, 20]
+  const note = text(secret + '\0')
+  const pixels = Buffer.alloc(width * height * 3)
+  for (let i = 0; i < width * height; i++) pixels[i * 3 + (i % width < width / 2 ? 0 : 2)] = 255
+  const tags: [number, number, number, number][] = [
+    [256, 3, 1, width], [257, 3, 1, height], [258, 3, 1, 8], [259, 3, 1, 1], [262, 3, 1, 2],
+    [270, 2, note.length, 8], [273, 4, 1, 8 + note.length], [274, 3, 1, 6], [277, 3, 1, 3], [278, 3, 1, height],
+    [279, 4, 1, pixels.length],
+  ]
+  const head = Buffer.from('49492a0000000000', 'hex')
+  head.writeUInt32LE(8 + note.length + pixels.length, 4)
+  const list = Buffer.alloc(2 + tags.length * 12 + 4)
+  list.writeUInt16LE(tags.length)
+  tags.forEach(([tag, type, count, value], i) => {
+    const at = 2 + i * 12
+    list.writeUInt16LE(tag, at)
+    list.writeUInt16LE(type, at + 2)
+    list.writeUInt32LE(count, at + 4)
+    list.writeUInt32LE(value, at + 8)
+  })
+  return Buffer.concat([head, note, pixels, list])
+}
+test('Windows turns a photo upright, fits it in 3072 pixels and leaves out its details',
+  { skip: process.platform !== 'win32' }, () =>
+    folder(async (root) => {
+      const look = async (path: string) => JSON.parse(await powershell(`Add-Type -AssemblyName System.Drawing
+        $image = New-Object Drawing.Bitmap $env:HQ_FILE
+        $top = $image.GetPixel([int]($image.Width / 2), 2)
+        ConvertTo-Json -Compress @($image.Width, $image.Height, ($top.R -gt 200), ($top.B -gt 200))`, { HQ_FILE: path }))
+      const wide = join(root, 'wide.png')
+      await writeFile(wide, png(4000, 1000, [chunk('tEXt', text(secret))]))
+      const small = (await cleanCopy(wide, root))!
+      assert.deepEqual((await look(small)).slice(0, 2), [3072, 768])
+      assert.equal((await readFile(small)).includes(secret), false)
+      const scan = join(root, 'scan.tif')
+      await writeFile(scan, sidewaysTiff())
+      const upright = (await cleanCopy(scan, root))!
+      assert.equal(basename(upright), 'scan.jpg')
+      assert.deepEqual(await look(upright), [20, 40, true, false])
+      assert.equal((await readFile(upright)).includes(secret), false)
+      const turned = join(root, 'turned.jpg')
+      await writeFile(turned, withOrientation(await readFile(upright), 6))
+      assert.deepEqual((await look((await cleanCopy(turned, root))!)).slice(0, 2), [40, 20])
+      const viewed = await viewablePicture('scan.tif', await readFile(scan))
+      assert.equal(viewed?.mime, 'image/png')
+      // A photo this PC has no reader for stays a file, as on Linux.
+      const phone = join(root, 'phone.heic')
+      await writeFile(phone, Buffer.concat([Buffer.from([0, 0, 0, 24]), text('ftypheic'), Buffer.alloc(200)]))
+      assert.equal(await cleanCopy(phone, root).catch(() => undefined), undefined)
+    }))

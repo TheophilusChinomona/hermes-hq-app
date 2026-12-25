@@ -5,6 +5,7 @@ import { basename, extname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { cleanPicture, withOrientation, type CleanPicture } from './cleanPicture'
 import { cleanVideo, isMovie } from './cleanVideo'
+import { drawWindowsPicture } from './windowsPicture'
 
 // Photos and videos leave as they do from the iPhone: without where they were taken, the right way up, and with a photo
 // no larger than 3072 pixels. Any other file goes out as it is.
@@ -33,10 +34,11 @@ function run([source, target, size, pages]) {
 let running = 0
 const waiting: (() => void)[] = []
 /** A large photo takes about 100 MB while it is drawn, so only two are at once. */
-async function drawPicture(source: string, target: string, pages: 'one' | 'first') {
+async function drawPicture(source: string, target: string, pages: 'one' | 'first', turn?: number) {
   if (running >= 2) await new Promise<void>((next) => waiting.push(next))
   running++
   try {
+    if (process.platform === 'win32') return await drawWindowsPicture(source, target, maxPixel, pages, turn)
     return await new Promise<string>((resolve, reject) =>
       execFile(
         '/usr/bin/osascript',
@@ -56,7 +58,7 @@ const stem = (path: string) => basename(path, extname(path))
  * A copy of the photo or video at `path` that is safe to send, in a new folder inside `root`.
  * Undefined when the original can go as it is. Throws words for the person when it must not.
  */
-export async function cleanCopy(path: string, root: string, mac = process.platform === 'darwin') {
+export async function cleanCopy(path: string, root: string, draws = process.platform === 'darwin' || process.platform === 'win32') {
   const info = await stat(path)
   if (!info.isFile() || info.size < 16) return
   const handle = await open(path, 'r')
@@ -92,12 +94,12 @@ export async function cleanCopy(path: string, root: string, mac = process.platfo
     }
     if (info.size > maxSource) throw Error('too large')
     if (phone || scan) {
-      // Only macOS reads these. Elsewhere they stay files, as before.
-      if (!mac) return
+      // Linux reads none of these, and Windows only with the right extension. There they stay files, as before.
+      if (!draws || (process.platform === 'win32' && !scan && !/^\.hei[cf]$/.test(extension))) return
       await make()
       const drawn = join(folder, stem(path) + '.jpg')
       const kind = await drawPicture(path, drawn, scan ? 'one' : 'first')
-      if (kind === 'pages') {
+      if (kind === 'pages' || kind === 'unsupported') {
         await rm(folder, { recursive: true, force: true })
         return
       }
@@ -109,22 +111,29 @@ export async function cleanCopy(path: string, root: string, mac = process.platfo
     try {
       clean = cleanPicture(await readFile(path))
     } catch (error) {
-      if (!mac) throw error
-      // A cut-off picture can still open. Only the part macOS can draw is sent.
+      if (!draws) throw error
+      // A cut-off picture can still open. Only the part the system can draw is sent.
       await make()
       const drawn = join(folder, stem(path) + '.jpg')
       const target = join(folder, stem(path) + '.png')
-      if ((await drawPicture(path, drawn, 'first')) !== 'png') return drawn
+      const kind = await drawPicture(path, drawn, 'first')
+      if (kind === 'unsupported') throw error
+      if (kind !== 'png') return drawn
       await rename(drawn, target)
       return target
     }
     if (!clean) return
     const large = Math.max(clean.width, clean.height) > maxPixel
-    if (mac && !clean.animated && (clean.orientation !== 1 || large)) {
+    if (draws && !clean.animated && (clean.orientation !== 1 || large)) {
       await make()
       const target = join(folder, stem(path) + (clean.kind === 'jpeg' ? '.jpg' : '.png'))
-      await drawPicture(path, target, 'first')
-      return target
+      // Windows refuses a whole picture over one odd note in it, so it gets the cleaned copy.
+      const source = process.platform === 'win32' ? join(folder, 'source') : path
+      if (source !== path) await writeFile(source, clean.data, { mode: 0o600, flag: 'wx' })
+      const kind = await drawPicture(source, target, 'first', clean.orientation)
+      if (source !== path) await rm(source, { force: true })
+      // A PC without a WebP reader still sends the cleaned original.
+      if (kind !== 'unsupported') return target
     }
     if (clean.unchanged) return
     await make()

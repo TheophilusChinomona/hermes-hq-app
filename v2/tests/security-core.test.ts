@@ -28,6 +28,7 @@ import { tileOperations } from '../electron/tiles'
 import { safeArtifactPath } from '../src/shared/artifacts'
 import { promptReview } from '../src/shared/questions'
 import type { DesktopEvent, Message, Question } from '../src/shared/types'
+import { assertPrivate, windows } from './support/platform'
 
 const runFile = promisify(execFile)
 const cipher = {
@@ -473,7 +474,7 @@ test('gatewayBackup tightens existing file permissions to 0600 on overwrite expo
   const target = join(dir, 'settings.json')
   await writeFile(target, '{"old":true}', { mode: 0o644 })
   await chmod(target, 0o644)
-  assert.equal((await stat(target)).mode & 0o777, 0o644)
+  if (!windows) assert.equal((await stat(target)).mode & 0o777, 0o644)
 
   const ops = gatewayBackup(
     async () => ({ config: { agent: { max_turns: 10 } } }),
@@ -482,7 +483,7 @@ test('gatewayBackup tightens existing file permissions to 0600 on overwrite expo
   )
   const result = await ops({ action: 'export', profile: 'default' })
   assert.match(result.status ?? '', /Exported settings/)
-  assert.equal((await stat(target)).mode & 0o777, 0o600)
+  assertPrivate(target)
 })
 
 test('betaUpdates validates manifest version monotonicity, exact URL, download name, and sanitizes dialog copy', async () => {

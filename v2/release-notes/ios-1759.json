@@ -1,0 +1,20 @@
+{
+  "build": "1759",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-25",
+  "summary": "Sent messages are matched to your gateway’s own record, and several smaller fixes.",
+  "improved": [
+    {"title": "Usage", "detail": "An opened usage limit now follows your choice to show what is used or what is left.", "prs": [{"number": 1397, "by": "krzysztofwojt"}]}
+  ],
+  "fixed": [
+    {"title": "Sent messages", "detail": "A message that reached Hermes should no longer stay marked Delivery unconfirmed or show up twice."},
+    {"title": "Pages in chats", "detail": "A page that was cut short or stopped stays blocked when you open the chat offline."},
+    {"title": "Reading a chat", "detail": "After you close a sheet over a chat, HQ counts you as reading that chat again."}
+  ],
+  "test": [
+    "Send messages while a bot is working, then turn Airplane Mode on and off. Check that each message shows once, with no wrong Delivery unconfirmed mark.",
+    "Open a sheet over a chat and close it. Check that new replies in that chat do not alert you while you read it.",
+    "Open a usage limit and check that it matches your Usage Bars choice."
+  ]
+}

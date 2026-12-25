@@ -216,7 +216,13 @@ export function wellKnownMacAgentSockets(homeDir = homedir()): string[] {
   ]
 }
 
+// Windows OpenSSH and 1Password both answer on this pipe while their agent is running.
+export const windowsAgentPipe = '\\\\.\\pipe\\openssh-ssh-agent'
+const pipePath = (path: string) => /^[\\/]{2}[.?][\\/]pipe[\\/][^\\/]/i.test(path)
+
 function isSocketPath(path: string): boolean {
+  // Checking a pipe can use up its only free connection, so let the agent request find out.
+  if (process.platform === 'win32') return pipePath(path)
   try {
     return statSync(path).isSocket()
   } catch {
@@ -245,6 +251,7 @@ export function candidateAgentSockets(
   if (platform === 'darwin') {
     for (const sock of wellKnownMacAgentSockets(homeDir)) add(fallback, sock)
   }
+  if (platform === 'win32') add(fallback, windowsAgentPipe)
   return { primary, fallback }
 }
 

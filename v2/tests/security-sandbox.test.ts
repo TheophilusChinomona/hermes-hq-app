@@ -15,6 +15,7 @@ import { noteLinks } from '../electron/openedFiles'
 import { SSHPreview } from '../electron/sshPreview'
 import { isLocalModelAPI, isLoopbackHost } from '../src/shared/browser'
 import { inlinePageURL } from '../src/shared/inlinePage'
+import { windows } from './support/platform'
 
 type MockRequestHandler = ((details: Record<string, unknown>, cb: (res: Record<string, unknown>) => void) => void) | null
 
@@ -938,22 +939,24 @@ test('UtilityWindows, MediaWindows, ChatBrowser, and browserPage enforce navigat
   const { MediaWindows } = harness.loadModule<typeof import('../electron/mediaWindows')>('../electron/mediaWindows')
   const { ChatBrowser, sanitizeApprovalText } = harness.loadModule<typeof import('../electron/browser')>('../electron/browser')
 
-  // UtilityWindows guards.
+  // UtilityWindows guards. Windows keeps these views inside the main window.
   const owner = new harness.MockBrowserWindow()
-  const utilities = new UtilityWindows(() => owner as never, '/app/index.html', () => {}, () => {})
-  await utilities.command(owner.webContents as never, {
-    action: 'open',
-    view: { kind: 'settings', profile: 'otto', bots: [{ id: 'otto', name: 'Otto' }] } as never,
-  })
-  const utilWin = harness.windows.at(-1)!
-  assert.equal((utilWin.options.webPreferences as Record<string, unknown>).disableDialogs, true)
-  assert.equal(emitEvent(utilWin.webContents, 'will-redirect', { url: 'https://example.com/' }), true)
-  assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: true, url: 'https://example.com/' }), true)
-  assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: true, url: pathToFileURL(resolve('/app/index.html')).href }), false)
-  assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: inlinePageURL }), false)
-  assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: 'about:srcdoc' }), false)
-  assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: 'https://example.com/' }), true)
-  utilities.close()
+  if (!windows) {
+    const utilities = new UtilityWindows(() => owner as never, '/app/index.html', () => {}, () => {})
+    await utilities.command(owner.webContents as never, {
+      action: 'open',
+      view: { kind: 'settings', profile: 'otto', bots: [{ id: 'otto', name: 'Otto' }] } as never,
+    })
+    const utilWin = harness.windows.at(-1)!
+    assert.equal((utilWin.options.webPreferences as Record<string, unknown>).disableDialogs, true)
+    assert.equal(emitEvent(utilWin.webContents, 'will-redirect', { url: 'https://example.com/' }), true)
+    assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: true, url: 'https://example.com/' }), true)
+    assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: true, url: pathToFileURL(resolve('/app/index.html')).href }), false)
+    assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: inlinePageURL }), false)
+    assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: 'about:srcdoc' }), false)
+    assert.equal(emitEvent(utilWin.webContents, 'will-frame-navigate', { isMainFrame: false, url: 'https://example.com/' }), true)
+    utilities.close()
+  }
 
   // MediaWindows guards.
   const media = new MediaWindows()

@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -233,7 +234,7 @@ export function FolderBrowser({ source, back }: { source: FolderGrant; back: () 
       <p className="hint">
         {changes
           ? 'Git changes in this folder and its subfolders. Select a file to review it.'
-          : source.remote?'Browsing the working folder on this gateway. Select a file to preview it.':'Browsing on this Mac. Nothing is sent to your bot.'}
+          : source.remote?'Browsing the working folder on this gateway. Select a file to preview it.':computerWords('Browsing on this Mac. Nothing is sent to your bot.')}
       </p>
       <Feedback {...resource} />
       {rows?.length === 0 && (

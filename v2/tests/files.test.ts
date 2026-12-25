@@ -1,10 +1,11 @@
+import { windows } from './support/platform'
 import { hold } from './support/hold'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile, realpath } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { DeviceAttachmentLimit } from '../electron/attachmentLimit'
 import { megabyte } from '../src/shared/attachmentLimit'
 import { Files, replyImageBytes } from '../electron/files'
@@ -71,9 +72,9 @@ test('clipboard files get a private unique folder and never overwrite each other
   const files = new Files(dir)
   const a = await files.stage('../../notes.txt', new TextEncoder().encode('A').buffer)
   const b = await files.stage('notes.txt', new TextEncoder().encode('B').buffer)
-  assert(a.path!.startsWith(join(dir, 'Attachments') + '/'))
+  assert(a.path!.startsWith(join(dir, 'Attachments') + sep))
   assert.notEqual(a.path, b.path)
-  assert.equal((await stat(a.path!)).mode & 0o077, 0)
+  if (!windows) assert.equal((await stat(a.path!)).mode & 0o077, 0)
   assert.equal((await files.inspect(a.path!)).data, 'A')
   assert.equal(await readFile(b.path!, 'utf8'), 'B')
   await assert.rejects(files.stage('big.txt', new ArrayBuffer(26 * 1024 * 1024)), /25 MB/)

@@ -1,3 +1,4 @@
+import { absoluteFolder, climbs, joinFolder } from './folderPath'
 import { isLoopbackHost, isLocalModelAPI } from './browser'
 import { editTools, plainDiff } from './changedFiles'
 import { record, string } from './identity'
@@ -8,7 +9,7 @@ export type PreviewSuggestion = { kind: 'web' | 'html'; target: string }
 export const maxPreviews = 4
 
 export const previewLabel = ({ kind, target }: PreviewSuggestion) =>
-  kind === 'web' ? target.replace(/^http:\/\//, '') : target.split('/').at(-1)!
+  kind === 'web' ? target.replace(/^http:\/\//, '') : target.split(/[\\/]/).at(-1)!
 
 const ignored = new Set([
   'read_file',
@@ -32,9 +33,10 @@ const ansi = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g
 
 function parse(raw: string): PreviewSuggestion | undefined {
   const text = raw.trim()
-  if (!text || raw.length > 4096 || /[\\…\x00-\x1f\x7f-\x9f]/.test(text)) return
+  if (!text || raw.length > 4096 || /[…\x00-\x1f\x7f-\x9f]/.test(text)) return
   let path = text
   if (text.includes('://')) {
+    if (text.includes('\\')) return
     const url = URL.parse(text)
     if (!url || url.username || url.password) return
     if (url.protocol === 'http:' || url.protocol === 'https:') {
@@ -52,17 +54,23 @@ function parse(raw: string): PreviewSuggestion | undefined {
     }
     if (url.protocol !== 'file:' || (url.hostname && url.hostname !== 'localhost')) return
     try {
-      path = decodeURIComponent(url.pathname)
+      path = decodeURIComponent(url.pathname).replace(/^\/(?=[a-z]:\/)/i, '')
     } catch {
       return
     }
   }
-  if (path.startsWith('//') || /[:\\\x00-\x1f]/.test(path) || !/\.html?$/i.test(path)) return
+  if (path.startsWith('//') || /[:\x00-\x1f]/.test(path.replace(/^[a-z]:[\\/]/i, '')) || !/\.html?$/i.test(path)) return
   return { kind: 'html', target: path }
 }
 
 /** Joined to the chat's folder, never to this app's own. */
 function place(path: string, folder?: string) {
+  if (/^[a-z]:[\\/]/i.test(path)) return climbs(path) ? undefined : path
+  if (folder && !folder.startsWith('/') && absoluteFolder(folder)) {
+    const parts = path.split(/[\\/]/).filter((part) => part && part !== '.')
+    return /^[~\\/]/.test(path) || parts.includes('..') ? undefined : joinFolder(folder, ...parts)
+  }
+  if (path.includes('\\')) return
   if (/^~?\//.test(path)) return path.split('/').includes('..') ? undefined : path
   if (!folder || !/^~?\//.test(folder)) return
   const parts = folder.replace(/\/+$/, '').split('/')

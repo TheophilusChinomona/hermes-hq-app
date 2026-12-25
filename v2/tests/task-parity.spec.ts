@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { copyFile, mkdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -54,7 +55,7 @@ test('a right-click on a task sorts it out without opening it, and dates can be 
   await dialog.getByLabel('Day').fill('2028-05-09')
   await dialog.getByRole('checkbox', { name: 'Time' }).check()
   await dialog.getByLabel('At', { exact: true }).fill('14:30')
-  await expect(dialog.getByText('This Mac reminds you at that time.')).toBeVisible()
+  await expect(dialog.getByText(here('This Mac reminds you at that time.'))).toBeVisible()
   await page.screenshot({ path: info.outputPath('choose-date.png'), scale: 'css' })
   await dialog.getByRole('button', { name: 'Set date', exact: true }).click()
   await expect(dialog).toHaveCount(0)

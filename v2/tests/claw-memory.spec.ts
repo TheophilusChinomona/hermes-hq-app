@@ -3,7 +3,7 @@ import { gateway, openStudio } from './support/open-claw'
 import { toolbox } from './support/open-claw-ui'
 
 test('OpenClaw memory import, Wiki and Dreaming on a small Mac window', async ({ hq }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     Object.assign(studio.methods, {

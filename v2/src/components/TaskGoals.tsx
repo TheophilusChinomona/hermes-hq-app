@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, Plus, RefreshCw, Star, Trash2, X } from 'lucide-react'
@@ -105,7 +106,7 @@ export function TaskGoals(props: SubpageProps & {
   const readOnly = useHQ((s) => !!s.host?.readOnly)
   // The same connections whose tasks have a chat of their own. The rest keep a draft you review.
   const linked = useHQ((s) => !!s.host && !isOpenClaw(s.host) &&
-    (s.host.remoteTasks === true || (s.host.platform === 'darwin' && s.host.gatewayName === undefined)))
+    (s.host.remoteTasks === true || (macOrWindows(s.host.platform) && s.host.gatewayName === undefined)))
   const canChat = useHQ((s) => !s.host?.readOnly && !isOpenClaw(s.host))
   useProtect(dirty || adding, protect, 'goal')
   // Open Goal in a task's menu lands on that goal, with the list behind it.

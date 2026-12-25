@@ -30,6 +30,7 @@ async function allRead(page: Page) {
 }
 
 test('Try again on an unavailable Bot ends with its error, not an endless spinner', async ({ hq: { page, server, dir } }) => {
+  test.skip(process.platform === 'win32', 'Edits the shell script standing in for Hermes')
   const bin = join(dir, 'hermes')
   const script = await readFile(bin, 'utf8')
   await writeFile(bin, script.replace('#!/bin/sh\n', `#!/bin/sh\nif [ -f "${dir}/fail-$2" ]; then echo try >> "${dir}/fail-$2"; exit 1; fi\n`), { mode: 0o700 })

@@ -1,3 +1,4 @@
+import { absoluteFolder, wholeDisk } from '../shared/folderPath'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { useState } from 'react'
@@ -42,7 +43,7 @@ export function ProjectOptions({
   const others = useResource(
     (signal) =>
       collect(
-        id.startsWith('/') ? profiles.filter((other) => other !== profile) : [],
+        absoluteFolder(id) ? profiles.filter((other) => other !== profile) : [],
         async (other) =>
           (await fetchProjectsList(owner, other)).projects.some(
             (project) => !project.archived && projectKey(project, other) === id,
@@ -56,7 +57,7 @@ export function ProjectOptions({
   const holders = new Set([profile])
   for (const [other, available] of others.value?.results ?? []) if (available) holders.add(other)
   // A Bot without a shared folder's project gets it when its first chat starts.
-  const eligible = bots.filter((bot) => id.startsWith('/') || holders.has(bot.id))
+  const eligible = bots.filter((bot) => absoluteFolder(id) || holders.has(bot.id))
   const choice = saved && eligible.some((bot) => bot.id === saved) ? saved : projectBotChoice(saved, holders, profile)
   const files = async () => {
     fail('')
@@ -104,7 +105,7 @@ export function ProjectOptions({
       >
         {uiText("Coding project")}
       </Row>
-      {id.startsWith('/') && id !== '/' && (
+      {absoluteFolder(id) && !wholeDisk(id) && (
         <ProjectReview
           project={id}
           profile={profile}

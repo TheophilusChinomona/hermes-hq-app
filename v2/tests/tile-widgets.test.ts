@@ -1,3 +1,4 @@
+import { macOnly } from './support/platform'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -113,7 +114,7 @@ test('widgets list pages only, Main first, and say which previews are off', () =
     ],
   )
 })
-test('nothing is drawn until a widget is placed, and then only what it shows', async (t) => {
+test('nothing is drawn until a widget is placed, and then only what it shows', macOnly, async (t) => {
   const { widgets, want, index, pictures, drawn, folder, reloads } = await fixture(t)
   const tiles = [tile('one'), tile('two', 'work'), tile('off', 'work', false)]
   assert.deepEqual(await widgets.run('studio', 'Studio', { action: 'tiles', tiles }), { draw: [] })

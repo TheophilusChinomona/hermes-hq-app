@@ -77,7 +77,8 @@ test('Terminal separates consent, keeps two tabs through a reconnect, reviews pa
  const browserHealth=['/api/plugins/hermes-hq-browser/health','/api/plugins/dispatch-browser/health']
  const browser=requests.filter(q=>browserHealth.includes(q.path))
  expect(browser.every(q=>q.method==='GET'&&q.profile==='default')).toBe(true)
- expect(new Set(browser.map(q=>q.path)).size).toBe(browser.length)
+ // Each return to the window looks again for an add-on installed since. Windows reports more of those returns.
+ for(const path of browserHealth)expect(browser.filter(q=>q.path===path).length).toBeLessThanOrEqual(process.platform==='win32'?6:1)
  // More asks for the plugin pages of the Bots in use only once it stays open. Passing through it is
  // usually too quick for that, and a slow Mac asks each Bot once.
  const pages=requests.filter(q=>q.path==='/api/dashboard/plugins')
@@ -120,11 +121,11 @@ test('Terminal separates consent, keeps two tabs through a reconnect, reviews pa
    return (await window.hq.call('shells',{action:'inspect'}))?.size
  })
  expect(quickReset).toBe(14)
- await field.press('Meta+=')
+ await field.press('ControlOrMeta+=')
  const savedSize=()=>page.evaluate(async()=> (await window.hq.call('shells',{action:'inspect'}))?.size)
  await expect.poll(savedSize).toBe(15)
  await expect(page.locator('html')).toHaveAttribute('data-ui-scale','standard')
- await field.press('Meta+0')
+ await field.press('ControlOrMeta+0')
  await expect.poll(savedSize).toBe(14)
  expect(inputs).toHaveLength(0)
  await field.press('a')

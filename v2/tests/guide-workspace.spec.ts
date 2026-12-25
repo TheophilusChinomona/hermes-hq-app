@@ -44,7 +44,11 @@ test('a reader can leave, resume via More, finish and return to the same draft',
   const order = () => pins.evaluateAll((items) => items.map((el) => el.getAttribute('data-place')))
   const before = await order()
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
-  await button(page, 'Moving from HQ 1?').press('Enter')
+  // HQ 1 was never on Windows, so the guide is only under More there.
+  if (process.platform === 'win32') {
+    await expect(button(page, 'Moving from HQ 1?')).toHaveCount(0)
+    await fromMore(page)
+  } else await button(page, 'Moving from HQ 1?').press('Enter')
   const panel = guide(page)
   const title = panel.locator('.dialog-body h2')
   await expect(title).toBeFocused()
@@ -98,7 +102,7 @@ test('a reader can leave, resume via More, finish and return to the same draft',
 test('dismissal sticks and the optional guide inside What’s new returns one level at a time', async ({
   hq,
 }) => {
-  await button(hq.page, 'Dismiss guide invitation').click()
+  if (process.platform !== 'win32') await button(hq.page, 'Dismiss guide invitation').click()
   await expect(button(hq.page, 'Moving from HQ 1?')).toHaveCount(0)
   const { page, resize, relaunch } = await hq.relaunch()
   await expect(button(page, 'Moving from HQ 1?')).toHaveCount(0)
@@ -140,7 +144,8 @@ test('a read-only OpenClaw window shares only the local guide position with Herm
   const studio = await gateway(false, true)
   try {
     const remote = await openStudio(hq, studio)
-    await expect(button(hq.page, 'Moving from HQ 1?')).toBeVisible()
+    // Windows never had HQ 1, so nothing invites there.
+    if (process.platform !== 'win32') await expect(button(hq.page, 'Moving from HQ 1?')).toBeVisible()
     await fromMore(remote)
     await button(remote, 'Reconnect to your Bots').click()
     await expect(guide(remote).getByRole('heading', { name: 'OpenClaw' })).toBeVisible()

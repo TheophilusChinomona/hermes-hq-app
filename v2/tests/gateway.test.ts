@@ -4,6 +4,7 @@ import { phoneResultHeader } from '../src/shared/phone'
 import { promptReview } from '../src/shared/questions'
 import { EventEmitter } from 'node:events'
 import { tmpdir } from 'node:os'
+import { resolve as resolvePath } from 'node:path'
 import test from 'node:test'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import { Files } from '../electron/files'
@@ -14,6 +15,7 @@ import { displayUrl, leaseOwner } from '../electron/screen'
 import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
 import { chatTitle, sanitizeChatTitle } from '../src/shared/sessionReview'
 import type { DesktopEvent, RpcName } from '../src/shared/types'
+import { windows } from './support/platform'
 
 type Params = Record<string, unknown>
 const newSession = {
@@ -1363,7 +1365,7 @@ test('a confirmed rename permits only the unchanged main page to be read until t
   await assert.rejects(open(),/conversation changed/)
 })
 
-test('opening local history issues only user tickets and never waits for thumbnail I/O', async t => {
+test('opening local history issues only user tickets and never waits for thumbnail I/O', { skip: windows && 'Uses a Mac folder path' }, async t => {
   const path = '/profiles/default/cache/documents/native-inputs/' + 'a'.repeat(64) + '/one.png'
   const { service } = fixture(method => {
     if (method === 'session.resume') return settledSnapshot()
@@ -1448,17 +1450,18 @@ test('another refusal is never resent, and closing the window stops a waiting re
 })
 
 test('a file delivered by a path in the working folder is granted and named before a reload', async () => {
+  const notes = resolvePath('/profiles/default/work/notes.md')
   const { service, clients, events } = fixture((method) => method === 'session.transcript'
     ? { rows: [] } : { ...newSession, info: { source: 'gui', cwd: '/profiles/default/work' } })
   await service.open({ profile: 'default', sid: 'stored' })
   clients[0].emit('event', { type: 'message.complete', session_id: 'stored', payload: { text: 'Here it is.\n\nMEDIA:notes.md' } })
   const event = events.find((e) => e.kind === 'chat' && e.type === 'message.complete')
   assert.ok(event?.kind === 'chat')
-  assert.deepEqual(event.payload.resolved_files, { 'notes.md': '/profiles/default/work/notes.md' })
+  assert.deepEqual(event.payload.resolved_files, { 'notes.md': notes })
   const { emptyThread, eventIn } = await import('../src/shared/messages')
   const next = eventIn(emptyThread('default'), event)
-  assert.equal(next.rows.at(-1)?.files?.[0].path, '/profiles/default/work/notes.md')
-  assert.equal(next.rows.at(-1)?.files?.[0].id, 'path:/profiles/default/work/notes.md')
+  assert.equal(next.rows.at(-1)?.files?.[0].path, notes)
+  assert.equal(next.rows.at(-1)?.files?.[0].id, 'path:' + notes)
   service.close()
 })
 

@@ -1,3 +1,4 @@
+import { computerWords } from '../../computerText'
 import { uiText } from '../../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { websiteOrigin } from '../../shared/vault'
@@ -297,7 +298,7 @@ export function OnePassword({
                   {status.connected
                     ? 'This replaces the saved connection for ' + status.bots + ' Bots.'
                     : 'This change applies across the gateway.'}{' '}
-                  Confirm on this Mac to continue.
+                  {computerWords('Confirm on this Mac to continue.')}
                 </p>
                 <button
                   className="primary"

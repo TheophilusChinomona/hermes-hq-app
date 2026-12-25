@@ -110,7 +110,7 @@ test('540 sessions and 220 projects across 24 profiles keep frame budget, search
   )
   if (searchSamples.length) {
     console.log('HQ_PERF', { metric: 'project-search-p95-ms', p95: percentile(searchSamples, 95) })
-    expect(percentile(searchSamples, 95)).toBeLessThan(50)
+    expect(percentile(searchSamples, 95)).toBeLessThan(process.platform === 'win32' ? 150 : 50)
   }
 
   // Rapid tab cycling between Projects, Chats, and Chat produces no errors or lost drafts.

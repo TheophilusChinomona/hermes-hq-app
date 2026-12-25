@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { execFileSync } from 'node:child_process'
 import { mkdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -70,7 +71,7 @@ test('G19 first use, cancel, remembered access, revocation and a moved Mac folde
   await expect(card(page, 'Browse paper')).toContainText('If it moved')
   await edit.click()
   await button(editor, 'Choose folder').click()
-  await expect(editor.getByLabel('Folder on this Mac')).toHaveValue(next)
+  await expect(editor.getByLabel(here('Folder on this Mac'))).toHaveValue(next)
   await button(editor, 'Save action').click()
   await expect.poll(async () => (await stored(page))[0].folderPath).toBe(next)
   expect(JSON.stringify(await stored(page))).not.toMatch(/grant|fingerprint|dev|inode/)

@@ -1,3 +1,4 @@
+import { keysHere } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
@@ -43,6 +44,8 @@ export function EmptyChat({ docked }: { docked: boolean }) {
 export const WindowTabs = memo(function WindowTabs() {
   const key = useHQ((s) => s.key)
   const local = useHQ((s) => s.windowTabs)
+  const platform = useHQ((s) => s.host?.platform)
+  const withKeys = (text: string) => keysHere(text, platform)
   const shared = useHQ((s) => s.gatewayTabs)
   const threadSignature = useHQ((s) => {
     const list = visibleWindowTabs(s.windowTabs, s.gatewayTabs)
@@ -240,7 +243,7 @@ export const WindowTabs = memo(function WindowTabs() {
         plain
         icon={ChevronLeft}
         label={uiText("Go back")}
-        title={uiText("Go back (⌘[)")}
+        title={withKeys(uiText("Go back (⌘[)"))}
         data-tab-back
         disabled={!back}
         onClick={back}
@@ -249,7 +252,7 @@ export const WindowTabs = memo(function WindowTabs() {
         plain
         icon={ChevronRight}
         label={uiText("Go forward")}
-        title={uiText("Go forward (⌘])")}
+        title={withKeys(uiText("Go forward (⌘])"))}
         data-tab-forward
         disabled={!forward}
         onClick={forward}
@@ -309,7 +312,7 @@ export const WindowTabs = memo(function WindowTabs() {
           icon={Plus}
           plain
           label={uiText("Start chat in a tab")}
-          title={uiText("New chat (⌘N)")}
+          title={withKeys(uiText("New chat (⌘N)"))}
           onClick={() => openNewChat()}
         />
       )}

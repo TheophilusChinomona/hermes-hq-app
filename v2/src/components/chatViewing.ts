@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { Eye, Monitor, type LucideIcon } from 'lucide-react'
 import { get, modal, toast } from '../store'
 import { isOpenClaw } from '../shared/availability'
@@ -31,7 +32,7 @@ export function watchTaskBrowser(bot: Bot, sid?: string) {
           .windowAction({ action: 'focusOwner', intent: { type: 'watchBrowser', profile: bot.id, sid } })
           .catch(toast),
     }
-  if (host.platform !== 'darwin') return { label, icon: Eye, action: () => modal('watchBrowser', bot.id) }
+  if (!macOrWindows(host.platform)) return { label, icon: Eye, action: () => modal('watchBrowser', bot.id) }
   return {
     label,
     icon: Eye,

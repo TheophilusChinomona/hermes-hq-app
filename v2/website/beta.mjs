@@ -64,19 +64,44 @@ function page(version, size, path) {
 </html>`
 }
 
+const newer = (version, current) => {
+  const [, minor, patch] = version.split('.').map(Number)
+  const [, currentMinor, currentPatch] = current.split('.').map(Number)
+  return minor > currentMinor || (minor === currentMinor && patch > currentPatch)
+}
+const valid = (version, { sha256, size } = {}) => typeof version === 'string' && versionPattern.test(version) &&
+  Number.isSafeInteger(size) && size > 0 && typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256)
+
+// Windows releases on its own schedule, so it has its own pointer: { version, x64: { sha256, size }, arm64: { … } }.
+async function windowsFeed(bucket, arch, current, head) {
+  const release = await bucket.get('beta/latest-windows.json')
+  if (!release) return new Response(null, { status: 204, headers })
+  const { version, [arch]: file } = await release.json().catch(() => null) ?? {}
+  if (!valid(version, file)) return new Response(null, { status: 503, headers })
+  if (!newer(version, current)) return new Response(null, { status: 204, headers })
+  const url = `https://gethqapp.com/beta/HQ-2-Preview-${version}-${arch}-setup.exe`
+  return new Response(head ? null : JSON.stringify({ name: version, url, sha256: file.sha256, size: file.size }), {
+    headers: { ...headers, 'Content-Type': 'application/json' },
+  })
+}
+
 export async function beta(request, bucket, serveFile) {
   const { pathname } = new URL(request.url)
   const head = request.method === 'HEAD'
   if (!head && request.method !== 'GET') {
     return new Response(null, { status: 405, headers: { ...headers, Allow: 'GET, HEAD' } })
   }
-  const zip = /^\/beta\/HQ-2-Preview-([0-9.]+)-arm64\.zip$/.exec(pathname)
-  if (zip && versionPattern.test(zip[1])) {
-    const result = await serveFile({ key: pathname.slice(1), type: 'application/zip' })
+  const download = /^\/beta\/HQ-2-Preview-([0-9.]+)-(?:arm64\.zip|(?:x64|arm64)-setup\.exe)$/.exec(pathname)
+  if (download && versionPattern.test(download[1])) {
+    const type = pathname.endsWith('.zip') ? 'application/zip' : 'application/vnd.microsoft.portable-executable'
+    const result = await serveFile({ key: pathname.slice(1), type })
     for (const [name, value] of Object.entries(headers)) result.headers.set(name, value)
     result.headers.set('Content-Disposition', 'attachment; filename="' + pathname.slice(6) + '"')
     return result
   }
+
+  const windows = /^\/beta\/windows\/(x64|arm64)\/([0-9.]+)$/.exec(pathname)
+  if (windows && versionPattern.test(windows[2])) return windowsFeed(bucket, windows[1], windows[2], head)
 
   const landing = pathname === '/beta' || pathname === '/beta/'
   const current = /^\/beta\/mac\/arm64\/([0-9.]+)$/.exec(pathname)?.[1]
@@ -96,8 +121,7 @@ export async function beta(request, bucket, serveFile) {
     return new Response(null, { status: 503, headers })
   }
   const { version, sha256, size } = parsed
-  if (typeof version !== 'string' || !versionPattern.test(version) || !Number.isSafeInteger(size) ||
-      size <= 0 || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
+  if (!valid(version, parsed)) {
     return new Response(null, { status: 503, headers })
   }
   const path = '/beta/HQ-2-Preview-' + version + '-arm64.zip'
@@ -110,9 +134,7 @@ export async function beta(request, bucket, serveFile) {
       },
     })
   }
-  const [, minor, patch] = current.split('.').map(Number)
-  const [, nextMinor, nextPatch] = version.split('.').map(Number)
-  if (minor > nextMinor || (minor === nextMinor && patch >= nextPatch)) {
+  if (!newer(version, current)) {
     return new Response(null, { status: 204, headers })
   }
   const update = { name: version, url: 'https://gethqapp.com' + path, sha256, size }

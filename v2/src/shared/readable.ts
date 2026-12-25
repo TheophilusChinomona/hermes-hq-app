@@ -1,3 +1,4 @@
+import { folderParts } from './folderPath'
 // A Bot often writes a list as one long paragraph: "Elm & Oak: …. Copper Kettle: …. To check: a; b; c." Shown as lines
 // it can be read. Text that already has lines of its own is left alone. The same rules as the iPhone.
 
@@ -61,7 +62,7 @@ function listed(sentence: string) {
 
 // A path in plain words opens its file. One already inside a link, code or an address stays as it is.
 const path =
-  /(^|[\s(“"'])((?:~|\/(?:Users|home|root|tmp|private|var|opt|srv|mnt|data|workspace))\/[^\s)”"'`<>\]]*[^\s)”"'`<>\].,;:!?])/g
+  /(^|[\s(“"'])((?:~|\/(?:Users|home|root|tmp|private|var|opt|srv|mnt|data|workspace))\/[^\s)”"'`<>\]]*[^\s)”"'`<>\].,;:!?]|[A-Za-z]:\\[^\s)”"'`<>\]]*[^\s)”"'`<>\].,;:!?])/g
 export function linkPaths(markdown: string) {
   return markdown
     .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\))/)
@@ -69,7 +70,7 @@ export function linkPaths(markdown: string) {
       index % 2
         ? part
         : part.replace(path, (whole, lead: string, file: string) => {
-            const name = file.split('/').pop()
+            const name = folderParts(file).at(-1)
             return name?.includes('.')
               ? lead +
                   '[' +

@@ -31,6 +31,7 @@ async function choose(page: Page, buffer: Buffer) {
 test('a gateway QR code is read from a picture or the clipboard, and opens the right sign-in', async ({
   hq: { page, app },
 }, info) => {
+  test.skip(process.platform !== 'darwin', 'Only the Mac reads QR codes')
   await jasper(page)
   await page.evaluate(() => window.hq.call('gatewayList', undefined))
   await button(page, 'Search').click()
@@ -138,8 +139,10 @@ test('the setup message can be shared, and common setup problems have fixes', as
     .first()
     .click()
   await button(page, 'Find your address').click()
-  await button(page, 'Share message…').click()
-  await expect.poll(() => app.evaluate(() => (globalThis as Demo).shared)).toBe('shown')
+  if (process.platform === 'darwin') {
+    await button(page, 'Share message…').click()
+    await expect.poll(() => app.evaluate(() => (globalThis as Demo).shared)).toBe('shown')
+  }
   await page.getByText('If Terminal shows a problem').click()
   await expect(page.locator('.gateway-problems')).toContainText('Needs Node.js 20')
   await expect(page.locator('.gateway-problems code').first()).toHaveText('hermes gateway run')

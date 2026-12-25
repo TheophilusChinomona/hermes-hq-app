@@ -8,7 +8,7 @@ export async function openViewer(
   kind: ViewerKind,
   action: () => Promise<unknown>,
 ) {
-  const opened = process.platform === 'darwin' ? app.waitForEvent('window') : undefined
+  const opened = process.platform !== 'linux' ? app.waitForEvent('window') : undefined
   await action()
   if (!opened) return owner
   const viewer = await opened
@@ -53,6 +53,6 @@ export async function escapeViewer(viewer: Page) {
   } catch (error) {
     if (!viewer.isClosed()) throw error
   }
-  if (process.platform === 'darwin') await expect.poll(() => viewer.isClosed()).toBe(true)
+  if (process.platform !== 'linux') await expect.poll(() => viewer.isClosed()).toBe(true)
   else await expect(viewer.locator('.screen-dialog')).toHaveCount(0)
 }

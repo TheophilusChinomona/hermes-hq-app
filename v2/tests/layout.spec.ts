@@ -1,5 +1,7 @@
 import { test, expect, accountAction, jasper } from './support/fixture'
 
+const thisComputer = process.platform === 'darwin' ? /This Mac/ : /This computer/
+
 test('compact menus fit after the entrance animation', async ({ hq: { page, resize } }) => {
   await jasper(page)
   await resize(520, 500)
@@ -88,7 +90,7 @@ test('the sidebar toggle stays beside the window controls for two clicks at the 
   await jasper(page)
   const toggle = page.locator('.compact-toggle')
   const list = page.locator('.sidebar')
-  const target = { x: 84, y: 4, width: 36, height: 36 }
+  const target = { x: process.platform === 'darwin' ? 84 : 8, y: 4, width: 36, height: 36 }
   const clear = 'rgba(0, 0, 0, 0)'
   for (const [width, height, theme] of [
     [1440, 900, 'dark'],
@@ -190,7 +192,7 @@ test('desktop, compact, and narrow conversations fit the window', async ({ hq: {
   await expect(page.locator('.workspace-rail .face')).toHaveCount(0)
   await expect(page.locator('.chat-title .face')).toBeVisible()
   await expect(page.locator('.chat-title .chat-name')).toHaveText('Atlas')
-  expect((await page.locator('.chat').boundingBox())!.x).toBe(process.platform === 'darwin' ? 53 : 52)
+  expect((await page.locator('.chat').boundingBox())!.x).toBe(process.platform === 'linux' ? 52 : 53)
   await expect(page.getByRole('separator', { name: 'Resize sidebar' })).toHaveCount(0)
   await page.screenshot({ scale: 'css', path: 'test-results/compact.png' })
 })
@@ -278,7 +280,7 @@ test('Bots footer opens the exact waiting chat, preserving drafts and keeping de
   await resize(1440, 900)
   await jasper(page)
   const footer = page.locator('.side-footer')
-  const gateway = footer.getByRole('button', { name: /This Mac/ })
+  const gateway = footer.getByRole('button', { name: thisComputer })
   const account = footer.getByRole('button', { name: /Account menu/ })
   await expect(gateway).toContainText('Connected')
   await account.press('Enter')
@@ -360,10 +362,12 @@ test('Bots footer drops expired requests and keeps Reconnect visible at minimum 
   await expect(footer.locator('.waiting-chats')).toHaveCount(0)
   await expect(page.getByRole('group', { name: 'Hermes request' })).toContainText('This request expired')
   server.send('default', 'default-main', 'gateway.reconnecting', {})
-  await expect(footer.getByRole('button', { name: /This Mac Offline/ })).toBeVisible()
+  await expect(footer.getByRole('button', { name: new RegExp(thisComputer.source + ' Offline') })).toBeVisible()
   const retry = footer.getByRole('button', { name: 'Reconnect', exact: true })
   await expect(retry).toBeInViewport({ ratio: 1 })
-  expect(await footer.locator('.ellipsis').evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true)
+  // “This computer” is longer than “This Mac”, so at the narrowest width it may end in an ellipsis.
+  if (process.platform === 'darwin')
+    expect(await footer.locator('.ellipsis').evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true)
   await retry.click()
   await expect(footer).toContainText('Connected')
   await expect(page.locator('.chat-title .chat-name')).toHaveText('Jasper')

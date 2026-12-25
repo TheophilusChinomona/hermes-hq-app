@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import type { Page } from '@playwright/test'
 import { expect, jasper, test } from './support/fixture'
 import { settingsGateway } from './support/settings-gateway'
@@ -235,7 +236,7 @@ test('the signed-in fixture, local display name and same-handle instruction jour
   await page.getByRole('button', { name: /Account menu/ }).click()
   await page.getByRole('menuitem', { name: 'Profile', exact: true }).press('Enter')
   const profile = page.getByRole('dialog', { name: 'Profile' })
-  await expect(profile).toContainText('on this Mac')
+  await expect(profile).toContainText(here('on this Mac'))
   await profile.getByLabel('Display name').fill('Local reviewer')
   await profile.getByRole('button', { name: 'Save' }).press('Enter')
   await settingsGateway(

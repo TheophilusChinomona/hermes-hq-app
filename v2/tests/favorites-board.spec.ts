@@ -174,23 +174,23 @@ test('pages move by menu and drag, search finds other pages, and page keys add, 
   await expect(page.getByRole('menuitem', { name: /Move/ })).toHaveCount(0)
   await page.keyboard.press('Escape')
 
-  await page.keyboard.press('Meta+Alt+KeyF')
+  await page.keyboard.press('ControlOrMeta+Alt+KeyF')
   const search = panel.getByRole('searchbox', { name: 'Search Favorites' })
   await expect(search).toBeFocused()
   await page.keyboard.type('away')
   await expect(panel.getByRole('article')).toHaveCount(1)
   await expect(card(page, 'Away board')).toContainText('On Late')
   // A card of another page works from the results.
-  await page.keyboard.press('Meta+Alt+Digit1')
+  await page.keyboard.press('ControlOrMeta+Alt+Digit1')
   await expect(page.getByRole('main', { name: 'Kanban' })).toBeVisible()
   await pinned(page)
-  await page.keyboard.press('Meta+KeyD')
+  await page.keyboard.press('ControlOrMeta+KeyD')
   await expect(dialog(page, 'Add to Favorites')).toBeVisible()
   // Keys stay with the open sheet.
-  await page.keyboard.press('Meta+Alt+Digit1')
+  await page.keyboard.press('ControlOrMeta+Alt+Digit1')
   await expect(dialog(page, 'Add to Favorites')).toBeVisible()
   await page.keyboard.press('Escape')
-  await page.keyboard.press('Meta+Alt+Digit1')
+  await page.keyboard.press('ControlOrMeta+Alt+Digit1')
   await expect(page.locator('dialog[open]')).toContainText('Star Map')
 })
 

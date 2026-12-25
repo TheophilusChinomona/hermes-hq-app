@@ -5,7 +5,7 @@ import { toolbox } from './support/open-claw-ui'
 test('An OpenClaw chat draws contour lines and sets its approval policy beside the model', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     let file: Record<string, unknown> = { version: 1, defaults: { ask: 'on-miss', security: 'allowlist' } }
@@ -54,7 +54,7 @@ test('An OpenClaw chat draws contour lines and sets its approval policy beside t
 test('Sessions names the chat a side chat branched from, and cards offer labels in use', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     const now = Date.now()

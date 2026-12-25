@@ -1,6 +1,6 @@
 import { computerText } from '../computerText'
 import { fill } from '../shared/modelFallback'
-import { thisComputer } from '../shared/computer'
+import { thisComputer, macOrWindows } from '../shared/computer'
 import { labelMatches, uiText } from '../shared/localization'
 import {useGBrainDiscovery} from './brainAvailability'
 import { useFirstMatch } from './useFirstMatch'
@@ -321,7 +321,7 @@ export const WorkspaceRail = memo(function WorkspaceRail({ compact }: { compact:
           <navigationIcons.more size={20} />
         </button>
       </div>
-      {mac && compact && host.canSwitchGateways && (
+      {macOrWindows(host?.platform) && compact && host?.canSwitchGateways && (
         <GatewaySwitcher className="icon-button rail-gateway" label={'Switch gateway, ' + (host.gatewayName || thisComputer(host.platform))} above>
           <ArrowRightLeft size={19} />
         </GatewaySwitcher>

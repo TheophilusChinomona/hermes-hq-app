@@ -1,7 +1,7 @@
 import { test, expect, Fixture } from './support/fixture'
 import { close, openTasks, type Row } from './support/remote-tasks'
 
-test.skip(process.platform !== 'darwin', 'Remote Tasks is a Mac workspace destination.')
+test.skip(process.platform === 'linux', 'Remote Tasks is a Mac and Windows workspace destination.')
 
 const ago = (days: number) => new Date(Date.now() - days * 864e5).toISOString()
 /** A due date is a calendar day here, not in UTC, which is already tomorrow in a western evening. */

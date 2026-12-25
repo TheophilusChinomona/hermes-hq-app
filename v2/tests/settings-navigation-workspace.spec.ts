@@ -173,7 +173,7 @@ test.describe('Combined Mac tabs', () => {
   test('a request from another gateway protects a pending change in the destination window', async ({
     hq: { app, page, resize },
   }) => {
-    test.skip(process.platform !== 'darwin', 'Combined tabs are a Mac feature')
+    test.skip(process.platform !== 'darwin', 'Device Access is in the Mac app')
     const studio = new Fixture()
     try {
       await installSavedAccount(app, studio)

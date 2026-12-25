@@ -1,5 +1,5 @@
 import { opendir, realpath } from 'node:fs/promises'
-import { normalize } from 'node:path'
+import { isAbsolute, normalize, parse, sep } from 'node:path'
 import { folderHint } from '../src/shared/folderPreferences'
 import type { FolderGrant, Ops } from '../src/shared/types'
 import type { Folders } from './folders'
@@ -8,6 +8,12 @@ import type { RemoteFolders } from './remoteFolders'
 type Consent = { profile: string; owner: string; path: string; grant: string; fingerprint?: string }
 type Request = NonNullable<Ops['folderOpen'][0]['favorite']>
 const changed = 'This folder or its Bot changed. Review the folder in Edit.'
+
+// Without the trailing separator, except on the root itself: / or C:\
+function folderPath(hint: string) {
+  const path = normalize(hint)
+  return path.endsWith(sep) && path !== parse(path).root ? path.slice(0, -1) : path
+}
 
 // This object belongs to one desktop window. Never put a capability or a
 // remembered authorization in preferences, sync, or the renderer's board.
@@ -51,9 +57,9 @@ export class FavoriteFolders {
       return
     }
     const hint = folderHint(startAt)
-    if (action === 'open' && (!hint || hint !== startAt || (!this.remote && !hint.startsWith('/'))))
+    if (action === 'open' && (!hint || hint !== startAt || (!this.remote && !isAbsolute(hint))))
       throw Error('Choose an absolute folder path in Edit.')
-    const path = this.remote ? hint : normalize(hint).replace(/\/$/, '') || '/'
+    const path = this.remote ? hint : folderPath(hint)
     const same = action === 'open' && old?.profile === profile && old.owner === owner && old.path === path
     let folder: FolderGrant | undefined
     try {

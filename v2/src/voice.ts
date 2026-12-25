@@ -1,3 +1,4 @@
+import { computerWords } from './computerText'
 import { talkHold, talkTiming } from './shared/talkEndpoint'
 import { captureFrames } from './pcmCapture'
 import { watchForSpeech } from './bargeIn'
@@ -382,7 +383,7 @@ export async function record(
       }
       if (clip.words()) return heardWords(clip.words())
       if (live?.source === 'mac' && !(relay && prefs.gatewayFallback && get().prefs.gatewayFallback))
-        throw Error('No words heard on this Mac. Check the speech model and language in Voice & microphone.')
+        throw Error(computerWords('No words heard on this Mac. Check the speech model and language in Voice & microphone.'))
       // The microphone is already closed. A delayed response still belongs
       // to the original connection and must never resume a cancelled turn.
       let release!: () => void

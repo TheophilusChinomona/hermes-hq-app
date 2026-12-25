@@ -42,6 +42,24 @@ function pdf(lines: string[]) {
     `trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${table}\n%%EOF`
   )
 }
+/** Two by two green pixels, uncompressed. */
+function tiff() {
+  const tags = [[256, 3, 1, 2], [257, 3, 1, 2], [258, 3, 3, 134], [259, 3, 1, 1], [262, 3, 1, 2], [273, 4, 1, 140], [277, 3, 1, 3], [278, 3, 1, 2], [279, 4, 1, 12]]
+  const out = Buffer.alloc(152)
+  out.write('II*\0', 0, 'latin1')
+  out.writeUInt32LE(8, 4)
+  out.writeUInt16LE(tags.length, 8)
+  tags.forEach(([tag, type, count, value], i) => {
+    out.writeUInt16LE(tag, 10 + i * 12)
+    out.writeUInt16LE(type, 12 + i * 12)
+    out.writeUInt32LE(count, 14 + i * 12)
+    out.writeUInt32LE(value, 18 + i * 12)
+  })
+  for (let i = 0; i < 3; i++) out.writeUInt16LE(8, 134 + i * 2)
+  for (let i = 0; i < 4; i++) out[141 + i * 3] = 160
+  return out
+}
+const mac = process.platform === 'darwin'
 type Seen = typeof globalThis & { opened: string[]; looked: [string, string][] }
 
 test('PDFs, documents and other pictures open in the viewer, and page links open', async ({
@@ -60,15 +78,14 @@ test('PDFs, documents and other pictures open in the viewer, and page links open
   const at = (name: string) => join(home, name)
   await writeFile(at('Boards.pdf'), pdf(['Walnut boards', 'Oak boards', 'Paint and oil']))
   await writeFile(at('oak.png'), Buffer.from(picture, 'base64'))
-  execFileSync('/usr/bin/sips', ['-s', 'format', 'tiff', at('oak.png'), '--out', at('Scan.tiff')], {
-    stdio: 'ignore',
-  })
+  await writeFile(at('Scan.tiff'), tiff())
   await writeFile(
     at('Mark.svg'),
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><script>document.title="ran"</script><rect width="40" height="20" fill="green"/></svg>',
   )
   await writeFile(at('letter.txt'), 'A fictional letter about walnut boards')
-  execFileSync('/usr/bin/textutil', ['-convert', 'docx', at('letter.txt'), '-output', at('Letter.docx')])
+  if (mac) execFileSync('/usr/bin/textutil', ['-convert', 'docx', at('letter.txt'), '-output', at('Letter.docx')])
+  else await writeFile(at('Letter.docx'), 'PK')
   await writeFile(
     at('Site.html'),
     '<h2>Site</h2><a id="go" href="https://example.com/guide">Guide</a> <a id="jump" href="#end">End</a>' +
@@ -107,7 +124,7 @@ test('PDFs, documents and other pictures open in the viewer, and page links open
   await page.screenshot({ path: info.outputPath('pdf.png') })
   await dialog.getByRole('button', { name: 'Next page' }).click()
   await expect(dialog.getByRole('textbox', { name: 'Page' })).toHaveValue('2')
-  await page.keyboard.press('Meta+f')
+  await page.keyboard.press('ControlOrMeta+f')
   const find = dialog.getByRole('textbox', { name: 'Find in PDF' })
   if (!(await find.evaluate((el) => el === document.activeElement))) await find.click()
   await find.fill('BOARDS')
@@ -156,6 +173,8 @@ test('PDFs, documents and other pictures open in the viewer, and page links open
   await page.keyboard.press('Escape')
 
   await open('Letter.docx')
+  // The picture of a document's first page and Quick Look belong to the Mac.
+  if (mac) {
   await expect(dialog.getByRole('img', { name: 'First page' })).toBeVisible({ timeout: 20_000 })
   await page.screenshot({ path: info.outputPath('document.png') })
   await dialog.locator('button.secondary', { hasText: 'Open in Quick Look' }).click()
@@ -164,6 +183,7 @@ test('PDFs, documents and other pictures open in the viewer, and page links open
       app.evaluate(() => (globalThis as Seen).looked.map(([path, name]) => [path.split('/').at(-1), name])),
     )
     .toEqual([['Letter.docx', 'Letter.docx']])
+  }
   await page.keyboard.press('Escape')
 
   await open('Site.html')
@@ -191,7 +211,7 @@ test('a right-click on a file in Files copies, pins, finds its chat and removes 
   await expect(page.getByRole('menuitem')).toHaveText([
     'Open',
     'Show in Chat',
-    'Share…',
+    ...(mac ? ['Share…'] : []),
     'Save As…',
     'Copy Path',
     'Pin as Tile',

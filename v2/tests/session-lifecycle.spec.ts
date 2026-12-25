@@ -50,6 +50,8 @@ test('session triage, archive and restore stay with the same Bot across a reload
   await expect(row).toHaveCount(0)
   await panel(page).getByLabel('Filter sessions').selectOption('all')
   await row.getByRole('button', { name: /Weekend notes/ }).click()
+  // The chat before it can stay a moment on a slow PC, and several bubbles would end the next check at once.
+  await expect(page.locator('.chat .bubble')).toHaveCount(1)
   await expect(page.locator('.chat .bubble')).toHaveText('Notes for the weekend')
   expect(server.unreadSessions.has(side)).toBe(false)
   expect(server.archivedSessions.has(side)).toBe(false)

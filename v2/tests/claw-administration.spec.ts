@@ -4,7 +4,7 @@ import { gateway, openStudio } from './support/open-claw'
 test('OpenClaw administration keeps secrets private, uses fresh pairing names, preserves drafts and follows live logs', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {

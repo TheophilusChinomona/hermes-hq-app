@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
@@ -513,7 +514,7 @@ export function BotEditor({ bot, source, faceOnly = false }: { bot?: Bot; source
         </fieldset>
         {bot && claw && (
           <p className="bot-handle">
-            {managed ? 'Name and photo are shared on OpenClaw.' : 'Changing the shared name or photo requires management access.'} Description and face styling stay on this Mac.
+            {managed ? 'Name and photo are shared on OpenClaw.' : 'Changing the shared name or photo requires management access.'} {computerWords('Description and face styling stay on this Mac.')}
           </p>
         )}
         {bot && !claw && !faceOnly && (

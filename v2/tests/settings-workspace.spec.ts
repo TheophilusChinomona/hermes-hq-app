@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { test, expect, jasper } from './support/fixture'
 import { settingsButton, settingsGateway } from './support/settings-gateway'
 
@@ -29,10 +30,10 @@ test('one Settings window separates Mac preferences, Bot changes and account usa
     })
   }
   await expect(nav.getByLabel('Hermes profile')).toHaveValue('jasper')
-  await expect(dialog.locator('.agent-top')).toContainText('This Mac')
+  await expect(dialog.locator('.agent-top')).toContainText(here('This Mac'))
   await expect(dialog.getByRole('button', { name: /^Gateways/ })).toBeVisible()
   await expect(dialog.getByRole('button', { name: /^HQ Workspace settings/ })).toHaveCount(0)
-  await open('This Mac', 'Appearance')
+  await open(here('This Mac'), 'Appearance')
   await expect(dialog.getByText('Show suggestions')).toHaveCount(0)
   await capture('appearance')
   await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' })
@@ -45,7 +46,7 @@ test('one Settings window separates Mac preferences, Bot changes and account usa
   await nav.getByLabel('Hermes profile').selectOption('atlas')
   await expect(dialog.getByText('Provider usage · Atlas')).toBeVisible()
   await expect(dialog.getByText(/Current chat/)).toHaveCount(0)
-  await open('This Mac', 'Voice & microphone')
+  await open(here('This Mac'), 'Voice & microphone')
   await expect(dialog.getByText('Speaking voice for Atlas')).toBeVisible()
   await open('Bot', 'Tools & permissions')
   await expect(dialog.locator('.agent-top')).toContainText('Atlas')

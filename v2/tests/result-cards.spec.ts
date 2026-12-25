@@ -202,10 +202,11 @@ test('opening a chat announces supported v1 tools once and a later opt-out cance
   })
   server.threads.get('jasper-main')!.push(draft())
   await page.getByTitle('Jasper',{exact:true}).click()
-  const puts=()=>requests.filter(r=>r.method==='PUT')
+  // The Bot that was open at launch announces its own cards, sometimes only now.
+  const puts=()=>requests.filter(r=>r.method==='PUT'&&r.profile==='jasper')
   await expect.poll(()=>puts().map(r=>r.path).sort()).toEqual(
     ['alerts','asks','drafts','shopping','travel'].map(f=>push+'/'+f+'/cards'))
-  expect(puts().every(r=>r.profile==='jasper' && !Object.keys(r.body).length)).toBe(true)
+  expect(puts().every(r=>!Object.keys(r.body).length)).toBe(true)
   const card=page.locator('.result-card.draft')
   await card.getByRole('button',{name:'Edit draft'}).click()
   draftCards=false
@@ -257,7 +258,7 @@ test.describe('v1 mixed tool group', () => {
       await expect(page.locator('.result-card.alert').getByRole('button',{name:'Reply'})).toHaveCount(0)
       await expect(page.locator('.result-card.shopping').getByRole('button',{name:'Buy'})).toHaveCount(0)
     }
-    expect(calls.filter(c=>c.method==='PUT' && c.path===proactive+'/cards')).toHaveLength(1)
+    expect(calls.filter(c=>c.method==='PUT' && c.path===proactive+'/cards' && c.profile==='jasper')).toHaveLength(1)
     expect(server.calls.filter(c=>c.method==='prompt.submit')).toHaveLength(0)
   })
 })

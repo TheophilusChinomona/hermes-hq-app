@@ -1,6 +1,7 @@
 import type { ElectronApplication } from '@playwright/test'
 import { expect, jasper, test } from './support/fixture'
 import { services } from './support/services'
+import { escapeViewer } from './support/viewer'
 import { taskAction } from './support/tasks'
 import { watchBase } from '../src/shared/watch'
 
@@ -58,7 +59,7 @@ test('a Bot row shows when it last spoke, what it waits for, and which site it b
 test('a separate window follows the browser feed too, and keeps it while the main window lets go', async ({
   hq: { app, page, server },
 }) => {
-  test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+  test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
   const feeds = new Set<unknown>()
   services(server, ({ path }) =>
     path === watchBase + '/health' ? { installed: true, protocol: 3, features: { control: true } } : 404,
@@ -102,8 +103,7 @@ test('a separate window follows the browser feed too, and keeps it while the mai
   await page.evaluate(() => window.hq.call('browserActivity', { on: false }))
   await page.waitForTimeout(300)
   expect(feeds.size).toBe(1)
-  await child.keyboard.press('Escape')
-  await expect.poll(() => child.isClosed()).toBe(true)
+  await escapeViewer(child)
   await expect.poll(() => feeds.size).toBe(0)
 })
 
@@ -112,7 +112,7 @@ test.describe('a task in a separate Tasks window', () => {
   test('says its Bot needs you in its browser, from the gateway’s own feed', async ({
     hq: { app, page, server },
   }) => {
-    test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+    test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
     let push: ((sid: string) => void) | undefined
     services(server, ({ path }) =>
       path === watchBase + '/health' ? { installed: true, protocol: 3, features: { control: true } } : 404,

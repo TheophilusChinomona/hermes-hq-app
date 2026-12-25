@@ -28,7 +28,7 @@ export function goCommands(s:DesktopMenu,dispatch:Dispatch):Item[]{
  const key=(label:string,action:string,accelerator?:string):Item=>({id:'hq-command:'+action,label,accelerator,click:()=>dispatch(action)})
  return [
    key('Back','desk.back','CmdOrCtrl+['),
-   ...(process.platform==='darwin'?[key('Forward','desk.forward','CmdOrCtrl+]')]:[]),
+   ...(process.platform!=='linux'?[key('Forward','desk.forward','CmdOrCtrl+]')]:[]),
    key('Previous Chat','desk.previousChat',s.editing?undefined:'CmdOrCtrl+Up'),
    key('Next Chat','desk.nextChat',s.editing?undefined:'CmdOrCtrl+Down'),
    ...(s.canUseFavorites?[key('Favorites','desk.go.quick-actions','CmdOrCtrl+Shift+K')]:[]),

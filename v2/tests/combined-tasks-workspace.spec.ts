@@ -1,7 +1,8 @@
+import { here } from './support/platform'
 import { test, expect, Fixture, jasper } from './support/fixture'
 import { base, installStudio } from './support/studio'
 
-test.skip(process.platform !== 'darwin', 'Combined Tasks is a desktop Mac stage.')
+test.skip(process.platform === 'linux', 'Combined Tasks is a Mac and Windows stage.')
 test.use({ withTasks: 'sample', visualReferences: true })
 
 test('Combined Tasks isolates owners, reads a closed gateway, routes detail and removes offline rows', async ({ hq: { page, app } }, info) => {
@@ -54,14 +55,14 @@ test('Combined Tasks isolates owners, reads a closed gateway, routes detail and 
     }
     await expect(panel.getByText('Choose the finish for the prototype', { exact: true })).toBeVisible()
     await shot('before')
-    const picker = panel.getByRole('button', { name: 'Task sources, This Mac' })
+    const picker = panel.getByRole('button', { name: here('Task sources, This Mac') })
     await picker.press('Enter')
     await page.getByRole('menu').press('Escape')
     await expect(picker).toBeFocused()
     await picker.press('Enter')
     await shot('sources')
     await page.getByRole('menuitemradio', { name: 'Combined Tasks', exact: true }).press('Enter')
-    const local = panel.getByRole('region', { name: 'Tasks on This Mac' })
+    const local = panel.getByRole('region', { name: here('Tasks on This Mac') })
     const archive = panel.getByRole('region', { name: 'Tasks on Archive' })
     await expect(local.getByText('Choose the finish for the prototype', { exact: true })).toBeVisible()
     await expect(archive.getByText('Review the exhibit labels', { exact: true })).toBeVisible()
@@ -128,7 +129,7 @@ test('Combined Tasks isolates owners, reads a closed gateway, routes detail and 
     await rail.getByRole('button', { name: 'Tasks', exact: true }).click()
     await local.getByRole('button', { name: /Open Choose the finish/ }).click()
     await expect(panel.getByLabel('Task title', { exact: true })).toHaveValue('Choose the finish for the prototype')
-    await expect(panel.getByRole('button', { name: 'Task sources, This Mac' })).toBeVisible()
+    await expect(panel.getByRole('button', { name: here('Task sources, This Mac') })).toBeVisible()
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()
     studio.gateway.close()

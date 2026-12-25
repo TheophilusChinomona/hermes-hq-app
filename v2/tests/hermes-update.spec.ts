@@ -216,7 +216,7 @@ test('a remote gateway shows its status, each messaging app and its logs', async
 })
 
 test('Wake Gateway starts a sleeping gateway from its section menu', async ({ hq: { app, page } }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = new Fixture()
   try {
     await installStudio(app, studio)
@@ -330,7 +330,7 @@ test('Diagnostics shows this launch and copies a report without private details'
 test('HQ offers its add-ons after connecting, installs one for every Bot and asks the main Bot to restart', async ({
   hq: { app, page, server, resize },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(120000)
   server.profiles = server.profiles.filter((bot) => ['default', 'atlas', 'jasper'].includes(bot.name))
   const disk = new Map<string, { name: string; version: string }[]>()

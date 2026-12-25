@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { TaskSourcePicker } from './TaskSourcePicker'
 import { CombinedTasks } from './CombinedTasks'
@@ -52,7 +53,7 @@ export default function WorkPage({
   const title = useRef<HTMLHeadingElement>(null)
   const [taskTitle, setTaskTitle] = useState<HTMLSpanElement | null>(null)
   const [taskSource, setTaskSource] = useState(() => localStorage.getItem('hq.tasks.source') ?? 'single')
-  const taskSources = useHQ(s => s.host?.platform === 'darwin' && s.host.canSwitchGateways && !window.hq.utility)
+  const taskSources = useHQ(s => macOrWindows(s.host?.platform) && s.host?.canSwitchGateways && !window.hq.utility)
   const combined = page === 'tasks' && taskSources && taskSource !== 'single' && !route.task
   // Tasks consumes a deep link after opening the editor. Keep that editor
   // mounted without replacing the saved scope for the next visit.

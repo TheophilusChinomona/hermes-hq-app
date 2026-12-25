@@ -6,7 +6,7 @@ import { once } from 'node:events'
 test('OpenClaw Workshop, library, channel approvals and isolated plugin and MCP pages', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(75000)
   let unexpected = 0
   const other = createServer((_, res) => {

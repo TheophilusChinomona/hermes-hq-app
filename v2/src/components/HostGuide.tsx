@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { useState } from 'react'
 import { ArrowUpRight, Copy } from 'lucide-react'
@@ -12,8 +13,8 @@ const env = [
   'HERMES_DASHBOARD_BASIC_AUTH_SECRET=your-generated-secret',
   'HERMES_DASHBOARD_PUBLIC_URL=https://your-host.your-tailnet.ts.net',
 ].join('\n')
-const common =
-  'Install Tailscale on the host and this Mac. Sign in to the same network. Enable MagicDNS and HTTPS certificates in the Tailscale admin console.'
+const common = () => computerWords(
+  'Install Tailscale on the host and this Mac. Sign in to the same network. Enable MagicDNS and HTTPS certificates in the Tailscale admin console.')
 const serve = 'tailscale serve --bg 9119'
 const other = 'tailscale serve --bg --https=8443 9119'
 const dashboard = 'hermes dashboard --no-open'
@@ -54,7 +55,7 @@ export function HostGuide() {
     ...(custom
       ? [proxy]
       : [
-          common,
+          common(),
           'Check for an existing site first.',
           'tailscale serve status',
           port,
@@ -104,7 +105,7 @@ export function HostGuide() {
         <p>{proxy}</p>
       ) : (
         <>
-          <p>{common} Check for an existing site before using Serve.</p>
+          <p>{common()} Check for an existing site before using Serve.</p>
           <Command label={uiText("Serve status")} text="tailscale serve status" />
           <label className="gateway-check">
             <input type="checkbox" checked={occupied} onChange={(e) => alternate(e.target.checked)} />

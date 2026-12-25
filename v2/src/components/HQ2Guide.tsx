@@ -15,7 +15,8 @@ function bookmark(topic: string) {
 }
 
 export function GuideInvitation() {
-  const show = useHQ((s) => s.host && s.host.guideBookmark === undefined)
+  // There was no first HQ to move from on Windows. The guide stays under More.
+  const show = useHQ((s) => s.host && s.host.platform !== 'win32' && s.host.guideBookmark === undefined)
   if (!show) return null
   function focusMore() {
     // The invitation disappears on open. Leave a stable keyboard return target.

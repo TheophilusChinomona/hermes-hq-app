@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
 import { mkdir, open, realpath, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dashboardFile, parseDashboard, type Dashboard } from '../src/shared/dashboard'
+import { openPlain } from './plainOpen'
 
 export function managedTileRoot(root: string, identity: string) {
   return join(root, 'tiles', createHash('sha256').update(identity).digest('hex'))
@@ -27,7 +27,7 @@ export class ManagedTiles {
   }
   async get(id: string) {
     const path = await this.path(id)
-    const fd = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const fd = await openPlain(path)
     try {
       const stat = await fd.stat()
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > 512000) throw Error('Invalid managed tile.')

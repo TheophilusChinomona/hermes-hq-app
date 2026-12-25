@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test, { type TestContext } from 'node:test'
+import nodeTest, { type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { DEVICE_CANNOT_RUN, DEVICE_NOT_THIS, DEVICE_REFUSED, userDeviceAgentKey } from '../vendor/hermes/user-device'
 import { GRANT_TTL_S, UserDeviceAuthority, type UserDeviceAuthorityDeps } from '../electron/userDevice/authority'
@@ -11,6 +11,9 @@ import { detectDeviceFacts, type DescriptorHost } from '../electron/userDevice/d
 import { DEVICE_EXEC_CANCEL_EXIT, DEVICE_EXEC_TIMEOUT_EXIT, runDeviceExec, type DeviceExecSpec } from '../electron/userDevice/executor'
 import { deviceExecEnv, findOnPath } from '../electron/userDevice/service'
 import { readUserDeviceSettings, writeUserDeviceSettings } from '../electron/userDevice/settings'
+
+// Only a Mac offers itself to a Bot elsewhere, and these run its shell.
+const test = process.platform === 'win32' ? nodeTest.skip : nodeTest
 
 const DEVICE = 'device-aaaa-1111'
 const OTTO = { connectionId: 'studio', profile: 'otto' }

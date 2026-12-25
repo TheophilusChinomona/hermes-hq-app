@@ -1,6 +1,6 @@
 import { DiagnosticsDialog } from './Diagnostics'
 import { normalVersion } from '../shared/hermesUpdate'
-import { thisComputer } from '../shared/computer'
+import { thisComputer, keysHere } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { allowance, planLeft, spentLine, usageBarsKey, usageDirection } from '../shared/allowance'
 import { Background } from './Background'
@@ -76,6 +76,7 @@ import { PageActionSettings } from './PageActionField'
 import { MacAppearance } from './MacAppearance'
 import { usePluginNotices } from '../pluginUpdates'
 import {
+  get,
   openAgent,
   modal,
   openOutside,
@@ -1233,7 +1234,7 @@ export function SettingsContent(props: PageProps) {
           <Section title={uiText('Typing and sending')}>
             <Switch title={uiText('Check spelling in messages')} field="spellcheck" />
             <Switch
-              title={uiText('Send with ⌘ Return')}
+              title={keysHere(uiText('Send with ⌘ Return'), get().host?.platform)}
               field="commandSend"
               detail={uiText('When enabled, Return inserts a new line.')}
             />
@@ -1243,7 +1244,7 @@ export function SettingsContent(props: PageProps) {
                 claw
                   ? 'Steer adds a detail or correction to guide the current reply. Queue sends your message separately after the current reply finishes. Press %@ to switch once.'
                   : 'Auto can start background work. Auto and Steer send corrections to the current reply. Queue waits for the next turn. Press %@ to switch once.',
-              ).replace('%@', p.commandSend ? '⌥ ⌘ Return' : '⌘ Return')}
+              ).replace('%@', keysHere(p.commandSend ? '⌥ ⌘ Return' : '⌘ Return', get().host?.platform))}
               right={
                 <Select
                   label={uiText('Send while replying')}

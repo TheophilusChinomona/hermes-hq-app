@@ -1,3 +1,4 @@
+import { absoluteFolder, climbs, insideFolder, joinFolder } from '../src/shared/folderPath'
 import { randomUUID } from 'node:crypto'
 import { GatewayHttpError, type GatewayHttp, type GatewayUpload } from './gatewayHttp'
 
@@ -15,11 +16,11 @@ export type StageFile = (q: {
   /** Why it has to travel the usual way. */
   failed?: (error: unknown) => void
 }) => Promise<Staged | undefined>
-const uploadFolder = /^\/(?:[^\x00-\x1f"\\]*\/)?\.dispatch-attachments\/[\w-]{36}$/
+const uploadFolder = /^(?:\/(?:[^\x00-\x1f"\\]*\/)?|(?:[a-z]:|\\\\)[^\x00-\x1f"/]*\\)\.dispatch-attachments[\\/][\w-]{36}$/i
 /** Deletes one upload folder of ours. */
 export const releaseStaged =
   (http: GatewayHttp, current: () => boolean) => async (profile: string, folder: string) => {
-    if (!uploadFolder.test(folder) || folder.split('/').includes('..')) return
+    if (!uploadFolder.test(folder) || climbs(folder)) return
     await http({
       profile,
       method: 'DELETE',
@@ -55,15 +56,15 @@ export function stagedUpload(http: GatewayHttp, upload: GatewayUpload, current: 
       const { path: root } = await http({ profile, path: '/api/files', current })
       if (
         typeof root !== 'string' ||
-        !root.startsWith('/') ||
-        /[\x00-\x1f"\\]/.test(root) ||
-        root.split('/').includes('..')
+        !absoluteFolder(root) ||
+        /[\x00-\x1f"]/.test(root) ||
+        climbs(root)
       )
         return
       signal?.throwIfAborted()
-      const folder = root.replace(/\/$/, '') + '/.dispatch-attachments/' + randomUUID()
+      const folder = joinFolder(root, '.dispatch-attachments', randomUUID())
       const safe = name.replace(/[\x00-\x1f"\\/]/g, '_').replace(/^\.+/, '') || 'file'
-      const destination = folder + '/' + safe
+      const destination = joinFolder(folder, safe)
       began?.(folder)
       const boundary = 'hermes-' + randomUUID()
       const head = Buffer.from(
@@ -93,7 +94,7 @@ export function stagedUpload(http: GatewayHttp, upload: GatewayUpload, current: 
         progress,
         signal,
       })
-      if (typeof result.path !== 'string' || !result.path.startsWith(folder + '/'))
+      if (typeof result.path !== 'string' || !insideFolder(result.path, folder))
         throw Error('The gateway couldn’t confirm the upload of ' + name + '.')
       return {
         path: result.path,

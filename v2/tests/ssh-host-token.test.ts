@@ -142,7 +142,8 @@ async function rig(t: TestContext, options: { mode: Mode; sftp?: boolean; exec?:
   const works = async () => assert.equal((await link.authenticatedFetch('/api/sessions')).status, 200)
   return { link, state, publish, works, home }
 }
-const time = { timeout: 20_000 }
+// The stand-in for the other computer runs a Unix shell and keeps Unix file modes.
+const time = { timeout: 20_000, skip: process.platform === 'win32' }
 
 test('a page that carries the token still signs in without reading a file', time, async (t) => {
   const r = await rig(t, { mode: 'page' })

@@ -1,3 +1,4 @@
+import { absoluteFolder, climbs, plainFolder, wholeDisk } from '../src/shared/folderPath'
 import { publicRepository } from '../src/shared/projectRequests'
 import { record, string } from '../src/shared/identity'
 import { checksOf, readPullStatus, sizeOf } from '../src/shared/pullStatus'
@@ -11,9 +12,9 @@ const repoName = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,9
 function folder(path: string) {
   return (
     identifier(path) &&
-    path.startsWith('/') &&
-    path !== '/' &&
-    !path.split('/').some((p) => p === '.' || p === '..')
+    absoluteFolder(path) &&
+    !wholeDisk(path) &&
+    !climbs(path)
   )
 }
 function repository(value: unknown) {
@@ -179,12 +180,7 @@ export async function updateProjectReview(service: GatewayHttp, q: Ops['projectR
       throw Error('Refresh the chat to verify this change.')
     return
   }
-  if (
-    !q.project.startsWith('/') ||
-    q.project === '/' ||
-    !identifier(q.project) ||
-    q.project.split('/').some((p) => p === '..' || p === '.')
-  )
+  if (!folder(q.project))
     throw Error('Choose a project folder.')
   if (q.kind !== 'link' && q.kind !== 'unlink') throw Error('Choose a repository action.')
   const { repository: current } = await reviewProject(service, { profile, kind: 'repo', project: q.project })
@@ -196,7 +192,7 @@ export async function updateProjectReview(service: GatewayHttp, q: Ops['projectR
     const result = await service({ profile, path, method: 'DELETE', query: { project: q.project } })
     if (result.ok !== true) throw Error('Refresh to verify the repository link.')
   } else {
-    const target = (q.folder ?? q.project).trim().replace(/\/+$/, '')
+    const target = plainFolder(q.folder ?? q.project)
     if (!folder(target)) throw Error('Enter an absolute repository folder on the gateway computer.')
     const name = publicRepository(q.publicRepo)
     if (name && !repoName.test(name))

@@ -1,3 +1,4 @@
+import { absoluteFolder, wholeDisk } from '../shared/folderPath'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowUpDown,
@@ -43,7 +44,7 @@ export function setCodingProject(key: string, on: boolean, profile: string) {
   saveView({ codingProjects: { ...record(get().prefs.sessionPrefs.codingProjects), [key]: on } })
   const note = folderNote(gatewayScope(get().host, get().gatewayTabs?.id), key)
   usePulls.setState((s) => ({ notRepository: s.notRepository.filter((item) => item !== note) }))
-  if (!on || !key.startsWith('/') || key === '/' || get().host?.readOnly) return
+  if (!on || !absoluteFolder(key) || wholeDisk(key) || get().host?.readOnly) return
   void window.hq.call('projectAutoLink', { profile, project: key }).then(
     (result) => {
       if (result === 'notRepository' && isCoding(get().prefs.sessionPrefs, key))
@@ -69,7 +70,7 @@ export function ProjectFiles({ source, close }: { source: FolderGrant; close: ()
 /** Bots a new chat here can start with. Another Bot gets a shared folder's project with its first chat. */
 export function projectBots(project: Pick<SavedProject, 'key' | 'holders'>, bots: Bot[], saved: string) {
   const holders = new Set(project.holders.map((holder) => holder.profile))
-  const eligible = bots.filter((bot) => project.key.startsWith('/') || holders.has(bot.id))
+  const eligible = bots.filter((bot) => absoluteFolder(project.key) || holders.has(bot.id))
   const choice =
     saved && eligible.some((bot) => bot.id === saved)
       ? saved
@@ -176,7 +177,7 @@ export function useProjectPageMenu(
             },
           ]
         : []),
-      ...(coding && repositories && key.startsWith('/') && key !== '/'
+      ...(coding && repositories && absoluteFolder(key) && !wholeDisk(key)
         ? [{ label: uiText('Repository…'), icon: GitBranch, disabled: !online, action: () => link(true) }]
         : []),
     ])

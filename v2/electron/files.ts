@@ -1,3 +1,4 @@
+import { absoluteFolder, climbs, joinFolder } from '../src/shared/folderPath'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import type { Upload } from './uploads'
@@ -538,15 +539,9 @@ export class Files {
     const transcript = pick.memo.transcript
     return this.upload(client, payload.profile, payload.id, pick, upload?.signal, async () => {
       const { path } = await http({ profile: 'default', path: '/api/files', current })
-      if (
-        typeof path !== 'string' ||
-        !path.startsWith('/') ||
-        /[\x00-\x1f"\\]/.test(path) ||
-        path.split('/').includes('..')
-      )
+      if (typeof path !== 'string' || !absoluteFolder(path) || /[\x00-\x1f"]/.test(path) || climbs(path))
         throw Error('The gateway didn’t provide a folder for this memo.')
-      const destination =
-        path.replace(/\/$/, '') + '/.dispatch-attachments/' + randomUUID() + '/voice-memo.wav'
+      const destination = joinFolder(path, '.dispatch-attachments', randomUUID(), 'voice-memo.wav')
       const reference = memoReference(destination, transcript)
       if (reference.length + payload.text.trim().length + 2 > 8000)
         throw Error('Shorten the transcript or message before sending to this group.')

@@ -1,9 +1,10 @@
+import { here } from './support/platform'
 import type { Page } from '@playwright/test'
 import { AxeBuilder } from '@axe-core/playwright'
 import { expect, Fixture, jasper, test } from './support/fixture'
 import { base, installStudio } from './support/studio'
 
-test.skip(process.platform !== 'darwin', 'Combined tabs belong to the Mac title bar')
+test.skip(process.platform === 'linux', 'Combined tabs belong to the Mac and Windows apps')
 test.use({ withWorkspace: true })
 
 const bar = (page: Page) => page.getByRole('tablist', { name: 'Open chats' })
@@ -31,7 +32,7 @@ test('a second gateway enables the page switcher without moving the title', asyn
     await jasper(page)
     const heading = page.locator('.side-top .page-heading')
     const title = heading.getByRole('heading', { name: 'Bots' })
-    const name = heading.getByText('This Mac', { exact: true })
+    const name = heading.getByText(here('This Mac'), { exact: true })
     await expect(name).toBeVisible()
     await expect(heading.locator('button, svg')).toHaveCount(0)
     const before = await title.boundingBox()
@@ -43,7 +44,9 @@ test('a second gateway enables the page switcher without moving the title', asyn
     await expect(remote.getByRole('button', { name: 'Gateways, Studio', exact: true })).toBeVisible()
     await expect(heading.locator('button svg')).toBeVisible()
     expect(await title.boundingBox()).toEqual(before)
-    expect(await name.boundingBox()).toEqual(subtitle)
+    // “This computer” is longer than “This Mac” and shortens to make room for the arrow.
+    const { width: _width, ...place } = subtitle!
+    expect(await name.boundingBox()).toMatchObject(process.platform === 'win32' ? place : subtitle!)
     // Both servers expose the same Bot IDs. A pin belongs to this gateway.
     const usage = (p: Page) => p.locator('.place-bar [data-place="usage"]')
     await remote.locator('.place-bar').getByRole('button', { name: 'More' }).click()
@@ -61,7 +64,7 @@ test('a second gateway enables the page switcher without moving the title', asyn
       // gateway switcher on Jobs and leave Tasks' local scope to its own test.
       .getByRole('button', { name: 'Jobs', exact: true })
       .press('Enter')
-    const switcher = page.locator('.work-header').getByRole('button', { name: 'Gateways, This Mac' })
+    const switcher = page.locator('.work-header').getByRole('button', { name: here('Gateways, This Mac') })
     await switcher.press('Enter')
     await expect(page.getByRole('menuitemradio', { name: 'Local Hermes' })).toBeChecked()
     await expect(page.getByRole('menuitemradio', { name: 'Studio' })).not.toBeChecked()
@@ -77,7 +80,7 @@ test('a second gateway enables the page switcher without moving the title', asyn
     await expect.poll(() => app.windows().length).toBe(1)
     await page.evaluate((id) => window.hq.call('gatewayRemove', { id }), id)
     await expect(switcher).toHaveCount(0)
-    await expect(page.locator('.work-header .page-heading > span')).toHaveText('This Mac')
+    await expect(page.locator('.work-header .page-heading > span')).toHaveText(here('This Mac'))
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()
     studio.gateway.close()
@@ -138,7 +141,7 @@ test('Mac gateway menu switches windows, adds and manages without disturbing eit
     const draft = page.locator('#composer')
     const footer = page
       .locator('.side-footer')
-      .getByRole('button', { name: 'Switch gateway, This Mac Connected', exact: true })
+      .getByRole('button', { name: here('Switch gateway, This Mac Connected'), exact: true })
     const menu = page.getByRole('menu')
     await footer.press('Enter')
     await expect(menu.getByRole('menuitemradio', { name: 'Local Hermes' })).toBeChecked()
@@ -179,7 +182,7 @@ test('Mac gateway menu switches windows, adds and manages without disturbing eit
     await page
       .getByRole('group', { name: 'More destinations' })
       .getByRole('button', {
-        name: 'Gateways, This Mac',
+        name: here('Gateways, This Mac'),
       })
       .press('Enter')
     await expect(menu.getByRole('menuitemradio', { name: /Studio/ })).toBeInViewport()
@@ -218,7 +221,7 @@ test('Mac gateway menu switches windows, adds and manages without disturbing eit
     const directory = page.getByRole('dialog', { name: 'Gateways', exact: true })
     await directory.getByRole('button', { name: 'Rename Studio' }).click()
     const rename = page.getByRole('dialog', { name: 'Rename gateway' })
-    await rename.getByLabel('Gateway name on this Mac').fill('Local Hermes')
+    await rename.getByLabel(here('Gateway name on this Mac')).fill('Local Hermes')
     await rename.getByRole('button', { name: 'Save name', exact: true }).click()
     await expect(directory.getByRole('button', { name: 'Rename Local Hermes' })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -235,7 +238,7 @@ test('Mac gateway menu switches windows, adds and manages without disturbing eit
     await page.addStyleTag({ content: ':root { --type-control: 17px; --type-caption: 15px }' })
     await expect(page.locator('html')).toHaveAttribute('data-contrast', 'high')
     await compact.press('Enter')
-    await expect(menu.getByRole('menuitemradio', { name: /On this Mac/ })).toBeChecked()
+    await expect(menu.getByRole('menuitemradio', { name: new RegExp(here('On this Mac')) })).toBeChecked()
     const other = menu.getByRole('menuitemradio', { name: /studio.example.invalid/ })
     await expect(other).toBeInViewport({ ratio: 1 })
     await expect(other).not.toBeChecked()
@@ -493,7 +496,7 @@ test('Bots on every gateway keep their own photos in All Gateways', async ({ hq:
     await remote.evaluate(() => window.hq.call('gatewayBackground', { enabled: true }))
     await remote.close()
     await expect.poll(() => app.windows().length).toBe(1)
-    await expect(photo(page, 'Studio')).toBeVisible()
+    await expect(photo(page, 'Studio')).toBeVisible({ timeout: process.platform === 'win32' ? 30000 : 7000 })
     expect(await color(page, 'Studio')).toBe('teal')
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()

@@ -1,0 +1,217 @@
+# Copied to .github/workflows in the private Windows test repository. It does nothing from this folder.
+name: HQ 2 on Windows
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: npm ci
+      - run: npm run build
+      - run: python -m pip install --quiet tzdata
+      - name: Unit tests
+        timeout-minutes: 15
+        shell: bash
+        # The limits name a test that hangs instead of letting it hold the whole run.
+        run: |
+          set -o pipefail
+          mkdir -p test-results
+          node node_modules/tsx/dist/cli.mjs --test --test-concurrency=4 --test-timeout=90000 --test-force-exit "tests/*.test.ts" 2>&1 | tee test-results/unit.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hq2-windows-unit
+          path: v2/test-results
+          retention-days: 7
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      # The screen starts at 1024 × 768, too small for several panes side by side.
+      - shell: pwsh
+        working-directory: .
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 2
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.ToString()
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: npm ci
+      - run: npm run build
+      - name: Desktop tests
+        timeout-minutes: 25
+        run: npx playwright test tests/welcome.spec.ts tests/layout.spec.ts tests/connections.spec.ts tests/desktop-keys.spec.ts tests/ssh-gateway.spec.ts tests/cloud-gateways.spec.ts tests/utility-windows.spec.ts tests/project-controls.spec.ts tests/folder-workspace.spec.ts tests/changed-files.spec.ts --trace off
+      - name: Package
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: node scripts/package-windows.mjs --arch=x64
+      - name: The packaged app keeps running when its window closes
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: ./packaging/windows/check-running.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hq2-windows
+          path: |
+            v2/test-results
+            v2/release/HQ 2 Preview-win32-x64
+          retention-days: 7
+  # Installs, updates and uninstalls the app, signed by a made-up publisher that only this machine trusts.
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      # The screen starts at 1024 × 768, too small for several panes side by side.
+      - shell: pwsh
+        working-directory: .
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 2
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.ToString()
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 9.0.x
+      - run: npm ci
+      - run: npm run build
+      - name: Install, update and uninstall
+        timeout-minutes: 30
+        shell: pwsh
+        run: ./packaging/windows/check-installer.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hq2-windows-installer
+          path: v2/test-results
+          retention-days: 7
+  # The desktop tests a commit message names, as in [specs layout terminal], for a quick look at a few of them.
+  # [repeat 5] runs each of them five times.
+  named:
+    if: contains(github.event.head_commit.message, '[specs ')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      # The screen starts at 1024 × 768, too small for several panes side by side.
+      - shell: pwsh
+        working-directory: .
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 2
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.ToString()
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: python -m pip install --quiet tzdata
+      - name: Named desktop tests
+        timeout-minutes: 50
+        shell: bash
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          names=$(printf '%s' "$MESSAGE" | sed -n 's/.*\[specs \([a-z0-9 -]*\)\].*/\1/p' | head -1)
+          times=$(printf '%s' "$MESSAGE" | sed -n 's/.*\[repeat \([0-9]*\)\].*/\1/p' | head -1)
+          npx playwright test $(for name in $names; do echo "tests/$name.spec.ts"; done) --repeat-each="${times:-1}" --trace off --timeout=40000 2>&1 | tee logs/named.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hq2-windows-named
+          path: |
+            v2/logs
+            v2/test-results
+          retention-days: 5
+  # Every desktop test, only when the commit message contains [all]: it takes about two hours of machine time.
+  every:
+    if: contains(github.event.head_commit.message, '[all]')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    defaults:
+      run:
+        working-directory: v2
+    steps:
+      - uses: actions/checkout@v4
+      # The screen starts at 1024 × 768, too small for several panes side by side.
+      - shell: pwsh
+        working-directory: .
+        continue-on-error: true
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep 2
+          Add-Type -AssemblyName System.Windows.Forms
+          [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.ToString()
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: v2/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: python -m pip install --quiet tzdata
+      - name: Desktop tests, part ${{ matrix.part }} of 8
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p logs
+          npx playwright test --shard=${{ matrix.part }}/8 --trace off --timeout=40000 2>&1 | tee logs/part-${{ matrix.part }}.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hq2-windows-every-${{ matrix.part }}
+          path: |
+            v2/logs
+            v2/test-results
+          retention-days: 5

@@ -1,4 +1,4 @@
-import { thisComputer } from '../shared/computer'
+import { thisComputer, macOrWindows } from '../shared/computer'
 import type { Ref, ReactNode } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { openGateways } from '../native'
@@ -20,7 +20,7 @@ export function PageHeading({
 }) {
   const gateway = useHQ((s) => s.host?.gatewayName || thisComputer(s.host?.platform))
   const canSwitch = useHQ((s) => s.host?.canSwitchGateways)
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const switches = useHQ((s) => macOrWindows(s.host?.platform))
   const name = (
     <span className="ellipsis" title={gateway}>
       {gateway}
@@ -40,7 +40,7 @@ export function PageHeading({
       </h2>
       {source ?? (!canSwitch ? (
         name
-      ) : mac && !window.hq.utility ? (
+      ) : switches && !window.hq.utility ? (
         <GatewaySwitcher label={label} onOpen={onOpen}>
           {choice}
         </GatewaySwitcher>

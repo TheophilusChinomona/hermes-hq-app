@@ -23,7 +23,7 @@ const clipboard = (app: ElectronApplication) => app.evaluate(({ clipboard }) => 
 test('Session columns move with the arrows, and answered questions stay listed for the visit', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {
@@ -118,7 +118,7 @@ test('Session columns move with the arrows, and answered questions stay listed f
 test('Diagnostics calls a typed method, reads events and saves the filtered log and a profile', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {
@@ -206,7 +206,7 @@ test('Diagnostics calls a typed method, reads events and saves the filtered log 
 })
 
 test('Terminals open as tabs and the live browser shares its address', async ({ hq }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {
@@ -306,7 +306,7 @@ test('Terminals open as tabs and the live browser shares its address', async ({ 
 test('Setup, search, configuration and pairing shortcuts work from their own pages and from Bot Info', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {
@@ -410,7 +410,7 @@ test('Setup, search, configuration and pairing shortcuts work from their own pag
 })
 
 test('Apply confirms itself after the gateway restarted and HQ connected again', async ({ hq }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(90000)
   const studio = await gateway(false)
   let applied = false

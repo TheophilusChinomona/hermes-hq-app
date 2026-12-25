@@ -1,3 +1,4 @@
+import { macOrWindows } from '../src/shared/computer'
 import { say } from './dialogText'
 import { BrowserWindow, dialog, nativeTheme, systemPreferences, type WebContents } from 'electron'
 import { join, resolve } from 'node:path'
@@ -158,10 +159,10 @@ export class UtilityWindows {
   }
   async command(sender: WebContents, q: UtilityCommand) {
     const owner = this.owner()
-    if (!owner || owner.isDestroyed() || process.platform !== 'darwin')
-      throw Error('Open a Mac gateway window first.')
+    if (!owner || owner.isDestroyed() || !macOrWindows(process.platform))
+      throw Error('Open a gateway window first.')
     if (q.action === 'titleDoubleClick') {
-      if (sender !== owner.webContents || owner.isFullScreen()) return
+      if (process.platform !== 'darwin' || sender !== owner.webContents || owner.isFullScreen()) return
       const preference = systemPreferences.getUserDefault('AppleActionOnDoubleClick', 'string')
       const action = titleAction(
         preference,
@@ -246,6 +247,7 @@ export class UtilityWindows {
       minWidth: 520,
       minHeight: 500,
       show: false,
+      autoHideMenuBar: true,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#121212' : '#ffffff',
       webPreferences: {
         session: owner.webContents.session,

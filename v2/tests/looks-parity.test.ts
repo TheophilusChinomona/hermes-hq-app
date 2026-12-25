@@ -9,8 +9,10 @@ import { preferenceResults } from '../src/settingsSearch'
 import type { HostInfo } from '../src/shared/types'
 import type { Preferences } from '../src/store'
 
-test('every built-in wallpaper has the iPhone’s id and is drawn or has its pictures', () => {
-  const source = readFileSync('../App/Theme/BackdropPresets.swift', 'utf8')
+// The Windows build machine holds only this folder, not the iPhone app.
+const iphone = '../App/Theme/BackdropPresets.swift'
+test('every built-in wallpaper has the iPhone’s id and is drawn or has its pictures', { skip: !existsSync(iphone) }, () => {
+  const source = readFileSync(iphone, 'utf8')
   const ids = [...source.slice(0, source.indexOf('init?(stored')).matchAll(/^ {4}case (.+)$/gm)].flatMap(
     ([, list]) => list.split(', '),
   )

@@ -100,7 +100,7 @@ test('older Mac pin lists restore after a full quit without importing account st
 })
 
 test('a native Mac dictation shortcut is an explicit local import and survives relaunch', async ({ hq: { page, resize } }) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform !== 'darwin', 'Key codes from a Mac mean nothing on another computer')
   await jasper(page)
   await resize(1220, 820)
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true })

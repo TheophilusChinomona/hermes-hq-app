@@ -1,3 +1,6 @@
+import { onThisComputer } from './shared/computer'
+
+const system = typeof navigator === 'undefined' || /Mac/.test(navigator.platform) ? 'darwin' : 'other'
 // Keep a device identity only for the current capture or playback.
 // No permission request, saved inventory, preference or gateway traffic.
 type Device = Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'groupId'>
@@ -66,8 +69,8 @@ export function watchAudioSession(interrupt: (reason: string) => void, profile?:
     if (document.hidden) interrupt('The window was hidden.')
   }
   const off = window.hq.listen((event) => {
-    if (event.kind === 'awake') interrupt('Your Mac woke from sleep.')
-    if (event.kind === 'audioInterrupted') interrupt('Your Mac became inactive. Start again when ready.')
+    if (event.kind === 'awake') interrupt(onThisComputer('Your Mac woke from sleep.', system))
+    if (event.kind === 'audioInterrupted') interrupt(onThisComputer('Your Mac became inactive. Start again when ready.', system))
     if (event.kind === 'releaseTools') interrupt('The active gateway changed.')
     if (
       profile &&

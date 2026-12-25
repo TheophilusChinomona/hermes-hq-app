@@ -1,6 +1,7 @@
 import {record,string} from './identity'
 import {tileSizes,type TileBoard,type TileSize} from './tiles'
 import {nativeFormats,tileInstructions,type NativeFormat} from './dashboard'
+import {handedPath} from './folderPath'
 import {fileLinks} from './messages'
 import type {Message,Page} from './types'
 
@@ -108,7 +109,7 @@ export function tileResult(req:TileWorkItem,rows:Message[],board:TileBoard){
     if(m.role!=='assistant'||m.update||m.author||m.delivery||m.pending||m.commentary||m.protectedTurn)continue
     responded=true
     for(const f of [...m.files??[],...fileLinks(m.text)]){
-      if(!f.path||f.roomFile||f.missing||f.cached||!/^~?\//.test(f.path)||!/(?:\.html?|\.tile\.json)$/i.test(f.path))continue
+      if(!f.path||f.roomFile||f.missing||f.cached||!handedPath(f.path)||!/(?:\.html?|\.tile\.json)$/i.test(f.path))continue
       if(req.kind!=='new'&&(!original||(req.kind==='duplicate')===(original.value===f.path))){mismatch=true;continue}
       files.set(f.path,f.name)
     }

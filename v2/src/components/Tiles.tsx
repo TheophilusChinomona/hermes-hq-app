@@ -1,3 +1,5 @@
+import { keysHere } from '../shared/computer'
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { onReturn, useFirstMatch } from './useFirstMatch'
 import { PageActionField } from './PageActionField'
@@ -43,7 +45,7 @@ import {
 import { errorText } from '../shared/identity'
 import { tileName, tileOwner, tilePage, tileSource, webLink, type Tile, type TileBoard, type TileChange, type TilePage } from '../shared/tiles'
 import type { Bot } from '../shared/types'
-import {set,guardWorkspace, navigate, pref, selectBot, toast, useHQ, openOutside } from '../store'
+import {get,set,guardWorkspace, navigate, pref, selectBot, toast, useHQ, openOutside } from '../store'
 import {openTileWindow} from './TileMonitor'
 import {TileGrid,positionChange} from './TileGrid'
 import { Button, Dialog, Feedback, Menu, ViewMenu, anchor, keyboardContext, type Action, type MenuPoint } from './ui'
@@ -61,6 +63,7 @@ import { TileVersions } from './TileVersions'
 import { keptEvent } from '../tileVersions'
 import { openPin } from './ArtifactPins'
 import { shareAttachment } from './linkMenu'
+import { handedPath } from '../shared/folderPath'
 import { attachmentOf } from '../shared/messages'
 import { followVersion } from '../tileMakers'
 import { copy } from './ui'
@@ -378,7 +381,7 @@ export function Tiles({ bot, protect }: Props) {
         : []),
       ...(pin.kind === 'link'
         ? [{ label: uiText('Copy link'), icon: Link, action: () => void copy(pin.value) }]
-        : /^~?\//.test(pin.value)
+        : handedPath(pin.value)
           ? [
               ...(owner(pin) ? [{ label: uiText('Share file…'), icon: Share, action: () => void shareAttachment(attachmentOf(pin.value), pin).catch(toast) }] : []),
               { label: uiText('Copy path'), icon: Copy, action: () => void copy(pin.value) },
@@ -491,7 +494,7 @@ export function Tiles({ bot, protect }: Props) {
           <button
             className="pill small"
             aria-pressed={visible}
-            title={visible ? 'Hide these previews on this Mac' : 'Remember these previews on this Mac'}
+            title={visible ? computerWords('Hide these previews on this Mac') : computerWords('Remember these previews on this Mac')}
             onClick={() => display(files, !visible, board)}
           >
             {visible ? <EyeOff size={16} /> : <Eye size={16} />}
@@ -506,7 +509,7 @@ export function Tiles({ bot, protect }: Props) {
           </button>
         )}
         {!editing && (
-          <button className="primary" title="⌥ ⌘ T" disabled={busy || readOnly} onClick={addTile}>
+          <button className="primary" title={keysHere('⌥ ⌘ T', get().host?.platform)} disabled={busy || readOnly} onClick={addTile}>
             <Plus size={16} />
             Add Tile
           </button>
@@ -519,7 +522,7 @@ export function Tiles({ bot, protect }: Props) {
               key={p.id}
               data-tile-page={p.id}
               className="tile-tab"
-              title={p.name + (pages.indexOf(p) < 9 && pages.length > 1 ? ' · ⌥ ⌘ ' + (pages.indexOf(p) + 1) : '')}
+              title={p.name + (pages.indexOf(p) < 9 && pages.length > 1 ? ' · ' + keysHere('⌥ ⌘ ' + (pages.indexOf(p) + 1), get().host?.platform) : '')}
               aria-pressed={!q && p.id === page.id}
               onClick={() => go(p.id)}
               onContextMenu={(e) => pageOptions(e, p)}

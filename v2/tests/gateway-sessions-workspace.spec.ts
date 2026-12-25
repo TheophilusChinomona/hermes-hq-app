@@ -2,7 +2,7 @@ import {expect, Fixture, jasper, test} from './support/fixture'
 import {base, installStudio} from './support/studio'
 
 test.use({withWorkspace:true})
-test.skip(process.platform !== 'darwin', 'All Gateways Together uses the Mac tab strip')
+test.skip(process.platform === 'linux', 'All Gateways Together uses the tab strip on Mac and Windows')
 
 test('Sessions filters and edits duplicate IDs in the owner window and preserves both drafts',async({hq:{page,server,app}})=>{
   const studio = new Fixture()

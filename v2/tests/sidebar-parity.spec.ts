@@ -107,7 +107,7 @@ test('blank-space Bot menu changes sorting, grouping and visibility without losi
   const visible=()=>side.locator('.bot-button:not([data-hidden])').evaluateAll(items=>items.map(b=>b.getAttribute('data-profile')))
   await contextOnBlank(page,side,'button,.bot-entry,.group-title')
   for(const label of ['New Bot','New chat','New group chat','New section','Sort by','Group by','Bots in sidebar','Chats under Bots'])
-    await expect(page.getByRole('menuitem',{name:new RegExp('^'+label+'(?: ⌥|$)')})).toBeVisible()
+    await expect(page.getByRole('menuitem',{name:new RegExp('^'+label+'(?: ⌥| Ctrl|$)')})).toBeVisible()
   await expect(page.getByRole('menuitemcheckbox',{name:'Show hidden Bots'})).toBeVisible()
   await page.keyboard.press('Escape')
   await button('tulip').click({button:'right'})
@@ -209,7 +209,7 @@ test('switch gateways on a collapsed rail and return to each account’s unsent 
     await page.getByRole('button',{name:'Toggle compact sidebar'}).press('Enter')
     await contextOnBlank(page,rail(page),'button,[popover],.usage-limits')
     await command(page,'Switch gateway').press('ArrowRight')
-    if(process.platform==='darwin'){
+    if(process.platform!=='linux'){
       await expect(page.getByRole('menuitemradio',{name:'Local Hermes'})).toBeChecked()
       await page.getByRole('menuitemradio',{name:'Studio'}).press('Enter')
     }else{

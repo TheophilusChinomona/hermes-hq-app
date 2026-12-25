@@ -1,3 +1,4 @@
+import { absoluteFolder, climbs, joinFolder, plainFolder } from '../src/shared/folderPath'
 import { taskRunner } from '../src/shared/taskRunner'
 import {createHash} from 'node:crypto'
 import {record,string} from '../src/shared/identity'
@@ -235,9 +236,9 @@ export async function remoteJob(q:JobRequest,http:GatewayHttp):Promise<JobRespon
   if(q.action==='runs')return {runs}
   if(!('run' in q))throw Error(invalid)
   const stamp=stamps.get(q.run)
-  const home=string(job.hermes_home).replace(/\/+$/,'')
-  if(!stamp||!home.startsWith('/')||/[\x00-\x1F\\]/.test(home)||home.split('/').some(s=>s==='..'||s==='.'))throw Error('This run has no saved output.')
-  const path=home+'/cron/output/'+id+'/'+stamp+'.md'
+  const home=plainFolder(string(job.hermes_home))
+  if(!stamp||!absoluteFolder(home)||home.startsWith('/')&&home.includes('\\')||/[\x00-\x1F]/.test(home)||climbs(home))throw Error('This run has no saved output.')
+  const path=joinFolder(home,'cron','output',id,stamp+'.md')
   const file=await http({profile,path:'/api/fs/read-text',query:{path},includeDefaultProfile:true})
   if(file.binary||file.path!==path||typeof file.text!=='string')throw Error('The saved output is no longer available.')
   return {output:safeText(file.text,512000)+(file.truncated||file.text.length>512000?'\n\nPreview shortened.':'')}

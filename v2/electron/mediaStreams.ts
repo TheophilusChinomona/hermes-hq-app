@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto'
-import {open,type FileHandle} from 'node:fs/promises'
-import {constants} from 'node:fs'
+import type {FileHandle} from 'node:fs/promises'
 import {basename} from 'node:path'
 import {Readable} from 'node:stream'
 import type {FilePreview} from '../src/shared/types'
+import {openPlain} from './plainOpen'
 
 export function mediaRange(range:string|null,size:number){
   if(!range)return {start:0,end:size-1}
@@ -25,7 +25,7 @@ export class MediaStreams {
   async open(path:string,mime:string):Promise<FilePreview>{
     if(!/^(?:audio|video)\/[a-z0-9.+-]+$/.test(mime))throw Error('Choose a video or audio file.')
     const generation=this.generation
-    const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0)|(constants.O_NONBLOCK||0))
+    const file=await openPlain(path)
     try{
       const info=await file.stat()
       if(generation!==this.generation||!info.isFile()||!info.size)throw Error('This recording is empty or unavailable.')

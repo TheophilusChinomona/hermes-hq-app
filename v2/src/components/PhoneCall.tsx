@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { useEffect, useRef, useState } from 'react'
 import { Copy, FileText, MoreHorizontal, Phone, Share as ShareIcon } from 'lucide-react'
@@ -289,8 +290,7 @@ function CallDetails({
         (removing ? (
           <Section title={uiText("Remove this call from history?")}>
             <Row>
-              Only the details and transcript for {call.to} on this Mac will be removed. samplehost keeps its own
-              records.
+              Only the details and transcript for {call.to} {computerWords('on this Mac will be removed. samplehost keeps its own records.')}
             </Row>
             <div className="phone-actions">
               <button className="secondary" autoFocus disabled={busy} onClick={() => remove(false)}>

@@ -123,7 +123,7 @@ import { WithdrawSend } from './WithdrawSend'
 import type { Attachment, Message } from '../shared/types'
 import { workSummary } from '../shared/chat-steps'
 import { StepDisclosure, CopySteps } from './ToolOutput'
-import { attachmentOf, fileLinks } from '../shared/messages'
+import { attachmentOf, fileLinks, linkedPath, localLink } from '../shared/messages'
 import { isPicture } from '../shared/pictures'
 import { string } from '../shared/identity'
 import { newestReply, turnBoundary, type TurnAction } from '../shared/sessionTurns'
@@ -151,9 +151,9 @@ function useOpenLink() {
   return (url: string) => {
     if (/^https?:\/\//i.test(url)) openWebLink(url)
     else if (url.startsWith('#')) document.getElementById(url.slice(1))?.scrollIntoView()
-    else if (/^(?:file:\/\/|sandbox:)?~?\//.test(url)) {
+    else if (localLink(url)) {
       try {
-        const file = attachmentOf(decodeURIComponent(url.replace(/^(?:file:\/\/|sandbox:)/, '')))
+        const file = attachmentOf(linkedPath(url)!)
         const related = context ? [...(context.m.files ?? []), ...fileLinks(context.m.text)] : undefined
         showFile(file, undefined, context?.key, related)
       } catch {
@@ -414,7 +414,7 @@ export const MarkdownBody = memo(function MarkdownBody({ text, inert, sessionLin
                     return sessions && property === 'href' ? (sessionReference(url)?.href ?? '') : ''
                   return (!claw && property === 'href' && isPhoneProposal(url)) ||
                     /^(?:https?:\/\/|#)/i.test(url) ||
-                    (!claw && /^(?:file:\/\/|sandbox:)?~?\//i.test(url))
+                    (!claw && localLink(url))
                     ? url
                     : ''
                 }

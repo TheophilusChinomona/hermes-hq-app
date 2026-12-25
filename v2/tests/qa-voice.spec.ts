@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import type { Page } from '@playwright/test'
 import type { DesktopEvent } from '../src/shared/types'
 import { createAction } from '../src/shared/quickActions'
@@ -372,7 +373,7 @@ test('Mac live words recover from unavailable speech, correct interim and final 
   await button(page, 'Start voice input').click()
   await recorded(page)
   await button(page, 'Finish recording').click()
-  await expect(page.getByRole('status')).toContainText('No words heard on this Mac')
+  await expect(page.getByRole('status')).toContainText(here('No words heard on this Mac'))
   await expect(draft).toHaveValue('Keep har miss')
   for (const action of ['Discard recording', 'Finish recording']) {
     await button(page, 'Start voice input').click()
@@ -1071,7 +1072,7 @@ test('live speech access and an expired session can be retried without replaying
   const stopped = page.getByRole('group', { name: 'Live voice chat' })
   await expect(stopped).toContainText('Voice Stopped')
   await expect(stopped).toContainText('Allow microphone access')
-  await expect(stopped.getByRole('button', { name: 'Open System Settings' })).toBeVisible()
+  await expect(stopped.getByRole('button', { name: process.platform === 'win32' ? 'Open Windows Settings' : 'Open System Settings' })).toBeVisible()
   await openCall(page)
   await expect(dialog).toContainText('Allow microphone access')
   await live(page, 0)
@@ -1196,7 +1197,7 @@ test('an intrinsic microphone mute and Mac inactivity each close one live call w
       powerMonitor.emit(event)
     }, off)
     await live(page, 0)
-    await expect(dialog).toContainText('Your Mac became inactive')
+    await expect(dialog).toContainText(here('Your Mac became inactive'))
     expected.push('call-' + (expected.length + 1))
     await expect.poll(releases).toEqual(expected)
     await app.evaluate(({ powerMonitor }, event) => {
@@ -1892,6 +1893,6 @@ for (const consent of [false,true]) test('Mac recognition failure checks local f
   await recorded(page)
   await button(page,'Finish recording').click()
   if(consent)await expect(page.locator('#composer')).toHaveValue('Approved fallback')
-  else await expect(page.getByRole('status')).toContainText('No words heard on this Mac')
+  else await expect(page.getByRole('status')).toContainText(here('No words heard on this Mac'))
   expect(calls.filter(q=>q.path==='/api/audio/transcribe')).toHaveLength(consent?1:0)
 })

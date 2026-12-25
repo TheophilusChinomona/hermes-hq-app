@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { useRef, useState } from 'react'
@@ -136,8 +137,7 @@ export function Backup() {
         >
           <div className="dialog-body">
             <p className="hint">
-              Only local preferences on this Mac are included. Bots, chats, files, prompts, credentials and
-              permissions stay as they are.
+              {computerWords('Only local preferences on this Mac are included. Bots, chats, files, prompts, credentials and permissions stay as they are.')}
             </p>
             {preview ? (
               <Section title={reset ? 'Review defaults' : uiText("Review import")}>

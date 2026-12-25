@@ -2,7 +2,7 @@ import { test, expect, Fixture, jasper } from './support/fixture'
 import { base, installStudio } from './support/studio'
 import { taskAction } from './support/tasks'
 
-test.skip(process.platform !== 'darwin', 'Remote Tasks is a Mac workspace destination.')
+test.skip(process.platform === 'linux', 'Remote Tasks is a Mac and Windows workspace destination.')
 test.use({ visualReferences: true })
 
 test('pin, open, create, edit and complete Tasks on the signed-in remote; losing Tasks hides the pin', async ({ hq: { page, app } }, info) => {

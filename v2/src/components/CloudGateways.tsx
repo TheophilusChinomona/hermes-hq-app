@@ -1,4 +1,4 @@
-import { computerText } from '../computerText'
+import { computerText, computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
@@ -417,8 +417,7 @@ export function CloudGateways({ cancel, close, inline, at }: Props) {
                   )}
                 </p>
                 <p className="hint">
-                  HQ saves your Cloud sign-in in secure storage on this Mac. Each dashboard has its own
-                  sign-in.
+                  {computerWords('HQ saves your Cloud sign-in in secure storage on this Mac. Each dashboard has its own sign-in.')}
                 </p>
                 <button className="link" onClick={() => portal('agents')}>
                   Open Nous Portal <ArrowUpRight size={14} />

@@ -1,3 +1,4 @@
+import { macOrWindows } from './shared/computer'
 import { uiText } from './shared/localization'
 import {categories as notificationCategories} from './shared/notifications'
 import { agentResults, categories, knownFields, fieldLabel, matchWords, pages, settingsPageLabels, words } from './shared/agent'
@@ -397,7 +398,7 @@ export function gatewayResults(query: string, host?: HostInfo) {
     )
   )
     matches.push({ name: 'Gateways', detail: 'Switch gateways or manage saved connections' })
-  if (host?.platform === 'darwin') {
+  if (macOrWindows(host?.platform)) {
     if (
       /cloud|hosted/.test(term) &&
       matchWords(

@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import {inspectListedChat,type SessionRow} from '../sessionActions'
 import {shareText} from '../store'
@@ -179,6 +180,7 @@ export function Profile() {
 export function Shortcuts() {
   const claw = useHQ((s) => s.host?.engine === 'openclaw')
   const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const desktop = useHQ((s) => macOrWindows(s.host?.platform))
   const advanced = useHQ((s) => canOpenAgent(s.host, 'settings'))
   const send = useHQ((s) => s.prefs.commandSend)
   const dictationKey=dictationShortcut(useHQ(s=>s.prefs.dictationKey),mac)
@@ -198,7 +200,7 @@ export function Shortcuts() {
             ...(!claw ? [['New tile, on Tiles','⌥ ⌘ T'],['Show a page of Tiles','⌥ ⌘ 1–9']] : []),
             ['Previous and next chat','⌘ ↑ / ↓'],
             ['Back','⌘ ['],
-            ...(mac ? [['Forward','⌘ ]']] : []),
+            ...(desktop ? [['Forward','⌘ ]']] : []),
             ['Show or hide sidebar',mac?'⌃ ⌘ S':'Alt Ctrl S'],
             ['Show or hide list','⇧ ⌘ L'],
             ...(!claw ? [['Tasks sidebar',mac?'⌃ ⌘ L':'Alt Ctrl L']] : []),
@@ -207,7 +209,7 @@ export function Shortcuts() {
             ['Find in chat, lists or a web page', '⌘ F'],
             ['Go to the first message', '⌘ Home'],
             ['Toggle compact sidebar', '⌘ B'],
-            ...(mac ? [['Bigger, smaller or reset text in HQ or Terminal','⌘ + / − / 0']] : []),
+            ...(desktop ? [['Bigger, smaller or reset text in HQ or Terminal','⌘ + / − / 0']] : []),
             ['Conversation details', '⌘ I'],
             ['Browser', '⌥ ⌘ B'],
             ['Gateways', '⌥ ⌘ G'],

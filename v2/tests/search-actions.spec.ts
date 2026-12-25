@@ -71,7 +71,7 @@ test('New Kanban Task opens the form on the board', async ({ hq: { app, page } }
 })
 
 test('New Agent opens OpenClaw’s create form, only with management access', async ({ hq }) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     studio.methods['agents.create'] = ({ name }) => ({ agentId: name })
@@ -90,7 +90,7 @@ test('New Agent opens OpenClaw’s create form, only with management access', as
 test('Bots of another open gateway are found and open in their own window', async ({
   hq: { app, page },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = new Fixture()
   studio.profiles.push({
     ...structuredClone(studio.profiles[2]),

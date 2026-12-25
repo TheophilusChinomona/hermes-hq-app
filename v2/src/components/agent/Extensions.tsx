@@ -1,3 +1,4 @@
+import { computerWords } from '../../computerText'
 import { uiText } from '../../shared/localization'
 import {ToolPolicies} from './ToolPolicies'
 import {ServerOptions} from './ServerOptions'
@@ -508,8 +509,7 @@ export function McpServers({ bot, go, protect, invalidate,query }: FeatureProps)
           )}
           {edit.kind === 'tiles' && (
             <p>
-              Hermes will run the bundled tools with Node.js on this Mac. This Bot can list, read, create and
-              update its managed Tile files, including files you unpin. You choose what to pin.
+              {computerWords('Hermes will run the bundled tools with Node.js on this Mac. This Bot can list, read, create and update its managed Tile files, including files you unpin. You choose what to pin.')}
             </p>
           )}
           {!!edit.requires?.length && <p>{uiText("Requires")} {edit.requires.join(', ')}</p>}

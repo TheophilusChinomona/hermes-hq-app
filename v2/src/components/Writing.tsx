@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { ArrowDown, ArrowUp, Copy, MoreHorizontal, Pencil, Plus, Star, TextCursorInput, Trash2 } from 'lucide-react'
@@ -153,7 +154,7 @@ export function Snippets() {
         {confirm ? (
           <p role="alert">
             {confirm === 'remove'
-              ? 'Delete this saved prompt from this Mac?'
+              ? computerWords('Delete this saved prompt from this Mac?')
               : 'Discard your changes to this prompt?'}
           </p>
         ) : edit ? (

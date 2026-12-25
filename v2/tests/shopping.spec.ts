@@ -165,7 +165,8 @@ test('shopping wallets have separate setup and sign-out, preserve the Bot and ne
       await click('Disconnect Link')
       await click('Confirm disconnect')
       await expect(page.getByText('Link disconnected.')).toBeVisible()
-      expect(writes).toEqual([
+      // A status read is not a write. A slow PC can fit one in while the sign-in finishes.
+      expect(writes.filter((method) => method !== 'mcp.servers.status')).toEqual([
         'mcp.servers.add',
         'mcp.servers.oauth.start',
         'mcp.servers.oauth.callback',

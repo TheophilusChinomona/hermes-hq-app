@@ -50,7 +50,7 @@
   position: absolute;
 }
 /* Keep the Back button clear of the Mac window controls in narrow drawers. */
-body:has(.mac-shell) .linked-chat.session-drawer header {
+body:has(.tab-shell) .linked-chat.session-drawer header {
   padding-inline-start: max(88px, var(--session-gutter));
 }
 .linked-chat.session-drawer .chat-labels {

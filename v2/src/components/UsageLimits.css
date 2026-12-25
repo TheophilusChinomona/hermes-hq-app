@@ -147,14 +147,20 @@
     display var(--motion-menu) allow-discrete;
 }
 /* The Mac footer opens upward, keeping the panel beside the selected ring. */
-.mac-shell .limit-meter[aria-expanded='true'] {
+.tab-shell .limit-meter[aria-expanded='true'] {
   anchor-name: --active-meter;
 }
-.mac-shell .limit-detail {
+.tab-shell .limit-detail {
   position-anchor: --active-meter;
+}
+.tab-shell.mac-shell .limit-detail {
   top: auto;
   bottom: clamp(8px, anchor(bottom, 16px), 100dvh - var(--limit-height) - 8px);
   transform-origin: bottom left;
+}
+/* Elsewhere the rings lead the rail, so the panel opens downward from them. */
+.tab-shell:not(.mac-shell) .limit-detail {
+  top: clamp(8px, anchor(top, 8px), 100dvh - var(--limit-height) - 8px);
 }
 .limit-detail[data-preview] {
   --limit-height: min(60dvh, 420px);

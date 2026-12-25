@@ -1,3 +1,4 @@
+import { windows } from './support/platform'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { maxChatFiles } from '../src/shared/attachmentLimit'
@@ -338,7 +339,7 @@ for (const remote of [true, false])
       const files = new Files(dir, remote)
       const bytes = wav(new Float32Array(1600))
       const draft = await files.memo(bytes, memoMeta(bytes, [22, 65], 'First draft'))
-      assert.equal((await stat(draft.path!)).mode & 0o077, 0)
+      if (!windows) assert.equal((await stat(draft.path!)).mode & 0o077, 0)
       const progress: string[] = []
       const reopened = new Files(dir, remote, (_id, _file, state) => progress.push(state))
       const saved = await reopened.recover(files.draftGrant(draft.id))

@@ -137,7 +137,7 @@ test('a delayed queue event cannot let a later typed message overtake the waitin
   const send = server.send.bind(server)
   server.send = (profile,sid,type,p,run) => {if (type!=='session.info') send(profile,sid,type,p,run)}
   await field.fill('First waiting message')
-  await field.press('Meta+Enter')
+  await field.press('ControlOrMeta+Enter')
   await expect(page.locator('.message.user').filter({hasText:'First waiting message'}).locator('.delivery')).toContainText('Queued')
   await field.fill('Second waiting message')
   await field.press('Enter')

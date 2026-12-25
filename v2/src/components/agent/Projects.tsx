@@ -1,3 +1,5 @@
+import { computerWords } from '../../computerText'
+import { folderName } from '../../shared/folderPath'
 import { useSessionChanges } from '../../sessionChanges'
 import { uiText } from '../../shared/localization'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../../windowVisibility'
@@ -90,7 +92,7 @@ export function Inbox({ bot, leave, openJobs }: FeatureProps & { openJobs?: () =
         detail={
           !enabled
             ? 'Paused while notifications are off or this Bot is muted or hidden.'
-            : 'On this Mac while HQ is open in the background.'
+            : computerWords('On this Mac while HQ is open in the background.')
         }
         right={
           <Toggle
@@ -527,7 +529,7 @@ export function Projects({ bot, leave, go, protect,query:initialProject }: Featu
                   )
                 }
               >
-                {f.label || f.path.split('/').at(-1) || f.path}
+                {f.label || folderName(f.path)}
                 {f.is_primary ? ' · Primary' : ''}
               </Row>
             ))}

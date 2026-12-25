@@ -1,7 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { expect, jasper, test } from './support/fixture'
 
-test.skip(process.platform !== 'darwin', 'Window tabs belong to the Mac title bar')
+test.skip(process.platform === 'linux', 'Window tabs belong to the Mac and Windows apps')
 
 const openTabs = (page: Page) => page.getByRole('tablist', { name: 'Open chats' }).getByRole('tab')
 const botInList = (page: Page, name: string) => page.locator('.sidebar').getByTitle(name, { exact: true })

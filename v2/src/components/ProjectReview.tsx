@@ -1,3 +1,4 @@
+import { absoluteFolder, wholeDisk } from '../shared/folderPath'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { useId, useState, type ReactNode } from 'react'
@@ -143,7 +144,7 @@ export function ProjectReview({
                   {stale ? <Feedback loading={false} error={uiText('Couldn’t load latest checks and changes.')} reload={data.reload} />
                     : !(chat && data.value) && <Feedback {...data} />}
                   {unknown && <Row>{uiText('No linked repository matched this chat’s branch.')}</Row>}
-                  {unknown && !readonly && project.startsWith('/') && project !== '/' && (
+                  {unknown && !readonly && absoluteFolder(project) && !wholeDisk(project) && (
                     <Row action={() => link(true)}>{uiText('Link repository…')}</Row>
                   )}
                   {failure && <p role="alert">{errorWords(failure)}</p>}

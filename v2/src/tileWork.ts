@@ -1,3 +1,4 @@
+import { computerWords } from './computerText'
 import {
   requestLine,
   workItem,
@@ -99,7 +100,7 @@ export async function shareTile({ maker: _, ...item }: Request) {
   try {
     mergeTiles(await window.hq.call('tileWork', { action: 'add', item }))
   } catch {
-    toast('Tile request saved on this Mac. Reopen Tiles to check sync.')
+    toast(computerWords('Tile request saved on this Mac. Reopen Tiles to check sync.'))
   }
 }
 export async function forgetTile(item: Request) {
@@ -118,7 +119,7 @@ export async function forgetTile(item: Request) {
   try {
     if (item.sid && !get().host?.readOnly) await window.hq.call('tileWork', { action: 'remove', id: item.id })
   } catch {
-    toast('Dismissed on this Mac. Other devices may still show this request.')
+    toast(computerWords('Dismissed on this Mac. Other devices may still show this request.'))
   }
 }
 

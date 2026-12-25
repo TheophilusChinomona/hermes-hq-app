@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { GatewayAccounts } from '../electron/accounts'
+import { assertPrivate } from './support/platform'
 
 const credentials = {
   base: 'https://studio.example.invalid:10000',
@@ -67,7 +68,7 @@ test('saved gateways restore the selected account and expose only labels, IDs an
       { id: second, name: 'Studio work', base: credentials.base },
     ],
   })
-  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assertPrivate(file)
   assert.match(readFileSync(file, 'utf8'), /^vault-entry-\d+$/)
   app.remove(first)
   assert.equal(open().list().active, '')

@@ -105,7 +105,7 @@
   min-height: 0;
 }
 /* The native WebContentsView cannot be clipped by the window's CSS corners. */
-.mac-shell .browser-page {
+.tab-shell .browser-page {
   margin-bottom: var(--radius-group);
 }
 .browser-start {

@@ -1,5 +1,5 @@
 import { onThisComputer } from './computer'
-import { uiText, language } from './localization'
+import { ownLabel, uiText, language } from './localization'
 
 // Written for the Mac and also shown on Windows and Linux. Messages about a gateway’s own Mac stay out of this list.
 export const deviceMessages = [
@@ -103,9 +103,11 @@ const shapes = [
  *  Text that is not HQ’s own, such as a server’s answer, stays as it came. */
 export function errorWords(text: string | undefined, locale = language, platform = system): string {
   if (text && deviceMessages.includes(text)) text = onThisComputer(text, platform)
-  if (!text || locale === 'en') return text ?? ''
+  if (!text) return ''
+  if (locale === 'en') return platform === system && text.includes('System Settings') && ownLabel(text) ? uiText(text, 'en') : text
   const words = uiText(text, locale)
-  if (words !== text) return words
+  // Away from a Mac the English line may already read "this computer". That is not a translation.
+  if (words !== uiText(text, 'en')) return words
   for (const { key, shape } of shapes) {
     const values = shape.exec(text)?.slice(1)
     if (values && chainedMessages.includes(key)) values.push(errorWords(values.pop(), locale, platform))

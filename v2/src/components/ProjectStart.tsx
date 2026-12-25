@@ -1,3 +1,4 @@
+import { absoluteFolder } from '../shared/folderPath'
 import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Bookmark } from 'lucide-react'
@@ -32,7 +33,7 @@ export function ProjectStart({
   const started = useRef(false)
   const own = bots.filter((bot) => holders.some((holder) => holder.profile === bot.id))
   // Only a folder can be shared. A project without one stays with its Bot.
-  const others = key.startsWith('/') ? bots.filter((bot) => !own.includes(bot)) : []
+  const others = absoluteFolder(key) ? bots.filter((bot) => !own.includes(bot)) : []
   async function start(profile: string) {
     if (busy) return
     fail('')

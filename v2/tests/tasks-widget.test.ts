@@ -1,3 +1,4 @@
+import { macOnly } from './support/platform'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -338,7 +339,7 @@ async function fixture(
   return { root, folder, widget, state, source, key, refresh, want, tick, ticks, views, index, today }
 }
 
-test('no task is written until a widget is placed, and none stays after it is gone or Tasks is off', async (t) => {
+test('no task is written until a widget is placed, and none stays after it is gone or Tasks is off', macOnly, async (t) => {
   const { state, refresh, want, views, index, today, folder } = await fixture(t)
   await refresh()
   assert.deepEqual(await views(), [])

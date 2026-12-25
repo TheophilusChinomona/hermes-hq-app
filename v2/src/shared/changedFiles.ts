@@ -1,3 +1,4 @@
+import { absoluteFolder, insideFolder, plainFolder } from './folderPath'
 import type {Message} from './types'
 import type {Card} from './chatCards'
 import {record,string} from './identity'
@@ -11,7 +12,7 @@ export function displayExtras(name:string|undefined,data:Record<string,unknown>)
   if(name==='image_generate'){
     const raw = data.result ?? data.result_text ?? data.content ?? data.text
     const image = generatedImage({ name, imagePath: string(data.image_path), result: raw })
-    if (image?.source && /^~?\//.test(image.source)) return { imagePath: image.source }
+    if (image?.source && !/^https:/i.test(image.source)) return { imagePath: image.source }
   }
   if (videoTools.has(name ?? '')) {
     const { source } = generatedVideo({ name, result: data.result ?? data.result_text ?? data.content ?? data.text }) ?? {}
@@ -142,12 +143,21 @@ export function editLines(raw:string,limit=8){
 // Match only a real entry from the selected directory. Refuse traversal,
 // absolute paths outside it and ambiguous filename-only matches.
 export function matchChange(path:string,root:string,paths:string[],cwd?:string){
+  // Git and the folder list name files with forward slashes on Windows too.
+  const windows=!root.startsWith('/')&&absoluteFolder(root)
+  if(windows){
+    path=path.replaceAll('\\','/')
+    root=plainFolder(root).replaceAll('\\','/')
+    cwd=cwd&&plainFolder(cwd).replaceAll('\\','/')
+    if(absoluteFolder(path)&&insideFolder(path,root))path=root.replace(/\/+$/,'')+path.slice(root.replace(/\/+$/,'').length)
+  }
+  const absolute=(text?:string)=>windows?absoluteFolder(text):text?.startsWith('/')
   let target=path.replace(/^\.\//,'')
   if(!target||target.startsWith('~')||target.includes('\0')||target.includes('\\')||
     target.split('/').some(s=>s==='..'||s==='.'||s.toLowerCase()==='.git'))return
   const base=root.replace(/\/+$/,'')+'/'
-  if(!target.startsWith('/')&&cwd?.startsWith('/')&&cwd.startsWith(base))target=cwd.replace(/\/+$/,'')+'/'+target
-  if(target.startsWith('/')){
+  if(!absolute(target)&&cwd&&absolute(cwd)&&cwd.startsWith(base))target=cwd.replace(/\/+$/,'')+'/'+target
+  if(absolute(target)){
     if(!target.startsWith(base))return
     target=target.slice(base.length)
   }

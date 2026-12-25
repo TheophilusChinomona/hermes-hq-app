@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowRight, CircleAlert, CircleCheck, Clock3, Hourglass, Puzzle, RotateCw } from 'lucide-react'
 import { callAddOns, hideAddOns, openAddOns, useAddOnOffer, useAddOnReminder, useAddOns } from '../addOns'
@@ -233,9 +234,9 @@ export function PushAddOn() {
     (
       {
         'Not Installed':
-          'Device Access needs the HQ add-on on your gateway, and it isn’t installed there. Until it is, Bots can’t ask this Mac for anything.',
+          computerWords('Device Access needs the HQ add-on on your gateway, and it isn’t installed there. Until it is, Bots can’t ask this Mac for anything.'),
         'Update Needed':
-          'The HQ add-on on your gateway is out of date. Until it’s updated, Bots can’t ask this Mac for anything.',
+          computerWords('The HQ add-on on your gateway is out of date. Until it’s updated, Bots can’t ask this Mac for anything.'),
         'Contacts Only':
           'The HQ add-on on your gateway takes only Contacts. Update it to share anything else.',
       } as Record<string, string>

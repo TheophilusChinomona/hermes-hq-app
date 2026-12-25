@@ -1,7 +1,9 @@
 import type { Page } from '@playwright/test'
 import { expect, jasper, test } from './support/fixture'
+import { hasTasks } from './support/tasks'
 
 test.use({ withAgent: true, withTasks: true })
+test.skip(!hasTasks, 'Requires the local Hermes Tasks add-on')
 async function open(page: Page) {
   await page.addInitScript(() => {
     const prefs = JSON.parse(localStorage.getItem('hq.settings') || '{}')

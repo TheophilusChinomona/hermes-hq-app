@@ -4,6 +4,7 @@ import type {ArtifactTarget} from './artifactMenu'
 import {Link,Pin,PinOff} from 'lucide-react'
 import {artifactID} from '../shared/artifacts'
 import {isOpenClaw} from '../shared/availability'
+import {handedPath} from '../shared/folderPath'
 import {attachmentOf,fileLinks} from '../shared/messages'
 import {errorText} from '../shared/identity'
 import {tileName,webLink,type Tile,type TileBoard} from '../shared/tiles'
@@ -19,7 +20,7 @@ function canPin(profile:string){
     state.bots.some(b=>b.id===profile&&!b.members)
 }
 function pathOf(file:Attachment){
-  return !file.missing&&!file.cached&&!file.roomFile&&file.mime!=='inode/directory'&&file.path&&/^~?\//.test(file.path)?file.path:undefined
+  return !file.missing&&!file.cached&&!file.roomFile&&file.mime!=='inode/directory'&&handedPath(file.path)?file.path:undefined
 }
 function pinnableLink(value=''){
   const url=webLink(value)

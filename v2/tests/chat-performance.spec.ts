@@ -96,8 +96,11 @@ test('one profile changing mid-refresh queues a single trailing lookup without r
   expect(calls).toBe(1)
   release()
   await expect.poll(()=>calls).toBe(2)
+  // Another Bot's first look can still be on its way when the machine is slow. None may be asked twice.
   const profiles=server.calls.slice(start).filter(c=>c.method==='session.list'&&c.params.title).map(c=>c.profile)
-  expect(profiles).toEqual(['atlas','atlas'])
+  expect(profiles.filter(p=>p==='atlas')).toEqual(['atlas','atlas'])
+  const others=profiles.filter(p=>p!=='atlas')
+  expect(others).toEqual([...new Set(others)])
 })
 
 test('a delayed startup preview cannot reload a newly attached chat and a later edit still refreshes it',async({hq:{page,server}})=>{

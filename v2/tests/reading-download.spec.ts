@@ -68,6 +68,8 @@ test('a large gateway file shows how far it is and can be cancelled', async ({ h
     await remote.keyboard.press('Escape')
     await expect.poll(() => counts(app)).toEqual([2, 2])
 
+    // Only the Mac has the system Share menu.
+    if (process.platform === 'darwin') {
     // A share from the menu has no page of its own, so a small bar follows it.
     await remote.locator('.chat').getByRole('link', { name: 'Oak' }).click({ button: 'right' })
     await remote.getByRole('menuitem', { name: 'Share…' }).click()
@@ -80,6 +82,8 @@ test('a large gateway file shows how far it is and can be cancelled', async ({ h
     await expect(bar).toHaveCount(0)
     await expect.poll(() => counts(app)).toEqual([3, 3])
     await expect(remote.locator('.toast')).toHaveCount(0)
+    }
+    const [begun, stopped] = await counts(app)
 
     // Choosing where to save is not a download yet.
     await app.evaluate(({ dialog }) => {
@@ -89,14 +93,15 @@ test('a large gateway file shows how far it is and can be cancelled', async ({ h
         )
     })
     await remote.locator('.chat').getByRole('link', { name: 'Oak' }).click()
-    await expect.poll(() => counts(app)).toEqual([4, 3])
+    await expect.poll(() => counts(app)).toEqual([begun + 1, stopped])
     await app.evaluate(() => (globalThis as Slow).sent!.enqueue(new Uint8Array(1000)))
     await app.evaluate(() => (globalThis as Slow).sent!.close())
     await dialog.getByRole('button', { name: 'Save a copy' }).click()
+    await expect.poll(() => app.evaluate(() => 'choose' in globalThis)).toBe(true)
     await remote.evaluate(() => new Promise((resolve) => setTimeout(resolve, 900)))
     await expect(remote.getByText(/^Downloading/)).toHaveCount(0)
     await app.evaluate(() => (globalThis as unknown as { choose: () => void }).choose())
-    expect(await counts(app)).toEqual([4, 3])
+    expect(await counts(app)).toEqual([begun + 1, stopped])
   } finally {
     for (const socket of studio.gateway.clients) socket.terminate()
     studio.gateway.close()

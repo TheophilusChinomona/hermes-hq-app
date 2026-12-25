@@ -82,7 +82,7 @@ test('HQ keeps two independent eyes through work, replies and a single reaction,
   const check = async (activity: string) => {
     await expect(face).toHaveAttribute('data-activity', activity)
     await expect(face.locator('.dh-face > rect')).toHaveCount(2)
-    await expect.poll(motion).toEqual([1, 1, 1])
+    await expect.poll(motion, { timeout: process.platform === 'win32' ? 20_000 : undefined }).toEqual([1, 1, 1])
   }
   await expect(face).toBeVisible()
   const outline = await face.locator('.dh-shell').getAttribute('d')

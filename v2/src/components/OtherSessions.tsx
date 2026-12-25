@@ -1,3 +1,5 @@
+import { macOrWindows } from '../shared/computer'
+import { absoluteFolder } from '../shared/folderPath'
 import { fileSpring } from '../fileSpring'
 import { uiText } from '../shared/localization'
 import { useBotTasks } from './useTaskChats'
@@ -112,6 +114,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const allowLegacyColor = useHQ((s) => isLegacyColorUnambiguous(s.host, s.bots.length))
   const claw = host?.engine==='openclaw'
   const mac = host?.platform === 'darwin'
+  const docked = macOrWindows(host?.platform)
   const online = useHQ((s) => s.status === 'online')
   const p=useHQ(s=>s.prefs.sessionPrefs)
   const colorMap = record(p.colors)
@@ -200,7 +203,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
   const live = useResource(
     async () => (archived ? undefined : fetchSessionsPage(owner, bot.id, 'live')),
     [owner, bot.id, archived, version, activeKey],
-    mac,
+    docked,
   )
   const stored = useResource(async (signal) => {
     const scope = filter === 'archived' || filter === 'unread' || filter === 'pinned' ? filter : undefined
@@ -215,7 +218,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
             cursor: page.cursor,
           }, includeRuns, signal)
     return { ...result, page }
-  }, [owner, bot.id, page, version, activeKey, sources?.runs], mac)
+  }, [owner, bot.id, page, version, activeKey, sources?.runs], docked)
   const result = stored.value?.page === page ? stored.value : undefined
   const cursor = result?.next_cursor
   const busy = live.loading || stored.loading || searching || marking
@@ -378,7 +381,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
     if (!entry || entry.isMain || entry.row.running || isTaskRow(entry.row) || project === homeProject || saved.keyOf(entry) === project) return undefined
     const target = saved.projects.find(item => item.key === project)
     // A Bot can be given a project only by its folder.
-    if (!target || !project.startsWith('/') && !target.holders.some(holder => holder.profile === bot.id)) return undefined
+    if (!target || !absoluteFolder(project) && !target.holders.some(holder => holder.profile === bot.id)) return undefined
     return () => menu.moveTo(bot, entry.fromArchive ? { ...entry.row, archived: true } : entry.row, project)
   } : undefined)
   const lane = (entries: { row: SessionRow }[]) => reorders ? { keys: entries.map(orderKey), drawn: lanes.flatMap(item => item.keys) } : []
@@ -443,7 +446,7 @@ function SingleBot({ bot, t }: { bot: Bot; t: Thread }) {
       )
         return
       // The chosen chat is excluded from the list. Leave the rest of the Bot's chats in reach.
-      if (mac) type('')
+      if (docked) type('')
       await selectBot(bot.id, isMain ? undefined : sid, false, row)
     }
     const app = chatOriginApp(row)

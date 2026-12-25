@@ -139,9 +139,10 @@ test('an email draft alert reads as on iPhone and stays until it is reviewed', (
 
 test('System Settings opens on this app, and never on a crafted id', () => {
   const list = 'x-apple.systempreferences:com.apple.Notifications-Settings.extension'
-  assert.equal(notificationPane('com.example.hq'), list + '?id=com.example.hq')
-  assert.equal(notificationPane(), list)
-  assert.equal(notificationPane('a&b=c'), list)
+  assert.equal(notificationPane('com.example.hq', 'darwin'), list + '?id=com.example.hq')
+  assert.equal(notificationPane(undefined, 'darwin'), list)
+  assert.equal(notificationPane('a&b=c', 'darwin'), list)
+  assert.equal(notificationPane('com.example.hq', 'win32'), 'ms-settings:notifications')
 })
 
 test('a schedule, folder or website request in a gateway-owned chat is never announced as a command', () => {

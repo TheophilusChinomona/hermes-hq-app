@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -17,6 +17,7 @@ import {
   openClawDeviceId,
   OpenClawTransport,
 } from '../electron/openClawTransport'
+import { assertPrivate } from './support/platform'
 
 const hermes = {
   base: 'https://studio.example.invalid/team',
@@ -62,7 +63,7 @@ test('OpenClaw device grants and Hermes logins on the same host restore to indep
   const studio = app.addOpenClaw(base, first, 'Studio')
   const personal = app.addOpenClaw(base, second, 'Personal')
   assert.equal(new Set([remote, studio, personal]).size, 3)
-  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assertPrivate(file)
   const disk = readFileSync(file, 'utf8')
   assert.match(disk, /^[a-f\d-]{36}$/)
   const restored = open()

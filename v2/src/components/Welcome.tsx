@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -119,7 +120,7 @@ function LocalGuide({
 }) {
   const installation = useHQ((s) => s.installation)
   const installed = installation === 'installed'
-  const cloud = useHQ((s) => s.host?.platform === 'darwin')
+  const cloud = useHQ((s) => macOrWindows(s.host?.platform))
   const override = installation === 'override'
   const readOnly = useHQ((s) => s.host?.readOnly)
   const error = useHQ((s) => s.error)
@@ -501,7 +502,7 @@ export function Welcome() {
                   </div>
                   {advanced && (
                     <div className="welcome-choices welcome-advanced">
-                      {host?.platform === 'darwin' && (
+                      {macOrWindows(host?.platform) && (
                         <>
                           <Choice
                             icon={Cloud}

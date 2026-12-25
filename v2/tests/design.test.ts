@@ -5,7 +5,7 @@ import postcss from 'postcss'
 
 const tokens = 'src/tokens.css'
 const styles = globSync('src/**/*.css', { exclude: ['src/hq/**'] }).map((file) => ({
-  file,
+  file: file.replaceAll('\\', '/'),
   css: postcss.parse(readFileSync(file, 'utf8'), { from: file }),
 }))
 

@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { mkdir, realpath, writeFile, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ElectronApplication, Page } from '@playwright/test'
@@ -99,7 +100,7 @@ test('A per-Bot folder needs local confirmation, takes priority over All Bots an
   await button.click()
   await expect.poll(() => read(page, folderKey('project', 'default'))).toBe(team)
   await panel.getByLabel('Project folder for').selectOption('jasper')
-  await expect(panel.getByText('Confirm this folder on this Mac before using it')).toBeVisible()
+  await expect(panel.getByText(here('Confirm this folder on this Mac before using it'))).toBeVisible()
   await folderPicker(app)
   await button.click()
   await expect.poll(() => lastPath(app)).toBe(project)
@@ -111,7 +112,7 @@ test('A per-Bot folder needs local confirmation, takes priority over All Bots an
   await page.screenshot({ path: info.outputPath('project-review.png') })
   await folderPicker(app, project)
   await button.click()
-  await expect(panel.getByText('Confirm this folder on this Mac before using it')).toHaveCount(0)
+  await expect(panel.getByText(here('Confirm this folder on this Mac before using it'))).toHaveCount(0)
   await panel.getByRole('button', { name: 'Close dialog' }).click()
   const composer = page.locator('#composer')
   await composer.fill('Original draft')

@@ -1,3 +1,4 @@
+import { keysHere } from '../src/shared/computer'
 import { mkdir } from 'node:fs/promises'
 import { AxeBuilder } from '@axe-core/playwright'
 import { test, expect, jasper } from './support/fixture'
@@ -19,7 +20,7 @@ test('right-click Bot B while A is open starts B’s new chat and retains A’s 
   const items = menu.locator('[role^="menuitem"]')
   await expect(items.nth(0)).toContainText('Bot Info')
   await expect(items.nth(1)).toContainText('New chat')
-  await expect(items.nth(1)).toContainText('⌥ ⌘ N')
+  await expect(items.nth(1)).toContainText(keysHere('⌥ ⌘ N', process.platform))
   await page.screenshot({ path: evidence + '/menu-light.png', scale: 'css' })
   await items.nth(1).press('Enter')
   await expect(page.locator('.chat-title')).toContainText('Atlas')

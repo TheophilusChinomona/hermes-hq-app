@@ -232,8 +232,13 @@ test('a group is discoverable from a member, feedback is local and only one stop
  expect(server.avatars.size).toBe(0)
  expect(JSON.stringify(server.calls)).not.toContain('base64,')
  await dialog.getByRole('button',{name:'Open chat'}).click()
+ // The open chat is saved a moment after it shows. A slow PC could reload before that and return to Jasper.
+ const club=page.getByRole('main',{name:'Chat with Book club'})
+ await expect(club).toBeVisible()
+ await page.waitForTimeout(1000)
  await page.reload()
  await expect(row(page).locator('img.face.photo')).toHaveCount(1,{timeout:30000})
+ await expect(club).toBeVisible()
  const input=page.locator('#composer')
  await input.pressSequentially('@jas')
  await expect(page.getByRole('option',{name:/Jasper/})).toBeVisible()

@@ -1,9 +1,10 @@
+import { absoluteFolder, insideFolder, plainFolder } from './folderPath'
 import type {CanonicalSessionListRow, ProjectInfo,ProjectTreeNode,ProjectTreeSession} from '../../vendor/hermes/gateway-contract.generated'
 import { millis, storedId } from './identity'
 import { mergeSession, ordinaryChat } from './sessionVisibility'
 export function projectDirectory(project: ProjectInfo) {
   const root = project.primary_path?.trim() || project.folders?.find(f => f.is_primary)?.path?.trim()
-  return root ? root.replace(/\/+$/, '') || '/' : undefined
+  return root ? plainFolder(root) : undefined
 }
 
 export function projectKey(project: ProjectInfo, profile: string) {
@@ -18,7 +19,7 @@ export function treeChats(p?:ProjectTreeNode|null){
 
 export function owningFolder(cwd:string|undefined,keys:string[]){
  if(!cwd)return
- return keys.filter(k=>k.startsWith('/')&&(cwd===k||cwd.startsWith(k==='/'?k:k+'/'))).sort((a,b)=>b.length-a.length)[0]
+ return keys.filter(k=>absoluteFolder(k)&&insideFolder(cwd,k)).sort((a,b)=>b.length-a.length)[0]
 }
 
 // A chat can belong to a shared folder even when its Bot has no project record.

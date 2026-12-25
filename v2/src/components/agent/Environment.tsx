@@ -1,3 +1,4 @@
+import { macOrWindows } from '../../shared/computer'
 import { uiText } from '../../shared/localization'
 import {fill} from '../../shared/modelFallback'
 import { openOutside, useHQ } from '../../store'
@@ -179,7 +180,7 @@ export function Environment({ bot, query, go, protect, invalidate }: FeatureProp
                 )}
               </>
             )}
-            {selected?.present && !selected.managed && !snapshot.shared && !host?.readOnly && host?.platform==='darwin' && (
+            {selected?.present && !selected.managed && !snapshot.shared && !host?.readOnly && macOrWindows(host?.platform) && (
               <button className="secondary" disabled={action.busy||hasInput}
                 onClick={()=>void action.run(async()=>{
                   const ticket=crypto.randomUUID()

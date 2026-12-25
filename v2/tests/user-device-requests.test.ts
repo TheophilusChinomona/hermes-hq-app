@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test, { type TestContext } from 'node:test'
+import nodeTest, { type TestContext } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { clientFor } from '../electron/connection'
 import { followPage } from '../electron/pageLifecycle'
@@ -20,6 +20,9 @@ import { allowsRead } from '../src/shared/readOnly'
 import type { DesktopEvent, Ops, Question } from '../src/shared/types'
 import { JsonRpcRequestChannel, type JsonRpcTransport } from '../vendor/hermes/json-rpc-channel'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+
+// Only a Mac offers itself to a Bot elsewhere, and these run its shell.
+const test = process.platform === 'win32' ? nodeTest.skip : nodeTest
 
 const gateway = 'studio', sid = 'chat'
 const facts = (device_id: string): DeviceFacts => ({ cuaDriver: null, shellExecutable: '/bin/bash', descriptor: {

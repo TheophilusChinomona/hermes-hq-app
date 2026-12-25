@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, sep } from 'node:path'
 import { megabyte } from '../src/shared/attachmentLimit'
 import { AttachmentQueue } from '../src/shared/attachmentQueue'
 import { attachmentOf } from '../src/shared/messages'
@@ -32,7 +32,7 @@ export class HistoryThumbnails {
   // Only inspect the transcript here. No filesystem work before first paint.
   offer(rows: Message[], home: string | undefined, current: () => boolean) {
     if (!home || !isAbsolute(home)) return
-    const root = join(home, 'cache', 'documents', 'native-inputs') + '/'
+    const root = join(home, 'cache', 'documents', 'native-inputs') + sep
     const page = { remaining: 8 * megabyte }
     for (const row of rows) {
       if (row.role !== 'user') continue
@@ -40,7 +40,7 @@ export class HistoryThumbnails {
         const { path, mime } = file
         if (!path?.startsWith(root) || !mime.startsWith('image/') || mime !== attachmentOf(path).mime)
           continue
-        const match = /^([a-f0-9]{64})\/[^/\\\x00-\x1f]+$/.exec(path.slice(root.length))
+        const match = /^([a-f0-9]{64})[\\/][^/\\\x00-\x1f]+$/.exec(path.slice(root.length))
         if (!match) continue
         const id = randomUUID()
         this.tickets.set(id, { path, mime, digest: match[1], current, page })
@@ -113,7 +113,7 @@ export class HistoryThumbnails {
   ) {
     // Refuse a swapped link or device. Read at most the approved size,
     // even when another process appends to the file after stat.
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0))
     try {
       if (stamp(await handle.stat({ bigint: true })) !== identity || !current()) return
       const data = Buffer.alloc(size)

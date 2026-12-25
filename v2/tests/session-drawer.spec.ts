@@ -2,7 +2,7 @@ import { AxeBuilder } from '@axe-core/playwright'
 import type { Page } from '@playwright/test'
 import { test, expect, isolateTestPointer, jasper, otherChats, Fixture } from './support/fixture'
 
-const mac = process.platform === 'darwin'
+const mac = process.platform !== 'linux'
 
 function seed(server: Fixture) {
   for (const [id, title] of [

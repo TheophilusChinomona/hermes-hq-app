@@ -1,3 +1,4 @@
+import { absoluteFolder, folderName } from '../shared/folderPath'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { useCallback, useMemo, useRef, useState } from 'react'
@@ -140,7 +141,7 @@ export function projectFilter(
           // A project removed elsewhere can still be cleared here.
           ...chosen
             .filter((key) => key !== homeProject && !known.has(key))
-            .map((key) => row(key, key.split('/').at(-1) || key)),
+            .map((key) => row(key, folderName(key))),
           ...(list.failures.length
             ? [{ label: uiText('Some Bots couldn’t load projects.'), disabled: true }]
             : []),
@@ -184,7 +185,7 @@ export function ProjectGroupTitle({
   return (
     <span className="project-group" data-project-group={group.key}>
       {looks(group.key)}
-      <span className="project-group-name ellipsis" title={group.key.startsWith('/') ? group.key : undefined}>
+      <span className="project-group-name ellipsis" title={absoluteFolder(group.key) ? group.key : undefined}>
         {group.project?.name ?? uiText('Home')}
       </span>
       {muted && <BellOff size={13} role="img" aria-label={uiText('Project muted')} />}
@@ -275,7 +276,7 @@ export function EditProject({
         ) : (
           <>
             <strong>{project.name}</strong>
-            {project.key.startsWith('/') && <p className="project-path">{project.key}</p>}
+            {absoluteFolder(project.key) && <p className="project-path">{project.key}</p>}
             {missed.length > 0 && (
               <p role="status">
                 {uiText('Some Bots couldn’t load projects.')} {missed.map((id) => '@' + id).join(', ')}
@@ -356,12 +357,12 @@ export function useProjectGroupActions(
   function startChat(project: SavedProject, picked?: string) {
     const own = holdersOf(project).map((holder) => holder.profile)
     const bot =
-      picked && (own.includes(picked) || project.key.startsWith('/'))
+      picked && (own.includes(picked) || absoluteFolder(project.key))
         ? picked
         : projectStartBot(
             string(record(get().prefs.sessionPrefs.projectBots)[project.key]),
             own,
-            project.key.startsWith('/') ? bots.map((item) => item.id) : own,
+            absoluteFolder(project.key) ? bots.map((item) => item.id) : own,
           )
     if (bot && own.includes(bot)) start(project, bot)
     else ask({ project, adding: bot })

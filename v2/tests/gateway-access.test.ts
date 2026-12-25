@@ -1,5 +1,6 @@
+import { assertPrivate } from './support/platform'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -19,7 +20,7 @@ test('a Nous sign-in stops using the browser’s login the way it does on iPhone
   assert.equal(existsSync(path), false)
   // After Sign Out: fresh until one sign-in finishes, also after a restart.
   login.signedOut()
-  assert.equal(statSync(path).mode & 0o777, 0o600)
+  assertPrivate(path)
   assert.equal(open().separate, true)
   const next = open()
   next.finished()

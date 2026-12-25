@@ -27,6 +27,7 @@ function redact(value: string) {
     .replace(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>]+/gi, '[url]')
     .split(home.length > 1 ? home : '\0').join('[home]')
     .replace(/\/(?:Users|home)\/[^\s"'<>]+/g, '[home]')
+    .replace(/[a-z]:[\\/]Users[\\/][^\s"'<>]+/gi, '[home]')
     .replace(/~\/[^\s"'<>]+/g, '[home]')
     .slice(0, 4096)
 }

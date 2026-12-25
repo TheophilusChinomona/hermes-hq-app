@@ -34,6 +34,7 @@ import {
 } from '../electron/systemNetwork'
 import { GatewayClient, GatewayConfigurationError } from '../vendor/hermes/node/gateway-client'
 import type { DesktopEvent } from '../src/shared/types'
+import { shellScript, windows } from './support/platform'
 
 const runExec = promisify(execFile)
 
@@ -66,7 +67,7 @@ async function createSelfSignedLoopbackCert(dir: string) {
       'basicConstraints=CA:FALSE',
     ].join('\n'),
   )
-  await runExec('/usr/bin/openssl', [
+  await runExec(windows ? 'C:\\Program Files\\Git\\usr\\bin\\openssl.exe' : '/usr/bin/openssl', [
     'req',
     '-new',
     '-newkey',
@@ -332,7 +333,7 @@ test('createProxyTlsSocket establishes a TLS connection over an HTTP CONNECT pro
   )
 })
 
-test('localCommand skips non-executable shadowing entries, omits empty PATH segments, and discovers ~/.hermes/bin + .venv', async (t) => {
+test('localCommand skips non-executable shadowing entries, omits empty PATH segments, and discovers ~/.hermes/bin + .venv', shellScript, async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-conn-disc-')))
   const restoreEnv = saveEnv(['HOME', 'PATH', 'HQ_BOT_HERMES', 'HERMES_HOME'])
   t.after(async () => {
@@ -378,7 +379,7 @@ test('localCommand skips non-executable shadowing entries, omits empty PATH segm
   assert.equal(localCommand().bin, customBin)
 })
 
-test('localSource and bootstrap discover .venv python, respect HERMES_HOME & symlink boundaries, and preserve HQ_BOT_HERMES isolation', async (t) => {
+test('localSource and bootstrap discover .venv python, respect HERMES_HOME & symlink boundaries, and preserve HQ_BOT_HERMES isolation', shellScript, async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-conn-src-')))
   const outside = await realpath(await mkdtemp(join(tmpdir(), 'hq-conn-outside-')))
   const restoreEnv = saveEnv(['HOME', 'PATH', 'HQ_BOT_HERMES', 'HERMES_HOME'])
@@ -423,7 +424,7 @@ test('localSource and bootstrap discover .venv python, respect HERMES_HOME & sym
   assert.equal(bootstrap('default'), undefined)
 })
 
-test('hydrateMacLoginEnv imports only allowlisted PATH dirs and unset HERMES_HOME on packaged macOS', async (t) => {
+test('hydrateMacLoginEnv imports only allowlisted PATH dirs and unset HERMES_HOME on packaged macOS', shellScript, async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-hydrate-')))
   const restoreEnv = saveEnv(['HOME', 'PATH', 'HQ_BOT_HERMES', 'HQ_BOT_TEST_HOME', 'HERMES_HOME', 'NODE_OPTIONS', 'DYLD_INSERT_LIBRARIES'])
   t.after(async () => {
@@ -474,7 +475,7 @@ test('hydrateMacLoginEnv imports only allowlisted PATH dirs and unset HERMES_HOM
   assert.equal(localCommand().env.PATH.includes('./relative'), false)
 })
 
-test('attach falls back from broken bootstrap to CLI, sanitizes errors without leaking stdout/stderr, and clientFor retries --start on recovery', async (t) => {
+test('attach falls back from broken bootstrap to CLI, sanitizes errors without leaking stdout/stderr, and clientFor retries --start on recovery', shellScript, async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-attach-test-')))
   const restoreEnv = saveEnv(['HOME', 'PATH', 'HQ_BOT_HERMES', 'HERMES_HOME'])
   t.after(async () => {
@@ -591,7 +592,7 @@ printf '{"url":"ws://127.0.0.1:${wsPort}/default","protocols":["hermes-gateway-v
   assert.ok(lines[1].includes('--start'), `recovery call missing --start: ${lines[1]}`)
 })
 
-test('localTicket falls back to bootstrap python when CLI is missing and preserves HQ_BOT_HERMES isolation', async (t) => {
+test('localTicket falls back to bootstrap python when CLI is missing and preserves HQ_BOT_HERMES isolation', shellScript, async (t) => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'hq-ticket-fallback-')))
   const restoreEnv = saveEnv(['HOME', 'PATH', 'HQ_BOT_HERMES', 'HERMES_HOME'])
   t.after(async () => {

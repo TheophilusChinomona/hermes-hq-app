@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { useEffect, useState } from 'react'
 import { fill } from '../shared/modelFallback'
@@ -25,7 +26,7 @@ export function useCloudScreen(profile: string, failed: boolean) {
 }
 
 export function CloudScreen({ name }: { name: string }) {
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const desktop = useHQ((s) => macOrWindows(s.host?.platform))
   return (
     <>
       <strong>{uiText('Screen Isn’t Included')}</strong>
@@ -35,7 +36,7 @@ export function CloudScreen({ name }: { name: string }) {
           name,
         )}
       </p>
-      {mac && (
+      {desktop && (
         <button
           className="secondary"
           onClick={() => {

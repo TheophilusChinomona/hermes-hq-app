@@ -5,7 +5,7 @@ import { toolbox } from './support/open-claw-ui'
 test('Right-click session workspace edits the target file, reviews a diff and keeps drafts and schedules separate', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   const sid = 'agent:main:studio'

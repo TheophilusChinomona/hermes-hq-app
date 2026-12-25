@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { lstat, opendir, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, normalize } from 'node:path'
 import { promisify } from 'node:util'
+import { gitCommand } from './gitCommand'
 import type { FolderRef, FolderRow } from '../src/shared/types'
 
 const run = promisify(execFile)
@@ -24,9 +25,11 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
     for (const driver of drivers) for (const value of ['clean=', 'smudge=', 'process=', 'required=false'])
       filters.push('-c', 'filter.' + driver + '.' + value)
   }
+  const command = gitCommand()
+  if (!command) throw new Error('Install Git to review changes in this folder.')
   try {
     const { stdout } = await run(
-      '/usr/bin/git',
+      command.bin,
       [
         '--no-optional-locks',
         '--literal-pathspecs',
@@ -44,7 +47,8 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
         cwd,
         timeout: 10000,
         maxBuffer: 2 * 1024 * 1024,
-        env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1',
+        windowsHide: true,
+        env: { ...command.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1',
           GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: '' },
       },
     )
@@ -130,8 +134,8 @@ export class Folders {
   }
   async patch(q: FolderRef, staged: boolean) {
     const dir = await this.directory(q)
-    const root = (await git(dir, 'rev-parse', '--show-toplevel')).replace(/\n$/, '')
-    const metadata = (await git(dir, 'rev-parse', '--absolute-git-dir')).replace(/\n$/, '')
+    const root = normalize((await git(dir, 'rev-parse', '--show-toplevel')).replace(/\n$/, ''))
+    const metadata = normalize((await git(dir, 'rev-parse', '--absolute-git-dir')).replace(/\n$/, ''))
     const identity = await Promise.all([dir, root, metadata].map(async path => {
       const info = await lstat(path)
       if (!info.isDirectory() || path !== await realpath(path)) throw Error('Choose the repository again.')

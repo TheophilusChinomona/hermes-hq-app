@@ -2,7 +2,7 @@ import SSH from 'ssh2'
 import { checkedSSHKey } from '../electron/sshIdentity'
 import { once } from 'node:events'
 import { expect, jasper, test } from './support/fixture'
-test.skip(process.platform !== 'darwin', 'Private connections on macOS')
+test.skip(process.platform === 'linux', 'Private connections in the Mac and Windows apps')
 test('SSH host review precedes credentials and closing it preserves the chat', async ({
   hq: { page, resize },
 }) => {

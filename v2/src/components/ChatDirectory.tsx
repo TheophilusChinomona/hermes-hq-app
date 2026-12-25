@@ -1,3 +1,4 @@
+import { absoluteFolder, wholeDisk } from '../shared/folderPath'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import type {SessionOffer,SessionCommand} from '../shared/gatewaySessions'
@@ -683,7 +684,7 @@ export function AllChats({workspace = false, visible = true, wide, enter = 0, on
    if(!entry||entry.main||entry.busy||isTaskRow(entry.row)||project===homeProject||saveds.keyOf(entry)===project)return undefined
    const target=saveds.projects.find(item=>item.key===project)
    // A Bot can be given a project only by its folder.
-   if(!target||!project.startsWith('/')&&!target.holders.some(holder=>holder.profile===entry.bot.id))return undefined
+   if(!target||!absoluteFolder(project)&&!target.holders.some(holder=>holder.profile===entry.bot.id))return undefined
    return ()=>menu.moveTo(entry.bot,entry.archived?{...entry.row,archived:true}:entry.row,project)
  }:undefined)
  const drawn=useRef<string[]>([])
@@ -824,7 +825,7 @@ const ProjectRow = memo(function ProjectRow({project, favorite, archived, status
   const {waiting, working, unread = 0, time = 0} = status ?? {}
   const quiet = !waiting && !working && !unread
   // A project without a folder is only known from its own page.
-  const empty = status?.complete && !status.count && id.startsWith('/')
+  const empty = status?.complete && !status.count && absoluteFolder(id)
   const notes = [
     archived && uiText('Archived'),
     waiting && <span className="needs-you">{uiText('Waiting for you')}</span>,
@@ -967,7 +968,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
  const [limit,more]=useState(32)
  const activity=useProfileActivity(profiles,signature,visible&&!!selected)
  const chatProfiles=useMemo(
-   ()=>!selected||!group?[]:key.startsWith('/')||home?home?profiles.filter(profile=>list.value?.results.has(profile)):profiles:[...new Set(group.map(h=>h.profile))],
+   ()=>!selected||!group?[]:absoluteFolder(key)||home?home?profiles.filter(profile=>list.value?.results.has(profile)):profiles:[...new Set(group.map(h=>h.profile))],
    [selected?.profile,group,key,profiles,home,list.value],
  )
  const {roots:projectRootsList,own:projectFolders}=useMemo(()=>{
@@ -991,7 +992,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
        return {chats:[] as ReturnType<typeof treeChats>,more:false,failed:true}
      }
    }))
-   const storedTask=key.startsWith('/')||home
+   const storedTask=absoluteFolder(key)||home
      ? (async()=>{
          const rows:SessionRow[]=[]
          let moreRows=false,failed=false
@@ -1014,7 +1015,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
          return {rows,moreRows,failed}
        })()
      : Promise.resolve(undefined)
-   const liveTask=key.startsWith('/')||home
+   const liveTask=absoluteFolder(key)||home
      ? fetchSessionsPage(owner,profile,'live',{force}).then(
          res=>({rows:res.sessions,failed:false}),
          ()=>({rows:[] as SessionRow[],failed:true}),
@@ -1218,7 +1219,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
  // The last answer stays during a refresh, but never for another project.
  const repo=repository.value?.project===key?repository.value:repository.error?{state:'failed' as const}:undefined
  // Without a folder there is nothing to link, so only a missing or unreachable add-on is worth saying.
- const linkable=key.startsWith('/')&&key!=='/'
+ const linkable=absoluteFolder(key)&&!wholeDisk(key)
  const found=coding&&online&&chats.value&&!findText?codingHealth(entries.map(e=>e.pull),repo,folderFailed):undefined
  const health=found&&(linkable||found.kind==='unsupported'||found.kind==='unavailable')?found:undefined
  const menu=useChatMenu(undefined,workspace)
@@ -1292,7 +1293,7 @@ export function ChatProjects({bot, project: key, setProject: pick, workspace = f
      <div className="project-actions">
        {askBot&&<Button plain icon={request.icon} size={15} label={askLabel+': '+title} onClick={askBot}/>}
        {past&&<Button plain icon={History} size={15} label={uiText('Session history')+': '+title} onClick={past}/>}
-       {!marked&&(branch||r.git_branch||key.startsWith('/'))&&<ProjectReview project={key} profile={profile} chat={r} working={busy}/>}
+       {!marked&&(branch||r.git_branch||absoluteFolder(key))&&<ProjectReview project={key} profile={profile} chat={r} working={busy}/>}
        {pinHere&&<Button plain icon={pinnedHere?PinOff:Pin} size={15} label={(pinnedHere?'Unpin from project: ':'Pin in project: ')+title} data-act="pin"
          onClick={()=>{keepFocus.current={id,act:'pin'};pinHere()}}/>}
        {!readOnly&&<Button plain icon={archived?Undo2:Check} size={15} label={(archived?'Mark not done: ':'Mark done: ')+title} data-act="done"

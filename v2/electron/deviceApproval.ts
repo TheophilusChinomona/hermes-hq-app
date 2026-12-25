@@ -2,9 +2,10 @@ import { say } from './dialogText'
 import { app, BrowserWindow, dialog, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
+import { approveWithHello } from './windowsApproval'
 
 function canAuthenticate(){
-  try{return process.platform==='darwin' && systemPreferences.canPromptTouchID()}
+  try{return systemPreferences.canPromptTouchID()}
   catch{return false}
 }
 
@@ -20,6 +21,11 @@ const reasons = {
 export async function approveDevice(scope: keyof typeof reasons) {
   const unavailable = 'Unlock isn’t available. Check device sign-in in System Settings.'
   const refused = scope === 'terminal' ? 'Terminal stayed locked.' : 'Device approval cancelled.'
+  if (app.isPackaged && process.platform === 'win32') {
+    const win = BrowserWindow.getFocusedWindow()
+    if (!win) throw Error('Return to this window and try again.')
+    return approveWithHello(scope, win.getNativeWindowHandle(), refused, process.resourcesPath)
+  }
   if (app.isPackaged && process.platform === 'darwin') {
     return new Promise<void>((resolve, reject) => {
       execFile(

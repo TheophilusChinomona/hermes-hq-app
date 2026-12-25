@@ -1,3 +1,4 @@
+import { uiText } from './localization'
 import type { Attachment } from './types'
 
 // Native Chat supports sixteen references. The Share extension and
@@ -16,7 +17,7 @@ export function attachmentLimitError(bytes: number, limit = defaultAttachmentMB)
     return limit < defaultAttachmentMB
       ? 'This file exceeds the ' +
           limit +
-          ' MB limit on this Mac. Change Largest attachment in Settings or choose a smaller file.'
+          uiText(' MB limit on this Mac. Change Largest attachment in Settings or choose a smaller file.')
       : 'Choose a file up to ' + defaultAttachmentMB + ' MB.'
 }
 

@@ -1,8 +1,8 @@
 import {dashboardFile, parseDashboard} from '../src/shared/dashboard'
 import { createHash, randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { openPlain } from './plainOpen'
 import type { TileVersion, VersionRequest, VersionResult } from '../src/shared/tiles'
 
 const conflict = 'The tile or its history changed. Refresh versions before continuing.'
@@ -42,7 +42,7 @@ export function tileDesign(html: string) {
 
 async function checkedText(file: string, limit = 2 * 1024 * 1024) {
   if ((await realpath(file)) !== file || !(await lstat(file)).isFile()) throw new Error(invalid)
-  const fd = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const fd = await openPlain(file)
   try {
     const info = await fd.stat()
     if (!info.isFile() || info.size >= limit || info.nlink !== 1) throw new Error(invalid)

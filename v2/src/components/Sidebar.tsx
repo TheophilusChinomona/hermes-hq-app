@@ -1,4 +1,4 @@
-import { thisComputer } from '../shared/computer'
+import { thisComputer, macOrWindows, keysHere } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { PageActionField, usePageQuery } from './PageActionField'
 import { useShallow } from 'zustand/react/shallow'
@@ -475,7 +475,7 @@ export function SidebarToggle({ narrow, expanded }: { narrow: boolean; expanded:
       className="compact-toggle"
       icon={expanded ? PanelLeft : PanelLeftOpen}
       label={uiText(label)}
-      title={uiText(!narrow && expanded ? 'Collapse sidebar' : label) + ' (⌘B)'}
+      title={uiText(!narrow && expanded ? 'Collapse sidebar' : label) + ' (' + keysHere('⌘B', get().host?.platform) + ')'}
       aria-controls={sessions ? 'session-list' : 'bot-list'}
       aria-keyshortcuts="Meta+B"
       aria-expanded={expanded}
@@ -1067,7 +1067,7 @@ function BotFooter() {
     return () => clearTimeout(timer)
   }, [deadline, tick])
   const gateway = host?.gatewayName || uiText(thisComputer(host?.platform))
-  const mac = host?.platform === 'darwin'
+  const switches = macOrWindows(host?.platform)
   const Icon = status === 'offline' ? CloudOff : isRemote(host) ? Server : Laptop
   const summary =
     status === 'offline'
@@ -1108,7 +1108,7 @@ function BotFooter() {
     'aria-haspopup': 'menu' as const,
     'aria-expanded': !!menu && !menu.requests,
     onClick: (e: MouseEvent<HTMLButtonElement>) =>
-      show(menu && !menu.requests ? undefined : { at: anchor(e, true, mac), trigger: e.currentTarget }),
+      show(menu && !menu.requests ? undefined : { at: anchor(e, true, switches), trigger: e.currentTarget }),
   }
   const connection = <small className={status === 'offline' ? 'sr-only' : undefined}>{summary}</small>
   const first = requests[0]
@@ -1143,7 +1143,7 @@ function BotFooter() {
         </button>
       )}
       <div className="gateway-row">
-        {mac ? (
+        {switches ? (
           <GatewaySwitcher className="gateway-menu" title={gateway + ' · ' + summary} above>
             <span className="sr-only">{uiText("Switch gateway,")} </span>
             <span className="gateway-dot" data-status={status} aria-hidden="true" />
@@ -1165,7 +1165,7 @@ function BotFooter() {
             {uiText("Reconnect")}
           </button>
         )}
-        {mac && <Button plain icon={CircleUserRound} label={uiText("Account menu")} {...accountMenu} />}
+        {switches && <Button plain icon={CircleUserRound} label={uiText("Account menu")} {...accountMenu} />}
       </div>
       {menu && (
         <Menu

@@ -300,24 +300,24 @@
   height: var(--header-height);
   padding-inline: 48px var(--work-inset);
 }
-/* On Mac the window tabs sit above a single frame, including every docked pane
+/* On Mac and Windows the window tabs sit above a single frame, including every docked pane
    and the page header. The covered chat keeps identical bounds behind work. */
-.mac-shell > :is(.chat-layout, .work-page) {
+.tab-shell > :is(.chat-layout, .work-page) {
   position: relative;
   margin: var(--window-bar-height) var(--gap-compact) var(--gap-compact) 0;
   padding: 0;
 }
-.mac-shell > .chat-layout[inert] {
+.tab-shell > .chat-layout[inert] {
   position: absolute;
 }
-.mac-shell > :is(.chat-layout, .work-page),
-.shell:not(.mac-shell) .work-canvas {
+.tab-shell > :is(.chat-layout, .work-page),
+.shell:not(.tab-shell) .work-canvas {
   overflow: clip;
   background: var(--pane);
   border: 1px solid var(--line);
   border-radius: var(--radius-group);
 }
-.mac-shell .work-header {
+.tab-shell .work-header {
   padding-left: var(--work-inset);
 }
 .work-canvas {
@@ -516,7 +516,7 @@ label.work-profile:hover {
 }
 /* On a short Mac window the capsule can leave too little room even for
    the standard pins. Scroll just those pins so More stays in view. */
-.mac-shell .place-bar:has(+ :is(.rail-limits, .rail-gateway)) .rail-pins,
+.tab-shell .place-bar:has(+ :is(.rail-limits, .rail-gateway)) .rail-pins,
 .scroll-pins {
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -1,4 +1,5 @@
-import { thisComputer, onThisComputer } from '../src/shared/computer'
+import { absoluteFolder } from '../src/shared/folderPath'
+import { macOrWindows, thisComputer, onThisComputer } from '../src/shared/computer'
 import { interfaceLanguage, uiText } from '../src/shared/localization'
 import { clearDraft } from '../src/shared/draftNotice'
 import { isLoopbackHost } from '../src/shared/browser'
@@ -67,8 +68,8 @@ import { CardCapabilities } from './cardCapabilities'
 import {dialogLanguage,say} from './dialogText'
 import {chatCommands,dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
-import { betaUpdates } from './betaUpdates'
-import { writeUpdaterFailure } from './updaterFailures'
+import { betaUpdates, windowsChannel } from './betaUpdates'
+import { writeUpdaterFailure, type UpdaterFailure } from './updaterFailures'
 import { MediaWindows } from './mediaWindows'
 import { bindInlinePage } from './inlinePage'
 import { Files, replyImageBytes, replyImageType } from './files'
@@ -102,6 +103,9 @@ import { tileOperations } from './tiles'
 import { MacShortcuts, type ShortcutWindow } from './macShortcuts'
 import type { ShareChat } from '../src/shared/macShare'
 import { connectAddress } from './connectLink'
+import { TaskbarBadge, claimConnectLinks, ensureStartShortcut, identifyWindowsApp, linkArgument } from './windowsDesktop'
+import { NotificationAreaIcon, hidesOnClose } from './windowsTray'
+import { WindowsUpdater, acceptsUpdates } from './windowsUpdates'
 import { appLink, type AppLink } from '../src/shared/appLinks'
 import { TileWidgets } from './tileWidgets'
 import { tileDrawer } from './tileWidgetDraw'
@@ -358,7 +362,11 @@ app.on('web-contents-created', (_event, web) => {
   })
   web.on('unresponsive', () => diagnostics.hang())
 })
-app.on('will-quit', () => { diagnostics.closed(); timings.flushAll() })
+app.on('will-quit', () => {
+  diagnostics.closed()
+  timings.flushAll()
+  if (!sessionEnding) windowsUpdater?.installOnQuit()
+})
 let firstRun: FirstRun
 const accounts = new GatewayAccounts(root, safeStorage, (available) => {
   for (const window of windows.values()) window.emit({ kind: 'gatewaySwitching', available })
@@ -448,6 +456,19 @@ function gatewayStage(
 }
 
 const mac = process.platform === 'darwin'
+const desktopApp = macOrWindows(process.platform)
+const windowsApp = process.platform === 'win32'
+if (windowsApp && app.isPackaged) identifyWindowsApp(app)
+const taskbarBadge = windowsApp ? new TaskbarBadge((pixels, size) => nativeImage.createFromBitmap(pixels, size)) : undefined
+const clockIcon = windowsApp && app.isPackaged ? new NotificationAreaIcon({
+  name: app.name,
+  noteFile: join(root, 'background-notice'),
+  text: key => uiText(key, interfaceLanguage(app.getPreferredSystemLanguages())),
+  open: () => activate(),
+  quit: () => app.quit(),
+  tray: () => new Tray(join(process.resourcesPath, 'HQ.ico')),
+  menu: items => Menu.buildFromTemplate(items),
+}) : undefined
 const dockIcon = mac ? new DockIcon(root) : undefined
 const quitReminders=(()=>{
   if(!mac||!app.isPackaged)return
@@ -486,12 +507,24 @@ void app.whenReady().then(() => {
   powerMonitor.on('unlock-screen', () => stayAwake.locked(false))
 })
 let updates: ReturnType<typeof betaUpdates> | undefined
+const windowsUpdater = windowsApp && app.isPackaged && acceptsUpdates(app.getAppPath())
+  ? new WindowsUpdater({
+      folder: join(app.getPath('userData'), 'Updates'),
+      exe: process.execPath,
+      load: (url, init) => net.fetch(url as string, init),
+      quit: () => app.quit(),
+    })
+  : undefined
+// Windows is signing out or shutting down, which is no time to start an installer.
+let sessionEnding = false
 const gatewayTabs = new GatewayTabs(root, safeStorage, () => accounts.list(), (snapshot) =>
   windows.get(snapshot.id)?.emit({ kind: 'gatewayTabs', snapshot }),
 )
 function updateBadge(){
   const count=background.unread+[...windows.values()].flatMap(w=>w.presence().bots).reduce((sum,b)=>sum+b.unread,0)
   if(mac && app.isReady())app.setBadgeCount(Math.min(count,9999))
+  if(app.isReady())taskbarBadge?.show(BrowserWindow.getAllWindows(),count)
+  clockIcon?.unread(count)
 }
 const shortcuts = new MacShortcuts((foreground, scope) => {
   if (!windows.size) activate()
@@ -687,7 +720,7 @@ const entry = pathToFileURL(index).href
 const combinedReads = new CombinedTaskReads()
 const taskIncarnations = new WeakMap<object, string>()
 function taskSources(): TaskSource[] {
-  const roots = [{ id: '', name: 'This Mac', engine: undefined }, ...accounts.list().gateways]
+  const roots = [{ id: '', name: thisComputer(process.platform), engine: undefined }, ...accounts.list().gateways]
   return roots.map(({ id, name, engine }) => {
     if (engine === 'openclaw') return { id, name, incarnation: 'unsupported:' + id, unsupported: true,
       current: () => accounts.list().gateways.some(row => row.id === id && row.engine === 'openclaw'),
@@ -1033,7 +1066,23 @@ async function receiveMacShare(path: string) {
   // Only the originating extension owns and removes its temporary file.
   await nativeMacAccess()?.({ action:'shareReceipt', ticket, received }).catch(() => {})
 }
+// A link opens a place in HQ. It never sends or installs by itself. Anything else is ignored.
+function openLink(url:string){
+  const address=connectAddress(url), link=address ? undefined : appLink(url)
+  if(!address&&!link)return false
+  activate()
+  // A widget's tile or task belongs to one gateway, which may not have a window yet.
+  const account=link&&'account' in link ? link.account : undefined
+  const owner=account ? widgetGateway(account) : undefined
+  if(owner!==undefined)openDesktop(owner)
+  const window=(owner!==undefined ? windows.get(owner) : undefined) ?? windows.get(last) ?? windows.values().next().value
+  if(link)window?.openLinks(link)
+  else window?.reviewConnection(address!)
+  return true
+}
 function externalEntry(args:string[]){
+  const link=windowsApp ? linkArgument(args) : undefined
+  if(link&&openLink(link))return
   const action=args.includes('--new-chat')?'desk.new':args.includes('--favorites')?'desk.go.quick-actions':
       args.includes('--search-sessions')?'desk.searchChats':undefined
   if(action)dispatch(action)
@@ -1651,14 +1700,14 @@ function desktop(id: string) {
     token => viewing?.release(token) ?? Promise.resolve(),
   )
   // Requests on the other gateways, for the Approvals card. Only while All Gateways Together is on.
-  const sharedWith = (other: string): boolean => mac && other !== id && gatewayTabs.sharing(id) &&
+  const sharedWith = (other: string): boolean => desktopApp && other !== id && gatewayTabs.sharing(id) &&
     gatewayTabs.request(id, {}).gateways.some(g => g.id === other)
   const otherRequests: GatewayRequests = new GatewayRequests({
     shares: sharedWith,
     locked: gatewayLocked,
     readOnly: () => readOnly || deviceReadOnly,
     gateways: async () => {
-      if (!mac || !gatewayTabs.sharing(id)) return []
+      if (!desktopApp || !gatewayTabs.sharing(id)) return []
       const sections = await gatewayDirectory(false)
       return gatewayTabs.request(id, {}).gateways.filter(g => g.id !== id).map(({ id: other, name }) => {
         const section = sections.find(s => s.id === other)
@@ -1729,7 +1778,7 @@ function desktop(id: string) {
       const result = await dialog.showOpenDialog(win!, {
         title: say('Choose a Favorites folder for @%@', profile),
         buttonLabel: say('Allow access'), properties: ['openDirectory'],
-        defaultPath: hint.startsWith('/') ? hint : undefined,
+        defaultPath: absoluteFolder(hint) ? hint : undefined,
       })
       return result.canceled ? undefined : result.filePaths[0]
     },
@@ -1956,6 +2005,8 @@ function desktop(id: string) {
   phone.live = active => active ? stayAwake.hold('phone:'+id, 'app') : stayAwake.release('phone:'+id)
   function confirmPhoneClose(quit = false) {
     if (!win || win.isDestroyed() || !phone.leavingCall()) return true
+    // Quitting from the icon near the clock must not ask behind a hidden window.
+    if (windowsApp && !win.isVisible()) win.show()
     return dialog.showMessageBoxSync(win, {
       type: 'warning',
       message: say(quit ? 'Quit while a phone call may be active?' : 'Stop checking this phone call?'),
@@ -2104,7 +2155,7 @@ function desktop(id: string) {
     } catch { /* Secure storage is locked. The files travel with their message. */ }
   }
   const combinedTasks = combinedReads.view(() =>
-    mac && !claw && win && !win.isDestroyed() && phoneIdentity === identityFor(id) ? taskSources() : [])
+    desktopApp && !claw && win && !win.isDestroyed() && phoneIdentity === identityFor(id) ? taskSources() : [])
   const taskWindowIncarnation = randomUUID()
   function taskSource(name: string): TaskSource {
     const lease = syncScope('default', false)
@@ -2540,7 +2591,7 @@ function desktop(id: string) {
     lookUp:()=>{if(process.platform==='darwin'&&win&&!win.isDestroyed())win.webContents.showDefinitionForSelection()},
     closeWindow:()=>{if(win&&!win.isDestroyed())win.close()},
     menuCommands: () => {
-      if (!mac || id !== last) return []
+      if (!desktopApp || id !== last) return []
       const commands: import('../src/shared/menuSearch').PaletteCommand[] = []
       for (const group of Menu.getApplicationMenu()?.items ?? []) {
         for (const item of group.submenu?.items ?? []) {
@@ -2576,7 +2627,7 @@ function desktop(id: string) {
     },
     keepAwake: q => stayAwake.request('window:'+asking!.id+':', q),
     cloud:async q=>{
-      if(!mac)throw Error('Finish or cancel the current sign-in first.')
+      if(!desktopApp)throw Error('Finish or cancel the current sign-in first.')
       if(q.kind==='desktopSignOut'){
         await cloudDesktop.signOut(q.address,cloud.portal.account)
         return {agents:[],forms:[]}
@@ -2638,7 +2689,7 @@ function desktop(id: string) {
       return { job: transfer.job }
     },
     sshInspect:async input=>{
-      if(!mac || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
+      if(!desktopApp || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
       accounts.prepareSignIn()
       const flight=beginAttempt('other','Finish or cancel the sign-in in progress.')
       const {attempt}=flight
@@ -2652,7 +2703,7 @@ function desktop(id: string) {
       }finally{flight.finish()}
     },
     sshConnect:async input=>{
-      if(!mac || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
+      if(!desktopApp || (pending && pending.kind!=='probe'))throw Error('Finish or cancel the sign-in in progress.')
       if(!releaseTools())throw Error('Gateway change cancelled.')
       if(typeof input.name!=='string'||/[\x00-\x1f\x7f]/.test(input.name))throw Error('Check the gateway name.')
       const flight=beginAttempt('sshConnect','Finish or cancel the sign-in in progress.')
@@ -2811,7 +2862,7 @@ function desktop(id: string) {
       return up
     },
     gatewayReconnect: async ({ id: other }) => {
-      if (!mac || typeof other !== 'string' || other === id || !gatewayTabs.sharing(id) ||
+      if (!desktopApp || typeof other !== 'string' || other === id || !gatewayTabs.sharing(id) ||
           !gatewayTabs.request(id, {}).gateways.some(g => g.id === other) || sleeping(other)) throw Error('Choose an offline gateway.')
       const open = windows.get(other)
       // Its own window keeps its page, drafts and selection.
@@ -2956,7 +3007,7 @@ function desktop(id: string) {
     },
     gatewayChildren: q => {
       const listed = () => gatewayTabs.sharing(id) && gatewayTabs.request(id,{}).gateways.some(g => g.id === q.id)
-      if (!mac || !q || typeof q.id !== 'string' || q.id === id || !listed())
+      if (!desktopApp || !q || typeof q.id !== 'string' || q.id === id || !listed())
         throw Error('Open Bots with All Gateways Together enabled.')
       return gatewayChildren(sidebarReads, windows.has(q.id) ? windows.get(q.id)!.sessionOwner() : closedOwner(q.id), q.id, q.choices, listed)
     },
@@ -2983,7 +3034,7 @@ function desktop(id: string) {
     },
     linkedProfile: q => linkedProfiles.request(q),
     gatewaySessions: q => {
-      if (!mac || !asking || asking !== win?.webContents || !gatewayTabs.sharing(id))
+      if (!desktopApp || !asking || asking !== win?.webContents || !gatewayTabs.sharing(id))
         throw Error('Open Sessions with All Gateways Together enabled.')
       const writable = !readOnly && !deviceReadOnly
       if (q.action === 'close') { gatewaySessions.clear(); return }
@@ -2998,7 +3049,7 @@ function desktop(id: string) {
       owner.emit({kind:'gatewaySessionEdit',edit})
     },
     gatewayTabs: request => {
-      if (!mac) throw Error('Shared window tabs are available on Mac.')
+      if (!desktopApp) throw Error('Shared window tabs are not available on this computer.')
       const snapshot = gatewayTabs.request(id, request)
       if (!snapshot.enabled) {
         together.sync(false)
@@ -3009,7 +3060,7 @@ function desktop(id: string) {
     gatewayUse: ({ id: next, profile, sid, page, historyIndex, activationId, directory: chats }) => {
       if (chats !== undefined && (chats !== true || !profile)) throw Error('Select an available conversation.')
       if (page !== undefined || historyIndex !== undefined || activationId !== undefined) {
-        if (!mac || !profile) throw Error('Choose an available gateway tab.')
+        if (!desktopApp || !profile) throw Error('Choose an available gateway tab.')
         gatewayTabs.checkSelection(id, next, {profile,sid,page,historyIndex,activationId})
       }
       if(next!==id && !releaseTools()) throw Error('Gateway change cancelled.')
@@ -3019,7 +3070,7 @@ function desktop(id: string) {
       openDesktop(next)
       // macOS can defer focus until the screen unlocks. An explicit selection
       // still belongs to the target gateway's navigation history immediately.
-      if (mac && profile) gatewayTabs.focus(next)
+      if (desktopApp && profile) gatewayTabs.focus(next)
       if(profile) windows.get(next)?.select({profile,sid,page,historyIndex,activationId,...(chats?{directory:true}:{})})
     },
     gatewayPending: ({ id: other }) => {
@@ -3086,7 +3137,7 @@ function desktop(id: string) {
       background.forget(other)
       together.sync(false)
       if (mac) try { macAlarms.forget(accountDigest(identity)) } catch { notify('Alarms set by this gateway could not be removed from this Mac.') }
-      if(hosted&&mac&&!accounts.list().gateways.some(g=>cloudHost(g.base)===cloudHost(hosted)))await cloudDesktop.signOut(hosted,cloud.portal.account).catch(()=>
+      if(hosted&&desktopApp&&!accounts.list().gateways.some(g=>cloudHost(g.base)===cloudHost(hosted)))await cloudDesktop.signOut(hosted,cloud.portal.account).catch(()=>
         notify(onThisComputer('The gateway was removed, but its Hermes Desktop sign-in could not be deleted from this Mac.', process.platform)))
       await quitReminders?.forget(other).catch(() => console.warn('Could not remove task reminders.'))
       backgroundAlerts.forget(other)
@@ -3761,7 +3812,7 @@ function desktop(id: string) {
         buttonLabel: say('Browse'),
         properties: ['openDirectory'],
         defaultPath: projectId ? projectDirectory(await hermes.project(profile,projectId)) :
-            hint.startsWith('/')?hint:sid ? hermes.chatDirectory(profile, sid) : undefined,
+            absoluteFolder(hint)?hint:sid ? hermes.chatDirectory(profile, sid) : undefined,
       })
       if (result.canceled || !result.filePaths[0]) return
       return folders.open(profile, result.filePaths[0])
@@ -3796,7 +3847,7 @@ function desktop(id: string) {
         if(!hint)throw Error('Enter a full gateway folder path.')
         folder=hint
       }else{
-        const chosen=await dialog.showOpenDialog(win!,{properties:['openDirectory'],defaultPath:hint.startsWith('/')?hint:undefined})
+        const chosen=await dialog.showOpenDialog(win!,{properties:['openDirectory'],defaultPath:absoluteFolder(hint)?hint:undefined})
         if(chosen.canceled||!chosen.filePaths[0])return
         folder=await realpath(chosen.filePaths[0])
       }
@@ -3931,7 +3982,7 @@ function desktop(id: string) {
     notificationAccess:async({action})=>{
       if(action!=='status'&&action!=='open')throw Error('Choose a notification setting.')
       if(action==='open'){
-        if(!mac)throw Error('Notification settings are available on Mac.')
+        if(!desktopApp)throw Error('Open notification settings on this computer.')
         await shell.openExternal(notificationPane(alertAccess?.app))
       }
       return {app:app.name,status:await alertAccess?.permission().catch(()=>'unavailable' as const)??'unavailable'}
@@ -4200,18 +4251,32 @@ function desktop(id: string) {
       presented()
       w.focus()
     })
-    w.on('close', (event) => {
-      if (changingHandle || (!quitConfirmed && (!utilities.canClose(w) || !confirmPhoneClose() || !releaseTools(true)))) {
-        quitConfirmed = false
-        event.preventDefault()
-        return
-      }
+    const saveBounds = () => {
       const { x,y,width, height } = w.getNormalBounds()
       try {
         writeFileSync(boundsFile, JSON.stringify({ x,y,width, height }))
       } catch {
         /* size is optional */
       }
+    }
+    if (windowsApp) w.on('session-end', () => { sessionEnding = true })
+    w.on('close', (event) => {
+      if (hidesOnClose({ packaged: app.isPackaged, quitting: quitConfirmed, windows: windows.size, tray: !!clockIcon?.shown })) {
+        event.preventDefault()
+        // A phone call stays supervised while hidden. The microphone and other live tools stop, as on close.
+        if (changingHandle || !utilities.canClose(w) || !releaseTools(true)) return
+        utilities.close()
+        saveBounds()
+        w.hide()
+        clockIcon?.hidden()
+        return
+      }
+      if (changingHandle || (!quitConfirmed && (!utilities.canClose(w) || !confirmPhoneClose() || !releaseTools(true)))) {
+        quitConfirmed = false
+        event.preventDefault()
+        return
+      }
+      saveBounds()
     })
     const browseWindow = w.webContents.id
     const closeViews = () => {
@@ -4504,14 +4569,21 @@ function setup() {
     click: () => dispatch(action),
   })
   const settings = item('Settings…', 'settings', 'CmdOrCtrl+,')
+  const updateItem = (id: string) => Menu.getApplicationMenu()?.getMenuItemById(id)
+  const recordFailure = (failure: UpdaterFailure) => writeUpdaterFailure(app.getPath('logs'), failure)
+  const updatePhase = (phase: 'downloading' | 'ready' | undefined) => {
+    for (const window of windows.values()) window.emit({ kind: 'appUpdate', phase })
+  }
   if (HQ_MAC_BETA) {
     if (privatePreview && process.arch === 'arm64') {
-      updates = betaUpdates(autoUpdater, dialog, app.getVersion(),
-        (id) => Menu.getApplicationMenu()?.getMenuItemById(id),
-        (phase) => {
-          for (const window of windows.values()) window.emit({ kind: 'appUpdate', phase })
-        }, undefined, failure => writeUpdaterFailure(app.getPath('logs'), failure))
+      updates = betaUpdates(autoUpdater, dialog, app.getVersion(), updateItem, updatePhase, undefined, recordFailure)
     }
+  }
+  if (windowsUpdater) {
+    windowsUpdater.tidy()
+    updates = betaUpdates(windowsUpdater as unknown as Electron.AutoUpdater, dialog, app.getVersion(), updateItem, updatePhase,
+      (url, init) => net.fetch(url as string, init), recordFailure,
+      windowsChannel(process.arch, (manifest) => void windowsUpdater.download(manifest)))
   }
   let priorMenu=''
   updateMenus=()=>{
@@ -4611,10 +4683,10 @@ function setup() {
         ...(!openClaw ? [item('Connect apps', 'apps', 'CmdOrCtrl+Shift+A')] : []),
         item('Refresh', 'refresh', 'CmdOrCtrl+R'),
         { type: 'separator' },
-        ...(mac ? [
-          item('Make Text Bigger','desk.textBigger','Command+Plus'),
-          item('Actual Size','desk.textNormal','Command+0'),
-          item('Make Text Smaller','desk.textSmaller','Command+-'),
+        ...(mac || process.platform === 'win32' ? [
+          item('Make Text Bigger','desk.textBigger','CmdOrCtrl+Plus'),
+          item('Actual Size','desk.textNormal','CmdOrCtrl+0'),
+          item('Make Text Smaller','desk.textSmaller','CmdOrCtrl+-'),
         ] : [{role:'resetZoom' as const},{role:'zoomIn' as const},{role:'zoomOut' as const}]),
         { role: 'togglefullscreen' },
       ],
@@ -4624,7 +4696,13 @@ function setup() {
       () => dispatch('gateways'),
     ),
     { role: 'windowMenu' },
-    { role: 'help', submenu: [item('Keyboard shortcuts', 'shortcuts', 'CmdOrCtrl+/')] },
+    {
+      role: 'help',
+      submenu: [
+        item('Keyboard shortcuts', 'shortcuts', 'CmdOrCtrl+/'),
+        ...(!mac && updates ? [updates.menuItem()] : []),
+      ],
+    },
   ]
   function localizeMenu(items: Electron.MenuItemConstructorOptions[]) {
     for (const item of items) {
@@ -4670,18 +4748,7 @@ else {
   if (mac) app.once('will-finish-launching', () => void nativeMacAccess()?.({ action: 'observeChats' }).catch(() => {}))
   if (mac) app.on('open-url', (event, url) => {
     event.preventDefault()
-    const address = connectAddress(url), link = address ? undefined : appLink(url)
-    if (!address && !link) return
-    void app.whenReady().then(() => {
-      activate()
-      // A widget's tile or task belongs to one gateway, which may not have a window yet.
-      const account = link && 'account' in link ? link.account : undefined
-      const owner = account ? widgetGateway(account) : undefined
-      if (owner !== undefined) openDesktop(owner)
-      const window = (owner !== undefined ? windows.get(owner) : undefined) ?? windows.get(last) ?? windows.values().next().value
-      if (link) window?.openLinks(link)
-      else window?.reviewConnection(address)
-    })
+    void app.whenReady().then(() => openLink(url))
   })
   if (mac) app.on('open-file', (event, path) => {
     if (/\/HQBot-Picker-[a-f0-9-]{36}\.hqshare$/i.test(path)) {
@@ -4706,6 +4773,14 @@ else {
     setNetworkProxy({ resolve: resolveSystemProxy, openTls: createProxyTlsSocket })
     setup()
     dockIcon?.start()
+    if (windowsApp && app.isPackaged) {
+      try {
+        ensureStartShortcut(shell, app.getPath('appData'), app.name, process.execPath)
+        claimConnectLinks(app)
+      } catch { /* Alerts and links are unavailable. The app still opens. */ }
+      try { clockIcon?.start() }
+      catch { /* Without the icon, closing the last window quits. */ }
+    }
     resetReminders.start()
     if (mac) void shares.initialize().catch(() => {})
     powerMonitor.on('resume',()=>{background.wake();macPush?.refresh();void pushGateways?.reconcile();if(mac)macAlarms.check()})
@@ -4737,6 +4812,7 @@ else {
     if (!quitConfirmed) {
       if ([...windows.values()].some(desktop => !desktop.confirmQuit())) {
         event.preventDefault()
+        windowsUpdater?.stay()
         return
       }
       quitConfirmed = true
@@ -4765,6 +4841,7 @@ else {
       return
     }
     if(systemKeyOn&&!testing)globalShortcut.unregister(systemKey)
+    clockIcon?.close()
     shortcuts.close()
     tasksWidget?.stop()
     shares.close()

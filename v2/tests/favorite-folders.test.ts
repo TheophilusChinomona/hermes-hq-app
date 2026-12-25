@@ -7,6 +7,7 @@ import { Folders } from '../electron/folders'
 import { FavoriteFolders } from '../electron/favoriteFolders'
 import { RemoteFolders } from '../electron/remoteFolders'
 import type { RemoteFiles } from '../electron/remoteFiles'
+import { windows } from './support/platform'
 
 const request = { id: 'proof', action: 'open' } as const
 const remoteDenied = async () => {
@@ -32,7 +33,7 @@ test('G19 a synced path is only a hint, with separate authorization for each Bot
     return selection
   }
   const folders = new FavoriteFolders(local, undefined, owner, choose, remoteDenied)
-  for (const path of ['', 'relative', root + '/../Other', '//share', 'C:\\Books'])
+  for (const path of ['', 'relative', root + '/../Other', '//share', ...(windows ? [] : ['C:\\Books'])])
     await assert.rejects(folders.request('jasper', path, request), /absolute/)
   await assert.rejects(folders.request('missing', root, request), /available Bot/)
   assert.equal(picks.length, 0)

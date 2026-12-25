@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -13,6 +13,7 @@ import { keyFor, toBot } from '../src/shared/identity'
 import type { Message, Ops } from '../src/shared/types'
 import type { State } from '../src/store'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import { assertPrivate } from './support/platform'
 
 const cipher = {
   isEncryptionAvailable: () => true,
@@ -69,7 +70,7 @@ test('offline copy is bounded and includes only settled, public text and inert l
   }} as unknown as State)
   continuity.keep(data)
   const path=join(dir,'recent-chats.bin')
-  assert.equal(statSync(path).mode & 0o777,0o600)
+  assertPrivate(path)
   assert.ok(!readFileSync(path).includes('Public text'))
   const restored=new Continuity(dir,cipher,new Files(dir),()=>'/sandbox').recent()!
   assert.doesNotMatch(JSON.stringify(restored),/private|secret|local-id.*path/)

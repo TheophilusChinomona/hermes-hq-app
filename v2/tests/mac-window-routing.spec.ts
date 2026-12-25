@@ -5,7 +5,7 @@ import { toolbox } from './support/open-claw-ui'
 import { shareFile } from './support/share'
 import { localSource } from '../electron/connection'
 
-test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
 const settings = (page: Page) => page.getByRole('dialog', { name: 'Settings', exact: true })
 async function detach(app: ElectronApplication, page: Page) {
   const opened = app.waitForEvent('window')
@@ -62,12 +62,18 @@ test.describe('with an OpenClaw gateway', () => {
       await hq.app.evaluate(({ ShareMenu }) => {
         ShareMenu.prototype.popup = () => Reflect.set(globalThis, 'tablePopup', true)
       })
+      // Sharing a table and the Dock icon belong to the Mac.
+      const mac = process.platform === 'darwin'
       await page.getByRole('button', { name: 'Expand table' }).press('Enter')
+      if (mac) {
       await page.getByRole('button', { name: 'Share table' }).press('Enter')
       await page.getByRole('menuitem', { name: 'Share CSV file…' }).press('Enter')
       await expect.poll(() => hq.app.evaluate(() => Reflect.get(globalThis, 'tablePopup'))).toBe(true)
+      }
       await page.keyboard.press('Escape')
       await front(hq.app, page)
+      // The Share menu and files opened with the app are the Mac's too.
+      if (mac) {
       const path = await shareFile(hq.dir)
       await hq.app.evaluate(({ app }, path) => {
         app.emit('open-file', { preventDefault() {} } as Electron.Event, path)
@@ -76,11 +82,12 @@ test.describe('with an OpenClaw gateway', () => {
       await expect(share).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(share).toHaveCount(0)
+      }
       await page.getByRole('button', { name: 'Settings', exact: true }).first().press('Enter')
       const panel = settings(page)
       await panel.getByRole('button', { name: 'Settings navigation' }).press('Enter')
       await panel.getByRole('button', { name: 'Appearance', exact: true }).press('Enter')
-      await expect(panel.getByRole('group', { name: 'Dock icons' }).getByRole('button')).toHaveCount(20)
+      if (mac) await expect(panel.getByRole('group', { name: 'Dock icons' }).getByRole('button')).toHaveCount(20)
     } finally {
       studio.close()
     }
@@ -113,6 +120,7 @@ test.describe('with an OpenClaw gateway', () => {
 })
 
 test.describe('with Mac services', () => {
+  test.skip(process.platform !== 'darwin', 'Shortcuts belong to the Mac')
   test.use({ withAgent: true, withMacServices: true })
   test('a Shortcut gets its reply while an OpenClaw window is in front', async ({ hq }) => {
     const studio = await gateway(false)

@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import {AxeBuilder} from '@axe-core/playwright'
 import type {Page} from '@playwright/test'
 import {readFile} from 'node:fs/promises'
@@ -125,7 +126,7 @@ test('OpenClaw usage opens a day, keeps pins and filters locally, inspects visib
     await expect(entries).toHaveCount(1)
     await report.getByRole('button',{name:'Pin Annual almanac'}).click()
     await report.getByLabel('Session list').selectOption('pinned')
-    await report.getByRole('button',{name:'Pin usage view on this Mac'}).click()
+    await report.getByRole('button',{name:here('Pin usage view on this Mac')}).click()
     await page.keyboard.press('Escape')
     await open(page)
     await expect(report.getByLabel('Find a usage session')).toHaveValue('model:writ* has:errors')

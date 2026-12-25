@@ -1,3 +1,4 @@
+import { keysHere } from '../src/shared/computer'
 import { expect, jasper, test } from './support/fixture'
 import type { Locator, Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
@@ -47,8 +48,8 @@ test('quote appends interleaved excerpts, retains native undo, and renders after
   await page.screenshot({path:info.outputPath('above.png')})
   await bar(page).getByRole('button',{name:'Quote',exact:true}).click()
   await expect(draft).toHaveValue('Before\n\n> a pencil\n\n')
-  await draft.press('Meta+z');await expect(draft).toHaveValue('Before')
-  await draft.press('Meta+Shift+z');await expect(draft).toHaveValue('Before\n\n> a pencil\n\n')
+  await draft.press('ControlOrMeta+z');await expect(draft).toHaveValue('Before')
+  await draft.press('ControlOrMeta+Shift+z');await expect(draft).toHaveValue('Before\n\n> a pencil\n\n')
   await draft.press('End');await draft.pressSequentially('Between a > b')
   await selectText(content,'white card')
   await bar(page).getByRole('button',{name:'Quote',exact:true}).click()
@@ -101,7 +102,7 @@ test('plain clicks, composer and multi-message selections never offer the bar; E
   await content.click();await expect(bar(page)).toHaveCount(0)
   await selectText(content);await expect(bar(page)).toBeVisible()
   await page.keyboard.press('Escape');await expect(bar(page)).toHaveCount(0)
-  await page.locator('#composer').fill('Nothing selected here');await page.locator('#composer').press('Meta+a')
+  await page.locator('#composer').fill('Nothing selected here');await page.locator('#composer').press('ControlOrMeta+a')
   await expect(bar(page)).toHaveCount(0)
   await page.locator('.chat').evaluate(root=>{
     const messages=root.querySelectorAll('.assistant .markdown')
@@ -312,7 +313,7 @@ async function typingSettings(page:Page,action:(dialog:Locator)=>Promise<void>) 
 
 test('Command-Return preference, IME, accessibility and offline recovery keep inline text',async({hq:{app,page,server,resize}},info)=>{
   await resize(1440,900);await jasper(page)
-  await typingSettings(page,async dialog=>{await dialog.getByRole('switch',{name:'Send with ⌘ Return',exact:true}).click()})
+  await typingSettings(page,async dialog=>{await dialog.getByRole('switch',{name:keysHere('Send with ⌘ Return',process.platform),exact:true}).click()})
   const content=page.locator('.chat .assistant .markdown').filter({hasText:'Bring both samples'}).first()
   await selectText(content,'a pencil')
   await page.keyboard.press('Tab')
@@ -323,13 +324,13 @@ test('Command-Return preference, IME, accessibility and offline recovery keep in
   expect(server.calls.filter(call=>call.method==='prompt.submit')).toHaveLength(0)
   const scan=await new AxeBuilder({page}).setLegacyMode().include('.selection-quote-bar').withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa']).analyze()
   expect(scan.violations).toEqual([])
-  await field.press('Meta+Enter');await expect(bar(page)).toHaveCount(0)
+  await field.press('ControlOrMeta+Enter');await expect(bar(page)).toHaveCount(0)
   expect(server.calls.filter(call=>call.method==='prompt.submit').at(-1)?.params.text).toContain('First line\nSecond line')
   await selectText(content,'white card')
   await bar(page).getByRole('textbox').fill('Keep this offline reply')
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send('hq:event',{kind:'utilityAccess',readOnly:true}))
   await expect(bar(page).getByRole('button')).toBeDisabled()
-  await bar(page).getByRole('textbox').press('Meta+Enter')
+  await bar(page).getByRole('textbox').press('ControlOrMeta+Enter')
   await expect(bar(page).getByRole('textbox')).toHaveValue('Keep this offline reply')
   await nativeSelectionAX(app,info.outputPath('native-ax-readonly.txt'))
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send('hq:event',{kind:'utilityAccess',readOnly:false}))
@@ -337,7 +338,7 @@ test('Command-Return preference, IME, accessibility and offline recovery keep in
   server.gateway.on('connection',socket=>socket.close())
   for(const socket of server.gateway.clients)socket.close()
   await expect(bar(page).getByRole('button')).toBeDisabled()
-  await bar(page).getByRole('textbox').press('Meta+Enter')
+  await bar(page).getByRole('textbox').press('ControlOrMeta+Enter')
   await expect(bar(page).getByRole('textbox')).toHaveValue('Keep this offline reply')
   await page.screenshot({path:info.outputPath('offline-reply.png')})
 })
@@ -400,7 +401,7 @@ test.describe('busy selection replies',()=>{
     await selectText(content,'a pencil')
     await bar(page).getByRole('textbox').fill('Change to blue')
     await expect(bar(page).getByRole('button',{name:'Queue message'})).toBeEnabled()
-    await bar(page).getByRole('textbox').press('Meta+Enter')
+    await bar(page).getByRole('textbox').press('ControlOrMeta+Enter')
     await expect.poll(()=>server.calls.filter(call=>call.method==='session.redirect').length).toBe(1)
     expect(server.calls.find(call=>call.method==='session.redirect')?.params).toMatchObject({session_id:'jasper-main',text:'> a pencil\n\nChange to blue'})
     await expect(draft).toHaveValue('Keep this draft')

@@ -9,8 +9,9 @@ import { gatewayBinding } from '../electron/connection'
 import type { Hermes } from '../electron/gateway'
 import { gatewayHttp } from '../electron/gatewayHttp'
 import { reachability } from '../electron/gatewayReachability'
+import { shellScript } from './support/platform'
 
-test('a slow local ticket neither uses up the request time nor marks a healthy gateway as stalled', async () => {
+test('a slow local ticket neither uses up the request time nor marks a healthy gateway as stalled', shellScript, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'hq-ticket-'))
   const previous = process.env.HQ_BOT_HERMES
   let wait = 0

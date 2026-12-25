@@ -5,6 +5,8 @@ import { COLOR_LABELS, THEME_LABELS } from '../src/hq/heads/labels'
 test('saved native faces open in Mac chat, pins and Bot Info, with all eight themes editable', async ({
   hq: { page, server, resize },
 }, info) => {
+  // It draws and photographs many animated faces, which takes a PC without a graphics card longer.
+  if (process.platform === 'win32') test.setTimeout(120_000)
   const row = server.profiles.find((bot) => bot.name === 'jasper')!
   row.ui_meta[HEAD_KEY] = storedHead({
     ...themed(defaultHead('jasper'), 'matrix'),

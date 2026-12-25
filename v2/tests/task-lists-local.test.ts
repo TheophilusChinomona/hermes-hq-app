@@ -45,7 +45,7 @@ import json, os, runpy, sys, tempfile
 from pathlib import Path
 m = runpy.run_path('electron/agent.py')
 os.environ.pop('HERMES_HQ_PUSH_DATA_DIR', None); os.environ.pop('DISPATCH_PUSH_DATA_DIR', None)
-with tempfile.TemporaryDirectory() as root:
+with tempfile.TemporaryDirectory(**({'ignore_cleanup_errors': True} if os.name == 'nt' else {})) as root:
     home = Path(root).resolve(); plugin = home / 'plugins' / 'hermes-hq-push'; plugin.mkdir(parents=True)
     (plugin / 'tasks.py').write_text(sys.argv[1])
     def call(op, **request):

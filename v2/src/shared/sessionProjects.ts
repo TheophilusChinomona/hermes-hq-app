@@ -1,3 +1,4 @@
+import { absoluteFolder, folderParts, plainFolder } from './folderPath'
 import type { ProjectInfo } from '../../vendor/hermes/gateway-contract.generated'
 import { storedId } from './identity'
 import { owningFolder, projectKey } from './projectChats'
@@ -15,11 +16,9 @@ export type SavedProject = {
   holders: ProjectHolder[]
 }
 
-const trimFolder = (path: string) => path.trim().replace(/\/+$/, '') || (path.trim() ? '/' : '')
-
 export function projectFolders(item: ProjectInfo): string[] {
   return [item.primary_path, ...(item.folders ?? []).map((folder) => folder.path)].flatMap((path) =>
-    path?.trim().startsWith('/') ? [trimFolder(path)] : [],
+    path && absoluteFolder(path.trim()) ? [plainFolder(path)] : [],
   )
 }
 
@@ -27,7 +26,7 @@ export function projectFolders(item: ProjectInfo): string[] {
 const foldedName = (name: string) =>
   name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/\s+/).filter(Boolean).join(' ')
 const folderTails = (path: string) => {
-  const parts = path.split('/').filter(Boolean)
+  const parts = folderParts(path)
   return parts.map((_, index) => parts.slice(-index - 1).join('/'))
 }
 
@@ -58,11 +57,11 @@ export function savedProjects(profiles: string[], lists: ReadonlyMap<string, Pro
   for (const same of names.values())
     if (same.length > 1)
       for (const project of same) {
-        if (!project.key.startsWith('/')) continue
+        if (!absoluteFolder(project.key)) continue
         const tails = folderTails(project.key)
         const others = new Set(
           same.flatMap((other) =>
-            other === project || !other.key.startsWith('/') ? [] : folderTails(other.key),
+            other === project || !absoluteFolder(other.key) ? [] : folderTails(other.key),
           ),
         )
         project.suffix = tails.find((tail) => !others.has(tail)) ?? project.key
@@ -105,7 +104,7 @@ export function projectFinder(projects: SavedProject[], membership: Record<strin
     profile: string,
     row: Pick<CanonicalSessionListRow, 'id' | 'cwd' | 'workspace'> & Partial<CanonicalSessionListRow>,
   ) => {
-    const paths = [row.cwd, row.workspace].flatMap((path) => (path?.trim() ? [trimFolder(path)] : []))
+    const paths = [row.cwd, row.workspace].flatMap((path) => (path?.trim() ? [plainFolder(path)] : []))
     const known = [row.id, storedId(row as CanonicalSessionListRow)]
       .map((id) => id && membership[JSON.stringify([profile, id])])
       .find((key) => key && keys.has(key))
@@ -128,7 +127,7 @@ export function folderKeys(projects: ReadonlyMap<string, ProjectHolder[]>) {
       for (const folder of projectFolders(item)) {
         if (!keys.has(folder)) keys.set(folder, key)
       }
-  for (const key of projects.keys()) if (key.startsWith('/')) keys.set(key, key)
+  for (const key of projects.keys()) if (absoluteFolder(key)) keys.set(key, key)
   return keys
 }
 

@@ -1,3 +1,4 @@
+import { git } from './support/platform'
 import { test, expect, jasper, isolateTestPointer } from './support/fixture'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -154,10 +155,10 @@ test('cancel, review, stale selection, removal and encrypted restore protect sta
 }, info) => {
   const root = join(dir, 'Studio')
   await mkdir(root)
-  const git = (...args: string[]) => execFileSync('/usr/bin/git', args, { cwd: root })
-  git('init', '-q')
+  const run = (...args: string[]) => execFileSync(git, args, { cwd: root })
+  run('init', '-q')
   await writeFile(join(root, 'brief.txt'), 'For staging only\n')
-  git('add', '.')
+  run('add', '.')
   await writeFile(join(root, 'brief.txt'), 'Now in progress @file:sample @diff\n')
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })

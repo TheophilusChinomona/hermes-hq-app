@@ -1,3 +1,4 @@
+import { absoluteFolder, folderName } from '../shared/folderPath'
 import { thisComputer } from '../shared/computer'
 import { useEffect, useState } from 'react'
 import { Copy, GitBranch, RefreshCw } from 'lucide-react'
@@ -58,10 +59,10 @@ export function ProjectFolder({
     onVisibilityChange(update)
     return () => offVisibilityChange(update)
   }, [on, reload])
-  if (!key.startsWith('/')) return null
+  if (!absoluteFolder(key)) return null
   const { details, brief } = checkout ? checkoutWords(checkout, uiText) : { details: [], brief: undefined }
   const branch = checkout && (checkout.detached ? uiText(checkout.branch) : checkout.branch)
-  const folder = suffix ?? (key.split('/').filter(Boolean).at(-1) || key)
+  const folder = suffix ?? folderName(key)
   const { choice } = projectBots(project, bots, saved)
   const botName = (id: string) => bots.find((bot) => bot.id === id)?.name ?? '@' + id
   return (

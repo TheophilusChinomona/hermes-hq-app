@@ -541,8 +541,8 @@ test.describe('Local Bot tools', () => {
     await expect.poll(() => server.servers).toContain('hq-tiles')
     const call = server.calls.find((c) => c.method === 'mcp.servers.add')
     expect(call?.params.config.command).toBe('node')
-    expect(call?.params.config.args[0]).toMatch(/\/tile-tools\.cjs$/)
-    expect(call?.params.config.args[1]).toMatch(/\/tiles\/[a-f0-9]{64}$/)
+    expect(call?.params.config.args[0]).toMatch(/[\\/]tile-tools\.cjs$/)
+    expect(call?.params.config.args[1]).toMatch(/[\\/]tiles[\\/][a-f0-9]{64}$/)
   })
 })
 

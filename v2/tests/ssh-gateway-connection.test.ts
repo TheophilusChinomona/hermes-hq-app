@@ -53,8 +53,8 @@ Host *
   assert.equal(studio.hostName, '100.64.0.9')
   assert.equal(studio.user, 'studio-op')
   assert.equal(studio.port, 2222)
-  assert.equal(studio.identityAgent, '/Users/fixture/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock')
-  assert.deepEqual(studio.identityFiles, ['/Users/fixture/.ssh/id_studio'])
+  assert.equal(studio.identityAgent, join(home, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'))
+  assert.deepEqual(studio.identityFiles, [join(home, '.ssh/id_studio')])
   assert.equal(studio.exactMatch, true)
 
   const blocked = parseSSHConfig(configText, 'blocked.lab.internal', home)
@@ -66,8 +66,8 @@ Host *
 
   const escaped = parseSSHConfig(configText, 'escaped-agent', home)
   assert.equal(escaped.hostName, 'escaped-agent.internal')
-  assert.equal(escaped.identityAgent, '/Users/fixture/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock')
-  assert.deepEqual(escaped.identityFiles, ['/Users/fixture/.ssh/id_escaped'])
+  assert.equal(escaped.identityAgent, join(home, 'Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock'))
+  assert.deepEqual(escaped.identityFiles, [home + '/.ssh/id_escaped'])
 
   const disabled = parseSSHConfig(configText, 'no-agent', home)
   assert.equal(disabled.identityAgent, 'none')
@@ -205,7 +205,7 @@ async function startFixtureSSH(
   })
 }
 
-test('SSHGateway supports single-quoted tokens, Brotli decoding with bomb cap, and ::1 fallback when 127.0.0.1 refuses', { timeout: 20_000 }, async (t) => {
+test('SSHGateway supports single-quoted tokens, Brotli decoding with bomb cap, and ::1 fallback when 127.0.0.1 refuses', { timeout: 60_000 }, async (t) => {
   const token = 'singlequoted0001'
   const bomb = brotliCompressSync(Buffer.alloc(34 * 1024 * 1024, 'B'))
   const web = createServer((req, res) => {

@@ -74,13 +74,15 @@ for (const open of [false, true]) test('a real loopback WebRTC voice call review
     expect(call.method).toBe('GET')
     // Bot info asks once whether this gateway can choose a browser profile.
     if (/^\/api\/plugins\/(hermes-hq|dispatch)-browser\/health$/.test(call.path)) continue
-    expect(['/api/hermes/update/check', '/api/status', '/api/config', '/api/audio/voice-live/status']).toContain(call.path)
+    expect(['/api/hermes/update/check', '/api/status', '/api/config', '/api/audio/voice-live/status', '/api/plugins/hermes-hq-push/status', '/api/plugins/hermes-hq-gbrain/status']).toContain(call.path)
     expect(call.body).toEqual({})
-    if (call.path === '/api/config') expect([...call.query.keys()]).toEqual(['profile'])
+    // Settings also reads which transcription and voice call choices were changed, without the defaults.
+    if (call.path === '/api/config') expect([...call.query.keys()].filter((key) => key !== 'include_defaults')).toEqual(['profile'])
     else if (call.path === '/api/audio/voice-live/status') expect(call.query.get('profile') ?? call.profile).toBeTruthy()
     else {
-      expect(call.profile).toBe('default')
-      expect(call.query.toString()).toBe('')
+      expect(['default', 'jasper']).toContain(call.profile)
+      // The add-on checks may name the Bot they are for.
+      expect(['', 'profile=' + call.profile]).toContain(call.query.toString())
     }
   }
   await page.screenshot({ path: info.outputPath('review.png') })

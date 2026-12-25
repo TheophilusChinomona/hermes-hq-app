@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { useState, type ReactNode } from 'react'
 import { AppWindow, Cloud, Laptop, Plus, Server, SlidersHorizontal } from 'lucide-react'
@@ -78,7 +79,7 @@ function GatewayMenu({ at, close }: { at: MenuPoint; close: () => void }) {
       window.hq.call('gatewayDirectory', { refresh: false }).catch(() => undefined),
     ])
     const current = saved.gateways.find((gateway) => gateway.id === saved.active)
-    return { choices: gatewayChoices(saved, groups, platform), hosted: platform === 'darwin' && isHermesCloud(current?.base) }
+    return { choices: gatewayChoices(saved, groups, platform), hosted: macOrWindows(platform) && isHermesCloud(current?.base) }
   }, [platform])
   const items = list.loading
     ? [{ label: 'Loading gateways…', disabled: true }]

@@ -9,8 +9,9 @@ import {
   type ElectronApplication,
   type Page,
 } from '@playwright/test'
-import { mkdir, mkdtemp, rm, realpath, writeFile } from 'node:fs/promises'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFile, mkdir, mkdtemp, rm, realpath, writeFile } from 'node:fs/promises'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
@@ -1089,8 +1090,9 @@ export const test = base.extend<{
         )
       }
     }
-    const bin = join(dir, 'hermes')
-    await writeFile(
+    const bin = join(dir, hermesFile)
+    if (process.platform === 'win32') await windowsHermes(bin, address.port)
+    else await writeFile(
       bin,
       `#!/bin/sh
 if [ "$3" = "gateway" ] && [ "$4" = "tickets" ]; then
@@ -1128,6 +1130,8 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
     const displayArgs = visualReferences
       ? ['--disable-gpu', '--force-device-scale-factor=1', '--force-color-profile=srgb', '--hide-scrollbars']
       : []
+    // Windows reports a window as hidden while another one covers it, and HQ then pauses its previews.
+    if (process.platform === 'win32') displayArgs.push('--disable-features=CalculateNativeWinOcclusion')
     const sample = withAgent === 'sample-usage' ? 'usage' : withTasks === 'sample' ? 'tasks' : undefined
     const application = withMacServices || sample
       ? await (await import('./mac-fixture')).macFixture(dir, sample)
@@ -1145,6 +1149,13 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
       await app.evaluate(({ Notification }) => {
         Notification.prototype.show = () => {}
       })
+      // Tests name the size of the page. On Windows a window's own size also counts its invisible resize borders.
+      if (process.platform === 'win32')
+        await app.evaluate(({ BrowserWindow }) => {
+          BrowserWindow.prototype.setSize = function (width, height) {
+            this.setContentSize(width, height)
+          }
+        })
       const page = await app.firstWindow()
       page.on('pageerror', (e) => server.errors.push(e.message))
       page.on('console', (e) => {
@@ -1153,12 +1164,20 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
       const resize = async (w: number, h: number) => {
         // Window order changes when a second gateway takes focus.
         const owner=await app.browserWindow(page)
-        try {await owner.evaluate((win,[width,height])=>win.setSize(width,height),[w,h])}
+        const size = () => owner.evaluate((win,[width,height])=>win.setSize(width,height),[w,h])
+        try {
+          await size()
+          await expect.poll(async () => {
+            const now = await page.evaluate(() => [innerWidth, innerHeight])
+            // Windows can drop a new size while it is still opening the window.
+            if (process.platform === 'win32' && (now[0] !== w || now[1] !== h)) await size()
+            return now
+          }).toEqual([w, h])
+        }
         finally{await owner.dispose()}
-        await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([w, h])
       }
       // Start with the full layout even when restoreWindow fitted the window to a small Mac runner.
-      if (process.platform === 'darwin') await resize(1440, 910)
+      if (process.platform !== 'linux') await resize(1440, 910)
       await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
       if (gatewayOffline) await page.locator('.welcome[data-state="offline"]').waitFor({ timeout: 16000 })
       else {
@@ -1191,6 +1210,9 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
       await use(await launch())
       expect(server.errors).toEqual([])
     } finally {
+      // A test can end during live activity. Quitting then asks first, and nobody is there to answer.
+      if (process.platform === 'win32')
+        await running?.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
       await running?.close()
       for (const ws of server.gateway.clients) ws.terminate()
       server.gateway.close()
@@ -1199,6 +1221,17 @@ printf '{"url":"ws://127.0.0.1:${address.port}/%s","protocols":["hermes-gateway-
   }, { timeout: 60000 }],
 })
 export { expect }
+
+export const hermesFile = process.platform === 'win32' ? 'hermes.exe' : 'hermes'
+// Windows can't run the shell script, so compile the same answers once and copy them for each test.
+async function windowsHermes(bin: string, port: number) {
+  const built = join(tmpdir(), 'hq-fixture-hermes-' + process.pid + '.exe')
+  if (!existsSync(built))
+    execFileSync(join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'),
+      ['/nologo', '/out:' + built, join(process.cwd(), 'tests\\support\\hermes-fixture.cs')], { windowsHide: true })
+  await copyFile(built, bin)
+  await writeFile(bin.replace(/exe$/, 'port'), String(port))
+}
 
 // A local Hermes command can run for up to 42s. Allow the UI to receive its
 // result before reporting a missing element. Keep ordinary UI assertions fast.
@@ -1243,9 +1276,7 @@ export async function jasper(page: Page) {
 }
 
 export function otherChats(page: Page) {
-  return process.platform === 'darwin'
-    ? page.getByRole('tabpanel', { name: 'Sessions', exact: true })
-    : page.locator('dialog.session-drawer')
+  return page.getByRole('tabpanel', { name: 'Sessions', exact: true })
 }
 
 export async function accountAction(page: Page, name: string) {

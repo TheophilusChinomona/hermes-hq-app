@@ -1,3 +1,4 @@
+import { plainFolder } from '../src/shared/folderPath'
 import { taskRunner } from '../src/shared/taskRunner'
 import { maskSecrets } from '../src/shared/maskSecrets'
 import { websiteOrigin } from '../src/shared/vault'
@@ -238,11 +239,11 @@ function checkFolder(
   directory?: string,
   folder?: string,
 ) {
-  if (folder !== undefined && (snapshot.info?.cwd?.replace(/\/+$/, '') || '/') !== folder)
+  if (folder !== undefined && plainFolder(snapshot.info?.cwd || '/') !== plainFolder(folder))
     throw Error('Hermes could not confirm the project folder. Your message was not sent.')
   if (!project) return
   const info = snapshot.info
-  const confirmed = info?.cwd && (info.cwd.replace(/\/+$/, '') || '/')
+  const confirmed = info?.cwd && plainFolder(info.cwd)
   if ((info?.project && info.project.id !== project.id) || (directory && confirmed !== directory))
     throw Error('Hermes could not confirm the project folder. Your message was not sent.')
 }

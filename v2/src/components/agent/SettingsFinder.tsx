@@ -1,3 +1,4 @@
+import { computerWords } from '../../computerText'
 import { uiText } from '../../shared/localization'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronRight, Search, X, type LucideIcon } from 'lucide-react'
@@ -83,7 +84,7 @@ export function SettingsFinder({
     }
     for (const { name, entry, detail } of gatewayResults(term, host))
       add({ name, detail, icon: navigationIcons.gateway, open: () => openGateways(entry) })
-    const scope = (name: string) => (name === 'This Mac' ? name : uiText(name) + ' · ' + bot)
+    const scope = (name: string) => (name === 'This Mac' ? computerWords(name) : uiText(name) + ' · ' + bot)
     for (const { name, items } of groups) {
       for (const item of items) {
         if (matchWords(item.name + ' ' + uiText(item.name), query))

@@ -5,7 +5,7 @@ type State = typeof globalThis & { approval: string[] }
 test('a remote Bot reveals one variable only through fresh Mac approval and a native sheet', async ({
   hq,
 }) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   await settingsGateway(
     hq,
     async (app) =>
@@ -74,7 +74,7 @@ test('a remote Bot reveals one variable only through fresh Mac approval and a na
 })
 
 test('a known key names its provider and opens the page that issues it', async ({ hq }) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   await settingsGateway(
     hq,
     async (app) =>

@@ -1,3 +1,5 @@
+import { computerWords } from '../../computerText'
+import { folderName } from '../../shared/folderPath'
 import { uiText } from '../../shared/localization'
 import { errorWords } from '../../shared/errorWords'
 import { useState } from 'react'
@@ -152,7 +154,7 @@ export function FolderChoice({ a, set }: FormProps) {
       if (folder.profile !== a.bot || folder.remote || host?.gatewayId !== get().host?.gatewayId)
         throw Error('Choose the folder again for this Bot.')
       forget(false)
-      set({ folderPath: folder.root, folderName: folder.root.split('/').pop() || folder.root })
+      set({ folderPath: folder.root, folderName: folderName(folder.root) })
     } catch (e) {
       fail(errorText(e))
     } finally {
@@ -162,7 +164,7 @@ export function FolderChoice({ a, set }: FormProps) {
   return (
     <>
       <label>
-        Folder on {host?.gatewayName || 'this Mac'}
+        Folder on {host?.gatewayName || computerWords('this Mac')}
         <input
           value={a.folderPath || ''}
           readOnly={!remote}

@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { escapeViewer, ignoreCover, openViewer } from './support/viewer'
 import type {WebSocket} from 'ws'
 import {expect,test,jasper} from './support/fixture'
@@ -187,6 +188,6 @@ test('a gateway without the browser add-on offers the main Bot a setup draft and
  health=undefined
  await dialog.getByRole('button',{name:'Reconnect'}).click()
  await dialog.getByRole('button',{name:/^Ask .+ to Install It$/}).click()
- await expect(page.locator('#composer')).toHaveValue(/^Please install Hermes HQ's browser plugin[\s\S]+from my Mac/)
+ await expect(page.locator('#composer')).toHaveValue(new RegExp("^Please install Hermes HQ's browser plugin[\\s\\S]+" + here('from my Mac')))
  expect(server.calls.some(c=>c.method==='prompt.submit')).toBe(false)
 })

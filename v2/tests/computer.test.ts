@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { onThisComputer, thisComputer } from '../src/shared/computer'
+import { onThisComputer, thisComputer, keysHere } from '../src/shared/computer'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -70,4 +70,18 @@ test('a request to a Bot names the app and device it came from', () => {
     assert.match(onThisComputer(text, 'win32'), /my computer/)
     assert.doesNotMatch(onThisComputer(text, 'win32'), /my Mac|the Mac app/)
   }
+})
+
+test('Mac shortcuts in labels read as Windows keys', () => {
+  assert.equal(keysHere('⌥ ⇧ ⌘ N', 'darwin'), '⌥ ⇧ ⌘ N')
+  for (const [mac, windows] of [
+    ['⌘ F', 'Ctrl+F'],
+    ['⌥ ⇧ ⌘ N', 'Ctrl+Alt+Shift+N'],
+    ['⌃⌘E', 'Ctrl+Alt+E'],
+    ['Go back (⌘[)', 'Go back (Ctrl+[)'],
+    ['Send with ⌘ Return', 'Send with Ctrl+Enter'],
+    ['⌘+', 'Ctrl++'],
+    ['Return', 'Return'],
+  ])
+    assert.equal(keysHere(mac, 'win32'), windows)
 })

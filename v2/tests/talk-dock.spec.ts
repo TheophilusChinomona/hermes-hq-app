@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import type { Page } from '@playwright/test'
 import { test, expect, jasper, isolateTestPointer, type Session } from './support/fixture'
 import { services } from './support/services'
@@ -255,7 +256,7 @@ test('a conversation that stops says why, copies its details and starts again or
     BrowserWindow.getAllWindows()[0].webContents.send('hq:event', { kind: 'awake' })
   })
   await expect(bar(page)).toContainText('Voice Paused')
-  await expect(bar(page)).toContainText('Your Mac woke from sleep. Your chat with Jasper is saved.')
+  await expect(bar(page)).toContainText(here('Your Mac woke from sleep. Your chat with Jasper is saved.'))
   await expect(bar(page).getByRole('button', { name: 'Resume' })).toBeVisible()
   await bar(page).getByRole('button', { name: 'Done' }).click()
   await expect(bar(page)).toHaveCount(0)

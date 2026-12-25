@@ -25,6 +25,8 @@ test('words selected in a reply can be looked up, read aloud and found in the ch
   const menu = page.locator('.menu')
   await expect(menu.getByRole('menuitem', { name: 'Read selection aloud' })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: 'Find in chat' })).toBeVisible()
+  // Look Up is the Mac's own dictionary.
+  if (process.platform !== 'darwin') return expect(menu.getByRole('menuitem', { name: /^Look Up/ })).toHaveCount(0)
   await menu.getByRole('menuitem', { name: /^Look Up “.+”/ }).click()
   await expect
     .poll(() => app.evaluate(() => (globalThis as unknown as { lookedUp: number }).lookedUp))
@@ -54,7 +56,7 @@ test('one step goes back to the very first message, however many pages away', as
   await expect(chat.getByRole('button', { name: 'Load earlier messages' })).toHaveCount(0)
   await page.getByRole('button', { name: 'Scroll to bottom' }).click()
   await expect(chat.getByText('Note number 420', { exact: true })).toBeInViewport()
-  await page.keyboard.press('Meta+Home')
+  await page.keyboard.press('ControlOrMeta+Home')
   await expect(chat.getByText('Note number 1', { exact: true })).toBeInViewport()
 })
 

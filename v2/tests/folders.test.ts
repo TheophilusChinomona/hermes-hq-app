@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Folders } from '../electron/folders'
+import { gitCommand } from '../electron/gitCommand'
 
 test('folder access excludes linked, sibling and replaced locations and expires with the profile', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hq-folder-'))
@@ -38,7 +39,7 @@ test('Git review scopes nested folders and separates staged, working and untrack
   t.after(() => rm(dir, { recursive: true, force: true }))
   const git = (...args: string[]) =>
     execFileSync(
-      '/usr/bin/git',
+      gitCommand()!.bin,
       [
         '-c',
         'core.hooksPath=/dev/null',

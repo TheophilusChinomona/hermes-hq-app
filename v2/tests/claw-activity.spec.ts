@@ -5,7 +5,7 @@ import { studioSave, toolbox } from './support/open-claw-ui'
 test('Activity counts visible conversations, inspects runs and isolates an artifact download', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const headers: string[] = []
   const studio = await gateway(false, false, (req, res) => {
     headers.push([req.headers.authorization, req.headers.cookie].filter(Boolean).join(','))

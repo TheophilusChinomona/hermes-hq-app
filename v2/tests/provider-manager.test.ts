@@ -13,7 +13,7 @@ import { keyPage, remoteEnvironment } from '../electron/environment'
 import { addDesktopTheme } from '../electron/desktopTheme'
 import { desktopThemeFailure } from '../src/shared/desktopThemes'
 import { GatewayHttpError, type HttpRequest } from '../electron/gatewayHttp'
-import { LinkBrowsers, readBrowsers } from '../electron/linkBrowsers'
+import { LinkBrowsers, readBrowsers, readWindowsBrowsers } from '../electron/linkBrowsers'
 
 const field = (key: string, extra = {}) => ({
   key,
@@ -273,3 +273,45 @@ test(
     assert.deepEqual(fell, ['https://example.com/a', 'https://example.com/b', 'https://example.com/c'])
   },
 )
+
+test('Windows browsers come from the list of installed programs, without Internet Explorer or odd entries', () => {
+  const row = (id: string, name: unknown, command: unknown) => ({ id, name, command })
+  assert.deepEqual(
+    readWindowsBrowsers(JSON.stringify([
+      row('Example Fox-308046B0', 'Example Fox', '"C:\\Program Files\\Fox\\fox.exe"'),
+      row('Example Fox-308046B0', 'Again', '"C:\\fox.exe"'),
+      row('Plain', 'Plain', 'C:\\Program Files\\Plain\\plain.exe --open'),
+      row('IEXPLORE.EXE', 'Internet Explorer', '"C:\\Program Files\\Internet Explorer\\iexplore.exe"'),
+      row('Share', 'Share', '"\\\\server\\share\\x.exe"'),
+      row('None', 'None', null),
+      row('Nameless', null, '"C:\\x.exe"'),
+    ])),
+    [
+      { id: 'Example Fox-308046B0', name: 'Example Fox', file: 'C:\\Program Files\\Fox\\fox.exe' },
+      { id: 'Plain', name: 'Plain', file: 'C:\\Program Files\\Plain\\plain.exe' },
+    ],
+  )
+  assert.deepEqual(readWindowsBrowsers('not json'), [])
+})
+
+test('on Windows a chosen browser gets the page, and the default one takes over when it is gone',
+  { skip: process.platform !== 'win32' }, async () => {
+    assert((await new LinkBrowsers(async () => {}).list()).length, 'Windows always has Edge')
+    const ran: string[][] = []
+    const fell: string[] = []
+    let gone = false
+    const browsers = new LinkBrowsers(async (url) => void fell.push(url), undefined, {
+      read: async () => JSON.stringify([{ id: 'Fox', name: 'Fox', command: '"C:\\fox.exe"' }]),
+      start: async (file, args) => {
+        if (gone) throw Error('gone')
+        ran.push([file, ...args])
+      },
+    })
+    await browsers.open('https://example.com/', 'Fox')
+    gone = true
+    await browsers.open('https://example.com/a', 'Fox')
+    await browsers.open('https://example.com/b', 'Missing')
+    await browsers.open('mailto:someone', 'Fox')
+    assert.deepEqual(ran, [['C:\\fox.exe', 'https://example.com/']])
+    assert.deepEqual(fell, ['https://example.com/a', 'https://example.com/b', 'mailto:someone'])
+  })

@@ -6,7 +6,7 @@ import { TestDisplay } from './support/display'
 test('Gateway browser watches, focuses and controls only a chosen tab, with a screenshot fallback', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {
@@ -100,7 +100,7 @@ test('Gateway browser watches, focuses and controls only a chosen tab, with a sc
 test('Gateway desktop negotiates RFB, follows the granted control level and releases on return', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {

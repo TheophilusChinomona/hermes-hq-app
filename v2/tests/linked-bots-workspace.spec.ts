@@ -211,7 +211,7 @@ test('linked memo from OpenClaw to Hermes requires explicit Send even after a lo
         params: {
           session_id: 'jasper-main',
           text: expect.stringMatching(
-            /^MEDIA:"[^"]+\/voice-memo.wav"\n\nVoice memo transcript: \(unavailable\)$/,
+            /^MEDIA:"[^"]+[\\/]voice-memo.wav"\n\nVoice memo transcript: \(unavailable\)$/,
           ),
         },
       },
@@ -241,7 +241,8 @@ test('removed and unconfirmed linked memos never return on reconnect or reload',
     const send = chat.getByRole('button', { name: 'Send message' })
     const sends = () => studio.calls.filter((c) => c.method === 'chat.send')
     for (const remove of [true, false]) {
-      await record.click()
+      // The keyboard opens the recorder idle. A slow click would already record.
+      await record.press('Enter')
       await mic.press('Space')
       await expect(sheet.locator('time')).toHaveText(/0:0[1-9]/)
       await sheet.getByRole('button', { name: 'Stop recording' }).click()
@@ -768,9 +769,18 @@ test('signing in inside Add Bots keeps the picker, handles an instant reply and 
     expect(studio.calls.filter((c) => c.method === 'chat.send')).toHaveLength(1)
     expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
     expect(app.windows()).toHaveLength(1)
-    // The words also outlast a quit.
+    // The words also outlast a quit. The chat opened while the Bots are still loading stays open once they arrive.
+    const answer = server.answer.bind(server)
+    let arrive = () => {}
+    const loaded = new Promise<void>((done) => (arrive = done))
+    server.answer = (profile, method, params) => method === 'profiles.list'
+      ? loaded.then(() => answer(profile, method, params)) : answer(profile, method, params)
     const { page: next } = await hq.relaunch()
     await linked(next).getByRole('button', { name: /Maple/ }).click()
+    await expect(next.getByRole('dialog', { name: 'Maple · Main chat' })).toBeVisible()
+    arrive()
+    await expect(next.locator('.shell')).toContainText('Connected')
+    await next.waitForTimeout(500)
     await expect(next.getByRole('dialog', { name: 'Maple · Main chat' }).getByRole('textbox')).toHaveValue(
       'Keep after reload',
     )

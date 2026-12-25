@@ -1,3 +1,4 @@
+import { absoluteFolder } from './folderPath'
 import type { Preferences } from '../store'
 import type { AdvancedPreferences } from './sync'
 
@@ -58,7 +59,7 @@ export function readControls(data: Record<string, unknown>): Partial<Preferences
     next.newChatKey = {
       profile: safe ? handle : '',
       mode: mode === 'botChat' ? 'botChat' : 'session',
-      ...(ref ? (ref.startsWith('/') || ref.startsWith('id:') ? { projectKey: ref } : { project: ref }) : {}),
+      ...(ref ? (absoluteFolder(ref) || ref.startsWith('id:') ? { projectKey: ref } : { project: ref }) : {}),
     }
   }
   return next

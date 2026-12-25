@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import {expect,jasper,test} from './support/fixture'
 import { categories } from '../src/shared/notifications'
 import { escapeViewer, openViewer } from './support/viewer'
@@ -207,7 +208,7 @@ test('all eleven notification choices, preview privacy and explicit test alerts 
   const send=page.getByRole('button',{name:'Send a test notification'})
   await send.press('Enter')
   await send.press('Enter')
-  const sample=['HQ Bot','Desktop notifications are available on this Mac.',0]
+  const sample=['HQ Bot',here('Desktop notifications are available on this Mac.'),0]
   await expect.poll(()=>app.evaluate(()=>globalThis.savedAlerts.map(a=>[a.title,a.body,a.actions.length]))).toEqual([sample,sample])
   await app.evaluate(()=>globalThis.savedAlerts.at(-1)!.emit('click'))
   await expect(desktop).toBeVisible()

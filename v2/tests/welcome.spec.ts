@@ -3,7 +3,8 @@ import type { Page, TestInfo } from '@playwright/test'
 import { mkdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { localSource } from '../electron/connection'
-import { expect, test } from './support/fixture'
+import { windows } from './support/platform'
+import { expect, hermesFile, test } from './support/fixture'
 
 const button = (page: Page, name: string) =>
   page.getByRole('button', { name: new RegExp('^' + name + '(?: |$)') })
@@ -52,7 +53,7 @@ test('welcome and guided local setup fit both appearances and preserve keyboard 
         .evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLElement).blur()))
       await capture(page, info, 'home-' + width + '-' + colorScheme)
       await button(page, 'Set up Hermes').press('Enter')
-      await expect(page.getByRole('heading', { name: 'Set up this Mac' })).toBeFocused()
+      await expect(page.getByRole('heading', { name: windows ? 'Set up this computer' : 'Set up this Mac' })).toBeFocused()
       await capture(page, info, 'local-' + width + '-' + colorScheme)
       await page.keyboard.press('Escape')
       await expect(button(page, 'Set up Hermes')).toBeFocused()
@@ -89,7 +90,7 @@ test('a failed start provides a path to help and an explicit retry into chat', a
   }
   server.offline = false
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
-  await expect(page.getByRole('heading', { name: 'Set up this Mac' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: windows ? 'Set up this computer' : 'Set up this Mac' })).toBeVisible()
   await button(page, 'Try again').click()
   await expect(page.locator('#composer')).toBeVisible()
   expect(server.calls.some((c) => c.method === 'prompt.submit')).toBe(false)
@@ -98,6 +99,7 @@ test('a failed start provides a path to help and an explicit retry into chat', a
 test('a new Mac can get installation help and detect a new standard install without relaunching', async ({
   hq: { app, dir, page, server, resize },
 }, info) => {
+  test.skip(windows, 'Looks for Hermes in the Mac and Linux folders')
   const original = await app.evaluate(({ shell }, home) => {
     const { HOME, PATH, HQ_BOT_HERMES } = process.env
     process.env.HOME = home
@@ -136,7 +138,7 @@ test('a new Mac can get installation help and detect a new standard install with
     await button(page, 'Check installation').click()
     await expect(page.getByText(/HQ couldn’t find Hermes yet/)).toBeInViewport()
     await mkdir(join(dir, '.local/bin'), { recursive: true })
-    await rename(join(dir, 'hermes'), join(dir, '.local/bin/hermes'))
+    await rename(join(dir, hermesFile), join(dir, '.local/bin/hermes'))
     await button(page, 'Check installation').click()
     await expect(page.getByText('Hermes Agent found')).toBeVisible()
     server.offline = false
@@ -174,7 +176,7 @@ test.describe('an address supplied at launch', () => {
 test('a missing custom CLI is detected and the same window rechecks the repaired installation', async ({
   hq: { dir, page, server },
 }) => {
-  const bin = join(dir, 'hermes')
+  const bin = join(dir, hermesFile)
   await rename(bin, bin + '.disabled')
   await button(page, 'Try again').click()
   await button(page, 'I’m starting from scratch').click()
@@ -347,7 +349,7 @@ test('guidance starts privately and keeps direct access to advanced sign-in', as
   await page.screenshot({ path: info.outputPath('advanced.png'), scale: 'css' })
   for (const name of [
     'Cloudflare Access',
-    ...(process.platform === 'darwin' ? ['Connect with SSH', 'Hermes Cloud'] : []),
+    ...(process.platform !== 'linux' ? ['Connect with SSH', 'Hermes Cloud'] : []),
   ]) {
     await button(page, name).press('Enter')
     await expect(page.getByRole('dialog', { name, exact: true })).toBeVisible()

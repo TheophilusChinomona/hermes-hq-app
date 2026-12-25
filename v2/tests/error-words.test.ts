@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import catalog from '../src/shared/chinese.json'
 import { onThisComputer } from '../src/shared/computer'
+import { forThisComputer } from '../src/shared/localization'
 import { dialogLanguage, say } from '../electron/dialogText'
 import {
   chainedMessages,
@@ -40,7 +41,7 @@ test('names and numbers inside an error stay as they came', () => {
   assert.equal(errorWords('Saved for @otto', 'zh-Hant'), '已為 @otto 儲存')
   assert.equal(
     errorWords('Allow Contacts access in System Settings, then try again.', 'zh-Hans'),
-    '请在“系统设置”中允许访问通讯录，然后重试。',
+    forThisComputer('请在“系统设置”中允许访问通讯录，然后重试。'),
   )
   // A server’s own words are not HQ’s to translate.
   assert.equal(errorWords('ENOENT: example', 'zh-Hans'), 'ENOENT: example')

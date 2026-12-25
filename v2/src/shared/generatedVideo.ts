@@ -1,3 +1,4 @@
+import { climbs } from './folderPath'
 import { draftURL } from './draftLinks'
 import { generatedImage, type GeneratedImage } from './generatedImage'
 import { record, string } from './identity'
@@ -12,7 +13,7 @@ function source(value: unknown) {
   const path = string(value).trim()
   if (!path || path.length > 8192 || /[\x00-\x1f\x7f]/.test(path)) return
   if (/^https:\/\//i.test(path) && !/\s/.test(path) && draftURL(path)) return path
-  if (/^~?\/(?!\/)/.test(path) && clip.test(path) && !path.split('/').includes('..')) return path
+  if ((/^~?\/(?!\/)/.test(path) || /^[a-z]:[\\/]/i.test(path)) && clip.test(path) && !climbs(path)) return path
 }
 function object(value: unknown) {
   if (typeof value !== 'string') return record(value)

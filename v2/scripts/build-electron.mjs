@@ -30,7 +30,7 @@ await build({
   ],
   logLevel: 'info',
 })
-for (const file of ['jobs.py', 'agent.py', 'tty_host.py', 'LiveWords.swift', 'MapPicture.swift'])
+for (const file of ['jobs.py', 'agent.py', 'tty_host.py', 'tty_host_windows.py', 'LiveWords.swift', 'MapPicture.swift'])
   await copyFile('electron/' + file, 'dist/electron/' + file)
 
 // Dashboard bundles never share the app renderer, preload or storage.

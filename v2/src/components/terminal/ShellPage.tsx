@@ -1,3 +1,4 @@
+import { computerWords } from '../../computerText'
 import { uiText } from '../../shared/localization'
 import { errorWords } from '../../shared/errorWords'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -290,7 +291,7 @@ export function ShellPage() {
         ) : current ? (
           <p>
             Terminal can run commands and change files as the user running Hermes. All Bots on this computer
-            share the same shells. This Mac will ask you to unlock Terminal when you open it.
+            share the same shells. {computerWords('This Mac will ask you to unlock Terminal when you open it.')}
           </p>
         ) : null}
         {handoff && !restricted && <p>{fill('You can review “%@” before it runs.', handoff.command)}</p>}

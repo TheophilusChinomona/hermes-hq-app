@@ -4,7 +4,7 @@ import { toolbox } from './support/open-claw-ui'
 test('OpenClaw Workboard reviews keyboard and pointer moves and reconciles conflicting edits', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {

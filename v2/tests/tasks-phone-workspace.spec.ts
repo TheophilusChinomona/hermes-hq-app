@@ -2,7 +2,7 @@ import { test, expect, Fixture } from './support/fixture'
 import { close, openTasks } from './support/remote-tasks'
 import { taskAction } from './support/tasks'
 
-test.skip(process.platform !== 'darwin', 'Remote Tasks is a Mac workspace destination.')
+test.skip(process.platform === 'linux', 'Remote Tasks is a Mac and Windows workspace destination.')
 
 test('views are counted, lists move, old Bot tasks can be kept, and Just Me shows only your own', async ({
   hq: { page, app },

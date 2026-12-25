@@ -1,3 +1,4 @@
+import { absoluteFolder } from '../src/shared/folderPath'
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -165,7 +166,7 @@ export class OfflinePages {
   /** Keep a picture that was just shown. Its place is its absolute path on the gateway. */
   async keepPicture(path: string | undefined, url: string | undefined) {
     const match = url && url.length < onePicture * 1.4 ? picture.exec(url) : undefined
-    if (!this.on || !path?.startsWith('/') || !match) return
+    if (!this.on || !path || !absoluteFolder(path) || !match) return
     const file = join(this.folder, this.name(path))
     const generation = this.generation
     await this.serial(async () => {

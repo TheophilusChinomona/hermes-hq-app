@@ -92,6 +92,7 @@ test('Show intro at launch selects the welcome or minimal connecting state while
 })
 
 test('Share Menu opens the Mac sharing extension pane through direct search only after activation',async({hq:{page,app,resize}})=>{
+  test.skip(process.platform!=='darwin','Mac Share menu')
   await jasper(page)
   await resize(520,500)
   type Capture=typeof globalThis&{settingsOpened:string[]}

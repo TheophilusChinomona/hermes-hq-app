@@ -276,7 +276,7 @@ test('Duplicate Bot opens from a row and from Bot Info for that Bot', async ({ h
 })
 
 test.describe('live viewers', () => {
-  test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+  test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
   test.use({ withAgent: true })
   test('a Bot’s browser and screen open from its row and Bot Info without opening its chat', async ({
     hq: { page, app, server },

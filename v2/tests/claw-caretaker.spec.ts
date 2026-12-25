@@ -5,7 +5,7 @@ import { studioSave, toolbox } from './support/open-claw-ui'
 test('Questions, private caretaker replies and transcript exports stay in the active OpenClaw gateway', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(50000)
   const studio = await gateway(false)
   const secret = 'green-ink-raw-value'

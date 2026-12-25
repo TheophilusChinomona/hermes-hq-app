@@ -125,3 +125,27 @@ test('all beta responses carry full security headers including ZIP downloads', a
     assertSecurityHeaders(response)
   }
 })
+
+test('Windows has its own release record, installers and quiet answer before the first release', async () => {
+  const release = { version: '2.1.4', x64: { sha256: 'b'.repeat(64), size: 130000000 } }
+  const files = []
+  const ask = (path, record = release) => beta(new Request(origin + '/beta' + path), {
+    async get(name) {
+      assert.equal(name, 'beta/latest-windows.json')
+      return record && { json: async () => record }
+    },
+  }, (file) => {
+    files.push(file)
+    return new Response('setup')
+  })
+  assert.deepEqual(await (await ask('/windows/x64/2.1.3')).json(), {
+    name: '2.1.4', url: origin + '/beta/HQ-2-Preview-2.1.4-x64-setup.exe', ...release.x64,
+  })
+  assert.equal((await ask('/windows/x64/2.1.4')).status, 204)
+  assert.equal((await ask('/windows/x64/2.1.3', null)).status, 204)
+  assert.equal((await ask('/windows/arm64/2.1.3')).status, 503)
+  const setup = await ask('/HQ-2-Preview-2.1.4-x64-setup.exe')
+  assert.equal(files[0].key, 'beta/HQ-2-Preview-2.1.4-x64-setup.exe')
+  assert.match(setup.headers.get('Content-Disposition'), /2\.1\.4-x64-setup\.exe/)
+  assert.equal(setup.headers.get('X-Content-Type-Options'), 'nosniff')
+})

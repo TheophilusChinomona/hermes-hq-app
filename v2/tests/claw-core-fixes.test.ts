@@ -9,6 +9,7 @@ import { OpenClawChat } from '../electron/openClawChat'
 import { mergeDocument } from '../src/shared/sync'
 import type { DesktopEvent } from '../src/shared/types'
 import type { ViewerKind } from '../src/shared/utilityWindows'
+import { macOnly } from './support/platform'
 
 class FakeWebContents extends EventEmitter {
   destroyed = false
@@ -148,7 +149,7 @@ test('DirectoryReader drops current OpenClaw reference after roster and ignores 
   assert.equal(creates, 1)
 })
 
-test('UtilityWindows keeps replacement viewer session alive and excludes destroying viewer from 12-window cap', async () => {
+test('UtilityWindows keeps replacement viewer session alive and excludes destroying viewer from 12-window cap', macOnly, async () => {
   const { UtilityWindows } = await loadUtilityWindows()
   const owner = new FakeBrowserWindow({})
   const releases: { kind: ViewerKind; tools: string[]; stillOpen?: boolean }[] = []

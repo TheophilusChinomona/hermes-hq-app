@@ -1,4 +1,4 @@
-import { thisComputer } from '../shared/computer'
+import { thisComputer, macOrWindows, keysHere } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { railAvailable } from '../shared/rail'
@@ -113,7 +113,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
   usePluginPages(!profile && !!query.trim())
   const [menu, setMenu] = useState<PaletteCommand[]>([])
   useEffect(() => {
-    if (profile || host?.platform !== 'darwin') return
+    if (profile || !macOrWindows(host?.platform)) return
     let current = true
     void window.hq.call('menuCommands', undefined).then(rows => {
       if (current) setMenu(rows)
@@ -520,7 +520,7 @@ export const Search = memo(function Search({ profile }: { profile?: Bot }) {
         chat: !noChat && !workspace, readOnly: !!host?.readOnly, side: !!get().threads[get().key]?.requested,
       })) {
         const name = item.label.replace(/…$/, '')
-        const keys = keycap(item.accelerator)
+        const keys = keysHere(keycap(item.accelerator), get().host?.platform)
         const existing = hits.find(hit => !hit.fieldKey && !['Bots', 'Linked Bots', 'Last messages'].includes(hit.section)
           && (searchText(hit.name) === searchText(name) || searchText(uiText(hit.name)) === searchText(name)))
         const run = () => {

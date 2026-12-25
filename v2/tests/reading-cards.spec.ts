@@ -141,8 +141,8 @@ test('Product, hotel and order cards show photos that open full size', async ({
   expect(asked.some((q) => !q.urls.length && q.pages.includes('https://example.com/harbor'))).toBe(true)
 })
 
-test('Right-clicking a text field opens the Mac text menu', async ({ hq: { app, page } }) => {
-  test.skip(process.platform !== 'darwin')
+test('Right-clicking a text field opens the computer’s text menu', async ({ hq: { app, page } }) => {
+  test.skip(process.platform === 'linux')
   await jasper(page)
   await app.evaluate(({ Menu }) => {
     const real = Menu.buildFromTemplate
@@ -157,11 +157,11 @@ test('Right-clicking a text field opens the Mac text menu', async ({ hq: { app, 
     app.evaluate(() => (globalThis as unknown as { fieldLabels?: string[] }).fieldLabels ?? [])
   const composer = page.locator('#composer')
   await composer.fill('Paper proofs')
-  await composer.press('Meta+a')
+  await composer.press('ControlOrMeta+a')
   await composer.click({ button: 'right' })
   await expect
     .poll(labels)
-    .toEqual(expect.arrayContaining(['Cut', 'Copy', 'Paste', 'Select All', 'Services']))
+    .toEqual(expect.arrayContaining(['Cut', 'Copy', 'Paste', 'Select All', ...(process.platform === 'darwin' ? ['Services'] : [])]))
 })
 
 test('An OpenClaw side chat is deleted from the Chat menu after a confirmation', async ({ hq }, info) => {

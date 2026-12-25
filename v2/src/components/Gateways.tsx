@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -300,7 +301,7 @@ export function GatewayDirectory() {
   const directory = useSavedGateways()
   const { opening } = directory
   const utility = window.hq?.utility
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const desktop = useHQ((s) => macOrWindows(s.host?.platform))
   const [cloud, showCloud] = useState(false)
   const busy = opening !== undefined
   return (
@@ -325,7 +326,7 @@ export function GatewayDirectory() {
       >
         {uiText('Manage gateways')}
       </Row>
-      {mac &&
+      {desktop &&
         (cloud && !utility ? (
           <CloudGateways inline cancel={() => showCloud(false)} close={() => showCloud(false)} />
         ) : (
@@ -756,7 +757,7 @@ export function Gateways({
               <p className="hint" role="status">
                 {opening !== undefined ? 'Opening gateway…' : 'Each gateway opens in its own HQ window.'}
               </p>
-              {host?.platform === 'darwin' && (
+              {macOrWindows(host?.platform) && (
                 <Section title={uiText('More ways to connect')}>
                   <Row
                     icon={Cloud}
@@ -780,7 +781,7 @@ export function Gateways({
                   </Row>
                 </Section>
               )}
-              {mac && selected && isHermesCloud(selected.base) && (
+              {macOrWindows(host?.platform) && selected && isHermesCloud(selected.base) && (
                 <div className="cloud-panel" data-returned={returnTo === 'agent' || undefined}>
                   <CloudPanel address={selected.base} manage={manageAgent} />
                 </div>
@@ -906,7 +907,7 @@ export function Gateways({
                     {uiText('Add Bots from gateways')}
                   </Row>
                 )}
-                {host?.platform === 'darwin' && tabs?.available && (
+                {macOrWindows(host?.platform) && tabs?.available && (
                   <Row
                     className="gateway-description"
                     detail={uiText(

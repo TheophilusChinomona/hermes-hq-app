@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { suggestsBetterVoice, usualVoice } from '../shared/localVoices'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -610,14 +611,14 @@ const botTabs = [...sharedTabs, ['tools', 'Tool calls'], ['sessions', 'Sessions'
 export const Inspector = memo(function Inspector({ bot, t, close }: { bot: Bot; t: Thread; close: () => void }) {
   const info = useHQ((s) => s.info)
   const chatKey = useHQ((s) => s.key)
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const docks = useHQ((s) => macOrWindows(s.host?.platform))
   const sessionsVisit = useHQ((s) => s.sessionsVisit)
   const recording = useHQ((s) => !!s.recording)
   const readOnly = useHQ((s) => s.host?.readOnly)
   const scroll = useRef<HTMLDivElement>(null)
   const tabs = bot.members ? sharedTabs : botTabs
   const active = tabs.find(([id]) => id === info)?.[0] ?? 'activity'
-  const sessions = mac && active === 'sessions'
+  const sessions = docks && active === 'sessions'
   const identity = (
     <div className="info-identity">
       {bot.members ? (

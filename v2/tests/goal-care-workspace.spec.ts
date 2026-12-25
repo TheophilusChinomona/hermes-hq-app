@@ -1,7 +1,7 @@
 import { test, expect, Fixture } from './support/fixture'
 import { close, openTasks, type Row } from './support/remote-tasks'
 
-test.skip(process.platform !== 'darwin', 'Remote Tasks is a Mac workspace destination.')
+test.skip(process.platform === 'linux', 'Remote Tasks is a Mac and Windows workspace destination.')
 
 const ago = (days: number) => new Date(Date.now() - days * 864e5).toISOString()
 const goal = (id: string, more: object): Row => ({
@@ -414,7 +414,7 @@ test('Ask for an Update on a Task Page reaches the Bot with no bubble', async ({
       text: "Bring this task's Task Page up to date: check where it stands, then update it with tasks_update (page, steps, made, status). (Task id proof)",
     })
     await expect(panel.getByRole('region', { name: 'Task chat with Jasper' })).toContainText('The page is current.')
-    await expect(remote.getByText('Bring this task')).toHaveCount(0)
+    await expect(remote.locator('.message.user').filter({ hasText: 'Bring this task' })).toHaveCount(0)
   } finally {
     close(studio)
   }

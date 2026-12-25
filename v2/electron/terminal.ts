@@ -14,7 +14,7 @@ import { localCommand } from './connection'
 import { localProfile } from './agent'
 
 const host = readFileSync(
-  join(typeof __dirname === 'string' ? __dirname : resolve('electron'), 'tty_host.py'),
+  join(typeof __dirname === 'string' ? __dirname : resolve('electron'), process.platform === 'win32' ? 'tty_host_windows.py' : 'tty_host.py'),
   'utf8',
 )
 const exec = promisify(execFile)
@@ -94,10 +94,12 @@ export class HermesTerminal {
         throw new Error('Open a saved conversation before resuming it here.')
       argv.push(target)
     }
+    // Windows allows 32,767 characters for a whole command, which the script stays well under.
     const child = spawn(python, ['-I', '-u', '-c', host, String(rows), String(cols), ...argv], {
       cwd,
       env,
       stdio: 'pipe',
+      windowsHide: true,
     })
     this.current = { id, child }
     child.stderr.resume()

@@ -1,3 +1,4 @@
+import { macOrWindows } from './shared/computer'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { AppWindow } from 'lucide-react'
 import { captureHostVersion, get, mergeHostRead, modal, navigate, set, toast, useHQ, receive, type State } from './store'
@@ -17,13 +18,13 @@ export function useDetachAction({
   view: WindowView
   disabled?: boolean
 }) {
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const desktop = useHQ((s) => macOrWindows(s.host?.platform))
   const [busy, wait] = useState(false)
   const locked = useRef(disabled)
   useLayoutEffect(() => {
     locked.current = disabled
   }, [disabled])
-  if (!mac || window.hq?.utility) return null
+  if (!desktop || window.hq?.utility) return null
   async function open() {
     const { bots, modal: dialog, workspace, viewer, target } = get()
     wait(true)

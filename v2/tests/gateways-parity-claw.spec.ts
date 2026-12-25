@@ -116,7 +116,7 @@ test('Show Task Progress hides the OpenClaw checklist, and the desktop look draw
     const progress = panel.getByRole('switch', { name: 'Show Task Progress' })
     await expect(progress).toBeChecked()
     const links = panel.getByRole('combobox', { name: 'Open links in' })
-    await expect(links.locator('option')).toContainText(['Default browser', 'Safari', 'Beside chat'])
+    await expect(links.locator('option')).toContainText(['Default browser', ...(process.platform === 'darwin' ? ['Safari'] : []), 'Beside chat'])
     await progress.click()
     await expect(progress).not.toBeChecked()
     await page.keyboard.press('Escape')

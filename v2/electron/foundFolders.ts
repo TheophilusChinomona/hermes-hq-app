@@ -1,18 +1,16 @@
+import { absoluteFolder, folderName, folderParts, plainFolder } from '../src/shared/folderPath'
 import { record, string } from '../src/shared/identity'
 import type { FoundFolder } from '../src/shared/types'
 
 // Folders a Bot has worked in that nobody saved as a project. A Bot's own working folder comes back from Hermes the
 // same way, but a chat there is the same as one with no project, so those are marked and left out like on iPhone.
 
-const folderKey = (path: string) => {
-  const root = path.trim()
-  return root.length > 1 ? root.replace(/\/+$/, '') || '/' : root
-}
+const folderKey = plainFolder
 
 /** `terminal.cwd` as a folder. Hermes's placeholders (`.`, `auto`, `cwd`) name none. */
 export function configFolder(value: unknown) {
   const folder = folderKey(string(value))
-  return folder.length > 1 && (folder.startsWith('/') || folder.startsWith('~/')) ? folder : undefined
+  return folder.length > 1 && (absoluteFolder(folder) || folder.startsWith('~/')) ? folder : undefined
 }
 
 /** A `~/…` folder is the same one under any home folder of the gateway computer. */
@@ -27,7 +25,7 @@ export function sameFolder(path: string, folder: string) {
 
 /** Some Bot's home, or a folder inside this Bot's own. */
 export function profileHome(path: string, profile: string) {
-  const parts = folderKey(path).split('/').filter(Boolean)
+  const parts = folderParts(folderKey(path))
   const at = parts.lastIndexOf('.hermes')
   if (at < 0) return false
   const rest = parts.slice(at + 1)
@@ -52,11 +50,11 @@ export function treeFolders(answer: unknown): Node[] {
         .filter(Boolean),
     )
     const path = roots[0]
-    if (!path?.startsWith('/') || path.length > 500) return []
+    if (!absoluteFolder(path) || path.length > 500) return []
     return [
       {
         path,
-        name: (string(node.label) || path.split('/').at(-1) || path).slice(0, 512),
+        name: (string(node.label) || folderName(path)).slice(0, 512),
         found: node.isAuto === true,
         paths: [...roots, ...lanes],
       },

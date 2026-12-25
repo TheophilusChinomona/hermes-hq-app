@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { expect, test } from './support/fixture'
 
 test('the first connection on a new Mac brings the Bot in once and leads to its chat', async ({
@@ -11,7 +12,7 @@ test('the first connection on a new Mac brings the Bot in once and leads to its 
   await page.reload()
   const arrival = page.getByRole('dialog', { name: 'You’re connected' })
   await expect(arrival).toBeVisible()
-  await expect(arrival).toContainText('Connected to Hermes on this Mac')
+  await expect(arrival).toContainText(here('Connected to Hermes on this Mac'))
   await expect(arrival).toContainText(/Bot found · \w+/)
   await expect(arrival).toContainText(/more agents? came with it/)
   await expect(arrival.getByRole('button', { name: 'Open chat' })).toBeFocused()

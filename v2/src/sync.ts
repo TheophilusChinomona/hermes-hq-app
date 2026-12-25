@@ -1,3 +1,4 @@
+import { uiText } from './shared/localization'
 import {modelKeys} from './shared/modelPreferences'
 import type {ModelView} from '../electron/uiPreferences'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from './windowVisibility'
@@ -175,7 +176,7 @@ export function startSync(get:Get,set:(s:Partial<State>)=>void,change:(p:Partial
   }catch(e){
     if(stopped||started!==generation)return
     failures++
-    set({syncStatus:{at:get().syncStatus?.at,message:String(e).includes('60 KB')?'One record exceeds 60 KB. Your changes are saved here.':'Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this Mac.'}})
+    set({syncStatus:{at:get().syncStatus?.at,message:String(e).includes('60 KB')?'One record exceeds 60 KB. Your changes are saved here.':uiText('Could not sync. Check the connection, secure storage and gateway version. Changes are saved on this Mac.')}})
   }finally{
     busy=false
     if(!stopped && ready()){

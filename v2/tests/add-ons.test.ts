@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -252,7 +253,7 @@ test('a refused install goes to the main Bot, and a request that never arrives i
   await addOns.request({ action: 'check' })
   gateway.onAsk(() => {
     const ask = gateway.events.at(-1)!.ask!
-    assert.equal(ask.text, installPrompt)
+    assert.equal(ask.text, here(installPrompt))
     void addOns.request({
       action: 'asked',
       id: ask.id,
@@ -283,7 +284,7 @@ test('a main Bot that installs it leaves the restart to someone who does that th
   })
   await addOns.request({ action: 'install' })
   await gateway.until(addOns, () => addOns.state().run?.phase === 'ended')
-  assert.equal(text, installByHandPrompt)
+  assert.equal(text, here(installByHandPrompt))
   assert.match(installPrompt, /needs one restart/)
   assert.match(installByHandPrompt, /Don’t restart anything\./)
   assert.doesNotMatch(installByHandPrompt, /nohup|sleep 15/)

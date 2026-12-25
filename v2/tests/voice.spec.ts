@@ -134,7 +134,7 @@ test.describe('Voice message persistence', () => {
     expect(submit.profile).toBe('jasper')
     expect(submit.params.session_id).toBe('jasper-main')
     expect(submit.params.text).toMatch(
-      /^MEDIA:"[^"]+\/voice-memo.wav"\n\nVoice memo transcript: I prefer the darker finish\.\nCompare the two samples\.$/,
+      /^MEDIA:"[^"]+[\\/]voice-memo.wav"\n\nVoice memo transcript: I prefer the darker finish\.\nCompare the two samples\.$/,
     )
     await expect(page.locator('.assistant .bubble').last()).toContainText('Received')
     const bubble = page.locator('.user .bubble').filter({ hasText: 'Compare the two samples.' })

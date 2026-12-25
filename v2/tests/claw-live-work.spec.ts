@@ -3,7 +3,7 @@ import { gateway, openStudio, sid } from './support/open-claw'
 import { toolbox } from './support/open-claw-ui'
 
 test('Live activity follows tool calls, filters them and inspects a run', async ({ hq }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     Object.assign(studio.methods, {
@@ -56,7 +56,7 @@ test('Live activity follows tool calls, filters them and inspects a run', async 
 })
 
 test('A job is built from pickers, copied, and its run and notes open', async ({ hq }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {

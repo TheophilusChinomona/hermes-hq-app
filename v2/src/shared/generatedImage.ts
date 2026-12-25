@@ -1,3 +1,4 @@
+import { climbs } from './folderPath'
 import { draftURL } from './draftLinks'
 import { record, string } from './identity'
 import { lineStarts } from './mediaText'
@@ -9,7 +10,7 @@ function source(value: unknown) {
   const path = string(value).trim()
   if (!path || path.length > 4096 || /[\x00-\x1f\x7f]/.test(path)) return
   if (/^https:\/\//i.test(path) && !/\s/.test(path) && draftURL(path)) return path
-  if (/^~?\/(?!\/)/.test(path) && picture.test(path) && !path.split('/').includes('..')) return path
+  if ((/^~?\/(?!\/)/.test(path) || /^[a-z]:[\\/]/i.test(path)) && picture.test(path) && !climbs(path)) return path
 }
 
 function object(value: unknown) {
@@ -96,7 +97,7 @@ export function withoutImageEcho(m: Message, aliases: Set<string>) {
     return m
   let files = m.files?.filter((f) => !f.path || !aliases.has(f.path))
   let text = m.text
-  if (text.includes('/') && [...aliases].some((alias) => text.includes(alias))) {
+  if ([...aliases].some((alias) => text.includes(alias))) {
     let fence = ''
     const lines = text.split('\n')
     const kept = lines.map((line) => {

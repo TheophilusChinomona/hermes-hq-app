@@ -99,7 +99,7 @@ const sent = (studio: Awaited<ReturnType<typeof gateway>>) =>
 test('OpenClaw chats dictate, send a memo as words with its recording, and talk hands-free on this Mac', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform !== 'darwin', 'These use the Mac’s own speech recognition')
   test.setTimeout(90000)
   const studio = await gateway(false)
   try {
@@ -162,7 +162,7 @@ async function sessions(page: Page) {
 test('Sessions shows OpenClaw groups, kinds and Snoozed, and a row has its own session actions', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(90000)
   const studio = await gateway(false)
   const now = Date.now()
@@ -370,7 +370,7 @@ test('Sessions shows OpenClaw groups, kinds and Snoozed, and a row has its own s
 test('With all gateways together, an OpenClaw gateway keeps its sections and follows a renamed group', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(90000)
   const studio = await gateway(false)
   const at = Date.now() - 90000

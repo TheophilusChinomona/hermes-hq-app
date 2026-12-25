@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -229,8 +230,7 @@ export function SSHSignIn({ gateway, initialError, cancel, close }: Props) {
                 ) : (
                   <>
                     <p className="hint">
-                      Add this Mac’s public key to the SSH user’s authorized keys on the host, or use a
-                      password once to add it.
+                      {computerWords('Add this Mac’s public key to the SSH user’s authorized keys on the host, or use a password once to add it.')}
                     </p>
                     <button type="button" className="link" onClick={() => void copy(review.publicKey)}>
                       <KeyRound size={15} /> Copy public key

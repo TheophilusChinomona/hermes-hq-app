@@ -1,3 +1,4 @@
+import { git } from './support/platform'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -12,8 +13,8 @@ test('Browse a local folder, inspect a staged change and return to the original 
   const sub = join(project, 'Review')
   await mkdir(sub, { recursive: true })
   await writeFile(join(sub, 'agenda.md'), 'Fictional agenda\n')
-  execFileSync('/usr/bin/git', ['init', '-q'], { cwd: project })
-  execFileSync('/usr/bin/git', ['add', '.'], { cwd: project })
+  execFileSync(git, ['init', '-q'], { cwd: project })
+  execFileSync(git, ['add', '.'], { cwd: project })
   await app.evaluate(({ dialog }, folder) => {
     dialog.showOpenDialog = async () => ({ filePaths: [folder], canceled: false })
   }, project)

@@ -5,7 +5,7 @@ import { toolbox } from './support/open-claw-ui'
 test('Live workspace terminal reviews takeover, paste and upload, replays gaps, and stops on detach', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const studio = await gateway(false)
   try {

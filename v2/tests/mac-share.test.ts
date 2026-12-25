@@ -10,6 +10,7 @@ import { sendOutcome, shareBusy } from '../src/shared/shareSend'
 import type { ShareStep } from '../src/shared/macShare'
 import { nativeShareFile, shareFile } from './support/share'
 import { allowsRead } from '../src/shared/readOnly'
+import { macOnly } from './support/platform'
 
 async function fixture(t: import('node:test').TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'hq-share-'))
@@ -81,7 +82,7 @@ test('Only the selected gateway can accept a share and moving it rotates the opa
   assert.equal(await peek('second'), undefined)
   assert.equal((await readFile(doc)).length > 0, true)
 })
-test('Damaged documents and symlinks cannot supply paths, extra bytes, unlimited files or empty messages', async (t) => {
+test('Damaged documents and symlinks cannot supply paths, extra bytes, unlimited files or empty messages', macOnly, async (t) => {
   const { root, inbox, peek } = await fixture(t)
   for (const name of ['../escape', '/private/file', '.', '..', 'x\\file', 'invoice\u202Etxt', '']) {
     const path = await shareFile(root, '', [{ name, data: 'data' }])

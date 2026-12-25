@@ -138,7 +138,7 @@ test('More puts available updates first and keeps the draft when review closes',
 test('OpenClaw notices use the current management grant and exclude uninstalled suggestions', async ({
   hq,
 }) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     let available = true
@@ -191,7 +191,7 @@ test('OpenClaw notices use the current management grant and exclude uninstalled 
 })
 
 test('OpenClaw lists what waits for you first in More and counts it on the button', async ({ hq }) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   const studio = await gateway(false)
   try {
     let asked = false

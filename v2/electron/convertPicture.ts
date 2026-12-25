@@ -3,15 +3,17 @@ import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { convertedPicture, vectorPicture } from '../src/shared/pictures'
+import { drawWindowsPicture } from './windowsPicture'
 
 const outputLimit = 64 * 1024 * 1024
 export type ViewPicture = { mime: string; data: Buffer }
 
-/** The bytes the viewer can draw for an iPhone photo, a TIFF or an SVG. Undefined when this Mac cannot read it. */
+/** The bytes the viewer can draw for an iPhone photo, a TIFF or an SVG. Undefined when this computer cannot read it. */
 export async function viewablePicture(name: string, data: Buffer): Promise<ViewPicture | undefined> {
   // Drawn only through an image element, an SVG runs no script and loads nothing.
   if (vectorPicture(name)) return { mime: 'image/svg+xml', data }
-  if (!convertedPicture(name) || process.platform !== 'darwin') return
+  const windows = process.platform === 'win32'
+  if (!convertedPicture(name) || (process.platform !== 'darwin' && !windows)) return
   // A photo has no transparency and keeps its rotation in a JPEG. A TIFF may have both layers and clear areas.
   const photo = /\.hei[cf]$/i.test(name)
   const dir = await mkdtemp(join(tmpdir(), 'hq-picture-'))
@@ -19,6 +21,11 @@ export async function viewablePicture(name: string, data: Buffer): Promise<ViewP
     const source = join(dir, 'source' + extname(name).toLowerCase())
     const target = join(dir, photo ? 'view.jpg' : 'view.png')
     await writeFile(source, data, { mode: 0o600, flag: 'wx' })
+    if (windows) {
+      const kind = await drawWindowsPicture(source, target, 0, 'first')
+      if (kind === 'unsupported' || kind === 'pages' || (await stat(target)).size > outputLimit) return
+      return { mime: 'image/' + kind, data: await readFile(target) }
+    }
     await new Promise<void>((resolve, reject) =>
       execFile(
         '/usr/bin/sips',

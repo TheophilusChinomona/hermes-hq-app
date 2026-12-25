@@ -1,3 +1,4 @@
+import { hasTasks } from './support/tasks'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ElectronApplication, Page } from '@playwright/test'
@@ -62,7 +63,7 @@ test.describe('with an OpenClaw gateway', () => {
     }
   })
   test('Copy works from the separate Settings window', async ({ hq }) => {
-    test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+    test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
     const studio = await gateway(false)
     try {
       studio.methods['portal.list'] = () => ({ portals: [portal] })
@@ -96,7 +97,7 @@ test.describe('with an OpenClaw gateway', () => {
 })
 
 test.describe('with separate windows', () => {
-  test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+  test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
   test.use({ withAgent: true })
   test('Close Chat closes a separate player and leaves the chat window alone', async ({
     hq: { page, app, server, dir },
@@ -152,8 +153,10 @@ test.describe('with separate windows', () => {
     })
     await child.getByRole('button', { name: 'Save a copy' }).click()
     await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, 'savedFrom'))).toContain('report.txt')
-    await child.getByRole('button', { name: /^Share/ }).first().click()
-    await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, 'sharedFrom'))).toContain('report.txt')
+    if (process.platform === 'darwin') {
+      await child.getByRole('button', { name: /^Share/ }).first().click()
+      await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, 'sharedFrom'))).toContain('report.txt')
+    }
     await child.close()
   })
   test('a group named with two spaces can be disbanded by typing the name shown', async ({ hq: { page } }) => {
@@ -183,6 +186,7 @@ test.describe('with separate windows', () => {
 
 test.describe('with Tasks', () => {
   test.use({ withAgent: true, withTasks: true })
+  test.skip(!hasTasks, 'Requires the local Hermes Tasks add-on')
   test('a chosen bulk action survives selecting another task', async ({ hq: { page } }) => {
     await jasper(page)
     for (const title of ['Bulk one', 'Bulk two'])

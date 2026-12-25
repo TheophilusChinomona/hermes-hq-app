@@ -1,3 +1,4 @@
+import { macOrWindows } from './shared/computer'
 import { useEffect, useSyncExternalStore } from 'react'
 import { addOnHeadline, addOnNeeded, type AddOnRequest, type AddOnState } from './shared/addOns'
 import { isOpenClaw } from './shared/availability'
@@ -115,7 +116,7 @@ export function useAddOnOffer() {
     s.host &&
     !isOpenClaw(s.host) &&
     !s.host.readOnly &&
-    s.host.platform === 'darwin' &&
+    macOrWindows(s.host.platform) &&
     s.status === 'online' &&
     s.bots.some((bot) => !bot.members)
       ? (s.host.pluginAccountScope ?? 'local')

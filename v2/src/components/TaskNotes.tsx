@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { uiText } from '../shared/localization'
+import { linkedPath, localLink } from '../shared/messages'
 import { linkPaths, readable } from '../shared/readable'
 import { toast } from '../store'
 import { MarkdownBody } from './Message'
@@ -65,11 +66,11 @@ export function TaskNotes({
     const target = event.target as Element
     if (target.closest('button')) return event.preventDefault()
     const path = target.closest('a[href]')?.getAttribute('href') || ''
-    if (!/^(?:file:\/\/|sandbox:)?~?\//.test(path)) return
+    if (!localLink(path)) return
     event.preventDefault()
     event.stopPropagation()
     try {
-      openFile(decodeURIComponent(path.replace(/^(?:file:\/\/|sandbox:)/, '')))
+      openFile(linkedPath(path)!)
     } catch {
       toast(uiText('Invalid file path'))
     }

@@ -1,3 +1,5 @@
+import { keysHere } from '../shared/computer'
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { HostGuide } from './HostGuide'
@@ -19,7 +21,7 @@ import {
 import type { SignInOptions } from '../shared/gateways'
 import { errorText } from '../shared/identity'
 import { Button, Dialog, Spinner, Toggle } from './ui'
-import { shareText, useHQ } from '../store'
+import { get, shareText, useHQ } from '../store'
 import { installGuide, setupProblems } from '../shared/connectHelp'
 import { canReadQRCodes, ReadQRCode } from './ReadQRCode'
 import { SignInUpdate } from './SignInUpdate'
@@ -44,7 +46,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
   const [computer, choose] = useState('Mac or Linux')
   const [privateOnly, restrict] = useState(true)
   const message = [
-    'Help me connect HQ on my Mac to this computer running Hermes. Check where Hermes runs and how remote access is configured.',
+    computerWords('Help me connect HQ on my Mac to this computer running Hermes. Check where Hermes runs and how remote access is configured.'),
     privateOnly
       ? 'Keep access private to my Tailscale network. Do not enable public access.'
       : 'Explain how a public HTTPS address with Nous sign-in would work.',
@@ -76,9 +78,9 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
     } catch {
       fail(
         text === privateCommand
-          ? 'Couldn’t copy. Select the command and press ⌘ C.'
+          ? keysHere('Couldn’t copy. Select the command and press ⌘ C.', get().host?.platform)
           : text === message
-            ? 'Couldn’t copy. Open Show the message, select the text and press ⌘ C.'
+            ? keysHere('Couldn’t copy. Open Show the message, select the text and press ⌘ C.', get().host?.platform)
             : 'Couldn’t copy the link. Open the guide and copy its address from your browser.',
       )
     }
@@ -179,8 +181,7 @@ function AddressHelp({ onCopy }: { onCopy: (ready: boolean) => void }) {
           {copied === privateCommand ? 'Command copied' : 'Copy private setup command'}
         </button>
         <p>
-          Follow the Nous and Tailscale sign-in prompts. Join the same Tailscale network on this Mac. Copy the
-          HTTPS address below the QR code and return here.
+          {computerWords('Follow the Nous and Tailscale sign-in prompts. Join the same Tailscale network on this Mac. Copy the HTTPS address below the QR code and return here.')}
         </p>
       </details>
       {computer !== 'Windows' && (
@@ -480,7 +481,9 @@ export function GatewaySignIn({ gateway, start, prefill, initialError, onOpenCla
           message.includes('Couldn’t reach the HTTPS gateway') &&
           !/Local Network|certificate|plain HTTP|speak HTTPS|refused/i.test(message)
           ? message +
-              ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
+              (get().host?.platform === 'darwin'
+                ? ' Keep the other computer awake. Check Local Network permission in macOS System Settings and that this Mac trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.'
+                : ' Keep the other computer awake. Check that this computer trusts the gateway’s HTTPS certificate. If you use Tailscale, check that both devices are connected to the same network.')
           : message,
       )
     } finally {

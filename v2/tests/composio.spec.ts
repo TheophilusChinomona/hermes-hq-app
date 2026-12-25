@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { test, expect } from './support/fixture'
 import { settingsGateway, settingsButton } from './support/settings-gateway'
 import { base } from './support/studio'
@@ -263,7 +264,7 @@ test('Composio settings keep the full catalog, account names and staged sign-out
       await expect(d.getByLabel('Composio API key')).toBeVisible()
       await click('Cancel')
       await follow(/Gmail/)
-      await d.getByLabel('Project name on this Mac').fill('Studio')
+      await d.getByLabel(here('Project name on this Mac')).fill('Studio')
       await d.getByLabel('Composio API key').fill(key)
       await click('Review project')
       await click('Verify and save project')

@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { memoRecovery, memoScope } from '../memoRecovery'
@@ -726,8 +727,8 @@ export function VoiceMemo({ profile, linked }: RecorderProps) {
               : transcript === undefined && automatic
                 ? voiceWords(get().host, prefs) === 'mac'
                   ? prefs.gatewayFallback && transcribesOnGateway(get().host, prefs)
-                    ? 'If this Mac hears no words, the gateway transcribes the recording. '
-                    : 'This Mac transcribes while you record. '
+                    ? computerWords('If this Mac hears no words, the gateway transcribes the recording. ')
+                    : computerWords('This Mac transcribes while you record. ')
                   : remote
                     ? 'Transcription sends audio to this gateway’s speech service. '
                     : 'Hermes uses this Bot’s speech service for transcripts. '

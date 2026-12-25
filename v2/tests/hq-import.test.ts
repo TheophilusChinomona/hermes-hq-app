@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { readFile, rm, mkdtemp, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { Files } from '../electron/files'
 import { hqTranscript } from '../electron/hqTranscript'
 import { accountDigest,scanHQ } from '../electron/hqReader'
@@ -101,7 +101,7 @@ test('migration is idempotent and reversible, isolates re-created profiles, keep
   assert.equal(await readFile(opened.attachments![0].path!, 'utf8'), 'Notes')
   assert.ok(
     opened.attachments![0].path!.startsWith(target) ||
-      opened.attachments![0].path!.includes('/desktop/Attachments/'),
+      opened.attachments![0].path!.includes(join('desktop', 'Attachments') + sep),
   )
   const drafts = join(root, 'drafts', files.k + '.json')
   const before = await readFile(drafts, 'utf8')

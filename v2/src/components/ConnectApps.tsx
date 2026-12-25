@@ -1,3 +1,4 @@
+import { computerWords } from '../computerText'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ArrowLeft, ArrowUpRight, Check, ChevronRight, CircleUserRound, KeyRound, Server, Plus, RefreshCw, Search, X } from 'lucide-react'
@@ -714,7 +715,7 @@ function Setup({ bot, app, project, ready }: {
       <form className="connect-steps" onSubmit={(e) => { e.preventDefault(); if (source || filled) void submit() }}>
         {source ? (
           <Step n={1} title={uiText('Use the key you already have')}>
-            <p>{fill('%@ already uses Composio. HQ asks you to confirm on this Mac before it copies the key.', bots.find((b) => b.id === source)?.name ?? '@' + source)}</p>
+            <p>{fill(computerWords('%@ already uses Composio. HQ asks you to confirm on this Mac before it copies the key.'), bots.find((b) => b.id === source)?.name ?? '@' + source)}</p>
             <button type="button" className="link" disabled={!!step} onClick={() => usePaste(true)}>{uiText('Paste a different key')}</button>
           </Step>
         ) : (

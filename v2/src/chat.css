@@ -106,7 +106,7 @@
     left: calc(var(--sidebar-toggle-x) + var(--control-size) + var(--gap-compact) - var(--nav-width));
   }
 }
-.bots-overlay:not(.mac-shell) .head-left {
+.bots-overlay:not(.tab-shell) .head-left {
   left: calc(var(--sidebar-toggle-x) + var(--control-size) + var(--gap-compact) - var(--nav-width));
 }
 .head-right .icon-button.plain {

@@ -1,3 +1,4 @@
+import { macOrWindows } from './shared/computer'
 import { language, uiText } from './shared/localization'
 import { useWallpapers } from './wallpaper'
 import { useShallow } from 'zustand/react/shallow'
@@ -408,7 +409,9 @@ function App() {
   useEffect(() => { if (!window.hq?.utility) return startMacShortcuts() }, [])
   useEffect(() => { if (window.hq && !window.hq.utility) return startNeedAlerts() }, [])
   useEffect(() => { if (window.hq && !window.hq.utility) return startAlertFaces() }, [])
-  const mac = useHQ((s) => s.host?.platform === 'darwin')
+  const platform = useHQ((s) => s.host?.platform)
+  const mac = platform === 'darwin'
+  const tabbed = macOrWindows(platform)
   useEffect(() => { if (window.hq && !window.hq.utility && mac) return startLiveProgress() }, [mac])
   useEffect(() => { if (window.hq && !window.hq.utility) return startAppLinks() }, [])
   useEffect(() => { if (window.hq && !window.hq.utility) return startShareSends() }, [])
@@ -510,16 +513,16 @@ function App() {
   } as CSSProperties
   return (
     <div
-      className={'shell' + (mac && bot && t ? ' mac-shell' : '') + (railHidden?' rail-hidden':'')+ (!docked ? ' bots-overlay' : '') + (drawer ? ' drawer-visible' : '')}
+      className={'shell' + (tabbed && bot && t ? ' tab-shell' + (mac ? ' mac-shell' : '') : '') + (railHidden?' rail-hidden':'')+ (!docked ? ' bots-overlay' : '') + (drawer ? ' drawer-visible' : '')}
       style={style}
     >
       {bot && t ? (
         <>
           <WorkspaceRail compact={!docked} />
-          {mac && <WindowTabs />}
-          {mac && !workspace && <SidebarToggle narrow={narrow} expanded={narrow ? drawer : docked} />}
+          {tabbed && <WindowTabs />}
+          {tabbed && !workspace && <SidebarToggle narrow={narrow} expanded={narrow ? drawer : docked} />}
           <div className={'chat-layout' + (sessionsPage ? ' sessions-full' : '')} inert={!!workspace && !sessionsPage}>
-            {!mac && !sessionsPage && <SidebarToggle narrow={narrow} expanded={narrow ? drawer : docked} />}
+            {!tabbed && !sessionsPage && <SidebarToggle narrow={narrow} expanded={narrow ? drawer : docked} />}
             {drawer && (
               <button
                 aria-label={uiText("Hide sidebar")}
@@ -545,7 +548,7 @@ function App() {
               ) : noChat ? sessionOrigin ? <ChooseSessionBot /> : <EmptyChat docked={docked} /> : (
                 <>
                   <ChatPane key={key} t={t} bot={bot} showInfo={showInfo} covered={covered} />
-                  {!bot.members && !reply && !drawer && !workspace && !browserOpen && (mac ? (
+                  {!bot.members && !reply && !drawer && !workspace && !browserOpen && (macOrWindows(platform) ? (
                     <SessionEdge
                       key={'edge-' + key}
                       bot={bot}

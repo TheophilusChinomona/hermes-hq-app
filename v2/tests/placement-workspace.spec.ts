@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { destinations } from '../src/workspace'
 import { clawPlaces, clawSections } from '../src/shared/clawSections'
 import { desktopGroups } from '../src/shared/clawSections'
@@ -8,7 +9,7 @@ import type { Page } from '@playwright/test'
 // Keep this inventory independent of the renderer. Moving a page, losing one or
 // adding a second home should require a placement decision in the same PR.
 const settings = {
-  'This Mac': [
+  [here('This Mac')]: [
     'General',
     'Appearance',
     'Chat & browser',
@@ -308,7 +309,7 @@ test.describe('Marketplace', () => {
 })
 
 test('Mac gateway menu and pin keep OpenClaw read-only and recover from a removed destination', async ({ hq }) => {
-  test.skip(process.platform !== 'darwin', 'Mac gateway menu')
+  test.skip(process.platform === 'linux', 'Gateway menu on Mac and Windows')
   const studio = await gateway(false, true)
   const { app, page } = hq
   try {

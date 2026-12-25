@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DesktopPreferences, preferencePath, reconcileModels, type ModelView } from '../electron/uiPreferences'
 import { adoptModels, modelView } from '../src/sync'
 import { modelKeys } from '../src/shared/modelPreferences'
 import type {Preferences} from '../src/store'
+import { assertPrivate } from './support/platform'
 
 const blank:ModelView={stars:[],folded:[],presets:{},hidden:[]}
 const cipher={
@@ -55,7 +56,7 @@ test('local Hermes store locks writes, preserves unrelated fields, rejects corru
   const store=JSON.parse(readFileSync(path,'utf8'))
   assert.equal(store.revision,8)
   assert.equal(store.values.other,'unchanged')
-  assert.equal(statSync(path).mode&0o777,0o600)
+  assertPrivate(path)
   await channel.sync('me',result,models,()=>true)
   assert.equal(JSON.parse(readFileSync(path,'utf8')).revision,8)
   mkdirSync(path+'.lock')

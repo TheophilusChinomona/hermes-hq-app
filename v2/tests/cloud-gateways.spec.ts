@@ -1,6 +1,6 @@
 import type { ElectronApplication, Page } from '@playwright/test'
 import { expect, test, jasper } from './support/fixture'
-test.skip(process.platform !== 'darwin', 'Cloud management on the Mac')
+test.skip(process.platform === 'linux', 'Cloud management in the Mac and Windows apps')
 async function openCloud(app: ElectronApplication, page: Page, management = false, inline = false) {
   await jasper(page)
   await page.locator('#composer').fill('An unsent local draft')

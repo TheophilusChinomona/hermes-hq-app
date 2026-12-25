@@ -1,3 +1,4 @@
+import {macOrWindows} from './shared/computer'
 import {canReturnToSearch,returnToSearch} from './searchReturn'
 import {useEffect,useMemo,useState} from 'react'
 import {flushSync} from 'react-dom'
@@ -174,7 +175,7 @@ export function desktopAction(action:string){
    return
  case 'desk.nextTab':case 'desk.previousTab':
    if(s.workspace?.page==='terminal')move('.shell-tabs button','[aria-pressed="true"]',action==='desk.nextTab',true)
-   else if(s.host?.platform==='darwin'&&!s.recording)move('.window-tabs [role="tab"]','[aria-selected="true"]',action==='desk.nextTab',true)
+   else if(macOrWindows(s.host?.platform)&&!s.recording)move('.window-tabs [role="tab"]','[aria-selected="true"]',action==='desk.nextTab',true)
    else if(!s.workspace&&!s.recording)move('.chat-tabs [data-chat]','[aria-current="true"]',action==='desk.nextTab',true)
    return
  case 'desk.newTab':if(s.workspace?.page==='terminal')click('.shell-head [data-new-shell]');return
@@ -221,14 +222,15 @@ export function desktopAction(action:string){
 function handleKey(e:KeyboardEvent){
  const s=get()
  if(s.recordingShortcut || (e.target instanceof Element && e.target.hasAttribute('data-recording-shortcut')))return
- if(!e.isComposing&&!e.defaultPrevented&&s.host?.platform==='darwin'&&e.metaKey&&!e.ctrlKey&&!e.altKey&&
+ if(!e.isComposing&&!e.defaultPrevented&&!e.altKey&&
+    (s.host?.platform==='darwin'?e.metaKey&&!e.ctrlKey:s.host?.platform==='win32'&&e.ctrlKey&&!e.metaKey)&&
     ['+','=','-','0'].includes(e.key)){
    e.preventDefault()
    desktopAction(e.key==='0'?'desk.textNormal':e.key==='-'?'desk.textSmaller':'desk.textBigger')
    return
  }
  if(e.isComposing||e.defaultPrevented||blocked()||s.manage||s.browserOpen||s.find||s.sidebarOpen)return
- if(e.key==='Tab'&&e.ctrlKey&&!e.altKey&&!e.metaKey&&(!s.workspace||s.host?.platform==='darwin')){
+ if(e.key==='Tab'&&e.ctrlKey&&!e.altKey&&!e.metaKey&&(!s.workspace||macOrWindows(s.host?.platform))){
    e.preventDefault();desktopAction(e.shiftKey?'desk.previousTab':'desk.nextTab');return
  }
  if(s.noChat||s.workspace)return

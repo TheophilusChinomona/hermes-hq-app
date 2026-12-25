@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import type { Page } from '@playwright/test'
 import { test, expect, jasper } from './support/fixture'
 import { services } from './support/services'
@@ -90,7 +91,7 @@ test('a slow gateway voice says so, a failed one hands over to this Mac once wit
   ).toHaveCount(1)
   expect((await spoken(page))[0][1]).toBe('Pine')
   const notice = page.locator('.toast')
-  await expect(notice).toContainText('Jasper’s voice isn’t working, so the Mac’s voice is reading.')
+  await expect(notice).toContainText(here('Jasper’s voice isn’t working, so the Mac’s voice is reading.'))
   await page.screenshot({ path: info.outputPath('reading.png') })
   await button(page, 'Stop reading reply').click()
   await expect(strip).toHaveCount(0)

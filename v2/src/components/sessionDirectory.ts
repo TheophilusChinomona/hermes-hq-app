@@ -45,7 +45,11 @@ function retainCacheBridge(scope: string) {
       if (event.kind === 'usageChanged' && event.accounts) {
         invalidateSessionCache()
       } else if (event.kind === 'connection') {
-        invalidateSessionCache({ scope: bridgeScope })
+        // Each Bot connects by itself, often one after another as its list is first read. Nothing kept is older than
+        // that connection, so only a lost one drops lists, and only that Bot's.
+        if (event.state === 'online') return
+        invalidateSessionCache({ scope: bridgeScope, profile: event.profile })
+        invalidateSessionCache({ scope: bridgeScope, domain: 'search' })
       } else if (event.kind === 'refresh' && event.jobs) {
         invalidateSessionCache({ scope: bridgeScope, profile: event.profile, domain: 'jobs' })
       } else if (event.kind === 'refresh' && !event.rooms && !event.jobs) {

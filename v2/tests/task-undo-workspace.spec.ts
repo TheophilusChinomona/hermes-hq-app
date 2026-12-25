@@ -2,7 +2,7 @@ import type { ElectronApplication, Page } from '@playwright/test'
 import { expect, Fixture, jasper, test } from './support/fixture'
 import { base, installStudio } from './support/studio'
 
-test.skip(process.platform !== 'darwin', 'Remote Tasks is a Mac workspace destination.')
+test.skip(process.platform === 'linux', 'Remote Tasks is a Mac and Windows workspace destination.')
 
 const day = (offset: number) => {
   const date = new Date()

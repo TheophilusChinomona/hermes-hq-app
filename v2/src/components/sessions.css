@@ -5,7 +5,7 @@
   inset: 0 0 0 var(--nav-width);
   z-index: 5;
 }
-.mac-shell .sessions-full > .work-page.sessions-surface {
+.tab-shell .sessions-full > .work-page.sessions-surface {
   left: 0;
   padding: 0;
   background: var(--pane);

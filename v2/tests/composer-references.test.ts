@@ -8,6 +8,7 @@ import { crc32, deflateSync } from 'node:zlib'
 import { ComposerReferences } from '../electron/composerReferences'
 import { Files } from '../electron/files'
 import { Folders } from '../electron/folders'
+import { gitCommand } from '../electron/gitCommand'
 import { RemoteFiles } from '../electron/remoteFiles'
 import { RemoteFolders } from '../electron/remoteFolders'
 import { MediaStreams } from '../electron/mediaStreams'
@@ -166,7 +167,7 @@ test('Git attachments are scoped, inert, split by index and revalidated after re
   const { dir, project, files, book, folders, owner } = await studio(t)
   const git = (...args: string[]) =>
     execFileSync(
-      '/usr/bin/git',
+      gitCommand()!.bin,
       [
         '-c',
         'core.hooksPath=/dev/null',

@@ -3,9 +3,12 @@ import {hasTasks} from './support/tasks'
 import type {ElectronApplication,Page} from '@playwright/test'
 
 async function choose(app:ElectronApplication,label:string,top?:string){
- return app.evaluate(({Menu},{label,top})=>{
-  const entry=Menu.getApplicationMenu()!.items.filter(x=>!top||x.label===top)
+ return app.evaluate(async({Menu},{label,top})=>{
+  const find=()=>Menu.getApplicationMenu()!.items.filter(x=>!top||x.label===top)
     .flatMap(x=>x.submenu?.items??[]).find(x=>x.label===label)
+  let entry=find()
+  // The menu follows the window a moment later.
+  for(let i=0;i<30&&!entry?.enabled;i++){await new Promise(done=>setTimeout(done,100));entry=find()}
   if(!entry||!entry.enabled)throw Error('Expected menu command '+label)
   entry.click()
   return entry.accelerator
@@ -185,7 +188,7 @@ test('Go, Favorites, message commands and both sidebars use the front window wit
  await choose(app,'Back')
  await expect(search).toBeHidden()
  await expect(field).toHaveValue('Preserve this draft')
- if(process.platform==='darwin'){
+ if(process.platform!=='linux'){
     expect(await choose(app,'Back','Go')).toBe('CmdOrCtrl+[')
     await expect(page.getByRole('main',{name:'Favorites'})).toBeVisible()
     expect(await choose(app,'Forward','Go')).toBe('CmdOrCtrl+]')
@@ -374,7 +377,8 @@ test('Mac search shortcuts stay inside Settings and preserve an open gateway for
   await expect(field).toBeFocused()
 })
 
-test('Mac text commands change the saved interface scale, including from the editor, without zooming the web page', async ({hq:{app,page,resize}})=>{
+test('text commands change the saved interface scale, including from the editor, without zooming the web page', async ({hq:{app,page,resize}})=>{
+  const held=process.platform==='darwin'?'Meta':'Control'
   await jasper(page)
   await resize(520,500)
   const input=page.locator('#composer')
@@ -382,18 +386,18 @@ test('Mac text commands change the saved interface scale, including from the edi
   const at=(size:string)=>expect(page.locator('html')).toHaveAttribute('data-ui-scale',size)
   await choose(app,'Make Text Smaller','View')
   await at('small')
-  await input.press('Meta+-')
+  await input.press(held+'+-')
   await at('small')
   await choose(app,'Actual Size','View')
   await at('standard')
-  await input.press('Meta+=')
+  await input.press(held+'+=')
   await at('large')
   await choose(app,'Make Text Bigger','View')
   await at('larger')
   await page.reload()
   await at('larger')
   await expect(input).toHaveValue('Leave this draft alone')
-  await input.press('Meta+0')
+  await input.press(held+'+0')
   await at('standard')
   expect(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())).toBe(1)
 })
@@ -449,6 +453,7 @@ test('QA04 Sessions asks for a project by default and can go directly to a draft
 test('QA06 Command hints follow the menu, clear on release or blur, and respect a frontmost dialog', async ({
   hq: {page, app, server, resize},
 }) => {
+  const held = process.platform === 'darwin' ? 'Meta' : 'Control'
   await jasper(page)
   await resize(1440,900)
   await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'})
@@ -457,7 +462,7 @@ test('QA06 Command hints follow the menu, clear on release or blur, and respect 
   const rail = page.getByRole('navigation',{name:'Workspace'})
   const hints = rail.locator('[data-place-key]')
   const chat = rail.getByRole('button',{name:'Chat',exact:true})
-  await expect(chat).toHaveAttribute('aria-keyshortcuts','Meta+1')
+  await expect(chat).toHaveAttribute('aria-keyshortcuts',held+'+1')
   await expect(hints).toHaveCount(0)
   const keys = await app.evaluate(({Menu})=>{
     const go = Menu.getApplicationMenu()?.items.find((item)=>item.label==='Go')
@@ -467,30 +472,30 @@ test('QA06 Command hints follow the menu, clear on release or blur, and respect 
   })
   expect(keys?.length).toBeGreaterThan(1)
   await page.clock.install()
-  await page.keyboard.down('Meta')
+  await page.keyboard.down(held)
   await page.clock.fastForward(450)
   await expect(hints).toHaveCount(keys!.length)
   expect(await hints.evaluateAll(nodes=>nodes.map(node=>[node.getAttribute('aria-label'),node.getAttribute('data-place-key')]))).toEqual(keys)
   await rail.screenshot({path:'test-results/place-hints-held.png',scale:'css'})
-  await page.keyboard.up('Meta')
+  await page.keyboard.up(held)
   await expect(hints).toHaveCount(0)
-  await page.keyboard.down('Meta')
+  await page.keyboard.down(held)
   await page.clock.fastForward(450)
   await expect(chat).toHaveAttribute('data-place-key','1')
   await page.evaluate(()=>window.dispatchEvent(new Event('blur')))
   await expect(hints).toHaveCount(0)
-  await page.keyboard.up('Meta')
-  await page.keyboard.down('Meta')
-  await page.keyboard.up('Meta')
+  await page.keyboard.up(held)
+  await page.keyboard.down(held)
+  await page.keyboard.up(held)
   await page.clock.fastForward(450)
   await expect(hints).toHaveCount(0)
   expect(await choose(app,'New Chat With…')).toBe('CmdOrCtrl+Shift+N')
   const dialog=page.getByRole('dialog',{name:/New Chat With/})
   await expect(dialog).toBeVisible()
-  await page.keyboard.down('Meta')
+  await page.keyboard.down(held)
   await page.clock.fastForward(450)
   await expect(page.locator('[data-place-key]')).toHaveCount(0)
-  await page.keyboard.up('Meta')
+  await page.keyboard.up(held)
   for (const item of ['Go to Message Field','Favorites','New Chat Here','Archive Chat…','Expand Message Field']) {
     await choose(app,item)
     await expect(dialog).toBeVisible()
@@ -624,9 +629,9 @@ test('Mac menu registers the v1 editing, chat, window and navigation commands, w
     'Refresh': 'CmdOrCtrl+R',
     'Show or Hide Sidebar': 'Control+Command+S',
     'Show or Hide List': 'CmdOrCtrl+Shift+L',
-    'Make Text Bigger': 'Command+Plus',
-    'Actual Size': 'Command+0',
-    'Make Text Smaller': 'Command+-',
+    'Make Text Bigger': 'CmdOrCtrl+Plus',
+    'Actual Size': 'CmdOrCtrl+0',
+    'Make Text Smaller': 'CmdOrCtrl+-',
     'Keyboard shortcuts': 'CmdOrCtrl+/',
     'Previous Tab': 'CmdOrCtrl+Shift+[',
     'Next Tab': 'CmdOrCtrl+Shift+]',

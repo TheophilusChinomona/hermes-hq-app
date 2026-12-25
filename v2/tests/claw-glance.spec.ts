@@ -1,7 +1,7 @@
 import { expect, test } from './support/fixture'
 import { gateway, openStudio } from './support/open-claw'
 
-test.skip(process.platform !== 'darwin')
+test.skip(process.platform === 'linux')
 
 test('More opens one OpenClaw page with health, what waits, the next jobs and what is left of each plan', async ({
   hq,

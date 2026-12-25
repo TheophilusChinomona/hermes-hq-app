@@ -1,3 +1,4 @@
+import { git } from './support/platform'
 import {test,expect} from './support/fixture'
 import {join} from 'node:path'
 import {mkdir,writeFile} from 'node:fs/promises'
@@ -9,8 +10,8 @@ test('the final change summary opens a selected Git diff and leaves the other fi
   await mkdir(join(cwd,'Samples'),{recursive:true})
   await writeFile(join(cwd,'Samples','finish.md'),'Oak\n')
   await writeFile(join(cwd,'notes.txt'),'Independent notes')
-  execFileSync('/usr/bin/git',['init','-q'],{cwd})
-  execFileSync('/usr/bin/git',['add','Samples/finish.md'],{cwd})
+  execFileSync(git,['init','-q'],{cwd})
+  execFileSync(git,['add','Samples/finish.md'],{cwd})
   await writeFile(join(cwd,'Samples','finish.md'),'Oak\nAsh\n')
   await app.evaluate(({dialog},path)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[path]})},cwd)
   const rows=server.threads.get('jasper-main')!

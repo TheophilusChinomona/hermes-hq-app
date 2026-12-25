@@ -1,3 +1,4 @@
+import { macOrWindows } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { noteList } from '../moreDetails'
@@ -114,7 +115,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   })
   const [menu, showMenu] = useState<MenuPoint>()
   const readOnly = useHQ(s => s.host?.readOnly)
-  const mac = useHQ(s => s.host?.platform === 'darwin' && !s.host.readOnly && s.host.gatewayName === undefined)
+  const own = useHQ(s => macOrWindows(s.host?.platform) && !s.host?.readOnly && s.host?.gatewayName === undefined)
   const darwin = useHQ(s => s.host?.platform === 'darwin')
   const remote = useHQ(s => s.host?.remoteTasks === true)
   const canChat = useHQ(s => !s.host?.readOnly && s.host?.engine !== 'openclaw')
@@ -129,7 +130,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
   const list = data.value
   useEffect(() => { if (list) noteList({ tasks: list.enabled === false ? undefined : list.tasks }) }, [list])
   // Apple Reminders are read on this Mac and copied to whichever Hermes gateway this window shows.
-  const canImport = (mac || (remote && canChat && darwin)) && list?.enabled !== false
+  const canImport = darwin && (own || (remote && canChat)) && list?.enabled !== false
   const currentDay = useToday(zone)
   const dates = useMemo(() => taskCalendar(language, zone), [language, zone, list, currentDay])
   const { timezone } = dates
@@ -528,7 +529,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     wait(true)
     fail('')
     try {
-      if (!mac && !remote && watcher) {
+      if (!own && !remote && watcher) {
         // Gateways without linked task chats can still open a reviewed draft.
         const fresh = await window.hq.call('tasks', { profile })
         if (!panel?.isConnected || get().key !== opening) return
@@ -1286,7 +1287,7 @@ function TaskWorkspace({ bot, protect, titleSlot, showSearch }: Props) {
     : profile
   const helper = roster.get(owner === 'me' ? recipient || '' : value.bot || 'default')
   // Who the open task talks to. A gateway without linked task chats keeps its reviewed drafts.
-  const speaker = current && canChat && (mac || remote || current.chat) && !current.queued
+  const speaker = current && canChat && (own || remote || current.chat) && !current.queued
     ? roster.get(taskChatTarget(current, id => roster.has(id), lists) || '')
     : readOnly && current?.chat ? roster.get(current.chat.profile) : undefined
   const conversation = current && <>

@@ -160,6 +160,9 @@ test('Auto teaches only on accepted delivery and remembers the session after a f
   const next = await relaunch()
   await expect(next.page.locator('.user .bubble').filter({hasText:prompt})).toHaveCount(1)
   await expect(next.page.locator('.assistant .bubble').filter({hasText:'Received '+prompt})).toHaveCount(1)
+  await expect.poll(() => next.page.evaluate(() => JSON.stringify(localStorage)), 'Auto is kept').toMatch(/sendWhileBusy[^,}]*auto/)
+  // The saved chat shows before Hermes has confirmed the session.
+  await expect.poll(() => server.calls.filter(q => q.method === 'session.resume' && q.params.session_id === 'jasper-main').length).toBeGreaterThan(1)
   await enter(next.page,'Same book.')
   await expect(next.page.locator('.assistant .bubble').last()).toHaveText('Received Same book.')
   expect(calls()).toHaveLength(3)

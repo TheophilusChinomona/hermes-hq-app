@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { expect, test, jasper, accountAction } from './support/fixture'
 import { hasTasks, taskAction } from './support/tasks'
 import type { Page, ElectronApplication } from '@playwright/test'
-test.skip(process.platform !== 'darwin', 'Separate Mac windows')
+test.skip(process.platform === 'linux', 'Separate windows in the Mac and Windows apps')
 test.use({ withAgent: true })
 async function detach(app: ElectronApplication, page: Page, name: string) {
   const opened = app.waitForEvent('window')
@@ -270,7 +270,8 @@ test('QA07 same-named file viewers stay on the owning Bot, survive a switch and 
     await expect(file).toContainText(profile+' private test proof')
     const child=await detach(app,page,'file')
     children.push(child)
-    await expect(child.locator('.file-dialog')).toContainText(profile+' private test proof')
+    // A busy Windows PC can take a while to load a new window.
+    await expect(child.locator('.file-dialog')).toContainText(profile+' private test proof',{timeout:process.platform==='win32'?25_000:7000})
     await place('Chat').click()
     await expect(field).toHaveValue(profile+' draft')
   }

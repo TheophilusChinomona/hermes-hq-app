@@ -169,7 +169,7 @@ test('quick pieces are gathered, and the last amount still arrives', async () =>
     () => remote.files.bytes(ref),
   )
   for (const bytes of [1, 1, 2]) remote.piece(bytes)
-  await new Promise((resolve) => setTimeout(resolve, 60))
+  for (let i = 0; i < 50 && events.length < 3; i++) await new Promise((resolve) => setTimeout(resolve, 60))
   assert.deepEqual(events, [0, 0, 4])
   remote.end()
   await done

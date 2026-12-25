@@ -1,0 +1,883 @@
+diff --git a/App/Bots/LinkedBots.swift b/App/Bots/LinkedBots.swift
+index f100cb3..695eec1 100644
+--- a/App/Bots/LinkedBots.swift
++++ b/App/Bots/LinkedBots.swift
+@@ -2895,9 +2895,9 @@ nonisolated enum LinkedSessionDirectory {
+                   key != client.openClawDefaultSessionKey else { throw failure }
+             id = key
+         } else {
+-            // SessionCreate.call consults the active account's folder. Send its folder-free parameters once.
+-            result = try await client.call("session.create", ["profile": .string(profile), "follow_profile_config": true,
+-                                                              "source": "desktop"], timeout: .seconds(30))
++            // The Default Project Folder is the active account's. This may be another gateway, so none is sent.
++            result = try await SessionCreate.callWithoutFolder(client, ["profile": .string(profile), "follow_profile_config": true],
++                                                               timeout: .seconds(30))
+             let stored = result["stored_session_id"] ?? .null
+             guard let key = (stored.isNull ? result["session_id"]?.string : stored.string),
+                   validHermesID(key), key.lowercased() != "main", !key.hasPrefix("cron_") else { throw failure }
+diff --git a/App/Chat/Cells/InlinePagePlayer.swift b/App/Chat/Cells/InlinePagePlayer.swift
+index 2f73349..ab04598 100644
+--- a/App/Chat/Cells/InlinePagePlayer.swift
++++ b/App/Chat/Cells/InlinePagePlayer.swift
+@@ -181,7 +181,7 @@ nonisolated enum InlinePageSource: Equatable, Sendable {
+         clearRun()
+         status.text = "Can’t run this page. Try a self-contained HTML file under 2 MB."
+         update()
+-        UIAccessibility.post(notification: .announcement, argument: status.text)
++        HQAnnounce.say(status.text)
+     }
+ 
+     private func stop() {
+diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
+index 5d3c728..ebfc95f 100644
+--- a/App/Chat/ChatViewController.swift
++++ b/App/Chat/ChatViewController.swift
+@@ -2781,8 +2781,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+ 
+     private func readingCoverEnded(_ cover: UIViewController?, attempt: Int = 0) {
+         refreshReadingVisibility()
+-        // As with returnKeys(), the disappearing sheet can still be registered as presented for one run-loop turn.
+-        guard let cover, cover.presentingViewController != nil, attempt < 10 else { return }
++        // As with returnKeys(), the disappearing sheet can still be registered as presented for one run-loop turn, on
++        // either side of it. Looking once, as it lets go, left the chat counted as covered.
++        guard attempt < 10, let live = session as? LiveChatSession, live.covered else { return }
+         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self, weak cover] in
+             self?.readingCoverEnded(cover, attempt: attempt + 1)
+         }
+diff --git a/App/Chat/Menus/ChatMenus+Actions.swift b/App/Chat/Menus/ChatMenus+Actions.swift
+index 3e26c53..86f86e9 100644
+--- a/App/Chat/Menus/ChatMenus+Actions.swift
++++ b/App/Chat/Menus/ChatMenus+Actions.swift
+@@ -207,7 +207,7 @@ extension ChatMenus {
+                 else { self.exportTranscript(request, stored: stored) }
+             }
+         })
+-        sheet.sheetPresentationController?.detents = [.medium(), .large()]
++        sheet.sheetPresentationController?.detents = [.large()]
+         screen.present(sheet, animated: true)
+     }
+ 
+diff --git a/App/Notifications/PushRegistrar.swift b/App/Notifications/PushRegistrar.swift
+index 3d50637..727409d 100644
+--- a/App/Notifications/PushRegistrar.swift
++++ b/App/Notifications/PushRegistrar.swift
+@@ -586,7 +586,7 @@ import UserNotifications
+     /// One registration pass (`sync` runs it after saved answers; tests call it directly).
+     func register() async {
+         if !registrations.isEmpty {
+-            await withTaskGroup(of: Void.self) { group in
++            await withChildTasks(of: Void.self) { group in
+                 for worker in registrations.values where worker.call != nil {
+                     group.addTask { await worker.register() }
+                 }
+diff --git a/App/Questions/ApprovalDockCard.swift b/App/Questions/ApprovalDockCard.swift
+index 92e8757..b50c126 100644
+--- a/App/Questions/ApprovalDockCard.swift
++++ b/App/Questions/ApprovalDockCard.swift
+@@ -57,7 +57,7 @@ private nonisolated enum ApprovalDockFill {
+     }
+ 
+     static func ready(_ id: String, now: Date? = nil) -> Bool {
+-        if UIAccessibility.isVoiceOverRunning { return true }
++        if HQAccessibility.voiceOver { return true }
+         guard let at = firstShown[id] else { return false }
+         return instant(now) - at >= settle
+     }
+@@ -444,7 +444,7 @@ final class ApprovalDockCard: UIView {
+         } else {
+             button.addAction(UIAction { [weak self] _ in
+                 guard let self, var a = self.interactionApproval ?? self.approval else { return }
+-                a.interactionSource = self.interactionApproval == nil && !UIAccessibility.isVoiceOverRunning ? .keyboard : .button
++                a.interactionSource = self.interactionApproval == nil && !HQAccessibility.voiceOver ? .keyboard : .button
+                 self.interactionApproval = nil
+                 self.tapped(a, kind)
+             }, for: .primaryActionTriggered)
+diff --git a/App/Questions/CardAccess.swift b/App/Questions/CardAccess.swift
+index f18b1fc..183c492 100644
+--- a/App/Questions/CardAccess.swift
++++ b/App/Questions/CardAccess.swift
+@@ -63,7 +63,7 @@ struct CardAccessSection: View {
+                 Label("Rich cards", systemImage: "rectangle.stack")
+             }
+             if let report {
+-                Text(report.message).font(.subheadline).foregroundStyle(Color.hqLabel2)
++                Text(report.message).font(Font.hq(.subheadline)).foregroundStyle(Color.hqLabel2)
+             }
+             if report == nil || report?.rows.isEmpty == true || report?.rows.contains(where: { $0.state == "Needs repair" }) == true {
+                 Button {
+diff --git a/App/Questions/ChatPromptCell.swift b/App/Questions/ChatPromptCell.swift
+index edf5265..4d3a869 100644
+--- a/App/Questions/ChatPromptCell.swift
++++ b/App/Questions/ChatPromptCell.swift
+@@ -659,7 +659,7 @@ final class ChatPromptCell: ChatBaseCell {
+ 
+     private func tapped(_ kind: ApprovalButton) {
+         guard var a = interactionApproval ?? approval else { return }
+-        a.interactionSource = interactionApproval == nil && !UIAccessibility.isVoiceOverRunning ? .keyboard : .button
++        a.interactionSource = interactionApproval == nil && !HQAccessibility.voiceOver ? .keyboard : .button
+         interactionApproval = nil
+         approvalTap(a, kind)
+     }
+diff --git a/App/QuickActions/FavoriteLiveCards.swift b/App/QuickActions/FavoriteLiveCards.swift
+index a2e8734..ea30a06 100644
+--- a/App/QuickActions/FavoriteLiveCards.swift
++++ b/App/QuickActions/FavoriteLiveCards.swift
+@@ -1622,7 +1622,7 @@ final class FavoriteApprovalButtons: UIView {
+         allow.cancelTracking(with: nil); deny.cancelTracking(with: nil)
+     }
+     func activate(_ choice: ApprovalChoice) {
+-        if UIAccessibility.isVoiceOverRunning { cancelledPress = false }
++        if HQAccessibility.voiceOver { cancelledPress = false }
+         let captured = pressed ?? target
+         let cancelled = cancelledPress
+         updateSafety()
+@@ -1648,7 +1648,7 @@ final class FavoriteApprovalButtons: UIView {
+         }
+         if moved {
+             ApprovalTapGuard.moved(key)
+-            if !UIAccessibility.isVoiceOverRunning { cancelPress() }
++            if !HQAccessibility.voiceOver { cancelPress() }
+         }
+         ApprovalTapGuard.shown(key)
+         let ready = ApprovalTapGuard.ready(key)
+diff --git a/App/Sessions/CodingHistory.swift b/App/Sessions/CodingHistory.swift
+index 9b05bbc..ab29fd5 100644
+--- a/App/Sessions/CodingHistory.swift
++++ b/App/Sessions/CodingHistory.swift
+@@ -147,12 +147,12 @@ struct CodingHistory: View {
+                     Button("#\(number)", action: review).frame(minHeight: 44).accessibilityLabel("Pull request \(number)")
+                 }
+             }.padding(.horizontal)
+-            Picker("Session activity", selection: $tab) {
+-                Text("History").tag(0)
+-                Text("Commits \(commits.count)").tag(1)
+-                Text("Files \(card?.fileRows.isEmpty == false ? card?.fileRows.count ?? 0 : edits.count)").tag(2)
+-            }
+-            .pickerStyle(.segmented).padding(.horizontal).accessibilityIdentifier("coding.history.tabs")
++            HQSegmentedPicker("Session activity", options: [
++                ("History", 0),
++                ("Commits \(commits.count)", 1),
++                ("Files \(card?.fileRows.isEmpty == false ? card?.fileRows.count ?? 0 : edits.count)", 2)
++            ], selection: $tab)
++            .padding(.horizontal).accessibilityIdentifier("coding.history.tabs")
+             ScrollView {
+                 LazyVStack(alignment: .leading, spacing: 6) {
+                     if loading { ProgressView().frame(maxWidth: .infinity) }
+diff --git a/App/Settings/HQArchive.swift b/App/Settings/HQArchive.swift
+index de0e9b4..2ac1b67 100644
+--- a/App/Settings/HQArchive.swift
++++ b/App/Settings/HQArchive.swift
+@@ -330,14 +330,14 @@ struct HQArchiveSection: View {
+                         NavigationLink {
+                             List(item.lines.indices, id: \.self) { i in
+                                 VStack(alignment: .leading) {
+-                                    Text(item.lines[i].user ? "You" : "Bot").font(.headline)
++                                    Text(item.lines[i].user ? "You" : "Bot").font(Font.hq(.headline))
+                                     Text(verbatim: item.lines[i].text).textSelection(.enabled)
+                                 }
+                             }.navigationTitle(item.title)
+                         } label: {
+                             VStack(alignment: .leading) {
+                                 Text(verbatim: item.title)
+-                                if item.partial { Text("Partial copy").font(.footnote) }
++                                if item.partial { Text("Partial copy").font(Font.hq(.footnote)) }
+                             }
+                         }
+                     }
+diff --git a/HermesKit/Chat/ChatMeta.swift b/HermesKit/Chat/ChatMeta.swift
+index 5c0258e..ed65cde 100644
+--- a/HermesKit/Chat/ChatMeta.swift
++++ b/HermesKit/Chat/ChatMeta.swift
+@@ -92,6 +92,17 @@ nonisolated extension ChatMessage {
+             && pluginCard == other.pluginCard && contentRefusedNotice == other.contentRefusedNotice
+             && source == other.source && replyTo == other.replyTo && externalIds == other.externalIds   // [openclaw-chat]
+             && quoted == other.quoted
++            && (role != .assistant || blocksInlinePage == other.blocksInlinePage)
++    }
++
++    /// The same message read again: what is drawn stays as it is, and what only a fresh read knows is taken from it
++    /// (a copy from the offline cache has no ids).
++    func adopting(_ fresh: ChatMessage) -> ChatMessage {
++        var kept = self
++        if !fresh.storedInputIds.isEmpty { kept.storedInputIds = fresh.storedInputIds }
++        if let id = fresh.storedAdmissionId { kept.storedAdmissionId = id }
++        kept.storedSteer = storedSteer || fresh.storedSteer
++        return kept
+     }
+ 
+     /// All prose text joined (no reasoning).
+diff --git a/HermesKit/Chat/Hydration.swift b/HermesKit/Chat/Hydration.swift
+index d736f3c..1f5a88a 100644
+--- a/HermesKit/Chat/Hydration.swift
++++ b/HermesKit/Chat/Hydration.swift
+@@ -256,7 +256,19 @@ nonisolated enum Hydration {
+         }
+     }
+ 
+-    private static func normalizeRow(_ row: JSONValue) -> [JSONValue] {
++    /// The ids of the sends a stored user row holds. Hermes stamps the id a message was sent under into the row's
++    /// `display_metadata`: `submission_id`, and `submission_ids` when it ran several waiting messages as one prompt.
++    static func submissionIds(_ row: JSONValue) -> [String] {
++        let metadata = row["display_metadata"]?.looseObject
++        var ids: [String] = []
++        let listed: [JSONValue] = if case .array(let all)? = metadata?["submission_ids"] { all } else { [] }
++        for value in [row["input_id"], row["submission_id"], metadata?["submission_id"]] + listed.map(Optional.some) {
++            if let id = value?.nonEmptyString, !ids.contains(id) { ids.append(id) }
++        }
++        return ids
++    }
++
++    static func normalizeRow(_ row: JSONValue) -> [JSONValue] {
+         guard var record = row.object else { return [row] }
+         let text = record["content"]?.string ?? Hydration.text(from: record["content"])
+         let kind = record["display_kind"]?.string
+@@ -852,7 +864,8 @@ nonisolated private struct HMessage {
+     var role: ChatMessage.Role
+     var parts: [HPart]
+     var timestamp: Double?
+-    var storedInputId: String?
++    var storedInputIds: [String] = []
++    var storedSteer = false
+     var storedAdmissionId: String?
+     var blocksInlinePage = false
+     var rowId: Int?
+@@ -1230,7 +1243,8 @@ nonisolated private struct Folder {
+                                    systemNotice: isNotice, attachmentRefs: refs,
+                                    firstRowId: Folder.minRow(rowId, absorbedMinRow), attachments: attachments)
+             message.blocksInlinePage = blocksPage
+-            message.storedInputId = row["input_id"]?.nonEmptyString
++            message.storedInputIds = Hydration.submissionIds(rowValue)
++            message.storedSteer = role == "user" && kind == "steer"
+             message.storedAdmissionId = row["admission_id"]?.nonEmptyString
+             message.lastRowId = Folder.maxRow(rowId, absorbedMaxRow)
+             message.reactions = MessageReactions.fromRow(row)
+@@ -1322,7 +1336,8 @@ nonisolated private struct Folder {
+                 message.latestTimestamp = Date(timeIntervalSince1970: latestTs)
+             }
+             message.blocksInlinePage = h.blocksInlinePage
+-            message.storedInputId = h.storedInputId
++            message.storedInputIds = h.storedInputIds
++            message.storedSteer = h.storedSteer
+             message.storedAdmissionId = h.storedAdmissionId
+             message.reactions = h.reactions
+             message.helperReport = h.helperReport
+diff --git a/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift b/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
+index 5bed18e..c261360 100644
+--- a/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
++++ b/HermesKit/Chat/LiveChatSession+DeliveryCheck.swift
+@@ -197,34 +197,42 @@ extension LiveChatSession {
+                 let id: Int
+                 let words: String
+                 let at: Date?
+-                let input: String?
++                let inputs: [String]
+                 let admission: String?
++                let steer: Bool
+             }
+             let users: [StoredUser] = rows.compactMap { row -> StoredUser? in
+                 guard row["role"]?.string == "user", let id = HistoryPage.rowId(row),
+                       !["hidden", "internal"].contains(row["display_kind"]?.string ?? ""),
+                       row["display_metadata"]?["model_only"]?.bool != true, row["row_kind"]?.string != "compaction",
+                       row["truncated"]?.bool != true, row["archived"]?.bool != true else { return nil }
+-                let words = Hydration.userDisplayKey(Hydration.displayContent(role: "user", content: row["content"] ?? row["text"]))     // [attachments]
++                let steer = row["display_kind"]?.string == "steer"
++                let shown = steer ? Hydration.normalizeRow(row).first ?? row : row                                        // out of its envelope
++                let words = Hydration.userDisplayKey(Hydration.displayContent(role: "user", content: shown["content"] ?? shown["text"]))     // [attachments]
+                 let at = row["timestamp"]?.double.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+-                return StoredUser(id: id, words: words, at: at, input: row["input_id"]?.nonEmptyString,
+-                                  admission: row["admission_id"]?.nonEmptyString)
++                return StoredUser(id: id, words: words, at: at, inputs: Hydration.submissionIds(row),
++                                  admission: row["admission_id"]?.nonEmptyString, steer: steer)
+             }.sorted { $0.id < $1.id }
+             for send in open {
++                // Its own id is proof, also in a row another send has taken (waiting messages Hermes ran as one prompt).
++                if let own = users.first(where: {
++                    $0.inputs.contains(send.input) && ($0.admission == nil || send.admission == nil || $0.admission == send.admission)
++                }) {
++                    let twin = messages.first { $0.role == .user && $0.rowId == own.id && $0.id != send.id }
++                    taken.insert(own.id)
++                    delivered[send.id] = (own.id, twin)
++                    continue
++                }
+                 var match: Int?
+                 var doubtful = false
+-                for user in users where !taken.contains(user.id) {
++                for user in users where !taken.contains(user.id) && user.inputs.isEmpty {       // one with ids is another send's
+                     if let admission = user.admission, let expected = send.admission {
+-                        if admission == expected, user.input == nil || user.input == send.input { match = user.id; break }
+-                        continue
+-                    }
+-                    if let input = user.input {
+-                        if input == send.input { match = user.id; break }
++                        if admission == expected { match = user.id; break }
+                         continue
+                     }
+                     guard user.words == send.words else { continue }
+-                    if user.admission != nil || send.admission != nil || ModelMutation.isAuthority(client) ||
+-                        open.contains(where: { $0.id != send.id && $0.words == send.words }) {
++                    // Hermes stores no id with a message sent into a running turn, so there the words and the place decide.
++                    if user.admission != nil || send.admission != nil || (ModelMutation.isAuthority(client) && !user.steer) {
+                         if user.id > (send.point.row ?? 0) { doubtful = true }
+                         continue
+                     }
+diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
+index 5fc67a8..3a4ec33 100644
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -224,7 +224,7 @@ extension LiveChatSession {
+                 return newer.first { i in
+                     let user = fresh[i]
+                     if let stored = user.storedAdmissionId, let admission, stored != admission { return false }
+-                    if let stored = user.storedInputId { return stored == input }
++                    if !user.storedInputIds.isEmpty { return user.storedInputIds.contains(input) }
+                     return admission != nil && user.storedAdmissionId == admission
+                 }
+             }
+@@ -1020,7 +1020,8 @@ extension LiveChatSession {
+                 let admission = serverAdmissions.first(where: { $0.inputId == expected })?.id
+                 let received = inflight["admission_id"]?.nonEmptyString
+                 if let admission, let received, admission != received { return true }
+-                if let input = inflight["input_id"]?.nonEmptyString { return input != expected }
++                let inputs = Hydration.submissionIds(.object(inflight))
++                if !inputs.isEmpty { return !inputs.contains(expected) }
+                 if let received { return received != admission }
+                 return admission != nil || ModelMutation.isAuthority(client)
+             } ?? false
+diff --git a/HermesKit/Chat/LostSends.swift b/HermesKit/Chat/LostSends.swift
+index 9b2860d..bd8fb04 100644
+--- a/HermesKit/Chat/LostSends.swift
++++ b/HermesKit/Chat/LostSends.swift
+@@ -319,14 +319,21 @@ extension LiveChatSession {
+         let words = Hydration.userDisplayKey(text)
+         let point = SendPoint(row: after, at: at, rowAt: rowAt)
+         let admission = input.flatMap { key in serverAdmissions.first(where: { $0.inputId == key })?.id }
++        // Its own id is proof, also in a row that holds other sends too (waiting messages Hermes ran as one prompt),
++        // unless the row names another admission.
++        if let input, let own = messages.first(where: {
++            $0.role == .user && $0.rowId != nil && !Self.isOwnSendBubble($0.id) && $0.storedInputIds.contains(input)
++                && ($0.storedAdmissionId == nil || admission == nil || $0.storedAdmissionId == admission)
++        }) { return own }
+         return messages.first { message in
+             guard message.role == .user, let row = message.rowId, !skipping.contains(row),
+                   !Self.isOwnSendBubble(message.id) else { return false }
+             if let stored = message.storedAdmissionId, let admission, stored != admission { return false }
+-            if let stored = message.storedInputId { return stored == input }
++            guard message.storedInputIds.isEmpty else { return false }          // another send's row
+             if let stored = message.storedAdmissionId { return stored == admission }
+-            // A cached projection may have lost its IDs. Require the raw history check on authority gateways.
+-            guard admission == nil, !ModelMutation.isAuthority(client),
++            // A cached projection may have lost its IDs. Require the raw history check on authority gateways, except for a
++            // message sent into a running turn: Hermes stores no id with it, so its words and its place decide.
++            guard admission == nil, message.storedSteer || !ModelMutation.isAuthority(client),
+                   Hydration.userDisplayKey(message.plainText) == words else { return false }
+             return point.admits(row: row, timestamp: message.timestamp)
+         }
+diff --git a/HermesKit/Chat/TranscriptMerge.swift b/HermesKit/Chat/TranscriptMerge.swift
+index 82c24eb..2028b1f 100644
+--- a/HermesKit/Chat/TranscriptMerge.swift
++++ b/HermesKit/Chat/TranscriptMerge.swift
+@@ -347,7 +347,7 @@ nonisolated enum TranscriptMerge {
+         var changed: [String] = []
+         for i in result.indices {
+             guard let o = oldById[result[i].id] else { result[i].revision = 0; continue }
+-            if o.sameContent(as: result[i]) { result[i] = o }
++            if o.sameContent(as: result[i]) { result[i] = o.adopting(result[i]) }
+             else { result[i].revision = o.revision + 1; changed.append(result[i].id) }
+         }
+         let oldIds = old.map(\.id), newIds = result.map(\.id)
+diff --git a/HermesKit/Contracts.swift b/HermesKit/Contracts.swift
+index e1edfd8..24fda28 100644
+--- a/HermesKit/Contracts.swift
++++ b/HermesKit/Contracts.swift
+@@ -696,7 +696,10 @@ nonisolated struct ChatMessage: Identifiable, Hashable, Sendable {
+     var parts: [ChatPart]
+     var timestamp: Date?
+     var rowId: Int?
+-    var storedInputId: String?
++    /// The ids of the sends Hermes stored in this row (several when it ran waiting messages as one).
++    var storedInputIds: [String] = []
++    /// Hermes filed the row as a message sent into a running turn. Such a row never carries a send's id.
++    var storedSteer = false
+     var storedAdmissionId: String?
+     var blocksInlinePage = false
+     var isStreaming: Bool = false    // assistant turn still receiving events
+diff --git a/HermesKit/Settings/DefaultProjectFolder.swift b/HermesKit/Settings/DefaultProjectFolder.swift
+index dad004c..0970ef3 100644
+--- a/HermesKit/Settings/DefaultProjectFolder.swift
++++ b/HermesKit/Settings/DefaultProjectFolder.swift
+@@ -75,6 +75,14 @@ nonisolated enum SessionCreate {
+         return "session.create failed: keys=[\(keys)] seed_rows=\(seed.count) roles=[\(roles)] code=\(rpc?.code ?? 0) field=\(field) detail=\(detail)"
+     }
+ 
++    /// Calls it once with no folder of this app's, for a gateway other than the active account's: the Default Project
++    /// Folder names a place on the active one.
++    static func callWithoutFolder(_ client: any GatewayClient, _ base: [String: JSONValue], timeout: Duration) async throws -> JSONValue {
++        var params = base
++        if params["source"] == nil { params["source"] = "desktop" }
++        return try await client.call("session.create", .object(params), timeout: timeout)
++    }
++
+     /// Calls it; when the gateway refuses the default folder (it is gone), once more without it, so the chat still
+     /// starts. A project's chat passes its `folder`: that one is never dropped, or the chat would start outside it.
+     static func call(_ client: any GatewayClient, profile: String, _ base: [String: JSONValue], folder: String? = nil,
+diff --git a/HermesKit/Store/TranscriptCache.swift b/HermesKit/Store/TranscriptCache.swift
+index a7f9dfc..c83c518 100644
+--- a/HermesKit/Store/TranscriptCache.swift
++++ b/HermesKit/Store/TranscriptCache.swift
+@@ -383,6 +383,10 @@ nonisolated final class TranscriptCache: Sendable {
+         func cut(_ t: String) -> String { t.count <= textCap ? t : String(t.prefix(textCap)) + partialNote }
+         let messages = entry.messages.suffix(3).map { m -> ChatMessage in
+             var c = m
++            // A page cut short must not run.
++            if m.parts.count > 24 || m.parts.contains(where: { if case .text(let t) = $0 { return t.count > textCap } else { return false } }) {
++                c.blocksInlinePage = true
++            }
+             c.parts = m.parts.prefix(24).map { part in
+                 switch part {
+                 case .text(let t): return .text(cut(t))
+diff --git a/HermesKit/Store/TranscriptCoding.swift b/HermesKit/Store/TranscriptCoding.swift
+index 59c8556..c4d734d 100644
+--- a/HermesKit/Store/TranscriptCoding.swift
++++ b/HermesKit/Store/TranscriptCoding.swift
+@@ -146,6 +146,8 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+     /// reads (no last row); a build that knows only HQT4 reads an HQT5 file as a miss.
+     /// HQT6 retains structured helper report ownership (message flag bit 4). Older entries still read safely.
+     /// HQT7 retains `latestTimestamp` (message flag bit 16) for multi-row assistant messages.
++    /// Message flag bit 32: a message whose page must not run (cut short, archived, stopped). An entry without it reads as
++    /// before, until the chat's next read.
+     /// HQT9 has projected user rows. Retain older offline conversations when no unsafe prefix is present.
+     static let magic: [UInt8] = Array("HQT9".utf8)
+     static let readableMagics = ["HQT3", "HQT4", "HQT5", "HQT6", "HQT7", "HQT9"].map { Array($0.utf8) }
+@@ -232,7 +234,8 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         w.optionalInt(m.rowId)
+         let reacted = !m.reactions.isEmpty || m.reactionRow != nil
+         let scheduledWake = m.role == .system && m.job != nil
+-        w.byte((m.interrupted ? 1 : 0) | (reacted ? 2 : 0) | (m.helperReport != nil ? 4 : 0) | (scheduledWake ? 8 : 0) | (m.latestTimestamp != nil ? 16 : 0))
++        w.byte((m.interrupted ? 1 : 0) | (reacted ? 2 : 0) | (m.helperReport != nil ? 4 : 0) | (scheduledWake ? 8 : 0) | (m.latestTimestamp != nil ? 16 : 0)
++            | (m.blocksInlinePage ? 32 : 0))
+         w.optionalString(m.error)
+         if let report = m.helperReport { w.json(report.json) }
+         if let latest = m.latestTimestamp { w.double(latest.timeIntervalSince1970) }
+@@ -303,7 +306,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         let ts = try r.optionalDouble()
+         let rowId = try r.optionalInt()
+         let flags = try r.byte()
+-        if r.importing && flags > 31 { throw BinaryReader.Failure.malformed }
++        if r.importing && flags > 63 { throw BinaryReader.Failure.malformed }
+         let error = try r.optionalString()
+         let helperReport = flags & 4 != 0 ? HelperReport(json: try r.json()) : nil
+         let latestTimestamp = flags & 16 != 0 ? Date(timeIntervalSince1970: try r.double()) : nil
+@@ -339,6 +342,7 @@ nonisolated struct TranscriptEntry: Sendable, Equatable {
+         }
+         var message = ChatMessage(id: id, role: role, parts: parts, timestamp: ts.map { Date(timeIntervalSince1970: $0) }, rowId: rowId)
+         message.interrupted = flags & 1 != 0
++        message.blocksInlinePage = flags & 32 != 0
+         message.error = error
+         message.helperReport = helperReport
+         message.latestTimestamp = latestTimestamp
+diff --git a/Tests/Chat/BusySendDeliveryTests.swift b/Tests/Chat/BusySendDeliveryTests.swift
+index 7d6a0f7..031ea5b 100644
+--- a/Tests/Chat/BusySendDeliveryTests.swift
++++ b/Tests/Chat/BusySendDeliveryTests.swift
+@@ -21,7 +21,8 @@ struct BusySendDeliveryTests {
+ 
+     /// The turn as Hermes stores it: the prompt, the command, then the busy message (a steer as its own envelope row
+     /// after the tool batch; a queued message as the next turn's prompt), another command, the reply.
+-    private func storedTurn(_ now: Double, lose: Lose, late: Bool) -> [JSONValue] {
++    /// Hermes stamps a queued message's row with the id it was sent under (`submission`); a steer's row has none.
++    private func storedTurn(_ now: Double, lose: Lose, late: Bool, submission: JSONValue) -> [JSONValue] {
+         let at = late ? now + 40 : now
+         var rows: [JSONValue] = [
+             ["role": "user", "content": "run the tests", "row_id": 12, "timestamp": .number(now - 30)],
+@@ -31,7 +32,8 @@ struct BusySendDeliveryTests {
+         ]
+         if lose == .queuedSubmitLost {
+             rows.append(["role": "assistant", "content": "Tests pass.", "row_id": 15, "timestamp": .number(at + 3), "finish_reason": "stop"])
+-            rows.append(["role": "user", "content": .string(steerText), "row_id": 16, "timestamp": .number(at + 4)])
++            rows.append(["role": "user", "content": .string(steerText), "row_id": 16, "timestamp": .number(at + 4),
++                         "display_metadata": ["submission_id": submission]])
+         } else {
+             rows.append(["role": "user", "display_kind": "steer", "row_id": 16, "timestamp": .number(at + 4),
+                          "content": .string("[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n\(steerText)\n[/OUT-OF-BAND USER MESSAGE]")])
+@@ -45,6 +47,10 @@ struct BusySendDeliveryTests {
+         return rows
+     }
+ 
++    private func submission(_ h: ChatHarness) -> JSONValue {
++        h.client.calls("prompt.submit").last { $0.params["queued"]?.bool == true }?.params["submission_id"] ?? .null
++    }
++
+     private func setAll(_ h: ChatHarness, _ rows: [JSONValue]) {
+         h.setPage("24", rows: rows)
+         h.setPage("120", rows: rows)
+@@ -97,7 +103,7 @@ struct BusySendDeliveryTests {
+         let store = LostSends(base: BotsTest.tempDirectory())
+         let now = Date().timeIntervalSince1970
+         let (h, s) = try await busySend(lose, store: store, now: now)
+-        let page = earlier(now) + storedTurn(now, lose: lose, late: late)
++        let page = earlier(now) + storedTurn(now, lose: lose, late: late, submission: submission(h))
+         setAll(h, page)
+         var frames: [JSONValue] = [h.event("tool.complete", ["tool_id": "t1", "name": "terminal", "result": ["stdout": "ok", "exit_code": 0]])]
+         if lose == .queuedSubmitLost {
+@@ -138,7 +144,7 @@ struct BusySendDeliveryTests {
+         let store = LostSends(base: BotsTest.tempDirectory())
+         let now = Date().timeIntervalSince1970
+         let (h, _) = try await busySend(lose, store: store, now: now)
+-        let page = earlier(now) + storedTurn(now, lose: lose, late: late)
++        let page = earlier(now) + storedTurn(now, lose: lose, late: late, submission: submission(h))
+         let h2 = try ChatHarness(ready: Self.ready)
+         setAll(h2, page)
+         let s2 = h2.make()
+@@ -183,7 +189,7 @@ struct BusySendDeliveryTests {
+         s.send(steerText, mode: queue ? .queue : .steer)
+         #expect(await waitUntil { h.client.calls(queue ? "prompt.submit" : "session.redirect").count == (queue ? 2 : 1) })
+         let lose: Lose = queue ? .queuedSubmitLost : .redirectTimedOut
+-        let page = earlier(now) + storedTurn(now, lose: lose, late: false)
++        let page = earlier(now) + storedTurn(now, lose: lose, late: false, submission: submission(h))
+         setAll(h, page)
+         var frames: [JSONValue] = [h.event("tool.complete", ["tool_id": "t1", "name": "terminal", "result": ["stdout": "ok", "exit_code": 0]])]
+         if queue {
+diff --git a/Tests/Chat/LiveChatSessionTests.swift b/Tests/Chat/LiveChatSessionTests.swift
+index bb61f88..b24f5bb 100644
+--- a/Tests/Chat/LiveChatSessionTests.swift
++++ b/Tests/Chat/LiveChatSessionTests.swift
+@@ -19,11 +19,18 @@ final class ChatHarness {
+     nonisolated final class PageStore: Sendable { let map = Mutex<[String: Data]>([:]) }
+     let pages = PageStore()
+ 
+-    init(stored: String = "20260929_120000_aabbcc01", resume: String = "perf-resume.json", ready: JSONValue? = nil) throws {
++    static let fixtureStored = "20260929_120000_aabbcc01"
++
++    init(stored: String = ChatHarness.fixtureStored, resume: String = "perf-resume.json", ready: JSONValue? = nil) throws {
+         self.stored = stored
+         client = ready.map { FakeGatewayClient(ready: $0) } ?? FakeGatewayClient()
+         cache = makeTempCache()
+-        let resumeResult = try ChatFixtures.json(resume)["result"] ?? .null
++        var resumeResult = try ChatFixtures.json(resume)["result"] ?? .null
++        if stored != Self.fixtureStored, var own = resumeResult.object {      // the gateway names the chat it opened
++            for key in ["session_key", "resumed"] where own[key] != nil { own[key] = .string(stored) }
++            resumeResult = .object(own)
++        }
++        let answer = resumeResult
+         let pages = self.pages
+         client.onRest { path, query in
+             let limit = query.first { $0.name == "limit" }?.value ?? "500"
+@@ -35,7 +42,7 @@ final class ChatHarness {
+         }
+         client.onCall { method, _ in
+             switch method {
+-            case "session.resume", "session.activate": return resumeResult
++            case "session.resume", "session.activate": return answer
+             case "session.interrupt": return ["status": "interrupted"]
+             case "session.active_list": return ["sessions": []]
+             case "session.events.since": return ["events": [], "latest_seq": 0, "truncated": false, "epoch": "fixture-epoch"]
+diff --git a/Tests/Chat/TranscriptCacheTests.swift b/Tests/Chat/TranscriptCacheTests.swift
+index dcb98d9..1fc3fce 100644
+--- a/Tests/Chat/TranscriptCacheTests.swift
++++ b/Tests/Chat/TranscriptCacheTests.swift
+@@ -49,6 +49,18 @@ struct TranscriptCacheTests {
+         #expect(disk.load(account: "other", profile: "default", storedId: "s1") == nil)
+     }
+ 
++    /// A page must not run from a reply that was cut short: not after a cold start either, nor when the copy itself was cut.
++    @Test func aBlockedPageStaysBlockedOffline() throws {
++        var cut = ChatMessage(id: "stored-row-2-assistant", role: .assistant, parts: [.text("<html>half")], timestamp: nil, rowId: 2)
++        cut.blocksInlinePage = true
++        let whole = ChatMessage(id: "stored-row-3-assistant", role: .assistant, parts: [.text(String(repeating: "x", count: 50))], timestamp: nil, rowId: 3)
++        let entry = TranscriptEntry(messages: [cut, whole], meta: [:], savedAt: Date(), partial: false)
++        let back = try TranscriptEntry.decode(entry.encoded(), importing: true)
++        #expect(back.messages.map(\.blocksInlinePage) == [true, false])
++        #expect(TranscriptCache.partialCopy(entry, textCap: 20).messages.map(\.blocksInlinePage) == [true, true])
++        #expect(!whole.sameContent(as: { var m = whole; m.blocksInlinePage = true; return m }()), "a fresh read that blocks it is a change")
++    }
++
+     @Test func coldLoadIsFast() throws {
+         let folded = try plaidMessages()
+         let cache = makeTempCache()
+diff --git a/Tests/Chat/UnconfirmedDeliveryReadTests.swift b/Tests/Chat/UnconfirmedDeliveryReadTests.swift
+index df275c3..9a45467 100644
+--- a/Tests/Chat/UnconfirmedDeliveryReadTests.swift
++++ b/Tests/Chat/UnconfirmedDeliveryReadTests.swift
+@@ -363,6 +363,37 @@ struct UnconfirmedAfterReconnectReadTests {
+ }
+ 
+ extension UnconfirmedAfterReconnectReadTests {
++    /// Hermes writes the id a message was sent under into its row's `display_metadata`, as an object or as its JSON.
++    /// Waiting messages it ran as one prompt share a row that names them all.
++    @Test func aRowNamesTheSendsItHolds() {
++        #expect(Hydration.submissionIds(["display_metadata": ["submission_id": "hq-a"]]) == ["hq-a"])
++        #expect(Hydration.submissionIds(["display_metadata": "{\"submission_id\": \"hq-a\", \"submission_ids\": [\"hq-a\", \"hq-b\"]}"]) == ["hq-a", "hq-b"])
++        #expect(Hydration.submissionIds(["input_id": "hq-a"]) == ["hq-a"])
++        #expect(Hydration.submissionIds(["display_metadata": .null]).isEmpty)
++    }
++
++    /// On a gateway that keeps the sends' ids: a row with this send's id is its own whatever the words say, one with
++    /// another id never is, and one row can hold two sends.
++    @Test func theStoredIdDecidesOnAGatewayThatKeepsIt() async throws {
++        let ready: JSONValue = ["session_authority": true, "heartbeat": true]
++        let store = LostSends(base: BotsTest.tempDirectory())
++        let h = try ChatHarness(ready: ready)
++        for n in 1...3 {
++            store.note(accountId: h.client.account.id, profile: h.profile, chatId: h.stored,
++                       entry: .init(id: "local-user-\(n)", text: n == 3 ? "third" : "yes", at: Date(timeIntervalSince1970: now + Double(n)), after: 11))
++        }
++        var both = ChatRows.user(12, "yes\n\nyes", at: now + 5).object ?? [:]
++        both["display_metadata"] = ["submission_id": "hq-local-user-1", "submission_ids": ["hq-local-user-1", "hq-local-user-2"]]
++        var foreign = ChatRows.user(13, "third", at: now + 6).object ?? [:]
++        foreign["display_metadata"] = ["submission_id": "hq-local-user-elsewhere"]
++        let (_, s, _) = try await open(ready: ready, rows: earlier() + [.object(both), .object(foreign)], lostSends: store)
++        #expect(await waitUntil { s.reconcilingSends.isEmpty })
++        let left = store.entries(accountId: h.client.account.id, profile: h.profile, chatId: h.stored).map(\.submission)
++        #expect(left == ["hq-local-user-3"], "both messages of the shared row arrived; another send's row proves nothing")
++        #expect(copies(s, "third").filter { $0.error == LiveChatSession.unconfirmedMark }.count == 1)
++        #expect(s.messages.filter { $0.role == .user && $0.error == LiveChatSession.unconfirmedMark }.count == 1)
++    }
++
+     @Test func reopeningTwiceCannotSpendOneStoredRowOnTwoLostSends() async throws {
+         let store = LostSends(base: BotsTest.tempDirectory())
+         let h = try ChatHarness(ready: Self.ready)
+diff --git a/Tests/Chat/UsageAvailabilityTests.swift b/Tests/Chat/UsageAvailabilityTests.swift
+index 4a2636a..dcd7c0d 100644
+--- a/Tests/Chat/UsageAvailabilityTests.swift
++++ b/Tests/Chat/UsageAvailabilityTests.swift
+@@ -75,9 +75,12 @@ struct UsageAvailabilityTests {
+         #expect(UsageCatalogDemo.catalog() == productionCatalog())
+         #expect(UsageCatalogDemo.catalog(cachedQuota: true) == productionCatalog(cachedQuota: true))
+         let incoming = productionCatalog()
+-        let apiOnly = ModelOptions(providers: incoming.providers.filter { ["openrouter", "xai-oauth", "typesafe"].contains($0.slug) })
++        let apiOnly = ModelOptions(providers: incoming.providers.filter { ["openrouter", "typesafe"].contains($0.slug) })
+         #expect(!UsageLimitsModel.worthAskingAgain(apiOnly))
+         #expect(apiOnly.providers.allSatisfy { !SidebarUsage.hasPendingUsage($0) })
++        // Grok's subscription can report limits, so a first answer without any is asked again.
++        let grok = ModelOptions(providers: incoming.providers.filter { $0.slug == "xai-oauth" })
++        #expect(UsageLimitsModel.worthAskingAgain(grok))
+     }
+ 
+     @MainActor @Test func productionRowsSurviveCatalogEventsAndProfileBounce() async {
+@@ -85,11 +88,17 @@ struct UsageAvailabilityTests {
+         engine.currentAccount = { "demo-gateway" }
+         engine.sleep = { _ in await Task.yield() }
+         var reads = 0
+-        engine.fetchCatalog = { _ in reads += 1; return productionCatalog(cachedQuota: reads == 1) }
++        // Without Grok, whose missing limits are asked for again (the test below).
++        func settled(cachedQuota: Bool = false) -> ModelOptions {
++            var catalog = productionCatalog(cachedQuota: cachedQuota)
++            catalog.providers.removeAll { $0.slug == "xai-oauth" }
++            return catalog
++        }
++        engine.fetchCatalog = { _ in reads += 1; return settled(cachedQuota: reads == 1) }
+         engine.refresh(reason: .initial)
+         await engine.waitForIdle()
+         #expect(engine.rows.rows.map(\.title) == ["Nous", "OpenRouter", "Codex"])
+-        engine.catalogStored(account: "demo-gateway", profile: nil, loaded: productionCatalog())
++        engine.catalogStored(account: "demo-gateway", profile: nil, loaded: settled())
+         await engine.waitForIdle()
+         #expect(engine.rows.rows.map(\.title) == ["Nous", "Codex", "Claude"])
+         #expect(engine.rows.more == 0)
+@@ -103,6 +112,27 @@ struct UsageAvailabilityTests {
+         engine.forget()
+     }
+ 
++    /// A subscription that never reports its limits is asked for them twice more, then left alone: going back to a bot
++    /// already read asks nothing.
++    @MainActor @Test func aSubscriptionWithoutLimitsIsAskedTwiceMoreAtMost() async {
++        let engine = SidebarUsageEngine()
++        engine.currentAccount = { "demo-gateway" }
++        engine.sleep = { _ in await Task.yield() }
++        var reads = 0
++        engine.fetchCatalog = { _ in reads += 1; return productionCatalog() }
++        engine.refresh(reason: .initial)
++        await engine.waitForIdle()
++        #expect(reads == 3)
++        engine.setProfile("otto")
++        await engine.waitForIdle()
++        #expect(reads == 6)
++        engine.setProfile(nil)
++        engine.catalogStored(account: "demo-gateway", profile: nil, loaded: productionCatalog())
++        await engine.waitForIdle()
++        #expect(reads == 6)
++        engine.forget()
++    }
++
+     @Test func unlimitedKeyNeverInheritsAnOldQuota() {
+         // A catalog can previously have a key cap; a later successful /usage has no cap.
+         let old = catalog("openrouter", usage: #"{"windows":[{"label":"API key quota","used_percent":0}]}"#)
+diff --git a/Tests/Hermes0236ParityTests.swift b/Tests/Hermes0236ParityTests.swift
+index b76eb1e..943ad6c 100644
+--- a/Tests/Hermes0236ParityTests.swift
++++ b/Tests/Hermes0236ParityTests.swift
+@@ -51,14 +51,18 @@ private nonisolated final class OfflineCapableFakeClient: GatewayClient, ServerR
+ 
+     func respond(serverRequest id: String, result: JSONValue) async throws -> Int {
+         let offline = lock.withLock { isOffline }
+-        if offline { throw RPCError(code: RPCError.notConnectedCode, message: "Not connected") }
++        if offline { throw RPCError.notSent(.offline) }
+         lock.withLock { responses.append((id, result)) }
+         return 1
+     }
+ 
++    func respond(serverRequest id: String, result: JSONValue, expectedEpoch: Int) async throws -> Int {
++        try await respond(serverRequest: id, result: result)
++    }
++
+     func fail(serverRequest id: String, code: Int, message: String) async throws -> Int {
+         let offline = lock.withLock { isOffline }
+-        if offline { throw RPCError(code: RPCError.notConnectedCode, message: "Not connected") }
++        if offline { throw RPCError.notSent(.offline) }
+         return 1
+     }
+ 
+diff --git a/Tests/Notifications/CoveredChatNotificationTests.swift b/Tests/Notifications/CoveredChatNotificationTests.swift
+index 613d91e..deadf5a 100644
+--- a/Tests/Notifications/CoveredChatNotificationTests.swift
++++ b/Tests/Notifications/CoveredChatNotificationTests.swift
+@@ -182,13 +182,13 @@ import UserNotifications
+ 
+         tabs.selectedIndex = 1
+         screen.refreshReadingVisibility()   // MainTabController's selection hook.
+-        #expect(await waitUntil { live.covered })
++        #expect(await waitUntil { live.covered && screen.view.window == nil })
+         #expect(hub.viewingStored == nil)
+         tabs.selectedIndex = 0
+-        #expect(await waitUntil { !live.covered })
++        #expect(await waitUntil { !live.covered && screen.view.window != nil })
+ 
+         navigation.pushViewController(UIViewController(), animated: false)
+-        #expect(await waitUntil { live.covered })
++        #expect(await waitUntil { live.covered && screen.view.window == nil })
+         #expect(hub.viewingStored == nil)
+         navigation.popViewController(animated: false)
+         #expect(await waitUntil { !live.covered })
+diff --git a/Tests/Notifications/ReadOwnerTests.swift b/Tests/Notifications/ReadOwnerTests.swift
+index c9b1355..16d6d30 100644
+--- a/Tests/Notifications/ReadOwnerTests.swift
++++ b/Tests/Notifications/ReadOwnerTests.swift
+@@ -44,10 +44,16 @@ import UserNotifications
+         let owner = PushPolicy.owner(a.account, storedUsername: nil)
+         let other = PushPolicy.owner(b.account, storedUsername: nil)
+         let thread = "same-session"
++        let key = Data(repeating: 4, count: 32)
+         func notice(_ id: String, owner: String, profile: String = "sam") -> UNNotificationRequest {
+             let content = UNMutableNotificationContent()
+             content.threadIdentifier = thread
++            let remote = ["kind": "turnDone", "account": owner, "session": thread, "profile": profile]
+             content.userInfo = ["account": owner, "stored": thread, "profile": profile]
++            if silentRead {      // a pushed alert proves itself with its gateway's key; the app's own alerts carry no dispatch
++                content.userInfo["dispatch"] = remote
++                content.userInfo[PushSeal.openedProofKey] = PushSeal.proof(dispatch: remote, key: key)
++            }
+             return UNNotificationRequest(identifier: id, content: content, trigger: nil)
+         }
+         let scoped = UNMutableNotificationContent()
+@@ -60,11 +66,15 @@ import UserNotifications
+         hub.deliveredInventory = { alerts }
+         hub.removeDelivered = { removed.append(contentsOf: $0) }
+         if silentRead {
++            // A read from an add-on that dates neither its reads nor its replies names its gateway, bot and chat.
+             let receipt = UNMutableNotificationContent()
+-            let key = Data(repeating: 4, count: 32)
+-            let remote = ["kind": "read", "account": owner, "session": thread, "profile": "sam"]
++            let remote: [String: Any] = ["kind": "read", "account": owner, "session": thread, "profile": "sam"]
+             receipt.userInfo = ["dispatch": remote, PushSeal.openedProofKey: PushSeal.proof(dispatch: remote, key: key)]
+             #expect(hub.presentation(content: receipt, isPush: true, ownedKeys: [.init(owner: owner, key: key)]).isEmpty)
++            let read = try #require(ReplyCatchUp.undatedRead(["dispatch": remote]))
++            await ReplyCatchUp.withdrawUndated(read, inventory: { alerts },
++                                               keys: { [.init(owner: owner, key: key), .init(owner: other, key: key)] },
++                                               remove: { removed.append(contentsOf: $0) })
+         } else {
+             let model = AppModel()
+             let chat = LiveChatSession(client: a, account: a.account, profile: "sam", storedSessionId: thread,
+diff --git a/Tests/OpenClaw/OpenClawTests.swift b/Tests/OpenClaw/OpenClawTests.swift
+index 12f2a4c..c72039e 100644
+--- a/Tests/OpenClaw/OpenClawTests.swift
++++ b/Tests/OpenClaw/OpenClawTests.swift
+@@ -25,7 +25,8 @@ struct OpenClawTests {
+                 Issue.record("unbound approval answer was not blocked")
+             } catch let error as RPCError {
+                 #expect(error.code == -32601)
+-                #expect(error.message.contains("disabled for safety"))
++                #expect(error.openClaw?.code == "CLIENT_BLOCKED" && error.openClaw?.detailCode == "APPROVAL_BINDING_REQUIRED")
++                #expect(error.message == "Respond in OpenClaw.", "says where to answer instead")
+             } catch { Issue.record("unexpected failure: \(error)") }
+         }
+     }
+diff --git a/Tests/SecurityWave3AppleNetExtTests.swift b/Tests/SecurityWave3AppleNetExtTests.swift
+index e4abc00..bb6fd3b 100644
+--- a/Tests/SecurityWave3AppleNetExtTests.swift
++++ b/Tests/SecurityWave3AppleNetExtTests.swift
+@@ -148,23 +148,29 @@ import UniformTypeIdentifiers
+             profile: "otto"
+         ))
+         // Write raw JSON directly (bypassing enqueue redaction) to simulate pre-fix legacy UserDefaults data.
++        // Notifications are for review only (PushRegistrar.notificationApprovalAnswerCapabilityEnabled): nothing queued by an
++        // earlier version is ever sent, not even a dated "deny", and neither its command nor its token is kept.
++        let expires = Date().addingTimeInterval(600).timeIntervalSince1970
+         let rawLegacyJSON = #"""
+-        {"pending":[{"request":"req_legacy_raw","sessionKey":"agent:main:desktop:dm:1","token":"raw-approval-token-42","session":"s_1","choice":"once","owner":"\#(owner)","tappedAt":\#(Date().timeIntervalSinceReferenceDate),"who":"Otto","command":"curl -u admin:SuperSecretPass99 https://api.example.com/run?token=leakedQueryToken77","profile":"otto"}],"answered":[]}
++        {"pending":[{"request":"req_legacy_raw","sessionKey":"agent:main:desktop:dm:1","token":"raw-approval-token-42","session":"s_1","choice":"deny","loginGeneration":"login-1","expiresAt":\#(expires),"owner":"\#(owner)","tappedAt":\#(Date().timeIntervalSinceReferenceDate),"who":"Otto","command":"curl -u admin:SuperSecretPass99 https://api.example.com/run?token=leakedQueryToken77","profile":"otto"},
++        {"request":"req_legacy_allow","sessionKey":"agent:main:desktop:dm:1","token":"raw-approval-token-43","session":"s_1","choice":"once","loginGeneration":"login-1","expiresAt":\#(expires),"owner":"\#(owner)","tappedAt":\#(Date().timeIntervalSinceReferenceDate),"who":"Otto","command":"ls","profile":"otto"},
++        {"request":"req_legacy_undated","sessionKey":"agent:main:desktop:dm:1","token":"raw-approval-token-44","session":"s_1","choice":"deny","owner":"\#(owner)","tappedAt":\#(Date().timeIntervalSinceReferenceDate),"who":"Otto","command":"ls","profile":"otto"}],"answered":[]}
+         """#
+         defaults.set(Data(rawLegacyJSON.utf8), forKey: PushAnswers.legacyDefaultsKey)
+ 
+-        // Initializing PushRegistrar migrates the legacy entry to Keychain, redacts command, and deletes UserDefaults.
++        let redacted = try #require(PushAnswers.decode(Data(rawLegacyJSON.utf8)).redacted().pending.first?.command)
++        #expect(redacted.contains("curl") && !redacted.contains("SuperSecretPass99") && !redacted.contains("leakedQueryToken77"))
++
++        // Initializing PushRegistrar moves what is left to the Keychain and deletes the UserDefaults entry.
+         let registrar = PushRegistrar(defaults: defaults, answersVault: vault)
+         registrar.headlessCall = nil
+         #expect(defaults.object(forKey: PushAnswers.legacyDefaultsKey) == nil, "Legacy UserDefaults entry must be deleted after migration")
+         let migrated = try #require(vault.load())
+-        #expect(migrated.pending.count == 1)
+-        let migratedCommand = try #require(migrated.pending.first?.command)
+-        #expect(!migratedCommand.contains("SuperSecretPass99"))
+-        #expect(!migratedCommand.contains("leakedQueryToken77"))
+-        #expect(migratedCommand.contains("curl"))
++        #expect(migrated.pending.isEmpty)
++        let kept = String(decoding: try JSONEncoder().encode(migrated), as: UTF8.self)
++        for secret in ["SuperSecretPass99", "leakedQueryToken77", "raw-approval-token"] { #expect(!kept.contains(secret)) }
+ 
+-        // Enqueue a new pending answer via PushRegistrar.answer (offline: call == nil, headlessCall == nil).
++        // An answer made on a notification is not queued either (offline: call == nil, headlessCall == nil).
+         var ledger = PushLedger()
+         ledger.registered(owner, kinds: ["approval"])
+         defaults.set(try JSONEncoder().encode(ledger), forKey: "hermes.push.ledger")
+@@ -188,11 +194,9 @@ import UniformTypeIdentifiers
+ 
+         #expect(defaults.object(forKey: PushAnswers.legacyDefaultsKey) == nil, "UserDefaults must never receive push answers")
+         let stored = try #require(vault.load())
+-        let queued = try #require(stored.pending.first { $0.request == "req_new_2" })
+-        #expect(queued.token == "new-approval-token-99")
+-        let storedCommand = try #require(queued.command)
+-        #expect(!storedCommand.contains("TopSecretPassword88"))
+-        #expect(!storedCommand.contains(fakeKey))
++        #expect(stored.pending.isEmpty)
++        let storedText = String(decoding: try JSONEncoder().encode(stored), as: UTF8.self)
++        for secret in ["TopSecretPassword88", fakeKey, "new-approval-token-99"] { #expect(!storedText.contains(secret)) }
+ 
+         // Verify Keychain item attributes directly when Keychain is accessible.
+         var probe: [String: Any] = [
+diff --git a/Tests/Settings/LicenseNoticesTests.swift b/Tests/Settings/LicenseNoticesTests.swift
+index 97df10d..af532c8 100644
+--- a/Tests/Settings/LicenseNoticesTests.swift
++++ b/Tests/Settings/LicenseNoticesTests.swift
+@@ -45,8 +45,17 @@ struct LicenseNoticesTests {
+     /// go with every copy: the one font the app registers has its notice, with the line from the font's own name table.
+     @Test func theRegisteredFontHasItsOpenFontLicenceNotice() async throws {
+         let fonts = Bundle(for: AppDelegate.self).object(forInfoDictionaryKey: "UIAppFonts") as? [String]
+-        #expect(fonts == ["MonaSans.ttf", "Oswald.ttf", "JetBrainsMono-Regular.woff2", "JetBrainsMono-Bold.woff2"])
++        #expect(fonts == ["MonaSans.ttf", "Oswald.ttf", "BarlowCondensed-Bold.ttf", "BarlowCondensed-Medium.ttf", "BarlowCondensed-Regular.ttf",
++                          "BarlowCondensed-SemiBold.ttf", "BebasNeue-Regular.ttf", "Manrope.ttf", "Outfit.ttf", "Sora.ttf", "SpaceGrotesk.ttf",
++                          "JetBrainsMono-Regular.woff2", "JetBrainsMono-Bold.woff2"])
+         let notices = try await bundled()
++        let choices = try #require(notices.first { $0.name == "Interface fonts" })
++        #expect(choices.license == "OFL-1.1" && choices.text.contains("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007"))
++        for family in ["Barlow Condensed", "Bebas Neue", "Manrope", "Outfit", "Sora", "Space Grotesk"] {
++            #expect(choices.text.contains("\(family) — Copyright"), "\(family) has its notice")
++            // Asked for as the app asks: iOS leaves Bebas Neue out of `UIFont.familyNames` though it hands the font over.
++            #expect(UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: family]), size: 14).familyName == family, "\(family) registered")
++        }
+         let notice = try #require(notices.first { $0.name == "Mona Sans (Hermes Look's font)" })
+         #expect(notice.license == "OFL-1.1" && notice.version == "2.000")
+         #expect(notice.text.hasPrefix("Copyright 2022 The Mona Sans Project Authors (https://github.com/github/mona-sans), with Reserved Font Name \"Mona\""))

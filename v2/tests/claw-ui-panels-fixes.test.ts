@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const req = createRequire(import.meta.url)
@@ -357,7 +358,7 @@ type Harness = {
 }
 
 async function loadHarness(entry: string, extraStubs?: Record<string, string>): Promise<Harness> {
-  const dir = new URL('../', import.meta.url).pathname
+  const dir = fileURLToPath(new URL('../', import.meta.url))
   const stdin = `
     import { mountTree, createElement } from 'react'
     import { useHQ } from './src/store'
@@ -1135,7 +1136,7 @@ test('L-24: SettingsFinder uses non-Hermes fallback and stops Escape propagation
   assert.equal(outer.mod.gatewayAddress({ id: '', name: 'Local Hermes', base: 'On this Mac' }, 'win32'), 'On this computer')
   assert.equal(outer.mod.gatewayAddress({ id: '', name: 'Local Hermes', base: 'On this Mac' }), 'On this computer')
   assert.equal(outer.mod.gatewayAddress({ id: '', name: 'Local Hermes', base: 'On this Mac' }, 'darwin'), 'On this Mac')
-  const dir = new URL('../', import.meta.url).pathname
+  const dir = fileURLToPath(new URL('../', import.meta.url))
   const out = await build({
     stdin: {
       contents: `

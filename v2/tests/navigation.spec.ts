@@ -1,3 +1,4 @@
+import { keysHere } from '../src/shared/computer'
 import { test, expect, accountAction, jasper } from './support/fixture'
 import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -111,7 +112,7 @@ test('search, keyboard movement, mouse menus, and settings tabs', async ({ hq: {
   await dialog.getByLabel('Theme', { exact: true }).selectOption('light')
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
   await dialog.getByRole('button', { name: 'Typing & shortcuts' }).click()
-  await dialog.getByRole('switch', { name: 'Send with ⌘ Return' }).click()
+  await dialog.getByRole('switch', { name: keysHere('Send with ⌘ Return', process.platform) }).click()
   await page.keyboard.press('Escape')
   await page.locator('#composer').fill('two')
   await page.locator('#composer').press('Enter')

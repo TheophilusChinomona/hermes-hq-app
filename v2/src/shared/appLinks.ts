@@ -1,3 +1,4 @@
+import { absoluteFolder, plainFolder } from './folderPath'
 import type { Listing } from '../../electron/marketplace'
 import type { ProjectInfo } from '../../vendor/hermes/gateway-contract.generated'
 import { projectDirectory, projectKey } from './projectChats'
@@ -126,7 +127,7 @@ export function linkedProjects(
   wanted: string,
 ): ProjectChoice[] {
   const text = wanted.trim(),
-    folder = text.replace(/(?!^)\/+$/, '')
+    folder = plainFolder(text)
   const found = new Map<string, { choice: ProjectChoice; names: string[] }>()
   for (const list of [...lists].sort(
     (a, b) => Number(b.profile === profile) - Number(a.profile === profile),
@@ -135,7 +136,7 @@ export function linkedProjects(
     for (const row of list.projects) {
       const path = projectDirectory(row)
       // Only a folder can be shared. A project without one stays with its Bot.
-      if (row.archived || (!own && !path?.startsWith('/'))) continue
+      if (row.archived || (!own && !absoluteFolder(path))) continue
       const key = projectKey(row, list.profile),
         name = row.name.toLocaleLowerCase()
       const same = found.get(key)

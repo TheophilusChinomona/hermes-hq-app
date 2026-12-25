@@ -1,3 +1,4 @@
+import { absoluteFolder } from '../shared/folderPath'
 import { useCallback, useMemo, useState } from 'react'
 import { Folder, FolderPlus, Search } from 'lucide-react'
 import { uiText } from '../shared/localization'
@@ -121,7 +122,7 @@ export function ProjectMenu({
   const shown = keys.flatMap((key) => mine.find((choice) => choice.key === key) ?? [])
   const row = (choice: NewChatChoice): Action => ({
     label: choice.label,
-    detail: choice.key.startsWith('/') ? choice.key : undefined,
+    detail: absoluteFolder(choice.key) ? choice.key : undefined,
     leading: choice.folder ? <Folder size={18} /> : <ProjectLook id={choice.key} />,
     hint: last === choice.key ? uiText('Last Used') : undefined,
     choice: 'radio',
@@ -192,7 +193,7 @@ export function ProjectDialog({ thread, close }: { thread: Thread; close: () => 
       current={picked(choice)}
       leading={choice.folder ? <Folder size={18} /> : <ProjectLook id={choice.key} />}
       detail={
-        [bot && uiText('With %@').replace('%@', () => bot), choice.key.startsWith('/') && choice.key]
+        [bot && uiText('With %@').replace('%@', () => bot), absoluteFolder(choice.key) && choice.key]
           .filter(Boolean)
           .join(' · ') || undefined
       }

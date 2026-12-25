@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { _electron as electron, type Page, type TestInfo } from '@playwright/test'
@@ -5,7 +6,7 @@ import { expect, jasper, test, type Session } from './support/fixture'
 import { bodyOf, PhoneFixture, testPhoneKey } from './support/samplehost'
 import { record } from '../src/shared/identity'
 
-test.skip(process.platform !== 'darwin', 'Mac phone controls')
+test.skip(process.platform === 'linux', 'Phone controls in the Mac and Windows apps')
 test.use({ visualReferences: true })
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
@@ -196,7 +197,7 @@ for (const compact of [false, true]) {
         await expect(page.getByLabel('samplehost API key')).toHaveValue('')
         await press(page, 'Cancel')
         await press(page, 'Refresh')
-        await expect(page.getByText('Recording matches this Mac')).toBeVisible()
+        await expect(page.getByText(here('Recording matches this Mac'))).toBeVisible()
         await page.keyboard.press('Escape')
         await search(page)
         await expect(page.getByText('+12125550100', { exact: true })).toBeVisible()

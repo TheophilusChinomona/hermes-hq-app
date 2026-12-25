@@ -7,6 +7,18 @@ const itemId = 'beta-updates'
 const idleLabel = 'Check for Updates…'
 const feedOrigin = 'https://gethqapp.com'
 const versionPattern = /^2\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
+export type UpdateManifest = { name: string; url: string; sha256?: string; size?: number }
+
+// What differs between the platforms: where to ask, which file to expect and how to fetch it.
+export type UpdateChannel = {
+  path: string
+  file: (version: string) => string
+  failed: string
+  restart: string
+  digest?: boolean
+  download: (manifest: UpdateManifest, feedUrl: string) => void
+}
+
 const maxManifestBytes = 64 * 1024
 const maxUpdateBytes = 512 * 1024 * 1024
 
@@ -24,14 +36,51 @@ export function isNewerBetaVersion(candidate: unknown, current: unknown): boolea
   return next[1] > base[1] || (next[1] === base[1] && next[2] > base[2])
 }
 
-export function validateBetaManifest(raw: unknown, currentVersion: string) {
+const macFile = (version: string) => 'HQ-2-Preview-' + version + '-arm64.zip'
+
+// Squirrel verifies the replacement against the running app's signing requirement.
+export function macChannel(updater: Pick<AutoUpdater, 'setFeedURL' | 'checkForUpdates'>): UpdateChannel {
+  let configured = false
+  return {
+    path: 'mac/arm64',
+    file: macFile,
+    failed: 'Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.',
+    restart: 'Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.',
+    download(_manifest, url) {
+      if (!configured) {
+        updater.setFeedURL({ url })
+        configured = true
+      }
+      updater.checkForUpdates()
+    },
+  }
+}
+
+export function windowsChannel(arch: string, download: (manifest: UpdateManifest) => void): UpdateChannel {
+  return {
+    path: 'windows/' + arch,
+    file: (version) => 'HQ-2-Preview-' + version + '-' + arch + '-setup.exe',
+    failed: 'Check your connection. Try again or download the latest beta from gethqapp.com/beta.',
+    restart: 'Finish any work before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.',
+    digest: true,
+    download,
+  }
+}
+
+export function validateBetaManifest(
+  raw: unknown,
+  currentVersion: string,
+  file: UpdateChannel['file'] = macFile,
+  digest = false,
+): UpdateManifest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw Error('Invalid update manifest.')
   const data = raw as Record<string, unknown>
   const name = typeof data.name === 'string' ? data.name : ''
   if (!versionPattern.test(name) || !isNewerBetaVersion(name, currentVersion))
     throw Error('Unexpected update version.')
-  const expectedUrl = feedOrigin + '/beta/HQ-2-Preview-' + name + '-arm64.zip'
+  const expectedUrl = feedOrigin + '/beta/' + file(name)
   if (data.url !== expectedUrl) throw Error('Unexpected update download location.')
+  if (digest && (data.sha256 === undefined || data.size === undefined)) throw Error('Missing update digest.')
   if (data.sha256 !== undefined && (typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)))
     throw Error('Invalid update digest.')
   if (
@@ -79,16 +128,16 @@ async function readBoundedText(response: Response, limit: number) {
   return Buffer.concat(chunks, total).toString('utf8')
 }
 
-// Squirrel verifies the replacement against the running app's signing requirement.
 // Only the signed beta build includes this code. The renderer cannot choose a feed.
 export function betaUpdates(
-  updater: AutoUpdater,
+  updater: Pick<AutoUpdater, 'on' | 'quitAndInstall'>,
   dialog: Pick<Dialog, 'showMessageBox'>,
   version: string,
   item: (id: string) => Pick<MenuItem, 'label' | 'enabled'> | null | undefined,
   notify?: (phase: HostInfo['appUpdate']) => void,
   load: typeof fetch = fetch,
   record?: (failure: UpdaterFailure) => void,
+  channel: UpdateChannel = macChannel(updater as AutoUpdater),
 ) {
   // Focus, pins and active gateways can all replace the native application menu.
   // Keep the state here so a new item starts in the same phase as the old one.
@@ -137,7 +186,7 @@ export function betaUpdates(
         noLink: true,
         message: say('Couldn’t update HQ 2 Preview'),
         detail:
-          say('Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.'),
+          say(channel.failed),
       })
     }
     manual = false
@@ -152,7 +201,7 @@ export function betaUpdates(
         noLink: true,
         message: say('HQ 2 Preview %@ is ready', cleanCopy(ready)),
         detail:
-          say('Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.'),
+          say(channel.restart),
         buttons: [say('Restart and Install'), say('Later')],
         defaultId: 1,
         cancelId: 1,
@@ -182,7 +231,6 @@ export function betaUpdates(
     void restart()
   })
 
-  let configured = false
   async function check(interactive = true) {
     if (!state.enabled) return
     if (ready) {
@@ -195,7 +243,7 @@ export function betaUpdates(
       failed(Error('This version cannot check for updates.'))
       return
     }
-    const feedUrl = 'https://gethqapp.com/beta/mac/arm64/' + version
+    const feedUrl = feedOrigin + '/beta/' + channel.path + '/' + version
     const current = ++flight
     status('Checking for Updates…', true)
     try {
@@ -218,13 +266,9 @@ export function betaUpdates(
       }
       const text = await readBoundedText(response, maxManifestBytes)
       if (flight !== current) return
-      const manifest = validateBetaManifest(JSON.parse(text), version)
+      const manifest = validateBetaManifest(JSON.parse(text), version, channel.file, channel.digest)
       expectedVersion = manifest.name
-      if (!configured) {
-        updater.setFeedURL({ url: feedUrl })
-        configured = true
-      }
-      updater.checkForUpdates()
+      channel.download(manifest, feedUrl)
     } catch (error) {
       if (flight === current) failed(error)
     }

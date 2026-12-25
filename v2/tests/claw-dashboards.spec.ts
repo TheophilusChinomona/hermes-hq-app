@@ -3,7 +3,7 @@ import { gateway, openStudio, sid } from './support/open-claw'
 import { toolbox } from './support/open-claw-ui'
 
 test('Session dashboard reports, progress edits and isolated widget bridge', async ({ hq }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   const requests: string[] = []
   const studio = await gateway(false, false, (req, res) => {

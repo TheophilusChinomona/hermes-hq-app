@@ -1,3 +1,4 @@
+import { folderName } from '../shared/folderPath'
 import { uiText } from '../shared/localization'
 import { colors, ColorDot } from './SessionMarks'
 import { ordinaryChat, sessionOrderKey } from '../shared/sessionVisibility'
@@ -240,7 +241,7 @@ export function useChatMenu(perform?: (row: SessionRow, action: SideAction) => P
     const folder = own === homeProject ? place.value : undefined
     // The place is kept while the answer is on its way, so nothing below it moves under the pointer.
     if (!holder && !folder && cwd && (saved.loading || place.loading))
-      items.push({ label: uiText('New chat in %@').replace('%@', () => cwd.split('/').filter(Boolean).at(-1) ?? cwd), icon: SquarePen, disabled: true })
+      items.push({ label: uiText('New chat in %@').replace('%@', () => folderName(cwd)), icon: SquarePen, disabled: true })
     if (folder)
       items.push({
         label: uiText('New chat in %@').replace('%@', () => folder.name),

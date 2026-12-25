@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -220,7 +221,7 @@ test('removing a gateway names the unsent messages and recordings it deletes', (
   )
   assert.equal(
     signOutWords({ unsent: 2, recordings: 3 }, true),
-    'Its drafts, 2 unsent messages and 3 voice recordings on this Mac are deleted.',
+    here('Its drafts, 2 unsent messages and 3 voice recordings on this Mac are deleted.'),
   )
   assert.match(removalWords(undefined), /^Its drafts, unsent messages and voice recordings here/)
 })

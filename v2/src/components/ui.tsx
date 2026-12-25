@@ -1,3 +1,4 @@
+import { keysHere } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import {
@@ -14,7 +15,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, ChevronRight, LoaderCircle, X, type LucideIcon } from 'lucide-react'
-import { modal, toast } from '../store'
+import { get, modal, toast } from '../store'
 import { searchRanges, wordRanges } from '../shared/searchText'
 import { errorText } from '../shared/identity'
 
@@ -620,7 +621,7 @@ export function Menu({
               {item.detail && <small className="menu-detail">{item.detail}</small>}
             </span>
             {item.checked && <Check size={15} />}
-            {item.hint && <small>{item.hint}</small>}
+            {item.hint && <small>{keysHere(item.hint, get().host?.platform)}</small>}
             {item.sub && <ChevronRight size={14} />}
           </button>
         </div>

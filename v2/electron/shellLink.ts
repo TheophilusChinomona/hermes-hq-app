@@ -119,7 +119,7 @@ export class ShellLink {
         this.connected=true
         this.since=body.offset
         this.failures=0
-        const name=typeof body.shell==='string'?body.shell.split('/').pop().replace(/[^\w.-]/g,'').slice(0,36):''
+        const name=typeof body.shell==='string'?body.shell.split(/[\\/]/).pop().replace(/[^\w.-]/g,'').slice(0,36):''
         let message=(body.resumed===true?'Reconnected':'Connected')+(name?' · '+name:'')
         if(this.pending.length){
           // Never send queued input to a new shell after the old one expired.

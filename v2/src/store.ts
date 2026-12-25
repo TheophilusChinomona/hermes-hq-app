@@ -1,4 +1,4 @@
-import { onThisComputer } from './shared/computer'
+import { onThisComputer, macOrWindows } from './shared/computer'
 import { openQuietly } from './quietPage'
 import { highlightsRelease, launchHighlights } from './shared/whatsNew'
 import { startPlace } from './shared/launchPlace'
@@ -809,7 +809,7 @@ function unseenSideReply(key: string, thread: Thread) {
   if (side) setLink(side[0], { unread: true })
 }
 useHQ.subscribe((state, previous) => {
-  if (state.windowTabs !== previous.windowTabs && state.host?.platform === 'darwin')
+  if (state.windowTabs !== previous.windowTabs && macOrWindows(state.host?.platform))
     save(
       'windowTabs',
       state.windowTabs.filter((tab) => !tab.draftKey),
@@ -952,13 +952,16 @@ export function muteBot(profile: string, hours?: number | 'forever') {
       uiText(onThisComputer('Only on this Mac. Approval requests still notify you.', get().host?.platform)),
     )
 }
+// The Mac and Windows apps remember which details tab each chat had open.
+const ownDetails=(host:State['host'])=>macOrWindows(host?.platform)
+
 export function pref(changes: Partial<Preferences>, share = true) {
   const prev = get().prefs
   const { key, host } = get()
   const keys = Object.keys(changes) as (keyof Preferences)[]
   let inspectorChanged = false
   let inspectorVisible = prev.inspectorVisible
-  if (typeof changes.inspector === 'boolean' && key && host?.platform === 'darwin') {
+  if (typeof changes.inspector === 'boolean' && key && ownDetails(host)) {
     const prevEntries = prev.inspectorVisible ? Object.entries(prev.inspectorVisible) : []
     const lastEntry = prevEntries.at(-1)
     if (!lastEntry || lastEntry[0] !== key || lastEntry[1] !== changes.inspector) {
@@ -1002,10 +1005,10 @@ export function pref(changes: Partial<Preferences>, share = true) {
 export const toggle = <T extends string>(list: T[], key: T) =>
   list.includes(key) ? list.filter((k) => k !== key) : [...list, key]
 export function modal(name?: Modal, target?: string) {
-  // Keep the existing dialog as the fallback when macOS cannot create a
+  // Keep the existing dialog as the fallback when the system cannot create a
   // viewer window. No chat transcript, prompt, or draft goes to the viewer.
   const { host, key, bots, active } = get()
-  if (isViewer(name) && host?.platform === 'darwin' && typeof window !== 'undefined' && !window.hq?.utility) {
+  if (isViewer(name) && macOrWindows(host?.platform) && typeof window !== 'undefined' && !window.hq?.utility) {
     const bot = bots.find((b) => b.id === (target ?? active) && !b.members)
     if (bot && window.hq?.windowAction) {
       const thread = current()
@@ -1322,7 +1325,7 @@ export function toggleBrowser() {
 
 export function chooseInfo(info: State['info']) {
   const { key, prefs, host } = get()
-  if (host?.platform === 'darwin' && key && info !== 'sessions') {
+  if (ownDetails(host) && key && info !== 'sessions') {
     const pages = { ...prefs.inspectorPages }
     delete pages[key]
     pref({
@@ -1349,7 +1352,7 @@ export function openInspectorTab(info: State['info']) {
 }
 
 export function openOtherChats() {
-  if (get().host?.platform !== 'darwin') return modal('otherChats')
+  if (!ownDetails(get().host)) return modal('otherChats')
   openInspectorTab('sessions')
   if (matchMedia('(pointer: fine)').matches)
     document.querySelector<HTMLInputElement>('#info-panel-sessions input[type="search"]')?.focus()
@@ -2258,7 +2261,7 @@ async function loadHost(initial = false) {
   if (version !== hostVersion) return get().host
   if (initial && !hostInitialized) {
     hostInitialized = true
-    if (host.platform === 'darwin')
+    if (macOrWindows(host.platform))
       void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
     if (isOpenClaw(host) && !existingSettings) pref(defaultRail(host))
   }
@@ -2299,7 +2302,7 @@ export async function loadRoster(
       if (stale()) return
       if (!hostInitialized) {
         hostInitialized = true
-        if (fetchedHost.platform === 'darwin')
+        if (macOrWindows(fetchedHost.platform))
           void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
         if (isOpenClaw(fetchedHost) && !existingSettings) pref(defaultRail(fetchedHost))
       }
@@ -3539,7 +3542,7 @@ export async function selectBot(
       : initial
   const change = () =>
     set((s) => ({
-      ...(s.host?.platform === 'darwin' &&
+      ...(ownDetails(s.host) &&
       s.info !== 'sessions' &&
       typeof s.prefs.inspectorVisible?.[key] === 'boolean' &&
       s.prefs.inspectorVisible[key] !== s.prefs.inspector
@@ -3554,13 +3557,13 @@ export async function selectBot(
       key,
       browserOpen: false,
       reply: undefined,
-      ...(s.host?.platform === 'darwin' && s.info !== 'sessions'
+      ...(ownDetails(s.host) && s.info !== 'sessions'
         ? { info: s.prefs.inspectorPages?.[key] ?? (s.info === 'helpers' ? 'activity' : s.info) }
         : {}),
       threads: { ...s.threads, [key]: thread },
       manage: false,
-      modal: undefined,
-      target: undefined,
+      // A linked Bot's chat opened while the Bots were still loading stays open once they arrive.
+      ...(force && s.modal === 'linkedChat' ? {} : { modal: undefined, target: undefined }),
       sidebarOpen: false,
       floatInfo: false,
       find: false,
@@ -6547,7 +6550,7 @@ export function start() {
     if (!mounted || myBoot !== bootGeneration) return undefined
     if (!hostInitialized) {
       hostInitialized = true
-      if (host.platform === 'darwin')
+      if (macOrWindows(host.platform))
         void window.hq.call('gatewayTabs', {}).then(receiveGatewayTabs).catch(toast)
       if (isOpenClaw(host) && !existingSettings) pref(defaultRail(host))
     }

@@ -1,7 +1,7 @@
 import { expect, Fixture, jasper, test } from './support/fixture'
 import { base, installStudio } from './support/studio'
 
-test.skip(process.platform !== 'darwin', 'All Gateways Together belongs to the Mac title bar')
+test.skip(process.platform === 'linux', 'All Gateways Together belongs to the Mac and Windows apps')
 
 test('another gateway’s row opens its chat list, and its heading reconnects or signs in again', async ({
   hq: { app, page, resize },

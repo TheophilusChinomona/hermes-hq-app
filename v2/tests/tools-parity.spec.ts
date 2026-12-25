@@ -1,3 +1,4 @@
+import { here } from './support/platform'
 import type { ElectronApplication, Page } from '@playwright/test'
 import { expect, jasper, test } from './support/fixture'
 import { services } from './support/services'
@@ -45,7 +46,7 @@ test('Bot info shows the browser profile, and unreadable Chrome sign-ins come wi
 test('a Mac screen that can’t be controlled says why and leads to setup', async ({
   hq: { app, page, server },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   server.display.mode = 'mac'
   let health: Record<string, unknown> = {
     installed: true,
@@ -58,7 +59,7 @@ test('a Mac screen that can’t be controlled says why and leads to setup', asyn
     page.getByRole('button', { name: 'View screen' }).click(),
   )
   const notes = viewer.locator('.screen-notes')
-  await expect(notes).toContainText('Control needs setup on this Mac')
+  await expect(notes).toContainText(here('Control needs setup on this Mac'))
   await expect(notes).toContainText('The Mac is locked')
   await expect(notes).toContainText('A password field has focus')
   await expect(viewer.getByRole('button', { name: 'Take control' })).toBeDisabled()
@@ -94,7 +95,7 @@ async function hosted(app: ElectronApplication) {
 test('a Hermes Cloud agent without Screen explains the size and opens Hermes Cloud', async ({
   hq: { app, page, server },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   server.display.installed = false
   await hosted(app)
   await page.reload()

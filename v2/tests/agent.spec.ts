@@ -441,6 +441,8 @@ test('plugin fields and MCP lifecycle honor reviews, declared settings and activ
   expect(serviceCalls.some(c => c.profile === 'jasper' && c.params.action === 'settings')).toBe(true)
   // Launch also reads the update flags for the other visible Bots.
   for (const call of serviceCalls.filter(c => c.profile !== 'jasper')) {
+    // The connection check may read which servers a Bot has, and nothing more.
+    if (call.method === 'mcp.servers.list') continue
     expect(call.method).toBe('plugins.manage')
     expect(call.params.action).toBe('list')
   }

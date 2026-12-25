@@ -3,7 +3,7 @@ import { expect, Fixture, jasper, test } from './support/fixture'
 import { base, installStudio } from './support/studio'
 import { openSettingsResult, settingsGateway } from './support/settings-gateway'
 
-test.skip(process.platform !== 'darwin', 'Mac settings and gateways')
+test.skip(process.platform === 'linux', 'Mac and Windows settings and gateways')
 
 const hosted = 'https://otto.agents.nousresearch.com'
 type Demo = typeof globalThis & {

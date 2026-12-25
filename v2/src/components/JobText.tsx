@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { uiText } from '../shared/localization'
+import { linkedPath, localLink } from '../shared/messages'
 import { toast } from '../store'
 import { showTaskFile } from '../taskThread'
 import { MarkdownBody } from './Message'
@@ -34,11 +35,11 @@ export function JobText({
   }, [text, open, fold])
   function follow(event: MouseEvent<HTMLElement>) {
     const path = (event.target as Element).closest('a[href]')?.getAttribute('href') || ''
-    if (!/^(?:file:\/\/|sandbox:)?~?\//.test(path)) return
+    if (!localLink(path)) return
     event.preventDefault()
     event.stopPropagation()
     try {
-      showTaskFile(decodeURIComponent(path.replace(/^(?:file:\/\/|sandbox:)/, '')), {
+      showTaskFile(linkedPath(path)!, {
         who: 'bot',
         bot: profile,
       })

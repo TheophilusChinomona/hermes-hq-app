@@ -1,3 +1,4 @@
+import { handedPath } from './folderPath'
 import { requestLine } from './tileRequests'
 import type { TileSize } from './tiles'
 import type { Message } from './types'
@@ -77,8 +78,8 @@ If a scheduled job or a refresh script rewrites this tile, make sure its next ru
 export function pagePath(text: string, handed = false) {
   const last = (pattern: RegExp) => [...text.matchAll(pattern)].at(-1)?.[1]
   return (
-    last(/MEDIA:\s*`?((?:\/|~\/)[^\s`"'<>]+?\.html?)`?(?=\s|$)/gi) ??
-    (handed ? undefined : last(/(?:^|[\s`("'])((?:\/|~\/)[^\s`"'<>()]+?\.html?)(?=[\s`)"'.,:;]|$)/gi))
+    last(/MEDIA:\s*`?((?:~?\/|[a-z]:[\\/])[^\s`"'<>]+?\.html?)`?(?=\s|$)/gi) ??
+    (handed ? undefined : last(/(?:^|[\s`("'])((?:~?\/|[a-z]:[\\/])[^\s`"'<>()]+?\.html?)(?=[\s`)"'.,:;]|$)/gi))
   )
 }
 
@@ -102,7 +103,7 @@ export function tileTurn(rows: Message[], id: string, handed = false) {
       replied = true
       // A page sent as a file has already left the words.
       const file = m.files?.findLast(
-        (f) => f.path && !f.roomFile && !f.missing && /^~?\/.*\.html?$/i.test(f.path),
+        (f) => f.path && !f.roomFile && !f.missing && handedPath(f.path) && /\.html?$/i.test(f.path),
       )?.path
       path = file ?? pagePath(m.text, handed) ?? path
     }

@@ -5,14 +5,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+// Python on Windows writes the system code page unless told otherwise.
+const env = { ...process.env, PYTHONUTF8: '1' }
 const run = (...args: string[]) => {
-  const { status, stdout, stderr } = spawnSync('python3', ['-B', 'scripts/release-notes.py', ...args], { encoding: 'utf8' })
-  return { status, out: stdout.trim(), error: stderr.trim() }
+  const { status, stdout, stderr } = spawnSync('python3', ['-B', 'scripts/release-notes.py', ...args], { encoding: 'utf8', env })
+  return { status, out: stdout.replaceAll('\r\n', '\n').trim(), error: stderr.trim() }
 }
 const builds = readdirSync('release-notes').map((file) => file.match(/^(ios|mac|windows)-(\d+(?:\.\d+)*)\.json$/)!)
 const python = (code: string) => {
   const setup = "import importlib.util,json,sys\nfrom pathlib import Path\ns=importlib.util.spec_from_file_location('n','scripts/release-notes.py');n=importlib.util.module_from_spec(s);s.loader.exec_module(n)\n"
-  return spawnSync('python3', ['-B', '-c', setup + code], { encoding: 'utf8' })
+  return spawnSync('python3', ['-B', '-c', setup + code], { encoding: 'utf8', env })
 }
 
 test('every release note is complete and fits where it is shown', () => {

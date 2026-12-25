@@ -4,7 +4,7 @@ import { PhoneFixture, testPhoneKey } from './support/samplehost'
 test('Phone setup, assistant proposal, live questions, history and reviewed draft stay with the originating chat', async ({
   hq: { app, page, server, resize },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(60000)
   page.setDefaultTimeout(7500)
   const service = new PhoneFixture()
@@ -120,7 +120,7 @@ test('Phone setup, assistant proposal, live questions, history and reviewed draf
 test('a finished call puts its result in the chat once, and leaves the draft alone', async ({
   hq: { app, page, server },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(90000)
   const service = new PhoneFixture()
   const host = await service.serve()
@@ -196,7 +196,7 @@ test('a finished call puts its result in the chat once, and leaves the draft alo
 })
 
 test('a failed phone check leads to its fix, and an answered call asks before it ends', async ({ hq: { app, page } }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(90000)
   const service = new PhoneFixture()
   const host = await service.serve()

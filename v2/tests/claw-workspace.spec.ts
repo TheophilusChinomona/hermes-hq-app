@@ -4,7 +4,7 @@ import { toolbox } from './support/open-claw-ui'
 test('OpenClaw agent editing, live systems, worktree recovery and private portals on the Mac', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(65000)
   const urls: string[] = []
   const studio = await gateway(false, false, (req, res) => {

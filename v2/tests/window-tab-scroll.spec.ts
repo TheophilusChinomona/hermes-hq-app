@@ -1,7 +1,7 @@
 import type { Locator } from '@playwright/test'
 import { expect, jasper, test } from './support/fixture'
 
-test.skip(process.platform !== 'darwin', 'Window tabs belong to the Mac title bar')
+test.skip(process.platform === 'linux', 'Window tabs belong to the Mac and Windows apps')
 
 test('a held tab scrolls past the edge, Escape cancels, and dropping does not switch chats', async ({
   hq: { page, resize },

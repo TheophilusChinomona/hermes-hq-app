@@ -142,7 +142,7 @@ test('Quick Look reads a private copy of the opened file and cleans it up', asyn
   assert.equal(basename(seen[0]), 'Plan.docx')
   // A name can never leave its folder, and an unknown type is not drawn on its own.
   await documents.request({ token: 'odd' })
-  assert(seen[2].startsWith(dir + '/hq-look-') && !/\/\./.test(seen[2].slice(dir.length)))
+  assert(seen[2].startsWith(join(dir, 'hq-look-')) && !/[\\/]\./.test(seen[2].slice(dir.length)))
   assert.equal(await documents.request({ token: 'bin' }), undefined)
   assert.equal(reads, 3)
   delete names.doc

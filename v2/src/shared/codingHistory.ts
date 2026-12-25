@@ -1,3 +1,4 @@
+import { folderName } from './folderPath'
 import { editTools, plainDiff } from './changedFiles'
 import { record, string } from './identity'
 
@@ -70,7 +71,7 @@ function editedPath(args: Data, diff: string) {
   const name = /^\+\+\+ (?!\/dev\/null)(?:b\/)?([^\t\n]+)/m.exec(diff)?.[1].trim()
   return name || undefined
 }
-const base = (path: string) => path.replace(/\/$/, '').split('/').at(-1) || path
+const base = (path: string) => folderName(path)
 
 function terminalEvent(command: string, result: Data, time: number): CodingEvent | undefined {
   const raw = result.output

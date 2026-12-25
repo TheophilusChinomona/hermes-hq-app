@@ -10,6 +10,8 @@ import { checkLiveChat, launchLive, type LiveChat, type LiveTarget } from '../sc
 // The real desktop app against a loopback gateway with fictional Bots. Every
 // case keeps its own folder: the app's data and each request the gateway got.
 
+test.skip(process.platform === 'win32', 'The live check runs from a Mac')
+
 type Rig = { server: Fixture; env: Record<string, string>; launch: (t?: LiveTarget) => Promise<LiveChat>; chat: LiveChat; onCall: (fn: (profile: string, method: string) => void) => void }
 async function rig(name: string, work: (rig: Rig) => Promise<void>, start = true) {
   const { server, dir, env, onCall } = await liveGateway(name)

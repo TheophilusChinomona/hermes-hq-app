@@ -37,6 +37,8 @@ test('a saved video opens as a file and only that file is granted', () => {
   const path = '/home/bot/videos/oak.mp4'
   const row = { ...call, result: JSON.stringify({ success: true, video: path }) }
   assert.equal(generatedSource(row), path)
+  for (const [video, kept] of [['C:\\Users\\me\\oak.mp4', true], ['C:\\Users\\..\\oak.mp4', false], ['\\\\host\\oak.mp4', false]] as const)
+    assert.equal(generatedSource({ ...call, result: JSON.stringify({ success: true, video }) }), kept ? video : undefined)
   assert.equal(cardsFor(row)[0].link, undefined)
   assert.deepEqual(displayExtras('video_generate', { result: { success: true, video: path } }), { imagePath: path })
   assert.equal(attachmentOf(path).mime, 'video/mp4')

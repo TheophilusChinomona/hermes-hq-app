@@ -1,3 +1,4 @@
+import { git } from './support/platform'
 import { execFileSync } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -106,7 +107,7 @@ test('Artifacts and Changes open inside this window from More, a pin and Search'
   const project = join(dir, 'Workshop')
   await mkdir(project, { recursive: true })
   await writeFile(join(project, 'plan.md'), 'Fictional plan\n')
-  execFileSync('/usr/bin/git', ['init', '-q'], { cwd: project })
+  execFileSync(git, ['init', '-q'], { cwd: project })
   const picker = (canceled: boolean) =>
     app.evaluate(
       ({ dialog }, [folder, canceled]) => {

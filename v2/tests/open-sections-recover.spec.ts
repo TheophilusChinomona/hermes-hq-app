@@ -7,7 +7,7 @@ import { toolbox } from './support/open-claw-ui'
 import { services } from './support/services'
 import { shellRoute } from '../src/shared/shells'
 
-test.skip(process.platform !== 'darwin')
+test.skip(process.platform === 'linux')
 // Never read or change the clipboard of the Mac running the tests.
 const fillClipboard = (app: ElectronApplication, text: string) =>
   app.evaluate(({ clipboard, BrowserWindow }, text) => {

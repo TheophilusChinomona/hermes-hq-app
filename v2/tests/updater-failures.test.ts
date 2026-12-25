@@ -9,7 +9,7 @@ const secret = 'fictional-feed-token'
 const url = `https://updates.example.com/${secret}/2.0.5?key=fictional#fragment`
 
 test('failure records keep time, version, phase and only redacted error details', () => {
-  const cause = Object.assign(new Error(`Download ${url} to /Users/me/Applications/HQ.app`), {
+  const cause = Object.assign(new Error(`Download ${url} to /Users/me/Applications/HQ.app or C:\\Users\\me\\Downloads\\HQ.exe`), {
     domain: 'NSURLErrorDomain', code: -1005,
   })
   const error = Object.assign(new Error(`Failed ${url}`), {
@@ -28,7 +28,7 @@ test('failure records keep time, version, phase and only redacted error details'
   assert.equal(record.error.underlyingError?.message, '[url]')
   assert.equal(record.error.NSUnderlyingError?.domain, 'NSURLErrorDomain')
   const text = JSON.stringify(record)
-  for (const value of [secret, 'key=fictional', 'fragment', '/Users/me', '/home/me', 'stack', 'userInfo']) {
+  for (const value of [secret, 'key=fictional', 'fragment', '/Users/me', '/home/me', 'Downloads', 'stack', 'userInfo']) {
     assert.ok(!text.includes(value), value)
   }
 })
@@ -53,7 +53,7 @@ test('local log is capped, private, parseable and unavailable logging never thro
     const record = updaterFailure('2.0.5', 'checking', new Error(`Failed ${url}`))
     for (let i = 0; i < 1000; i++) writeUpdaterFailure(directory, record)
     assert.ok(statSync(file).size <= updaterLogLimit)
-    assert.equal(statSync(file).mode & 0o777, 0o600)
+    if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
     const lines = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     assert.ok(lines.length > 1 && lines.length < 1000)
     assert.deepEqual(lines.at(-1), record)

@@ -4,7 +4,7 @@ import { toolbox } from './support/open-claw-ui'
 test('Agent and job controls target the right-clicked Bot. Gateway changes preserve the active draft.', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(65000)
   const studio = await gateway(false)
   try {

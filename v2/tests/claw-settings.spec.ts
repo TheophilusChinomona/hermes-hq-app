@@ -3,7 +3,7 @@ import { gateway, openStudio } from './support/open-claw'
 test('OpenClaw management reviews a private provider key and changes speech, search and approvals in scope', async ({
   hq,
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   test.setTimeout(45000)
   const studio = await gateway(false)
   try {

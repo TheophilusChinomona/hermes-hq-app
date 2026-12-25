@@ -23,7 +23,7 @@ const title = 'Review the studio notes'
 test('attach, preview, share and remove only a task copy and revise the right note', async ({
   hq: { dir, page, app, server, resize },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   page.setDefaultTimeout(8000)
   const file = join(dir, 'samples.txt')
   await writeFile(file, 'Fictional paper samples')
@@ -290,7 +290,7 @@ test('a task chat refuses an old assignment, deduplicates creation and keeps an 
 test('a watched personal task opens a draft with its watcher and stays mine', async ({
   hq: { page, server, resize },
 }, info) => {
-  test.skip(process.platform !== 'darwin')
+  test.skip(process.platform === 'linux')
   await resize(1140, 820)
   await jasper(page)
   const panel = await tasks(page)

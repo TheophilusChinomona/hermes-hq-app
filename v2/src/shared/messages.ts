@@ -182,7 +182,7 @@ export function extractFiles(text: string, fromUser = false) {
     return { text: text.trim(), files }
 
   function reference(line: string) {
-    const normalized = line.replace(/^\[Image attached at: (\/[^\]]+)\]$/, '@image:$1')
+    const normalized = line.replace(/^\[Image attached at: ((?:\/|[A-Za-z]:[\\/])[^\]]+)\]$/, '@image:$1')
     const match = /^(@file|@folder|@image|MEDIA):(.+)$/.exec(normalized)
     if (!match) return
     const kind = match[1]
@@ -190,7 +190,7 @@ export function extractFiles(text: string, fromUser = false) {
     const quoted = ['"', "'", '`'].includes(value[0]) && value.at(-1) === value[0]
     const path = quoted ? value.slice(1, -1) : value
     if (!path || path.includes('\0')) return
-    const absolute = path.startsWith('/') || path.startsWith('~/')
+    const absolute = /^(?:~?\/|[A-Za-z]:[\\/])/.test(path)
     if (!absolute && (kind === 'MEDIA' || path.split('/').includes('..') || /^\w+:/.test(path))) return
     const file = attachmentOf(path)
     if (kind === '@folder') file.mime = 'inode/directory'
@@ -236,11 +236,18 @@ export function extractFiles(text: string, fromUser = false) {
   cleaned += text.slice(previous)
   return { text: cleaned.trim(), files }
 }
+// The path in a link to a file, or undefined for any other link. Windows paths keep their drive:
+// C:\Notes\a.md, C:/Notes/a.md or file:///C:/Notes/a.md. Throws when the link is malformed.
+export const localLink = (url: string) => /^(?:(?:file:\/\/|sandbox:)?~?\/|[a-z]:(?:[\\/]|%5c))/i.test(url)
+export function linkedPath(url: string) {
+  if (!localLink(url)) return
+  return decodeURIComponent(url.replace(/^(?:file:\/\/|sandbox:)/i, '')).replace(/^\/(?=[a-z]:[\\/])/i, '')
+}
 export function fileLinks(text: string) {
   const found: Attachment[] = []
-  for (const m of text.matchAll(/\[[^\]\n]*\]\((?:file:\/\/|sandbox:)?((?:~?\/)[^)\n]+)\)/g)) {
+  for (const m of text.matchAll(/\[[^\]\n]*\]\(((?:(?:file:\/\/|sandbox:)?~?\/|[A-Za-z]:(?:[\\/]|%5[Cc]))[^)\n]+)\)/g)) {
     try {
-      found.push(attachmentOf(decodeURIComponent(m[1])))
+      found.push(attachmentOf(linkedPath(m[1])!))
     } catch {
       /* Malformed link. */
     }

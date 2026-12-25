@@ -392,7 +392,8 @@ test('all destinations stay reachable at minimum size and resetting keeps Bot pi
   await expect(place(page, 'More')).toBeInViewport({ ratio: 1 })
 })
 
-const mac = process.platform === 'darwin'
+// The apps with window tabs.
+const mac = process.platform !== 'linux'
 
 async function checkFrame(page: Page, app: ElectronApplication, name: string, chat = false) {
   await page.mouse.move(4, 4)
@@ -588,7 +589,7 @@ test('compact Chat keeps Bots in the drawer and preserves the active session', a
   await expect(page.locator('.chat-title .chat-name')).toHaveText('Jasper')
   await expect(page.locator('.chat-title .face')).toBeVisible()
   const compactBounds = (await expand.boundingBox())!
-  expect(compactBounds.x).toBeGreaterThanOrEqual(84)
+  expect(compactBounds.x).toBeGreaterThanOrEqual(process.platform === 'darwin' ? 84 : 8)
   await check(page, '.workspace-rail')
   await page.mouse.move(450, 280)
   await composer.click()
