@@ -372,8 +372,15 @@ function General({ leave, bot, go }: PageProps) {
     </>
   )
 }
+function platformName(platform?: string) {
+  if (platform === 'darwin') return 'macOS'
+  if (platform === 'win32') return 'Windows'
+  if (platform === 'linux') return 'Linux'
+  return platform
+}
 function Voice({ bot, focus, go, preferences }: PageProps) {
   const host = useHQ((s) => s.host)
+  const localVoice = uiText(host?.platform === 'darwin' ? 'Continue with Mac voice' : 'Continue with local voice')
   const phone = focus === 'Phone calls'
   const showPhone = (open: boolean) => preferences('Voice & microphone', open ? 'Phone calls' : undefined)
   const useMacKeys = useHQ((s) => s.host?.platform === 'darwin')
@@ -652,13 +659,13 @@ function Voice({ bot, focus, go, preferences }: PageProps) {
             )}
             right={
               <Toggle
-                label={uiText('Continue with Mac voice')}
+                label={localVoice}
                 on={p.recoverSpeech !== false}
                 change={(recoverSpeech) => pref({ recoverSpeech })}
               />
             }
           >
-            {uiText('Continue with Mac voice')}
+            {localVoice}
           </Row>
         )}
         <VoiceSelector profile={bot.id} hint />
@@ -1843,7 +1850,7 @@ function About({ bot, leave }: FeatureProps) {
           {isOpenClaw(host) ? 'OpenClaw' : remote ? uiText('Remote gateway') : 'Hermes Agent'}
         </Row>
         <Row icon={Monitor} right={<small>{host?.system}</small>}>
-          {host?.platform === 'darwin' ? 'macOS' : host?.platform}
+          {platformName(host?.platform)}
         </Row>
       </Section>
       <Feedback {...gateway} />

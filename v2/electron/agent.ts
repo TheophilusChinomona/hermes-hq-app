@@ -10,6 +10,7 @@ import { validPageId, normalizePage } from '../src/shared/taskActions'
 import { taskChange } from './taskChanges'
 import type { Profiles } from './profiles'
 import { localCommand, localSource, validProfile } from './connection'
+import { samePath } from './samePath'
 
 const source = readFileSync(
   join(typeof __dirname === 'string' ? __dirname : resolve('electron'), 'agent.py'),
@@ -26,7 +27,7 @@ export function localRoster(profiles: Profiles) {
   const base = realpathSync(resolve(process.env.HERMES_HOME || install.base))
   const folder = join(base, 'profiles')
   const names = ['default']
-  if (existsSync(folder) && realpathSync(folder) === folder) {
+  if (existsSync(folder) && samePath(realpathSync(folder), folder)) {
     names.push(
       ...readdirSync(folder, { withFileTypes: true })
         .filter(
@@ -68,11 +69,11 @@ export function localProfile(profiles: Profiles, name: string) {
   const expected = name === 'default' ? base : join(base, 'profiles', name)
   try {
     // No directory, home or executable is supplied by the renderer. A CLI override
-    // pointing at another machine must never fall through to this Mac's profiles.
+    // pointing at another machine must never fall through to this computer's profiles.
     const home = realpathSync(expected)
     if (
-      home !== realpathSync(path) ||
-      home !== join(realpathSync(base), name === 'default' ? '' : 'profiles/' + name)
+      !samePath(home, realpathSync(path)) ||
+      !samePath(home, join(realpathSync(base), name === 'default' ? '' : 'profiles/' + name))
     ) {
       throw new Error(missing)
     }
@@ -134,6 +135,7 @@ function call<M extends keyof LocalOperations>(
         cwd,
         timeout,
         maxBuffer: (op === 'agentCardEvidence' ? 35 : 6) * 1024 * 1024,
+        windowsHide: true,
       },
       (error, stdout) => {
         if (error) {
