@@ -1,0 +1,42 @@
+.compose-bar {
+  anchor-scope: --message-field;
+}
+.compose-bar textarea.suggesting {
+  anchor-name: --message-field;
+}
+.compose-bar textarea.suggesting::placeholder {
+  color: transparent;
+}
+/* One line over the empty field, so a suggestion never changes the height of the box. */
+.prompt-suggestion {
+  position: absolute;
+  position-anchor: --message-field;
+  inset: anchor(top) anchor(right) auto anchor(left);
+  display: flex;
+  align-items: center;
+  gap: var(--gap-compact);
+  height: 1lh;
+  color: var(--hint);
+  font-size: var(--type-message);
+  line-height: 20px;
+  pointer-events: none;
+  animation: appear var(--motion-fade) var(--ease-out);
+}
+.composer.expanded .prompt-suggestion {
+  padding-inline: 5px;
+}
+.prompt-suggestion button {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--soft);
+  color: var(--muted);
+  font-size: var(--type-caption);
+  line-height: 16px;
+  pointer-events: auto;
+}
+.prompt-suggestion button:hover {
+  background: var(--active);
+  color: var(--text);
+}

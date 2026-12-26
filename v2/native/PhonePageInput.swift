@@ -411,6 +411,13 @@ class PhonePageInput: ComposerView {
     /// as well, without moving the tab bar or following a floating keyboard.
     @objc private func keyboardChanged(_ note: Notification) {
         guard let window, let view = superview, let keyboardLimit else { return }
+        // A keyboard raised in another pane still lifts this field. One that is
+        // leaving with the page on top must not.
+        if note.name == UIResponder.keyboardWillChangeFrameNotification, host?.transitionCoordinator == nil,
+           let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+           end.minY < window.screen.bounds.maxY {
+            keyboardGuideLimit?.isActive = true
+        }
         // Other panes and sheets also post keyboard frames. Let UIKit handle
         // those, without starting a second animation on an inactive page.
         guard textView.isFirstResponder || keyboardLimit.constant < -ChatMetrics.composerBottomUp else { return }
@@ -498,6 +505,7 @@ class PhonePageInput: ComposerView {
 
     override func textViewDidBeginEditing(_ textView: UITextView) {
         super.textViewDidBeginEditing(textView)
+        keyboardGuideLimit?.isActive = window != nil
         bindDictation()
         updateLeading()
         // The keyboard also widens the bar. A short lift makes focus visible
@@ -551,9 +559,11 @@ class PhonePageInput: ComposerView {
         if window == nil { cancelDictation() }
         observeVoiceInWindow()
         if PhoneDock.enabled && !isHidden { PhoneDock.pageInputVisibilityChanged() }
-        // Like Chat, use resting constraints while detached. A keyboard guide
-        // can report a zero frame until its page joins the window.
-        keyboardGuideLimit?.isActive = window != nil
+        // Rest at the foot until a keyboard rises for this page. Going back from
+        // a chat, the guide still holds the chat's keyboard for the whole slide,
+        // which left the field in mid-page and then dropped it in one frame.
+        // A guide can also report a zero frame until its page joins the window.
+        keyboardGuideLimit?.isActive = window != nil && textView.isFirstResponder
         dockRest?.isActive = false
         dockRest = nil
         if window == nil {

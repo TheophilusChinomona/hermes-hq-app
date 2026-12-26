@@ -1,0 +1,22 @@
+{
+  "build": "1762",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-26",
+  "summary": "The empty message box can suggest what to say next. It is off until you turn it on.",
+  "new": [
+    {
+      "title": "Suggested next message",
+      "detail": "After a reply, the empty message box can show what you might say next. Tap the arrow to use it. Nothing is sent for you. Turn on Suggest Next Message in Settings › Chat."
+    },
+    {
+      "title": "What it needs",
+      "detail": "Suggestions come from Hermes 1.1.0 or later. Not every reply or model offers one."
+    }
+  ],
+  "test": [
+    "Check that Suggest Next Message is off in Settings › Chat, and that no suggestions show.",
+    "Turn it on, send a message and wait for the reply. If a suggestion shows, tap its arrow. Check that it is not sent until you tap Send.",
+    "Type your own words instead. Check that the suggestion goes away and nothing from it is left behind."
+  ]
+}

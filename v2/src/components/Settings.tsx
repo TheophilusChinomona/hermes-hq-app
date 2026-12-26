@@ -11,6 +11,7 @@ import { useUsage, useUsageProfile } from './useUsage'
 import { jobsBadgeClear, jobsBadgeKey } from '../shared/jobAttention'
 import { kanbanKey, kanbanMode, railAvailable } from '../shared/rail'
 import { hqLinks, interfaceFonts, textSizes } from '../shared/desktop'
+import { suggestMessageKey } from '../shared/promptSuggestion'
 import { GatewayDirectory } from './Gateways'
 import { bulkToolsets, sortedToolsets, toolSortKey } from '../shared/gatewayTools'
 import { canOpenAgent, canOpenWork, canUseMicrophone, isRemote, isOpenClaw } from '../shared/availability'
@@ -1244,6 +1245,22 @@ export function SettingsContent(props: PageProps) {
               field="commandSend"
               detail={uiText('When enabled, Return inserts a new line.')}
             />
+            {!claw && (
+              <Row
+                detail={uiText(
+                  'After a reply, the empty message box can show what you might say next. Press Tab to use it. Nothing is sent for you. Not every reply or model offers one.',
+                )}
+                right={
+                  <Toggle
+                    label={uiText('Suggest next message')}
+                    on={p.appearance[suggestMessageKey] === true}
+                    change={(on) => pref({ appearance: { ...p.appearance, [suggestMessageKey]: on } })}
+                  />
+                }
+              >
+                {uiText('Suggest next message')}
+              </Row>
+            )}
             <Row
               detail={uiText(
                 claw

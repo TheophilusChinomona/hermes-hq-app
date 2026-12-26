@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { record, string } from '../../src/shared/identity'
+import { thisComputer } from '../../src/shared/computer'
 import { date, label, ours, parts, pick, pretty, rows, strings, text, textField, toggle, type Data } from './fields'
 import { body, row, screen, type Page } from './page'
 
@@ -88,7 +89,7 @@ function setup(p: Page) {
           }),
         }
       },
-      { grant: 'pairing', sensitive: true },
+      { grant: 'pairing', sensitive: true, approval: 'pairing' },
     )
   )
 }
@@ -282,7 +283,7 @@ function deviceDetails(selection: Entry) {
     const access = d && parts(roles(d).join(', '), strings(d.scopes).join(', '), d.approvedVia, date(d.approvedAtMs))
     p.group('Pairing', [
       row(
-        self ? 'This Mac' : title,
+        self ? thisComputer(process.platform) : title,
         id,
         !!d &&
           p.operation(
@@ -416,7 +417,7 @@ export async function pairing(p: Page) {
         ...row(
           e.title,
           parts(
-            e.id === self ? 'This Mac' : '',
+            e.id === self ? thisComputer(process.platform) : '',
             e.node ? 'Node' : '',
             e.presence?.platform ?? e.device?.platform ?? e.node?.platform,
             e.device?.remoteIp ?? e.node?.remoteIp,

@@ -258,7 +258,7 @@ export function Shortcuts() {
                 key={text}
                 right={
                   <kbd>
-                    {mac ? keys : keys.replace('⌘', 'Ctrl').replace('⇧', 'Shift').replace('⌥', 'Alt')}
+                    {mac ? keys : keys.replace('⌘', 'Ctrl').replace('⇧', 'Shift').replace('⌥', 'Alt').replace('Delete', 'Backspace').replace('Return', 'Enter')}
                   </kbd>
                 }
               >

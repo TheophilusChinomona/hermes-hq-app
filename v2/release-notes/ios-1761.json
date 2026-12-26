@@ -1,0 +1,18 @@
+{
+  "build": "1761",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-26",
+  "summary": "Going back from a chat with the keyboard open is smooth.",
+  "fixed": [
+    {
+      "title": "Going back from a chat",
+      "detail": "With the keyboard open, the text box on Bots, Sessions and other pages stays at the bottom while the chat slides away. It used to float in the middle of the page, then jump down."
+    }
+  ],
+  "test": [
+    "With Show Quick Action Field on, open a chat from Bots and go back with the keyboard open. Tap Back, then try quick and slow swipes. The box should not jump.",
+    "Do the same from Sessions.",
+    "Search on Bots. Check that the text box still moves up and down with the keyboard."
+  ]
+}

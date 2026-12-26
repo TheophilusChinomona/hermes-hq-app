@@ -1,0 +1,25 @@
+{
+  "build": "2.0.49",
+  "platform": "mac",
+  "version": "2.0.49",
+  "date": "2026-12-26",
+  "summary": "Projects list every chat Hermes put in them, unread marks clear when you read elsewhere, and tab titles stay readable.",
+  "improved": [
+    {"title": "Chat tabs", "detail": "Tabs no longer shrink to a few letters. When they do not all fit, the row scrolls."},
+    {"title": "Side panel menus", "detail": "Menus have more room, so long names such as voices show more of their text."},
+    {"title": "Chinese", "detail": "More menus in Memory, Safety, Notifications, Appearance and More are translated.", "prs": [{"number": 1463, "by": "Arturia169"}]}
+  ],
+  "fixed": [
+    {"title": "Projects", "detail": "A project lists all the chats Hermes put in it, including chats with no folder.", "prs": [{"number": 1489, "by": "dmkjr"}]},
+    {"title": "Unread and working marks", "detail": "A chat you read on another device loses its unread mark here, and an idle chat no longer shows as working.", "prs": [{"number": 1489, "by": "dmkjr"}]},
+    {"title": "Sessions", "detail": "Only one search box shows, and more chats show their real title instead of Untitled chat."},
+    {"title": "Composio", "detail": "Giving many Bots access at once no longer stops after the first few. If a Bot fails, HQ says why.", "prs": [{"number": 1487, "by": "0xVirlx"}]},
+    {"title": "Permission questions", "detail": "Chat history keeps how a Bot’s permission question ended."}
+  ],
+  "test": [
+    "Open many chat tabs. Check that you can still read the titles and scroll the row.",
+    "Open a project and check that its chats match what Hermes shows for it.",
+    "Read a chat on your iPhone, then check that its unread mark clears on the Mac.",
+    "If you use Composio, give several Bots access at once and check that each one works."
+  ]
+}

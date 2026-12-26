@@ -128,7 +128,8 @@ test.describe('Search with HQ Workspace installed', () => {
     const draft = page.locator('#composer')
     await draft.fill('Unsent notes for Jasper')
     const queries = [['openclaw','Connect to OpenClaw'], ['phone calls','Phone calls'], ['realtime voice','Voice chat engine']]
-    if (process.platform !== 'linux') queries.push(['ssh','Connect with SSH'], ['cloud','Hermes Cloud'])
+    queries.push(['ssh','Connect with SSH'])
+    if (process.platform !== 'linux') queries.push(['cloud','Hermes Cloud'])
     for(const [query,name] of queries){
       const {dialog,input}=await search(page, query)
       await expect(dialog.getByRole('option').locator('strong').filter({hasText:name})).not.toHaveCount(0)

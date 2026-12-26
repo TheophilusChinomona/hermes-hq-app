@@ -6,6 +6,7 @@ import type { NearbyClaw, OpenClawLogin } from '../shared/gateways'
 import type { RemoteGatewayState } from '../shared/types'
 import { macOrWindows } from '../shared/computer'
 import { errorText } from '../shared/identity'
+import { errorWords } from '../shared/errorWords'
 import { useHQ } from '../store'
 import { Button, copy, Dialog, Spinner } from './ui'
 import { Field } from './GatewaySignIn'
@@ -50,6 +51,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
   const [error, fail] = useState(initialError)
   const mac = useHQ((s) => s.host?.platform === 'darwin')
   const desktop = useHQ((s) => macOrWindows(s.host?.platform))
+  const linux = useHQ((s) => s.host?.platform === 'linux')
   const [pending, wait] = useState(false)
   const [approval, request] = useState<{ id?: string; checks: number; after: number }>()
   const [finding, look] = useState<'nearby' | 'certificate'>()
@@ -399,7 +401,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
             )}
             {!setup && (
               <div className="claw-discovery">
-                {desktop && !gateway && (
+                {(desktop || linux) && !gateway && (
                   <button
                     className="link"
                     type="button"
@@ -526,7 +528,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
               </div>
             )}
             {limited && <p className="hint">{uiText("This setup code allows chat access only.")}</p>}
-            {mac && !limited && <label className="gateway-check">
+            {!limited && (mac || linux) && <label className="gateway-check">
               <input type="checkbox" checked={management} onChange={e=>manage(e.target.checked)}/>
               Request management access
             </label>}
@@ -585,7 +587,7 @@ export function OpenClawSignIn({ gateway, initialAddress, initialSetup, initialE
             )}
             {(error || codeError || ((checkedAddress || secret) && addressError)) && (
               <p className="error" role="alert">
-                {error || codeError || addressError}
+                {errorWords(error || codeError || addressError)}
               </p>
             )}
             {!setup &&

@@ -159,10 +159,18 @@ export class UtilityWindows {
   }
   async command(sender: WebContents, q: UtilityCommand) {
     const owner = this.owner()
-    if (!owner || owner.isDestroyed() || !macOrWindows(process.platform))
+    if (!owner || owner.isDestroyed() || !(macOrWindows(process.platform) || process.platform === 'linux'))
       throw Error('Open a gateway window first.')
     if (q.action === 'titleDoubleClick') {
-      if (process.platform !== 'darwin' || sender !== owner.webContents || owner.isFullScreen()) return
+      if (sender !== owner.webContents || owner.isFullScreen()) return
+      if (process.platform === 'linux') {
+        if (owner.isMaximizable()) {
+          if (owner.isMaximized()) owner.unmaximize()
+          else owner.maximize()
+        }
+        return
+      }
+      if (process.platform !== 'darwin') return
       const preference = systemPreferences.getUserDefault('AppleActionOnDoubleClick', 'string')
       const action = titleAction(
         preference,

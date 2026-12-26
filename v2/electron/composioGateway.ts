@@ -1,13 +1,39 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { validProfile } from './connection'
-import { record, string } from '../src/shared/identity'
+import { errorText, record, string } from '../src/shared/identity'
+import { maskSecrets } from '../src/shared/maskSecrets'
+import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
 import type { ServiceRpc } from './mcpAccounts'
 import type { GatewayHttp } from './gatewayHttp'
 import { connection, sessionId, type Connection, type Project } from './composioApi'
 const field = 'dispatch-composio'
 const key = 'COMPOSIO_API_KEY'
 const name = 'composio'
-export const changed = 'Composio or its Bot access changed. Refresh and review the project again.'
+export const changed = 'Composio or its Bot access changed. Review the project and try again.'
+const gatewayError = 'Check the gateway connection and try again.'
+const keyRemains = 'The Composio key remains in Vault & keys.'
+const keyUnknown = 'The Composio key could not be checked. Check Vault & keys.'
+const differentKey = 'This Bot has a different project key. Review it in Vault & keys.'
+const limited = 'The gateway is limiting key checks. Try again in 30 seconds.'
+const limitedNote = limited + ' ' + keyRemains
+const unconfirmed = 'The gateway did not confirm the new Bot access.'
+const refusalCodes = new Set([4001, 4063, 4090])
+export type GrantKind = 'failed' | 'unconfirmed' | 'limited'
+export class GrantError extends Error {
+  constructor(message: string, readonly kind: GrantKind, readonly alsoLimited = false) { super(message) }
+}
+export function safeGrantError(error: unknown, secret: string | string[] = '', limit = 240) {
+  let text = error instanceof Error ? error.message : String(error)
+  for (const value of typeof secret === 'string' ? [secret] : secret)
+    if (value) text = text.replaceAll(value, '[redacted]')
+  text = errorText(Error(maskSecrets(text))).replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!text || /^[[{]/.test(text) || /\{\s*"/.test(text)) return gatewayError
+  return text.slice(0, limit)
+}
+const keyMask = (value: string) => {
+  const clean = value.replace(/[\x00-\x1f\x7f\x80-\x9f]/g, '')
+  return clean.length < 12 ? '***' : clean.slice(0, 4) + '...' + clean.slice(-4)
+}
 export type GatewayRecord = { identity: string; shared?: Connection; version?: number; profiles: string[] }
 export type Grant = {
   profile: string
@@ -24,11 +50,12 @@ export class ComposioGateway {
   token(v: unknown) {
     return createHmac('sha256', this.salt).update(JSON.stringify(v)).digest('hex')
   }
-  private async call(profile: string, method: string, params: Record<string, unknown>) {
+  private async call(profile: string, method: string, params: Record<string, unknown>, keepError = false) {
     const id = this.owner(profile)
     if (!id) throw Error(changed)
-    const result = await this.rpc(profile, method, params).catch(() => {
-      throw Error('Check the gateway connection and refresh Composio.')
+    const result = await this.rpc(profile, method, params).catch((error) => {
+      if (this.owner(profile) !== id) throw Error(changed)
+      throw keepError ? error : Error(gatewayError)
     })
     if (this.owner(profile) !== id) throw Error(changed)
     return record(result)
@@ -96,6 +123,18 @@ export class ComposioGateway {
           : 'on'
     return { profile, state, revision: this.token([profile, owner, session, row]) }
   }
+  private async confirmGrant(profile: string, session: string) {
+    const deadline = Date.now() + 1000
+    for (;;) {
+      try {
+        const grant = await this.grant(profile, session)
+        if (grant.state === 'on' || Date.now() >= deadline) return grant
+      } catch {
+        if (Date.now() >= deadline) return undefined
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 150))
+    }
+  }
   async access(g: GatewayRecord) {
     const grants: Grant[] = []
     for (let i = 0; i < g.profiles.length; i += 3) {
@@ -119,11 +158,11 @@ export class ComposioGateway {
       !['on', 'disabled'].includes((await this.grant(profile, g.shared.sessionId)).state)
     )
       throw Error(changed)
-    if (!(await this.keyPresent(profile)) || this.token(await this.gateway()) !== this.token(g))
+    if (!(await this.envState(profile)).present || this.token(await this.gateway()) !== this.token(g))
       throw Error(changed)
     return this.reveal(profile)
   }
-  private async keyPresent(profile: string) {
+  private async envState(profile: string) {
     const identity = this.owner(profile)
     if (!identity) throw Error(changed)
     const answer = await this.http({ profile, path: '/api/env', includeDefaultProfile: true })
@@ -134,7 +173,7 @@ export class ComposioGateway {
     if (key in answer && typeof field.is_set !== 'boolean') throw Error(changed)
     if (field.managed === true || field.read_only === true || field.channel_managed === true)
       throw Error('This Bot’s project key is managed by the host.')
-    return field.is_set === true
+    return { present: field.is_set === true, preview: typeof field.redacted_value === 'string' ? field.redacted_value : '' }
   }
   private async reveal(profile: string) {
     const identity = this.owner(profile)
@@ -145,6 +184,10 @@ export class ComposioGateway {
       includeDefaultProfile: true,
       method: 'POST',
       body: { key },
+    }).catch((error) => {
+      if (this.owner(profile) !== identity) throw Error(changed)
+      if ((error as { status?: unknown })?.status === 429) throw new GrantError(limitedNote, 'limited')
+      throw error
     })
     if (this.owner(profile) !== identity) throw Error(changed)
     return string(stored.value)
@@ -153,7 +196,7 @@ export class ComposioGateway {
   async replaceKey(project: Project, grant: Grant, previous: string) {
     const { profile } = grant
     if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
-    if (!(await this.keyPresent(profile)) || (await this.reveal(profile)) !== previous) throw Error(changed)
+    if (!(await this.envState(profile)).present || (await this.reveal(profile)) !== previous) throw Error(changed)
     const saved = await this.http({ profile, path: '/api/env', includeDefaultProfile: true, method: 'PUT',
       body: { key, value: project.key } })
     if (saved.ok === false || (await this.reveal(profile)) !== project.key)
@@ -174,58 +217,114 @@ export class ComposioGateway {
     )
       throw Error(changed)
     const request = { profile, path: '/api/env', includeDefaultProfile: true }
-    const env = async () => {
-      validate()
-      const present = await this.keyPresent(profile)
-      validate()
-      return present
-    }
+    const state = async () => { validate(); const info = await this.envState(profile); validate(); return info }
+    const env = async () => (await state()).present
     const set = await env()
-    if (on && set)
-      throw Error('This Bot already has a Composio key. Review it in Vault & keys before granting access.')
+    const off = async () => {
+      try { const fresh = await this.grant(profile, project.sessionId); return fresh.state === 'off' && fresh.revision === grant.revision } catch { return false }
+    }
+    const rollback = async (): Promise<string> => {
+      if (!(await off())) return keyRemains
+      try {
+        if (!(await env())) return ''
+        if ((await this.reveal(profile)) !== project.key) return differentKey
+      } catch (error) {
+        return error instanceof GrantError && error.kind === 'limited' ? limitedNote : keyUnknown
+      }
+      validate()
+      if (!(await off())) return keyRemains
+      try {
+        const reply = await this.http({ ...request, method: 'DELETE', body: { key } })
+        if (reply.ok !== false && !(await env())) return ''
+      } catch { /* Check below whether the key is still there. */ }
+      try {
+        return (await env()) ? keyRemains : ''
+      } catch {
+        return keyUnknown
+      }
+    }
     const erase = async () => {
       validate()
-      // The key may have been replaced outside this app. Never erase another project’s key.
-      if (!(await env()) || (await this.reveal(profile)) !== project.key)
-        throw Error('The server was removed. A different project key remains in Vault & keys.')
+      const removed = 'The server was removed. '
+      const foreign = removed + 'A different project key remains in Vault & keys.'
+      if (!(await env())) throw new GrantError(foreign, 'failed')
+      let stored: string
+      try {
+        stored = await this.reveal(profile)
+      } catch (error) {
+        if (error instanceof GrantError && error.kind === 'limited')
+          throw new GrantError(removed + 'The Composio key remains in Vault & keys. Try again in 30 seconds.', 'failed', true)
+        throw new GrantError(removed + 'The Composio key remains in Vault & keys.', 'failed')
+      }
+      if (stored !== project.key) throw new GrantError(foreign, 'failed')
       validate()
       const reply = await this.http({ ...request, method: 'DELETE', body: { key } })
-      if (reply.ok === false || (await env())) throw Error('Check the remaining project key in Vault & keys.')
+      if (reply.ok === false || (await env())) throw new GrantError('Check the remaining project key in Vault & keys.', 'failed')
     }
     if (on) {
-      const saved = await this.http({ ...request, method: 'PUT', body: { key, value: project.key } })
-      validate()
-      if (saved.ok === false || !(await env()) || (await this.reveal(profile)) !== project.key)
-        throw Error('The gateway did not save the project key.')
+      if (set) {
+        if ((await this.reveal(profile)) !== project.key)
+          throw new GrantError('This Bot already has a Composio key. Review it in Vault & keys before granting access.', 'failed')
+      } else {
+        const saved = await this.http({ ...request, method: 'PUT', body: { key, value: project.key } })
+        const after = await state()
+        if (saved.ok === false || !after.present)
+          throw new GrantError('The gateway did not save the project key.', 'failed')
+        // A preview can prove the key is not ours without a reveal; without a preview that check is a limit.
+        if (after.preview && !after.preview.includes(keyMask(project.key)))
+          throw new GrantError(differentKey, 'failed')
+      }
+      const live = await this.grant(profile, project.sessionId)
+      if (live.revision !== grant.revision) {
+        if (live.state === 'on') {
+          validate()
+          await this.call(profile, 'reload.mcp', { confirm: true }).catch(() => {})
+          return
+        }
+        throw new GrantError(changed + ' ' + keyRemains, 'failed')
+      }
+      let addError: GrantError | undefined
+      let refused = false
       try {
-        if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
         const result = await this.call(profile, 'mcp.servers.add', {
           profile,
           name,
           config: { url: project.url, headers: { 'x-api-key': '${COMPOSIO_API_KEY}' } },
-        })
-        if (result.ok !== true) throw Error(changed)
-      } catch {
-        const after = await this.grant(profile, project.sessionId).catch(() => undefined)
-        if (after?.state === 'off') await erase()
-        if (after?.state !== 'on')
-          throw Error(
-            'The grant was not confirmed. Check the Bot’s MCP servers and environment before retrying.',
-          )
+        }, true)
+        if (result.ok !== true)
+          addError = new GrantError(unconfirmed + ' ' + keyRemains, 'unconfirmed')
+      } catch (error) {
+        if (error instanceof GrantError) addError = error
+        else if (error instanceof JsonRpcGatewayError && typeof error.code === 'number' && refusalCodes.has(error.code)) {
+          refused = true
+          addError = new GrantError(safeGrantError(error, project.key), 'failed')
+        } else {
+          const reason = safeGrantError(error, project.key).replace(/[.。]+$/, '')
+          addError = new GrantError(reason + '. ' + unconfirmed + ' ' + keyRemains, 'unconfirmed')
+        }
       }
-    } else {
-      if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
-      if (set && (await this.reveal(profile)) !== project.key)
-        throw Error('This Bot has a different project key. Review it in Vault & keys.')
-      validate()
-      const result = await this.call(profile, 'mcp.servers.remove', { profile, name })
-      if (!result.removed) throw Error('The server removal was not confirmed. Check the Bot’s MCP servers.')
-      if ((await this.grant(profile, project.sessionId)).state !== 'off') throw Error(changed)
-      if (set) await erase()
+      const checked = await this.confirmGrant(profile, project.sessionId)
+      if (checked?.state === 'on') {
+        validate()
+        await this.call(profile, 'reload.mcp', { confirm: true }).catch(() => {})
+        return
+      }
+      if (!addError) throw new GrantError(unconfirmed + ' ' + keyRemains, 'unconfirmed')
+      if (!refused) throw addError
+      const note = await rollback()
+      const message = note ? addError.message.replace(/[.。]+$/, '') + '. ' + note : addError.message
+      throw new GrantError(message, 'failed', note === limitedNote)
     }
+    if ((await this.grant(profile, project.sessionId)).revision !== grant.revision) throw Error(changed)
+    if (set && (await this.reveal(profile)) !== project.key) throw new GrantError(differentKey, 'failed')
+    validate()
+    const result = await this.call(profile, 'mcp.servers.remove', { profile, name })
+    if (!result.removed) throw new GrantError('The server removal was not confirmed. Check the Bot’s MCP servers.' + (set ? ' ' + keyRemains : ''), 'unconfirmed')
+    if ((await this.grant(profile, project.sessionId)).state !== 'off') throw Error(changed)
+    if (set) await erase()
     validate()
     const after = await this.grant(profile, project.sessionId)
-    if (after.state !== (on ? 'on' : 'off')) throw Error('The gateway did not confirm the new Bot access.')
+    if (after.state !== 'off') throw new GrantError(unconfirmed, 'unconfirmed')
     await this.call(profile, 'reload.mcp', { confirm: true }).catch(() => {})
   }
 }

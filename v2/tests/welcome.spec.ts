@@ -349,7 +349,7 @@ test('guidance starts privately and keeps direct access to advanced sign-in', as
   await page.screenshot({ path: info.outputPath('advanced.png'), scale: 'css' })
   for (const name of [
     'Cloudflare Access',
-    ...(process.platform !== 'linux' ? ['Connect with SSH', 'Hermes Cloud'] : []),
+    ...(process.platform === 'linux' ? ['Connect with SSH'] : ['Connect with SSH', 'Hermes Cloud']),
   ]) {
     await button(page, name).press('Enter')
     await expect(page.getByRole('dialog', { name, exact: true })).toBeVisible()

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=HQ Bot
+GenericName=AI Agent Client
+Comment=Linux desktop client for Hermes Agent and OpenClaw
+Exec=hq-bot %U
+TryExec=hq-bot
+Icon=hq-bot
+Terminal=false
+Categories=Development;Utility;
+Keywords=ai;agent;assistant;hermes;openclaw;hq;
+StartupNotify=true
+StartupWMClass=com.hqbot.linux

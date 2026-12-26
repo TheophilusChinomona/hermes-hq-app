@@ -20,6 +20,7 @@ import { allowsRead } from '../src/shared/readOnly'
 import type { DesktopEvent, Ops, Question } from '../src/shared/types'
 import { JsonRpcRequestChannel, type JsonRpcTransport } from '../vendor/hermes/json-rpc-channel'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
+import { here } from './support/platform'
 
 // Only a Mac offers itself to a Bot elsewhere, and these run its shell.
 const test = process.platform === 'win32' ? nodeTest.skip : nodeTest
@@ -227,7 +228,7 @@ test('the chat drops the card without leaving a note, and its alert hides the co
   let thread = updateQuestion({ ...emptyThread('default'), sid }, cards()[0])
   if (event.kind !== 'request') throw Error('Expected a request')
   const notice = eventNotice(event, thread, { notifications: true, muted: [] } as never, 'Otto', '')
-  assert.equal(notice?.detail, 'A Bot wants to use this Mac')
+  assert.equal(notice?.detail, here('A Bot wants to use this Mac'))
   assert.ok(!JSON.stringify(notice).includes('private.txt'))
   thread = eventIn(thread, { kind: 'chat', profile: 'default', sid, type: 'request.cancel', payload: { id: cards()[0].id } })
   assert.deepEqual([thread.prompts, thread.rows], [[], []])
@@ -439,11 +440,11 @@ test('the question names the Bot and gateway, starts on Cancel and needs a windo
   const ask = (win: never, reply: number, name?: string, locale: 'en' | 'zh-Hans' | 'zh-Hant' = 'en') =>
     confirmDevice(win, (_win, options) => { shown.push(options); return reply }, { profile: 'otto', name, gateway: 'Studio\u202e' }, locale)
   assert.equal(ask(window(), 1, 'Front Desk'), true)
-  assert.equal(shown[0].message, 'Allow Front Desk (@otto) on Studio to use this Mac?')
+  assert.equal(shown[0].message, here('Allow Front Desk (@otto) on Studio to use this Mac?'))
   assert.match(shown[0].detail!, /run commands, read and change files/)
   assert.deepEqual([shown[0].buttons, shown[0].defaultId, shown[0].cancelId], [['Cancel', 'Allow'], 0, 0])
   assert.equal(ask(window(), 0, 'otto'), false)
-  assert.equal(shown[1].message, 'Allow @otto on Studio to use this Mac?')
+  assert.equal(shown[1].message, here('Allow @otto on Studio to use this Mac?'))
   for (const locale of ['zh-Hans', 'zh-Hant'] as const) ask(window(), 0, 'otto', locale)
   assert.ok(shown.slice(2).every((q) => q.message.includes('@otto') && q.message.includes('Studio') && !/Allow|Cancel/.test(JSON.stringify(q))))
   for (const win of [null, window({ isDestroyed: () => true }), window({ isVisible: () => false }), window({ isMinimized: () => true })])

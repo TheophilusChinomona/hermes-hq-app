@@ -64,7 +64,7 @@ const once = (entries: (NearbyClaw | undefined)[]) => [
   ...new Map(entries.flatMap((row) => (row ? [[row.host + ':' + row.port, row] as const] : []))).values(),
 ]
 export async function discoverOpenClaw(signal: AbortSignal) {
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' || process.platform === 'linux') {
     const found = await localServices(service + '.local', signal)
     signal.throwIfAborted()
     return once(found.map(({ name, fields }) => advertisedClaw(name, fields)))

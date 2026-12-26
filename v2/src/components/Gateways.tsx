@@ -1,4 +1,4 @@
-import { macOrWindows } from '../shared/computer'
+import { macOrWindows, thisComputer } from '../shared/computer'
 import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { windowHidden, onVisibilityChange, offVisibilityChange } from '../windowVisibility'
@@ -157,7 +157,10 @@ function GatewayRows({
       : undefined
   if (!list.value) return <Feedback {...list} />
   const identity =
-    account && [account.provider === 'nous' ? 'Nous' : account.provider, account.user].join(' · ')
+    account && [
+      account.provider === 'nous' ? 'Nous' : account.provider,
+      account.provider === 'OpenClaw' && account.user === 'This Mac' ? thisComputer(platform) : account.user,
+    ].join(' · ')
   return (
     <>
       {menu && (
@@ -757,18 +760,20 @@ export function Gateways({
               <p className="hint" role="status">
                 {opening !== undefined ? 'Opening gateway…' : 'Each gateway opens in its own HQ window.'}
               </p>
-              {macOrWindows(host?.platform) && (
+              {(macOrWindows(host?.platform) || host?.platform === 'linux') && (
                 <Section title={uiText('More ways to connect')}>
-                  <Row
-                    icon={Cloud}
-                    className={
-                      returnTo === 'cloud' ? 'gateway-description gateway-return' : 'gateway-description'
-                    }
-                    action={() => setEdit('cloud')}
-                    detail={uiText('Sign in with Nous to manage hosted agents and desktops.')}
-                  >
-                    Hermes Cloud
-                  </Row>
+                  {macOrWindows(host?.platform) && (
+                    <Row
+                      icon={Cloud}
+                      className={
+                        returnTo === 'cloud' ? 'gateway-description gateway-return' : 'gateway-description'
+                      }
+                      action={() => setEdit('cloud')}
+                      detail={uiText('Sign in with Nous to manage hosted agents and desktops.')}
+                    >
+                      Hermes Cloud
+                    </Row>
+                  )}
                   <Row
                     icon={KeyRound}
                     className={

@@ -653,7 +653,7 @@ const names: Record<string, string> = {
   'voice.voice_chat_mode': 'Voice chat mode',
   'security.redact_secrets': 'Redact secrets',
   'display.busy_input_mode': 'Messages while busy',
-  'display.prompt_suggestions': 'Suggest next message',
+  'display.prompt_suggestions': 'Make message suggestions',
   ...settingNames,
 }
 export const knownFields = Object.keys(names).map(key => ({ key, description: '' }))

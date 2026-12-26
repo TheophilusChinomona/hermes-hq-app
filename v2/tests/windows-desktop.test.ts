@@ -163,7 +163,7 @@ test('labels name this computer off the Mac', () => {
     ['請在「系統設定」中允許', '請在 Windows 設定中允許'],
   ]) {
     assert.equal(forThisComputer(mac, true), windows)
-    assert.equal(forThisComputer(mac, false), mac)
+    assert.equal(forThisComputer(mac, false, false), mac)
   }
   assert.equal(
     forThisComputer('Restores the theme. Keeps your Dock icon and pins.', true),

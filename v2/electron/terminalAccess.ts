@@ -2,10 +2,13 @@ import { say } from './dialogText'
 import { onThisComputer } from '../src/shared/computer'
 import {dialog,type BrowserWindow} from 'electron'
 import {approveDevice} from './deviceApproval'
+import {waitForFocus} from './focusWait'
 
 export function terminalAccess(host:()=>BrowserWindow|null,computer:()=>string,readOnly:()=>boolean){
+  const canUnlock = () => process.platform !== 'linux' || !!process.env.HQ_BOT_TEST_HOME
   return {
     computer,
+    canUnlock,
     foreground(){
       const win=host()
       return !!win&&!win.isDestroyed()&&win.isVisible()&&!win.isMinimized()&&win.isFocused()
@@ -22,12 +25,13 @@ export function terminalAccess(host:()=>BrowserWindow|null,computer:()=>string,r
       return dialog.showMessageBoxSync(win,{message,detail:say(detail),buttons:[say('Cancel'),say(button)],type:'warning',cancelId:0,defaultId:0,noLink:true})===1
     },
     async unlock(){
+      if (!canUnlock()) return
       await approveDevice('terminal')
       await this.settle()
     },
     // A system prompt may finish just before the app regains focus.
     async settle(){
-      for(let n=0;n<15 && !host()?.isFocused();n++)await new Promise(r=>setTimeout(r,40))
+      await waitForFocus(() => !!host()?.isFocused())
     }
   }
 }

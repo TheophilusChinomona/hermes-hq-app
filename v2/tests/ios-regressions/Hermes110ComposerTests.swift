@@ -165,7 +165,129 @@ private actor HeldAnswer {
         #expect(ReplyTarget(["author": "user", "excerpt": "x"]) == nil)
     }
 
-    // MARK: No typing suggestions
+    // MARK: Suggested next message
+
+    private func finish(_ chat: Chat, turn: String, suggesting text: String) {
+        chat.session.trackSuggestion(GatewayEvent(type: "message.start", sessionId: "rt-demo", seq: nil, payload: ["turn_id": .string(turn)]))
+        chat.session.trackSuggestion(GatewayEvent(type: "message.complete", sessionId: "rt-demo", seq: nil, payload: [:]))
+        chat.session.trackSuggestion(GatewayEvent(type: "prompt.suggestion", sessionId: "rt-demo", seq: nil,
+                                                  payload: ["turn_id": .string(turn), "text": .string(text)]))
+    }
+
+    @Test func suggestionBelongsToTheTurnThatJustFinished() {
+        var s = PromptSuggestion()
+        s.track("message.start", ["turn_id": "t1"])
+        s.track("prompt.suggestion", ["turn_id": "t1", "text": "Too early"])
+        #expect(s.offered == nil)
+        s.track("message.complete", [:])
+        s.track("prompt.suggestion", ["turn_id": "t0", "text": "Another turn"])
+        s.track("prompt.suggestion", ["turn_id": "t1", "text": "  "])
+        #expect(s.offered == nil)
+        s.track("prompt.suggestion", ["turn_id": "t1", "text": " Book it "])
+        #expect(s.offered == "Book it")
+        s.dismiss()
+        #expect(s.offered == nil)
+        s.track("message.start", ["turn_id": "t2"])
+        s.track("message.complete", [:])
+        #expect(s.offered == nil)
+        s.track("prompt.suggestion", ["turn_id": "t2", "text": "Now this"])
+        #expect(s.offered == "Now this")
+    }
+
+    @Test func suggestionHidesWhileAnythingWaitsOrTheChatMovedOn() async throws {
+        let chat = Chat(FakeGateway())
+        defer { chat.close() }
+        try #require(await chat.open())
+        func said(_ id: String, _ role: ChatMessage.Role, _ text: String, row: Int?) -> ChatMessage {
+            ChatMessage(id: id, role: role, parts: [.text(text)], rowId: row)
+        }
+        let asked = said("stored-row-7-user", .user, "Is it open?", row: 7)
+        chat.session.messages = [asked, said("local-reply", .assistant, "Yes, until six.", row: 8)]
+        finish(chat, turn: "t1", suggesting: "Book it")
+        #expect(chat.session.suggestedPrompt == "Book it")
+        chat.session.queuedMessages = [QueuedMessage(id: "q", text: "Wait")]
+        #expect(chat.session.suggestedPrompt == nil)
+        chat.session.queuedMessages = []
+        #expect(chat.session.suggestedPrompt == "Book it")
+        // A reload gives the same reply another id.
+        let stored = [asked, said("stored-row-8-assistant", .assistant, "Yes, until six.", row: 8)]
+        chat.session.messages = stored
+        #expect(chat.session.suggestedPrompt == "Book it")
+        // The same words, asked and answered again on another device.
+        chat.session.messages = stored + [said("stored-row-9-user", .user, "Is it open?", row: 9),
+                                          said("stored-row-10-assistant", .assistant, "Yes, until six.", row: 10)]
+        #expect(chat.session.suggestedPrompt == nil)
+        chat.session.messages = [asked]   // the reply was undone
+        #expect(chat.session.suggestedPrompt == nil)
+        #expect(chat.client.calls("prompt.submit").isEmpty)
+    }
+
+    @Test func suggestionsAreOffUntilTurnedOnAndFollowThePerson() {
+        let defaults = UserDefaults.standard
+        let before = defaults.object(forKey: SuggestMessagePreference.key)
+        defer { defaults.set(before, forKey: SuggestMessagePreference.key) }
+        defaults.removeObject(forKey: SuggestMessagePreference.key)
+        #expect(!SuggestMessagePreference.isEnabled)
+        #expect(SyncedSettingKeys.synced(SuggestMessagePreference.key, accountId: "demo", library: false) == SuggestMessagePreference.key)
+        #expect(SettingsSearch.appRows.contains { $0.target == .root(ChatSettingsRows.suggestMessage) })
+    }
+
+    @Test func theArrowFillsOnlyAnEmptyBox() {
+        let composer = ComposerView(frame: CGRect(x: 0, y: 0, width: 402, height: 60))
+        var offer: String? = "Run it again"
+        composer.suggestion.current = { offer }
+        composer.placeholder = "Message Otto"
+        composer.layoutIfNeeded()
+        #expect(composer.suggestion.offered == "Run it again")
+        composer.text = "x"
+        composer.layoutIfNeeded()
+        #expect(composer.suggestion.offered == nil)
+        #expect(!composer.suggestion.accept())
+        composer.text = "xy"
+        #expect(!composer.layer.needsLayout())   // a keystroke costs no layout
+        composer.text = ""
+        composer.layoutIfNeeded()
+        #expect(composer.suggestion.accept())
+        #expect(composer.text == "Run it again")
+        composer.text = ""
+        offer = nil
+        composer.layoutIfNeeded()
+        #expect(composer.suggestion.offered == nil)
+        #expect(!composer.suggestion.accept())
+    }
+
+    @Test func aLongSuggestionMakesANarrowBoxTallerUntilTypingStarts() throws {
+        let composer = ComposerView(frame: CGRect(x: 0, y: 0, width: 402, height: 60))
+        var offer: String?
+        composer.suggestion.current = { offer }
+        composer.micAvailable = true
+        composer.layoutIfNeeded()
+        let idle = composer.intrinsicContentSize.height
+        offer = "Compare the opening times of the reading room and the garden room for next weekend"
+        composer.setNeedsLayout()
+        composer.layoutIfNeeded()
+        let line = composer.textView.font?.lineHeight ?? 20
+        #expect(composer.intrinsicContentSize.height > idle + line * 0.5)
+        #expect(composer.intrinsicContentSize.height < idle + line * CGFloat(ComposerSuggestion.maxLines))
+        func label(in view: UIView) -> UILabel? {
+            if let found = view as? UILabel, found.text == offer { return found }
+            return view.subviews.lazy.compactMap { label(in: $0) }.first
+        }
+        let words = try #require(label(in: composer))
+        #expect(words.textRect(forBounds: words.bounds, limitedToNumberOfLines: ComposerSuggestion.maxLines).height > line * 2.5)
+        composer.text = "x"
+        composer.layoutIfNeeded()
+        #expect(abs(composer.intrinsicContentSize.height - idle) < 1)
+        composer.text = ""
+        composer.layoutIfNeeded()
+        #expect(composer.intrinsicContentSize.height > idle + line * 0.5)
+        offer = nil
+        composer.setNeedsLayout()
+        composer.layoutIfNeeded()
+        #expect(abs(composer.intrinsicContentSize.height - idle) < 1)
+    }
+
+    // MARK: No completion from past messages
 
     @Test func pastMessagesFromAnEarlierBuildAreDeleted() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "hq-past-\(UUID().uuidString)", directoryHint: .isDirectory)

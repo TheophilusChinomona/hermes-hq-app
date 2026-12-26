@@ -51,3 +51,11 @@ test('Windows sends a large Python helper over stdin', () => {
   assert.equal(windows.input, Buffer.byteLength(code) + '\n' + code + '{"a":1}')
   assert.deepEqual(pythonHelper('pass', ['root'], '{}', 'darwin'), { args: ['-I', '-c', 'pass', 'root'], input: '{}' })
 })
+
+test('Linux sends a large Python helper over stdin instead of one oversized argument', () => {
+  const code = '# é\n'.repeat(30000)
+  const linux = pythonHelper(code, ['root'], '{"a":1}', 'linux')
+  assert.ok(Buffer.byteLength(code) > 128 * 1024)
+  assert.ok(linux.args.every((arg) => Buffer.byteLength(arg) < 128 * 1024))
+  assert.equal(linux.input, Buffer.byteLength(code) + '\n' + code + '{"a":1}')
+})

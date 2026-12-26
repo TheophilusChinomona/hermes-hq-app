@@ -75,6 +75,44 @@ test('a count, a form field and an error inside an error read in Chinese', () =>
     assert.equal(errorWords(text, 'zh-Hans'), text)
 })
 
+test('Composio bulk and rate-limit reasons read in Chinese too', () => {
+  assert.equal(
+    errorWords(
+      'Bot access failed or could not be confirmed. @ivy failed: This Bot already has a Composio key. Review it in Vault & keys before granting access.; @bot02 failed: This Bot has a different project key. Review it in Vault & keys. (+2 more). Try again.',
+      'zh-Hans',
+    ),
+    'Bot 访问授权失败或无法确认。@ivy 失败: 此 Bot 已有 Composio 密钥。授予访问权限前，请在“保险库与密钥”中查看。 @bot02 失败: 此 Bot 使用另一个项目密钥。请在“保险库与密钥”中查看。 (+2 more)。请重试。',
+  )
+  assert.equal(
+    errorWords(
+      'The gateway failed. The gateway is limiting key checks. Try again in 30 seconds. The Composio key remains in Vault & keys.',
+      'zh-Hans',
+    ),
+    'The gateway failed。网关限制密钥检查。请在 30 秒后重试。Composio 密钥仍保留在“保险库与密钥”中。',
+  )
+  assert.equal(
+    errorWords(
+      'Bot access failed or could not be confirmed. @ivy failed: This Bot already has a Composio key. Review it in Vault & keys before granting access. Try again.',
+      'zh-Hans',
+    ),
+    'Bot 访问授权失败或无法确认。@ivy 失败: 此 Bot 已有 Composio 密钥。授予访问权限前，请在“保险库与密钥”中查看。请重试。',
+  )
+  assert.equal(
+    errorWords(
+      'Bot access failed or could not be confirmed. @plain could not be confirmed: raw failure; @other not attempted. Try again in 30 seconds to finish.',
+      'zh-Hant',
+    ),
+    'Bot 存取授權失敗或無法確認。@plain 無法確認: raw failure; @other 未嘗試。請在 30 秒後重試以完成。',
+  )
+  assert.equal(
+    errorWords(
+      'Bot access failed or could not be confirmed. @a, @b not attempted. Try again.',
+      'zh-Hans',
+    ),
+    'Bot 访问授权失败或无法确认。@a, @b 未尝试。请重试。',
+  )
+})
+
 test('a main process message about this device says computer on Windows and Linux', () => {
   assert.equal(errorWords('This Mac is read-only.', 'en', 'darwin'), 'This Mac is read-only.')
   assert.equal(errorWords('This Mac is read-only.', 'en', 'win32'), 'This computer is read-only.')

@@ -72,6 +72,7 @@ import { QueueRows } from './QueueRows'
 import { DismissQuestion } from './QuestionDismissal'
 import { anchor, Button, Dialog, Feedback, Menu, menuGroups, Spinner, type MenuPoint } from './ui'
 import './linkedChat.css'
+import { computerWords } from '../computerText'
 
 export function LinkedChat() {
   const target = useHQ((s) => s.linkedTarget)
@@ -1309,7 +1310,7 @@ function LinkedQuestion({
               disabled={busy}
               onClick={() => void act({ action: 'protected', ticket })}
             >
-              {type === 'sudo' ? 'Enter administrator password on Mac…' : 'Enter securely on Mac…'}
+              {computerWords(type === 'sudo' ? 'Enter administrator password on Mac…' : 'Enter securely on Mac…')}
             </button>
             <button
               className="link"

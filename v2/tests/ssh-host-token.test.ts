@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -69,7 +69,8 @@ async function rig(t: TestContext, options: { mode: Mode; sftp?: boolean; exec?:
         if (options.exec === false) return void reject()
         state.commands++
         const channel = acceptExec()
-        const child = spawn('/bin/zsh', ['-f', '-c', info.command], { env: { PATH: '/usr/bin:/bin', HOME: home, ...state.env } })
+        const shell = existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/sh'
+        const child = spawn(shell, ['-f', '-c', info.command], { env: { PATH: '/usr/bin:/bin', HOME: home, ...state.env } })
         child.stdout.on('data', (data) => channel.write(data))
         child.on('close', (code) => {
           channel.exit(code ?? 1)

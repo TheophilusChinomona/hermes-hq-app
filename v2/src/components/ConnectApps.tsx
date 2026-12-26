@@ -291,8 +291,9 @@ function Apps({ bot, picker }: { bot: Bot; picker: ReactNode }) {
         {!place && picker}
         {!place && <Button plain icon={RefreshCw} data-page-refresh label={uiText('Refresh apps')} size={16} onClick={data.refresh} />}
       </div>
-      {place?.page === 'key' || (place?.page === 'setup' && selected?.setup) ? (
+      {place?.page === 'key' || (place?.page === 'setup' && selected) ? (
         <Setup key={place.page} bot={bot} app={place.page === 'setup' ? selected : undefined} project={data.project}
+          refresh={data.refresh}
           ready={(app) => {
             data.refresh()
             if (!app) return back()
@@ -658,10 +659,11 @@ function ComposioDetails({ bot, app, data, fresh, locked, waiting, report }: Pag
 
 /* The only place that asks for a Composio key. Everything after it uses the project the
    main process reports, so a key supplied another way can replace this page later. */
-function Setup({ bot, app, project, ready }: {
+function Setup({ bot, app, project, refresh, ready }: {
   bot: Bot
   app?: AppEntry
   project?: Project
+  refresh: () => void
   ready: (app?: AppEntry) => void
 }) {
   const bots = useGatewayBots()
@@ -674,6 +676,7 @@ function Setup({ bot, app, project, ready }: {
   const [all, include] = useState(!!project?.all)
   const [step, say] = useState('')
   const [error, fail] = useState('')
+  let submitted: Record<string, boolean> = {}
   const granted = (id: string) => using.some((g) => g.profile === id)
   const on = (id: string) => all || (picked[id] ?? (granted(id) || (!using.length && id === bot.id)))
   const link = (url: string) => void window.hq.call('external', { url }).catch((e) => fail(errorText(e)))
@@ -684,22 +687,25 @@ function Setup({ bot, app, project, ready }: {
     say(uiText('Checking your key…'))
     try {
       const { state: now } = await composio({ action: 'status' })
-      if (!now) throw Error('Refresh Connect Apps and try again.')
+      if (!now) throw Error('Try again.')
       await composio({ action: 'setup', revision: now.revision, label: now.label || 'Composio', ...(source ? { profile: source } : { key }) })
-      if (input.current) input.current.value = ''
-      enter(false)
       if (app) {
         say(uiText('Setting up your Bots…'))
         const { state: next } = await composio({ action: 'status' })
         const grants = next?.grants.filter((g) => bots.some((b) => b.id === g.profile)) ?? []
         const changes = Object.fromEntries(grants.flatMap((g) => g.state === 'off' && on(g.profile) ? [[g.profile, true]] : []))
+        submitted = changes
         if (next && (Object.keys(changes).length || all !== next.all))
           await composio({ action: 'access', revision: next.revision, changes, all })
       }
+      if (input.current) input.current.value = ''
+      enter(false)
       ready(app)
     } catch (e) {
       fail(errorText(e))
       say('')
+      choose((old) => ({ ...old, ...submitted }))
+      refresh()
     }
   }
   const name = app?.name ?? ''

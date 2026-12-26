@@ -9,8 +9,12 @@ export const onThisComputer = (text: string, platform?: string) =>
     : text
         .replace(/\bthe Mac app\b/g, 'the desktop app')
         .replace(/\b(this|the|your|my) Mac\b/gi, '$1 computer')
+        .replace(/\bon Mac…/g, 'on this computer…')
+        .replace(' in macOS Keychain Access', ' on this computer')
+        .replace('On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.', 'Check your firewall, network or VPN.')
 /** The keys that copy a part of the screen. */
-export const copyScreenKeys = (platform?: string) => (platform === 'win32' ? 'Windows+Shift+S' : '⌃⇧⌘4')
+export const copyScreenKeys = (platform?: string) => 
+  platform === 'win32' ? 'Windows+Shift+S' : platform === 'linux' ? 'Print Screen' : '⌃⇧⌘4'
 const keyNames: [string, string][] = [['⌘', 'Ctrl'], ['⌃', 'Alt'], ['⌥', 'Alt'], ['⇧', 'Shift']]
 /** Mac shortcuts inside a label, in the keys this computer has. Control with Command is Alt with Ctrl, as in the menus. */
 export const keysHere = (text: string, platform?: string) =>

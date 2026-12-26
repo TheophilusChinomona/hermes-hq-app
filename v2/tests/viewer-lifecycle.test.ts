@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import './support/closeEvent'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { syncBuiltinESMExports } from 'node:module'

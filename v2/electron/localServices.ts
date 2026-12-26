@@ -1,8 +1,11 @@
 import { createSocket, type Socket } from 'node:dgram'
 import { networkInterfaces } from 'node:os'
 
-// The Mac asks its own dns-sd. Windows has no such command, so this asks the network itself, from an ordinary port:
-// answers come straight back to it, and Windows lets those through without a firewall question.
+// The Mac asks its own dns-sd. Windows and Linux have no such command, so this
+// asks the network itself. On Windows an ordinary port keeps the Windows
+// firewall from asking a question; answers come straight back to it. On Linux
+// Avahi only answers mDNS queries sent from port 5353 with TTL 255, bound to
+// the wildcard address with address reuse, so Linux uses that path.
 const pointer = 12
 const text = 16
 type Label = string[]
@@ -74,15 +77,95 @@ function interfaces() {
 
 /** Every service of this kind that answers in time, with the details it publishes about itself. */
 export async function localServices(
-  service: string, signal: AbortSignal, wait = 2600, to = group, from = interfaces(),
+  service: string, signal: AbortSignal, wait = 2600, to = group, from = interfaces(), linuxBindPort = 5353,
 ): Promise<{ name: string; fields: Record<string, string> }[]> {
   const kind = service.split('.')
   const found = new Map<string, { name: string; fields?: Record<string, string> }>()
   const sockets: Socket[] = []
   const timers: NodeJS.Timeout[] = []
-  const ask = (socket: Socket, packet: Buffer) => socket.send(packet, to.port, to.address, () => {})
-  try {
-    for (const address of from.slice(0, 16)) {
+  const send = (socket: Socket, packet: Buffer) => socket.send(packet, to.port, to.address, () => {})
+  const linux = process.platform === 'linux'
+  const addresses = from.slice(0, 16)
+  let discover = (_packet: Buffer) => {}
+  let rejectBind: (error: Error) => void = () => {}
+  const bindFailure = new Promise<never>((_, reject) => {
+    rejectBind = reject
+  })
+
+  if (linux) {
+    const socket = createSocket({ type: 'udp4', reuseAddr: true })
+    sockets.push(socket)
+    let bound = false
+    socket.on('error', (error) => {
+      if (bound) return
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') return rejectBind(error)
+      const busy = new Error(
+        `Could not search for nearby gateways: UDP port ${linuxBindPort} is already in use. ` +
+          'Close the app using it and try again.',
+        { cause: error },
+      ) as NodeJS.ErrnoException
+      busy.code = 'EADDRINUSE'
+      rejectBind(busy)
+    })
+    socket.on('message', (packet) => {
+      try {
+        const all = answers(packet)
+        for (const answer of all)
+          if (answer.type === pointer && same(answer.name, kind)) {
+            const { name } = readName(packet, answer.at)
+            const label = name[0]
+            if (!same(name.slice(1), kind) || !label || found.has(label) || found.size >= 12) continue
+            if (label.length > 100 || /[\x00-\x1f\x7f]/.test(label)) continue
+            found.set(label, { name: label })
+            if (!all.some((other) => other.type === text && same(other.name, name)))
+              discover(question(name, text))
+          }
+        for (const answer of all) {
+          const row = answer.type === text && same(answer.name.slice(1), kind) && found.get(answer.name[0])
+          if (row) row.fields = fields(packet, answer)
+        }
+      } catch { /* Not an answer this can read. */ }
+    })
+    // Send once per interface, one after another: changing the multicast
+    // interface while an earlier send is still queued can send both out of the
+    // last interface. Fall back to the default route for loopback and unusual
+    // interfaces.
+    let sending: Promise<void> = Promise.resolve()
+    discover = (packet) => {
+      sending = sending.then(
+        () =>
+          new Promise<void>((resolve) => {
+            const queue = [...addresses]
+            let sent = false
+            const next = () => {
+              const address = queue.shift()
+              if (!address) {
+                if (!sent) try { send(socket, packet) } catch { /* It never opened. */ }
+                return resolve()
+              }
+              try {
+                socket.setMulticastInterface(address)
+                sent = true
+                socket.send(packet, to.port, to.address, () => next())
+              } catch {
+                next()
+              }
+            }
+            next()
+          }),
+      )
+    }
+    socket.bind(linuxBindPort, () => {
+      bound = true
+      try { socket.setMulticastTTL(255) } catch { /* Not supported here. */ }
+      for (const address of addresses) {
+        try { socket.addMembership(group.address, address) } catch { /* It is gone again. */ }
+      }
+      discover(question(kind, pointer))
+    })
+    timers.push(setTimeout(() => discover(question(kind, pointer)), wait / 3))
+  } else {
+    for (const address of addresses) {
       const socket = createSocket('udp4')
       sockets.push(socket)
       socket.on('error', () => {}) // An adapter that is off, or a virtual one.
@@ -96,7 +179,7 @@ export async function localServices(
               if (!same(name.slice(1), kind) || !label || found.has(label) || found.size >= 12) continue
               if (label.length > 100 || /[\x00-\x1f\x7f]/.test(label)) continue
               found.set(label, { name: label })
-              if (!all.some((other) => other.type === text && same(other.name, name))) ask(socket, question(name, text))
+              if (!all.some((other) => other.type === text && same(other.name, name))) send(socket, question(name, text))
             }
           for (const answer of all) {
             const row = answer.type === text && same(answer.name.slice(1), kind) && found.get(answer.name[0])
@@ -106,17 +189,22 @@ export async function localServices(
       })
       socket.bind(0, address, () => {
         try { socket.setMulticastInterface(address) } catch { /* It is gone again. */ }
-        ask(socket, question(kind, pointer))
+        send(socket, question(kind, pointer))
       })
       timers.push(setTimeout(() => {
-        try { ask(socket, question(kind, pointer)) } catch { /* It never opened. */ }
+        try { send(socket, question(kind, pointer)) } catch { /* It never opened. */ }
       }, wait / 3))
     }
-    await new Promise<void>((resolve) => {
-      if (signal.aborted) return resolve()
-      signal.addEventListener('abort', () => resolve(), { once: true })
-      timers.push(setTimeout(resolve, wait))
-    })
+  }
+  try {
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve()
+        signal.addEventListener('abort', () => resolve(), { once: true })
+        timers.push(setTimeout(resolve, wait))
+      }),
+      bindFailure,
+    ])
     return [...found.values()].flatMap((row) => (row.fields ? [{ name: row.name, fields: row.fields }] : []))
   } finally {
     timers.forEach(clearTimeout)

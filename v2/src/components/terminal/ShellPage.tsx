@@ -60,6 +60,7 @@ export function ShellPage() {
   const addOnBot = useHQ((s) => s.bots.find((b) => b.id === 'default' && !b.members)?.id)
   const [asked, updateAsked] = useState(false)
   const restricted = useHQ((s) => s.host?.readOnly)
+  const deviceUnlock = useHQ((s) => s.host?.platform !== 'linux')
   const tab = current?.tabs.find((t) => t.key === current.selected)
   const key = tab?.key ?? ''
   const phase = status[key]?.phase
@@ -711,15 +712,17 @@ export function ShellPage() {
                     ))}
                   </select>
                 </label>
-                <div className="shell-lock">
-                  {uiText('Require device unlock')}
-                  <Toggle
-                    label={uiText('Require device unlock')}
-                    disabled={pending}
-                    on={current.requireUnlock}
-                    change={(enabled) => void run({ action: 'lock', enabled })}
-                  />
-                </div>
+                {deviceUnlock && (
+                  <div className="shell-lock">
+                    {uiText('Require device unlock')}
+                    <Toggle
+                      label={uiText('Require device unlock')}
+                      disabled={pending}
+                      on={current.requireUnlock}
+                      change={(enabled) => void run({ action: 'lock', enabled })}
+                    />
+                  </div>
+                )}
                 <div className="shell-buttons">
                   <button
                     className="secondary"

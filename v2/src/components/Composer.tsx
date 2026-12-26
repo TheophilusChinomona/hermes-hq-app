@@ -111,6 +111,7 @@ import { draftRevision, suggestionScope } from '../composerSuggestions'
 import { useGatewayScope } from './sessionDirectory'
 import { gatewayScope } from '../sessionReads'
 import { errorText } from '../shared/identity'
+import { usePromptSuggestion } from './PromptSuggestion'
 import { SelectionQuoteBar, type SelectedQuote } from './SelectionQuoteBar'
 import { appendSelectionQuote } from '../shared/selectionQuotes'
 
@@ -256,6 +257,7 @@ export function Composer({
     revision,
   )
   const mentions = useMentions(t, bot, key, hermes && !blocked && !slash, input, cursor, move, revision)
+  const suggestion = usePromptSuggestion(key, input, privateChat && !starting && !blocked && !waiting.some((q) => q.key === key))
   const model = starting && headerModel(bot, t)
   const modelLabel = model
     ? alias(prefs.providerPrefs, t.modelOverride?.provider || t.provider || bot.provider, model.id) ||
@@ -1117,6 +1119,7 @@ export function Composer({
               id={chatKey ? 'reply-composer' : 'composer'}
               aria-label={chatKey ? uiText('Reply in thread') : uiText('Prompt')}
               {...(mentions.visible ? mentions.aria : claw ? catalog.aria : completions.aria)}
+              {...suggestion.field}
               rows={1}
               ref={input}
               placeholder={
@@ -1167,6 +1170,7 @@ export function Composer({
                 if (e.nativeEvent.isComposing) return
                 if (mentions.keyDown(e)) return
                 if (!mentions.visible && (claw ? catalog.keyDown(e) : completions.keyDown(e))) return
+                if (suggestion.keyDown(e)) return
                 if (e.key === 'Escape' && t.quoted && canEditDraft(get().host, get().threads[key])) {
                   update(key, { quoted: undefined })
                   e.stopPropagation()
@@ -1185,6 +1189,7 @@ export function Composer({
               }}
             />
           )}
+          {suggestion.view}
           {starting && !listening && !transcribing && (
             <>
               {privateChat && !prefs.hideSessionProjects && <SessionProject thread={t} />}

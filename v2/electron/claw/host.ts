@@ -8,7 +8,8 @@ import { ClawWindows } from './windows'
 import { validExternalUrl } from './isolation'
 import { browserLink } from './browserImages'
 import { openClawDeviceId, type OpenClawCredentials } from '../openClawTransport'
-import { approveDevice } from '../deviceApproval'
+import { approveDevice, clawApprovalScope } from '../deviceApproval'
+import { waitForFocus } from '../focusWait'
 import type { HostOps } from './page'
 
 // Device grants stay out of the app's renderer, logs and navigation history.
@@ -18,11 +19,19 @@ export function clawHost(
   account: () => { base: string; device: OpenClawCredentials; access?: AccessToken },
 ): HostOps & { serve: (url: string) => Response | undefined } {
   const windows = new ClawWindows(account)
+  const usable = (win: BrowserWindow | null): win is BrowserWindow =>
+    !!win && !win.isDestroyed() && win.isVisible() && win.isFocused()
   const current = () => {
     const win = owner()
-    if (!win || win.isDestroyed() || !win.isVisible() || !win.isFocused())
-      throw Error('Return to this gateway window to continue.')
+    if (!usable(win)) throw Error('Return to this gateway window to continue.')
     return win
+  }
+  const approveOnLinux = async (scope?: 'reveal' | 'pairing') => {
+    const win = owner()
+    await approveDevice(clawApprovalScope(scope))
+    if (!win || win.isDestroyed()) throw Error('Return to this gateway window to continue.')
+    if (!(await waitForFocus(() => usable(win) && owner() === win)))
+      throw Error('Return to this gateway window to continue.')
   }
   return {
     deviceId: () => openClawDeviceId(account().device),
@@ -147,7 +156,10 @@ export function clawHost(
       })
       return result.response === 1 && current() === win
     },
-    approve: () => approveDevice('gatewayEdit'),
+    approve: (scope) => {
+      if (process.platform !== 'linux') return approveDevice('gatewayEdit')
+      return approveOnLinux(scope)
+    },
     async reveal(title, detail, qr, command) {
       const win = current()
       const controller = new AbortController()

@@ -1,6 +1,11 @@
 import { viewerVisibility } from './viewerVisibility'
 import type { ScreenPacket } from '../shared/types'
 
+function closeEvent(): CloseEvent {
+  if (typeof CloseEvent === 'function') return new CloseEvent('close', { code: 1000, wasClean: true })
+  return Object.assign(new Event('close'), { code: 1000, wasClean: true, reason: '' }) as unknown as CloseEvent
+}
+
 // noVNC accepts a WebSocket-compatible data channel. IPC keeps the display
 // grant in Electron and lets the chat renderer retain connect-src 'none'.
 export class DisplayChannel {
@@ -74,6 +79,6 @@ export class DisplayChannel {
     this.stopWatching?.()
     if (this.transport) this.transport.close()
     else void window.hq.call('screenClose', { id: this.id }).catch(() => {})
-    queueMicrotask(() => this.onclose(new CloseEvent('close', { code: 1000, wasClean: true })))
+    queueMicrotask(() => this.onclose(closeEvent()))
   }
 }

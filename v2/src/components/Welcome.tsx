@@ -502,14 +502,16 @@ export function Welcome() {
                   </div>
                   {advanced && (
                     <div className="welcome-choices welcome-advanced">
-                      {macOrWindows(host?.platform) && (
+                      {(macOrWindows(host?.platform) || host?.platform === 'linux') && (
                         <>
-                          <Choice
-                            icon={Cloud}
-                            title="Hermes Cloud"
-                            detail={uiText("Open or create a hosted Bot with Nous.")}
-                            action={() => set({ gatewayOpen: 'cloud' })}
-                          />
+                          {macOrWindows(host?.platform) && (
+                            <Choice
+                              icon={Cloud}
+                              title="Hermes Cloud"
+                              detail={uiText("Open or create a hosted Bot with Nous.")}
+                              action={() => set({ gatewayOpen: 'cloud' })}
+                            />
+                          )}
                           <Choice
                             icon={KeyRound}
                             title={uiText("Connect with SSH")}

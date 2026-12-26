@@ -1589,7 +1589,7 @@ button.working-indicator:hover,
 :root[data-bubble='outline'] .transcript .bubble { outline: 1px solid var(--muted); outline-offset: -1px; }
 :root[data-chat-size='large'] .chat { --type-message: var(--type-heading); --type-message-compact: var(--type-subheading); }
 :root[data-chat-size='larger'] .chat { --type-message: var(--type-title); --type-message-compact: var(--type-heading); }
-:root:is([data-chat-size='large'],[data-chat-size='larger']) .chat :is(.bubble,.compose-bar textarea) { line-height: 1.5; }
+:root:is([data-chat-size='large'],[data-chat-size='larger']) .chat :is(.bubble,.compose-bar textarea,.prompt-suggestion) { line-height: 1.5; }
 :root[data-chat-density='compact'] .transcript .bubble { padding-block: 4px; min-height: 30px; }
 :root[data-chat-density='relaxed'] .transcript .bubble { padding-block: 11px; }
 :root[data-composer='soft'] .composer { --radius-composer: var(--radius-field); }

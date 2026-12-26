@@ -4,6 +4,8 @@ import { BookOpen, X } from 'lucide-react'
 import scene from '../../assets/hq-dawn.svg'
 import guide from '../shared/hq2Guide.json'
 import { get, modal, toast, useHQ } from '../store'
+import { computerWords } from '../computerText'
+import { keysHere } from '../shared/computer'
 import { Button, Dialog, Row, Section } from './ui'
 import './hq2Guide.css'
 
@@ -115,7 +117,7 @@ export function HQ2Guide({ close = () => modal() }: { close?: () => void }) {
             mac || text ? (
               <section key={label}>
                 <h3>{label}</h3>
-                <p>{mac ?? text}</p>
+                <p>{keysHere(computerWords(mac ?? text ?? ''), get().host?.platform)}</p>
               </section>
             ) : null,
           )

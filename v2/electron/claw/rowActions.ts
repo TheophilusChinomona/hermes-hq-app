@@ -112,7 +112,7 @@ export async function clawSession(
   const { op } = control
   op.validate?.(values)
   // Compact, Reset and Delete ask for Touch ID, as they do in Session workspace.
-  if (typeof op.sensitive === 'function' ? op.sensitive(values) : op.sensitive) await p.host.approve()
+  if (typeof op.sensitive === 'function' ? op.sensitive(values) : op.sensitive) await p.host.approve(op.approval)
   const done = await op.complete(values)
   const said = typeof done === 'string' ? done : done.notice
   // Nothing-to-do and still-working answers keep their reason.

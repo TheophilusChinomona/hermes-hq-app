@@ -178,7 +178,7 @@ const explanations: Record<string, string> = {
   toolsets: 'Groups of tools, like web search, files and the terminal, that this Bot can use.',
   'display.show_reasoning': 'Show reasoning where the selected model and client support it.',
   'display.prompt_suggestions':
-    'Other Hermes apps show this after a reply. HQ does not. Each suggestion uses an extra model request.',
+    'Hermes guesses what you might say next after a reply. HQ shows it when Suggest next message is on in Typing & shortcuts. Each guess uses an extra model request, even when HQ hides it.',
   'approvals.mode': 'Manual asks for approval. Smart uses the configured reviewer. Off skips prompts.',
   'approvals.timeout': 'Seconds to wait for approval.',
   'approvals.shared_chat_always':

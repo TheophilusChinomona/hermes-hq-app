@@ -3,7 +3,11 @@ import { test } from 'node:test'
 import { Composio } from '../electron/composio'
 import { ComposioApi, sessionId, serviceLink, type Project } from '../electron/composioApi'
 import { ComposioGateway } from '../electron/composioGateway'
+import { GatewayHttpError } from '../electron/gatewayHttp'
+import { JsonRpcGatewayError } from '../vendor/hermes/json-rpc-channel'
 import { allowsRead } from '../src/shared/readOnly'
+import { errorText } from '../src/shared/identity'
+import { errorWords } from '../src/shared/errorWords'
 import { filterApps, suggestions } from '../src/components/composioCatalog'
 const secret = 'EXAMPLE_ONLY_COMPOSIO'
 const url = 'https://backend.composio.dev/tool_router/v3/trs_one/mcp'
@@ -66,18 +70,47 @@ test('Composio combines connection filters with alphabetical order without chang
   assert.deepEqual(filterApps(apps, 'All apps', '', ''), apps)
 })
 
+async function failure(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise
+  } catch (error) {
+    return error as Error
+  }
+  throw Error('Expected the request to fail.')
+}
 function example(catalog?: (query: URLSearchParams) => Response) {
   const data = {
     value: undefined as Project | undefined,
     record: null as unknown,
     version: 0,
     managed: false,
-    failed: false,
     all: ['default', 'ivy'],
     approve: 0,
+    addCalls: [] as string[],
+    puts: [] as string[],
+    deletes: [] as string[],
+    revealAttempts: [] as string[],
+    reveals: [] as string[],
+    revealsByProfile: new Map<string, number>(),
+    revealTimes: [] as number[],
+    revealLimit: 5,
+    revealWindowMs: 30000,
+    now: Date.now(),
+    failAdds: new Map<string, JsonRpcGatewayError>(),
+    addErrors: new Map<string, unknown>(),
+    lagAdds: new Map<string, number>(),
+    neverAdd: new Set<string>(),
+    failErase: new Set<string>(),
+    slowAdds: new Map<string, number>(),
+    listDelays: new Map<string, number>(),
+    concurrent: new Set<string>(),
+    wrongPut: new Map<string, string>(),
+    landOnPut: new Set<string>(),
+    onReveal: undefined as ((profile: string) => void) | undefined,
   }
   const env = new Map<string, string>(),
     servers = new Map<string, Record<string, unknown>>(),
+    pending = new Map<string, Record<string, unknown>>(),
     calls: string[] = []
   const gateway = new ComposioGateway(
     async (profile, method, q) => {
@@ -100,12 +133,38 @@ function example(catalog?: (query: URLSearchParams) => Response) {
         data.version++
         return { applied: { ui_meta: true } }
       }
-      if (method === 'mcp.servers.list')
+      if (method === 'mcp.servers.list') {
+        if (data.listDelays.has(profile) && servers.has(profile))
+          await new Promise((resolve) => setTimeout(resolve, data.listDelays.get(profile)))
+        if (data.lagAdds.has(profile) && pending.has(profile)) {
+          const left = data.lagAdds.get(profile)!
+          if (left > 0) {
+            data.lagAdds.set(profile, left - 1)
+            return { servers: [] }
+          }
+          servers.set(profile, pending.get(profile)!)
+          pending.delete(profile)
+        }
+        if (data.neverAdd.has(profile) && pending.has(profile)) return { servers: [] }
         return { servers: servers.has(profile) ? [servers.get(profile)] : [] }
+      }
       if (method === 'mcp.servers.add') {
         assert.deepEqual(q.config, { url, headers: { 'x-api-key': '${COMPOSIO_API_KEY}' } })
-        if (data.failed) return { ok: false }
-        servers.set(profile, { name: 'composio', url, enabled: true, source: 'config' })
+        data.addCalls.push(profile)
+        const delay = data.slowAdds.get(profile)
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay))
+        if (data.addErrors.has(profile)) throw data.addErrors.get(profile)
+        const refused = data.failAdds.get(profile)
+        const row = { name: 'composio', url, enabled: true, source: 'config' }
+        if (refused) {
+          if (data.concurrent.has(profile)) servers.set(profile, row)
+          throw refused
+        }
+        if (data.lagAdds.has(profile) || data.neverAdd.has(profile)) pending.set(profile, row)
+        else {
+          pending.delete(profile)
+          servers.set(profile, row)
+        }
         return { ok: true }
       }
       if (method === 'mcp.servers.remove') {
@@ -117,15 +176,37 @@ function example(catalog?: (query: URLSearchParams) => Response) {
     },
     async (q) => {
       if (q.method === 'PUT') {
-        env.set(q.profile, (q.body as { value: string }).value)
+        data.puts.push(q.profile)
+        env.set(q.profile, data.wrongPut.get(q.profile) ?? (q.body as { value: string }).value)
+        if (data.landOnPut.has(q.profile)) servers.set(q.profile, { name: 'composio', url, enabled: true, source: 'config' })
         return { ok: true }
       }
       if (q.method === 'DELETE') {
+        data.deletes.push(q.profile)
+        if (data.failErase.has(q.profile)) return { ok: false }
         env.delete(q.profile)
         return { ok: true }
       }
-      if (q.path === '/api/env/reveal') return { value: env.get(q.profile) }
-      return { COMPOSIO_API_KEY: { is_set: env.has(q.profile), channel_managed: data.managed } }
+      if (q.path === '/api/env/reveal') {
+        data.revealAttempts.push(q.profile)
+        data.revealsByProfile.set(q.profile, (data.revealsByProfile.get(q.profile) ?? 0) + 1)
+        data.revealTimes = data.revealTimes.filter((t) => t > data.now - data.revealWindowMs)
+        if (data.revealTimes.length >= data.revealLimit)
+          throw new GatewayHttpError(429, 'Too many reveal requests. Try again shortly.')
+        data.revealTimes.push(data.now)
+        data.reveals.push(q.profile)
+        data.onReveal?.(q.profile)
+        return { value: env.get(q.profile) }
+      }
+      const value = env.get(q.profile) ?? ''
+      const mask = value.length < 12 ? '***' : value.slice(0, 4) + '...' + value.slice(-4)
+      return {
+        COMPOSIO_API_KEY: {
+          is_set: env.has(q.profile),
+          channel_managed: data.managed,
+          ...(env.has(q.profile) ? { redacted_value: '«redacted:' + mask + '»' } : {}),
+        },
+      }
     },
     (id) => id,
   )
@@ -171,8 +252,9 @@ function example(catalog?: (query: URLSearchParams) => Response) {
   }
   const access = async (changes: Record<string, boolean>, all = false) =>
     service.run({ action: 'access', revision: (await state()).revision, changes, all })
-  return { calls, servers, env, connect, state, access, data, service }
+  return { calls, servers, env, pending, connect, state, access, data, service, api }
 }
+
 test('Composio scans in bounded batches and preserves query and connection scope on every page', async () => {
   const visited: string[] = []
   const { connect, service } = example((q) => {
@@ -238,10 +320,15 @@ test('unchanged owner and grant revisions are required, unrelated keys stay unto
   await assert.rejects(access({ ivy: true }), /already/)
   assert.equal(env.get('ivy'), 'another')
   env.clear()
-  data.failed = true
-  await assert.rejects(access({ ivy: true }), /not confirmed/)
+  data.failAdds.set(
+    'ivy',
+    new JsonRpcGatewayError("server 'composio' rejected: suspicious command/args configuration", {
+      code: 4001,
+    }),
+  )
+  await assert.rejects(access({ ivy: true }), /rejected: suspicious/)
   assert.equal(env.size, 0)
-  data.failed = false
+  data.failAdds.delete('ivy')
   await access({ ivy: true })
   env.set('ivy', 'replaced')
   await assert.rejects(access({ ivy: false }), /different project/)
@@ -275,6 +362,400 @@ test('malformed revisions and host-managed keys block Composio changes', async (
   await assert.rejects(access({ ivy: true }), /managed/)
   assert.equal(env.size, 0)
   assert.ok(!calls.includes('mcp.servers.add'))
+})
+
+test('bulk grants show each Bot’s plain reason, keep successes and distinguish failed from unconfirmed', async () => {
+  const { data, env, servers, connect, state, access } = example()
+  data.all.push('slow', 'fail', 'lag')
+  await connect()
+  data.slowAdds.set('slow', 120)
+  data.failAdds.set(
+    'fail',
+    new JsonRpcGatewayError("server 'composio' rejected: suspicious command/args configuration", {
+      code: 4001,
+    }),
+  )
+  data.lagAdds.set('lag', 1)
+  env.set('ivy', 'foreign-key-value')
+  const error = await failure(access({ slow: true, fail: true, lag: true, ivy: true }))
+  assert.match(error.message, /^Bot access failed or could not be confirmed\. /)
+  assert.match(error.message, /@fail failed: server 'composio' rejected: suspicious command\/args configuration/)
+  assert.match(error.message, /@ivy failed: This Bot already has a Composio key/)
+  assert.doesNotMatch(error.message, /@slow|@lag/)
+  assert.doesNotMatch(error.message, /EXAMPLE_ONLY|trs_one/)
+  const view = await state()
+  const grants = Object.fromEntries(view.grants.map((g) => [g.profile, g.state]))
+  assert.equal(grants.slow, 'on')
+  assert.equal(grants.lag, 'on')
+  assert.equal(grants.fail, 'off')
+  assert.equal(grants.ivy, 'off')
+  assert.equal(env.get('slow'), secret)
+  assert.equal(env.get('lag'), secret)
+  assert.equal(env.has('fail'), false)
+  assert.equal(env.get('ivy'), 'foreign-key-value')
+  assert.equal(servers.has('slow'), true)
+  assert.equal(servers.has('lag'), true)
+  assert.deepEqual(data.addCalls, ['slow', 'fail', 'lag'])
+})
+
+test('a never-confirmed grant adds once, keeps the key and allows an own-key retry', async () => {
+  const { data, env, servers, connect, access } = example()
+  data.neverAdd.add('ivy')
+  await connect()
+  await assert.rejects(access({ ivy: true }), /did not confirm the new Bot access/)
+  assert.deepEqual(data.addCalls, ['ivy'])
+  assert.equal(env.get('ivy'), secret)
+  assert.equal(servers.has('ivy'), false)
+  assert.deepEqual(data.puts, ['ivy'])
+  assert.equal(data.reveals.length, 0)
+  data.neverAdd.delete('ivy')
+  await access({ ivy: true })
+  assert.deepEqual(data.reveals, ['ivy'])
+  assert.equal(servers.has('ivy'), true)
+  assert.deepEqual(data.puts, ['ivy'])
+  assert.equal(data.addCalls.length, 2)
+})
+
+test('a failed rollback leaves this project’s key, says so and makes retry possible', async () => {
+  const { data, env, servers, connect, access } = example()
+  data.failAdds.set(
+    'ivy',
+    new JsonRpcGatewayError("server 'composio' rejected: suspicious command/args configuration", {
+      code: 4001,
+    }),
+  )
+  data.failErase.add('ivy')
+  await connect()
+  const failed = await failure(access({ ivy: true }))
+  assert.match(failed.message, /rejected: suspicious command\/args configuration\. The Composio key remains in Vault & keys\./)
+  assert.equal(env.get('ivy'), secret)
+  assert.equal(servers.has('ivy'), false)
+  assert.deepEqual(data.puts, ['ivy'])
+  data.failAdds.delete('ivy')
+  data.failErase.delete('ivy')
+  await access({ ivy: true })
+  assert.equal(servers.has('ivy'), true)
+  assert.equal(env.get('ivy'), secret)
+  assert.deepEqual(data.puts, ['ivy'])
+  assert.equal(data.addCalls.length, 2)
+})
+
+test('partial success stays granted and retry only adds the failed Bot', async () => {
+  const { data, env, servers, connect, state, access } = example()
+  data.all.push('slow')
+  await connect()
+  data.slowAdds.set('slow', 80)
+  data.failAdds.set(
+    'ivy',
+    new JsonRpcGatewayError("config must specify a 'url' (http) or 'command' (stdio), or a valid 'preset'", {
+      code: 4063,
+    }),
+  )
+  const error = await failure(access({ slow: true, ivy: true }))
+  assert.match(error.message, /@ivy failed: config must specify a 'url'/)
+  assert.doesNotMatch(error.message, /@slow/)
+  assert.equal(env.get('slow'), secret)
+  assert.equal(servers.has('slow'), true)
+  assert.equal(env.has('ivy'), false)
+  const before = await state()
+  assert.equal(before.grants.find((g) => g.profile === 'slow')?.state, 'on')
+  assert.equal(before.grants.find((g) => g.profile === 'ivy')?.state, 'off')
+  data.failAdds.delete('ivy')
+  await access({ ivy: true })
+  assert.equal(servers.has('ivy'), true)
+  assert.equal(env.get('ivy'), secret)
+  assert.deepEqual(
+    data.addCalls,
+    ['slow', 'ivy', 'ivy'],
+  )
+})
+
+test('grant errors redact keys, tokens and raw add payloads', async () => {
+  const token = 'sk-proj-4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c'
+  const { data, connect, access } = example()
+  await connect()
+  data.addErrors.set('ivy', new Error(`mcp.servers.add refused api_key: ${secret} token: ${token}`))
+  const failed = await failure(access({ ivy: true }))
+  assert.match(failed.message, /mcp\.servers\.add refused/)
+  assert.match(failed.message, /\[redacted\]/)
+  assert.equal(failed.message.includes(secret), false)
+  assert.equal(failed.message.includes(token), false)
+  data.all.push('other')
+  const bulk = await failure(access({ ivy: true, other: true }))
+  assert.equal(bulk.message.includes(secret), false)
+  assert.equal(bulk.message.includes(token), false)
+  assert.match(bulk.message, /@ivy could not be confirmed: mcp\.servers\.add refused/)
+  data.addErrors.set('ivy', new Error(`mcp.servers.add {"config":{"headers":{"x-api-key":"${token}"}}}`))
+  const raw = await failure(access({ ivy: true }))
+  assert.match(raw.message, /^Check the gateway connection and try again\. /)
+  assert.equal(raw.message.includes(token), false)
+  assert.equal(raw.message.includes('headers'), false)
+})
+
+test('known JSON-RPC refusals fail and roll back HQ’s own key; timeout, closed and unknown errors stay unconfirmed', async () => {
+  for (const [code, message] of [
+    [4001, "server 'composio' rejected: suspicious command/args configuration"],
+    [4063, "config must specify a 'url' (http) or 'command' (stdio), or a valid 'preset'"],
+    [4090, "server 'composio' already exists"],
+  ] as const) {
+    const { data, env, servers, connect, access } = example()
+    await connect()
+    data.failAdds.set('ivy', new JsonRpcGatewayError(message, { code }))
+    const failed = await failure(access({ ivy: true }))
+    assert.equal(failed.message.includes(message), true)
+    assert.doesNotMatch(failed.message, /not confirm/)
+    assert.equal(env.has('ivy'), false)
+    assert.equal(servers.has('ivy'), false)
+    assert.deepEqual(data.deletes, ['ivy'])
+    assert.equal(data.addCalls.length, 1)
+  }
+  const unknown = [
+    new Error('The request timed out.'),
+    new Error('The connection closed.'),
+    new JsonRpcGatewayError('internal error', { code: -32603 }),
+  ]
+  for (const error of unknown) {
+    const { data, env, servers, connect, access } = example()
+    await connect()
+    data.addErrors.set('ivy', error)
+    const failed = await failure(access({ ivy: true }))
+    assert.match(failed.message, /The gateway did not confirm the new Bot access\./)
+    assert.match(failed.message, /The Composio key remains in Vault & keys\./)
+    assert.equal(env.get('ivy'), secret)
+    assert.equal(servers.has('ivy'), false)
+    assert.deepEqual(data.deletes, [])
+    assert.equal(data.addCalls.length, 1)
+  }
+})
+
+test('rollback keeps the key when another window turns the Bot on before deletion', async () => {
+  const { data, env, servers, connect, state, access } = example()
+  await connect()
+  data.failAdds.set('ivy', new JsonRpcGatewayError("server 'composio' already exists", { code: 4090 }))
+  data.onReveal = (profile) => {
+    if (profile === 'ivy' && !servers.has('ivy'))
+      servers.set('ivy', { name: 'composio', url, enabled: true, source: 'config' })
+  }
+  const failed = await failure(access({ ivy: true }))
+  assert.match(failed.message, /already exists/)
+  assert.match(failed.message, /The Composio key remains in Vault & keys\./)
+  assert.equal(env.get('ivy'), secret)
+  assert.equal(servers.has('ivy'), true)
+  assert.deepEqual(data.deletes, [])
+  assert.equal((await state()).grants.find((g) => g.profile === 'ivy')?.state, 'on')
+})
+
+test('a timed-out add keeps the key and a late add still leaves the Bot granted', async () => {
+  const { data, env, servers, connect, state, access } = example()
+  await connect()
+  data.addErrors.set('ivy', new Error('The request timed out.'))
+  const failed = await failure(access({ ivy: true }))
+  assert.match(failed.message, /timed out/)
+  assert.match(failed.message, /The gateway did not confirm the new Bot access\./)
+  assert.match(failed.message, /The Composio key remains in Vault & keys\./)
+  assert.equal(env.get('ivy'), secret)
+  assert.equal(servers.has('ivy'), false)
+  assert.deepEqual(data.deletes, [])
+  assert.equal(data.addCalls.length, 1)
+  servers.set('ivy', { name: 'composio', url, enabled: true, source: 'config' })
+  assert.equal((await state()).grants.find((g) => g.profile === 'ivy')?.state, 'on')
+  assert.equal(env.get('ivy'), secret)
+})
+
+test('8 and 20 fresh Bots grant without using any reveal', async () => {
+  for (const count of [8, 20]) {
+    const { data, env, servers, connect, access } = example()
+    data.all = Array.from({ length: count }, (_, i) => (i === 0 ? 'default' : 'bot' + String(i + 1).padStart(2, '0')))
+    await connect()
+    const changes = Object.fromEntries(data.all.map((profile) => [profile, true]))
+    await access(changes)
+    assert.equal(servers.size, count)
+    assert.equal(env.size, count)
+    assert.equal(data.addCalls.length, count)
+    assert.equal(data.revealAttempts.length, 0)
+    assert.equal(data.reveals.length, 0)
+  }
+})
+
+test('the reveal limit stops cleanly with un-attempted Bots and the next window finishes', async () => {
+  for (const count of [8, 20]) {
+    const { data, env, servers, connect, state, access } = example()
+    data.all = Array.from({ length: count }, (_, i) => (i === 0 ? 'default' : 'bot' + String(i + 1).padStart(2, '0')))
+    await connect()
+    for (const profile of data.all) env.set(profile, secret)
+    const error = await failure(
+      access(Object.fromEntries(data.all.map((profile) => [profile, true]))),
+    )
+    assert.ok(error.message.length < 480)
+    assert.match(error.message, /not attempted/)
+    assert.match(error.message, /try again in 30 seconds/i)
+    assert.doesNotMatch(error.message, /already has a Composio key/)
+    assert.equal(data.reveals.length, 5)
+    assert.equal(data.addCalls.length, 5)
+    assert.equal(servers.size, 5)
+    assert.equal(env.size, count)
+    for (let round = 0; round < 5; round++) {
+      const off = (await state()).grants.filter((g) => g.state === 'off').map((g) => g.profile)
+      if (!off.length) break
+      data.now += 30000
+      const next = await access(Object.fromEntries(off.map((profile) => [profile, true]))).catch((e) => e as Error)
+      if (next instanceof Error) {
+        assert.ok(next.message.length < 480)
+        assert.match(next.message, /not attempted/)
+        assert.doesNotMatch(next.message, /already has a Composio key/)
+      }
+    }
+    assert.equal(servers.size, count)
+    assert.equal(env.size, count)
+    assert.equal(data.addCalls.length, count)
+    assert.equal(data.reveals.length, count)
+  }
+})
+
+test('many failing Bots keep the message under 480 characters with +N more, next step and key preserved', async () => {
+  const { data, env, servers, connect, access } = example()
+  data.all = Array.from({ length: 8 }, (_, i) => (i === 0 ? 'default' : 'bot' + String(i + 1).padStart(2, '0')))
+  await connect()
+  for (const profile of data.all) env.set(profile, 'foreign-key-value')
+  const error = await failure(
+    access(Object.fromEntries(data.all.map((profile) => [profile, true]))),
+  )
+  assert.ok(error.message.length < 480)
+  assert.match(error.message, /not attempted/)
+  assert.match(error.message, /\(\+\d+ more\)/)
+  assert.match(error.message, /try again in 30 seconds/i)
+  assert.doesNotMatch(error.message, /429/)
+  assert.equal(data.reveals.length, 5)
+  assert.equal(data.addCalls.length, 0)
+  assert.equal(servers.size, 0)
+  for (const profile of data.all) assert.equal(env.get(profile), 'foreign-key-value')
+})
+
+test('slow confirmation reads finish and confirm a grant', async () => {
+  for (const delay of [500, 900, 3000]) {
+    const { data, env, servers, connect, access } = example()
+    data.listDelays.set('ivy', delay)
+    await connect()
+    await access({ ivy: true })
+    assert.equal(servers.has('ivy'), true)
+    assert.equal(env.get('ivy'), secret)
+    assert.equal(data.deletes.length, 0)
+    assert.deepEqual(data.addCalls, ['ivy'])
+  }
+})
+
+test('another window granting the Bot first reports success without rollback', async () => {
+  const { data, env, servers, connect, access } = example()
+  await connect()
+  data.concurrent.add('ivy')
+  data.failAdds.set('ivy', new JsonRpcGatewayError("server 'composio' already exists", { code: 4090 }))
+  await access({ ivy: true })
+  assert.equal(servers.has('ivy'), true)
+  assert.equal(env.get('ivy'), secret)
+  assert.deepEqual(data.deletes, [])
+})
+
+test('a grant landing between the key PUT and the re-check counts as success', async () => {
+  const { data, env, servers, connect, access } = example()
+  await connect()
+  data.landOnPut.add('ivy')
+  await access({ ivy: true })
+  assert.equal(servers.has('ivy'), true)
+  assert.equal(env.get('ivy'), secret)
+  assert.deepEqual(data.addCalls, [])
+  assert.deepEqual(data.deletes, [])
+})
+
+test('replacing a stored key redacts both keys from setup errors', async () => {
+  const { api, connect, state, service } = example()
+  await connect()
+  const next = secret + '_NEW'
+  api.verify = async () => {
+    throw Error(`verify failed ${secret} ${next}`)
+  }
+  const failed = await failure(service.run({ action: 'setup', label: 'Example', key: next, revision: (await state()).revision }))
+  assert.equal(failed.message.includes(secret), false)
+  assert.equal(failed.message.includes(next), false)
+  assert.equal(failed.message.includes('_NEW'), false)
+  assert.match(failed.message, /\[redacted\]/)
+})
+
+test('many long Bot names shorten the list and keep the next step in every language', async () => {
+  const { data, env, connect, access } = example()
+  data.all = Array.from({ length: 30 }, (_, i) => i === 0 ? 'default' : 'bot-' + 'long-name-'.repeat(3) + String(i).padStart(2, '0'))
+  await connect()
+  for (const profile of data.all) env.set(profile, 'foreign-key-value')
+  const error = await failure(access(Object.fromEntries(data.all.map((profile) => [profile, true]))))
+  assert.ok(error.message.length < 480)
+  assert.match(error.message, /@bot-long-name-/)
+  assert.match(error.message, /not attempted \(\+\d+ more\)/)
+  assert.match(error.message, /\. Try again in 30 seconds to finish\.$/)
+  assert.doesNotMatch(error.message, /\.; |\. \.|not attempted \./)
+  for (const locale of ['en', 'zh-Hans', 'zh-Hant'] as const) {
+    const text = errorWords(error.message, locale, 'darwin')
+    assert.ok(text.length < 480, locale)
+    assert.match(text, /@bot-long-name-/, locale)
+    assert.match(text, /\+\d+ more/, locale)
+    assert.match(text, /Try again in 30 seconds|30 秒/, locale)
+    if (locale !== 'en') assert.doesNotMatch(text, /not attempted|failed|could not be confirmed/, locale)
+  }
+})
+
+test('a different key written just after the PUT is not reported as success', async () => {
+  const { data, env, servers, connect, access } = example()
+  await connect()
+  data.wrongPut.set('ivy', 'foreign-key-after-put')
+  await assert.rejects(access({ ivy: true }), /different project key/)
+  assert.equal(env.get('ivy'), 'foreign-key-after-put')
+  assert.equal(servers.has('ivy'), false)
+  assert.deepEqual(data.deletes, [])
+  assert.deepEqual(data.addCalls, [])
+  assert.equal(data.revealAttempts.length, 0)
+})
+
+test('errors reach the renderer as plain Error with no raw cause or key', async () => {
+  const token = 'sk-proj-4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c'
+  const { data, connect, access } = example()
+  await connect()
+  data.all.push('other')
+  data.addErrors.set(
+    'ivy',
+    new JsonRpcGatewayError(`mcp.servers.add refused ${secret} token ${token}`, { code: 4001 }),
+  )
+  const attempts: Record<string, boolean>[] = [{ ivy: true }, { ivy: true, other: true }]
+  for (const changes of attempts) {
+    const failed = await failure(access(changes))
+    assert.equal(failed.name, 'Error')
+    assert.equal(failed.constructor, Error)
+    assert.equal(failed.cause, undefined)
+    assert.doesNotMatch(errorText(`Error invoking remote method 'hq:call': ${String(failed)}`), /Grant(?:Failure|Error):/)
+    const exposed = JSON.stringify({ message: failed.message, stack: failed.stack, cause: failed.cause, own: { ...failed } })
+    assert.equal(exposed.includes(secret), false)
+    assert.equal(exposed.includes(token), false)
+    assert.match(failed.message, /\[redacted\]/)
+  }
+})
+
+test('bulk failures keep a reason, key remains and the next step when the list is cut', async () => {
+  const { data, env, connect, access } = example()
+  data.all.push('bot2', 'bot3')
+  await connect()
+  for (const profile of ['ivy', 'bot2', 'bot3']) {
+    data.failAdds.set(
+      profile,
+      new JsonRpcGatewayError("server 'composio' rejected: suspicious command/args configuration", {
+        code: 4001,
+      }),
+    )
+    data.failErase.add(profile)
+  }
+  const error = await failure(access({ ivy: true, bot2: true, bot3: true }))
+  assert.ok(error.message.length < 480)
+  assert.match(error.message, /rejected: suspicious command\/args configuration/)
+  assert.match(error.message, /The Composio key remains in Vault & keys\./)
+  assert.match(error.message, /\(\+1 more\)/)
+  assert.match(error.message, /Try again\./)
+  for (const profile of ['ivy', 'bot2', 'bot3']) assert.equal(env.get(profile), secret)
 })
 
 import { aliasName } from '../electron/composioApi'

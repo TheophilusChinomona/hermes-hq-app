@@ -5,6 +5,7 @@
   "private": true,
   "description": "A desktop messenger for your Hermes and OpenClaw agents.",
   "type": "module",
+  "desktopName": "com.hqbot.linux",
   "main": "dist/electron/main.cjs",
   "scripts": {
     "dev": "npm run build && npm start",
@@ -12,6 +13,8 @@
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build && node scripts/build-electron.mjs",
     "package": "npm run build && node scripts/package.mjs",
+    "package:linux": "npm run build && node scripts/package-linux.mjs",
+    "install:linux": "npm run package:linux && bash packaging/linux/install.sh",
     "build:workspace": "python3 scripts/workspace.py",
     "package:local-v2": "python3 scripts/workspace.py --local-v2 && npm run build && node scripts/package.mjs --workspace --local-v2",
     "package:workspace": "npm run build:workspace && npm run build && node scripts/package.mjs --workspace",

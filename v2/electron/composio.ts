@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { PrivateRecord, type SecureCipher } from './privateRecord'
 import { ComposioApi, aliasName, isProject, plausibleKey, type Project } from './composioApi'
-import { changed, ComposioGateway, type GatewayRecord, type Grant } from './composioGateway'
+import { changed, ComposioGateway, GrantError, safeGrantError, type GatewayRecord, type Grant, type GrantKind } from './composioGateway'
 import { openAuthorizationPage } from './authorizationPage'
 import { record, string } from '../src/shared/identity'
 type Ticket = { ticket: string; host: string }
@@ -49,6 +49,51 @@ function matches(p: Project | undefined, g: GatewayRecord): p is Project {
   return (
     !!p && p.identity === g.identity && p.userId === g.shared?.userId && p.sessionId === g.shared.sessionId
   )
+}
+const BULK_LIMIT = 479
+const keyRemains = 'The Composio key remains in Vault & keys.'
+const keyUnknown = 'The Composio key could not be checked. Check Vault & keys.'
+type BulkItem = { profile: string; kind: GrantKind; reason: string }
+function shorten(reason: string, cap: number) {
+  const tail = reason.includes(keyRemains) ? keyRemains : reason.includes(keyUnknown) ? keyUnknown : ''
+  const base = tail ? reason.replace(tail, '').replace(/[.\s]+$/, '') : reason
+  const suffix = tail ? (base ? '. ' : '') + tail : ''
+  const room = Math.max(0, cap - suffix.length)
+  return (base.length > room ? base.slice(0, Math.max(0, room - 1)).trimEnd() + '…' : base) + suffix
+}
+function nameClause(names: string[], limit: number) {
+  if (!names.length) return ''
+  const suffix = ' not attempted'
+  for (let keep = names.length; keep > 0; keep--) {
+    const text = names.slice(0, keep).join(', ') + suffix + (keep < names.length ? ` (+${names.length - keep} more)` : '')
+    if (text.length <= limit) return text
+  }
+  return ''
+}
+function bulkFailure(items: BulkItem[], isLimited: boolean) {
+  const start = 'Bot access failed or could not be confirmed. '
+  const next = isLimited ? 'Try again in 30 seconds to finish.' : 'Try again.'
+  const labels = { failed: 'failed', unconfirmed: 'could not be confirmed', limited: 'not attempted' } as const
+  const failed = items.filter((item) => item.kind !== 'limited')
+  const names = items.filter((item) => item.kind === 'limited').map((item) => '@' + item.profile)
+  for (const shown of [2, 1, 0]) {
+    if (shown > failed.length || (!shown && !names.length)) continue
+    const more = failed.length > shown ? ` (+${failed.length - shown} more)` : ''
+    const room = BULK_LIMIT - start.length - next.length - more.length - 3
+    const clause = nameClause(names, shown ? Math.max(0, Math.floor(room * 0.35)) - 2 : room)
+    const prefixes = failed.slice(0, shown).map((item) => '@' + item.profile + ' ' + labels[item.kind] + (item.reason ? ': ' : ''))
+    const used = prefixes.reduce((n, text) => n + text.length, 0) + Math.max(0, shown - 1) * 2
+    const budget = room - (clause ? clause.length + (shown ? 2 : 0) : 0) - used
+    if (shown && budget < shown * 8) continue
+    const cap = shown ? Math.floor(budget / shown) : 0
+    const entries = failed.slice(0, shown).map((item, i) => prefixes[i] + (item.reason ? shorten(item.reason, cap) : ''))
+    const joined = entries.reduce((text, part) => (text ? text + (/[.!?。！？…]$/.test(text) ? ' ' : '; ') + part : part), '')
+    const body = (clause ? clause + (shown ? '; ' : '') : '') + joined + more
+    const text = start + body + (/[.!?。！？…]$/.test(body) ? ' ' : '. ') + next
+    if (text.length < BULK_LIMIT) return text
+  }
+  const clause = nameClause(names, BULK_LIMIT - start.length - next.length - 2)
+  return start + (clause ? clause + '. ' : '') + next
 }
 export class Composio {
   private busy = false
@@ -142,10 +187,12 @@ export class Composio {
     const guard = () => {
       if (epoch !== this.epoch || (!reading && !this.writable())) throw Error(changed)
     }
+    const secrets = [typeof (q as { key?: unknown }).key === 'string' ? (q as { key: string }).key.trim() : '']
     try {
       guard()
       const g = await this.gateway.gateway(),
         stored = this.file.read()
+      if (stored?.key) secrets.push(stored.key)
       guard()
       const current = await this.state(g, stored)
       guard()
@@ -247,8 +294,10 @@ export class Composio {
           await this.gateway.write(g, { ...g.shared, allBots: false })
           this.file.write({ ...p, allBots: false })
         }
-        const failed: string[] = []
-        for (const { grant, on } of requests) {
+        const failed: BulkItem[] = []
+        let limited = false
+        for (let index = 0; index < requests.length; index++) {
+          const { grant, on } = requests[index]
           guard()
           const live = await this.gateway.gateway()
           if (!matches(p, live) || live.shared?.allBots !== (g.shared?.allBots === true && q.all))
@@ -257,13 +306,18 @@ export class Composio {
             await this.gateway.apply(p, grant, on)
           } catch (e) {
             if (requests.length === 1) throw e
-            failed.push('@' + grant.profile)
+            const kind = e instanceof GrantError ? e.kind : 'failed'
+            const stop = kind === 'limited' || (e instanceof GrantError && e.alsoLimited)
+            if (stop) limited = true
+            if (kind !== 'limited') failed.push({ profile: grant.profile, kind, reason: safeGrantError(e, p.key, 240) })
+            if (stop) {
+              for (const rest of requests.slice(index + (kind === 'limited' ? 0 : 1)))
+                failed.push({ profile: rest.grant.profile, kind: 'limited', reason: '' })
+              break
+            }
           }
         }
-        if (failed.length)
-          throw Error(
-            'Some grants could not be confirmed for ' + failed.join(', ') + '. Refresh before retrying.',
-          )
+        if (failed.length) throw Error(bulkFailure(failed, limited))
         guard()
         if (q.all) {
           if (!g.shared!.allBots) await this.gateway.write(g, { ...g.shared!, allBots: true })
@@ -368,6 +422,8 @@ export class Composio {
         message: q.action === 'disconnect' ? 'Account disconnected.' : 'Account name saved.',
         details: next,
       }
+    } catch (error) {
+      throw Error(safeGrantError(error, secrets, 479))
     } finally {
       if (!reading) this.busy = false
     }

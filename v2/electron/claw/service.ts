@@ -368,7 +368,7 @@ export class ClawService {
     this.applying.add(page.wire.epoch)
     try {
       const sensitive = typeof op.sensitive === 'function' ? op.sensitive(values) : !!op.sensitive
-      if (sensitive) await this.host.approve()
+      if (sensitive) await this.host.approve(op.approval)
       if (this.pages.get(q.page) !== current || Date.now() > review.expires) throw Error(expired)
       page.assert(op.method, op.grant)
       const result = await op.complete(values)

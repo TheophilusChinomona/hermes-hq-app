@@ -738,7 +738,7 @@ test('a pinned setup code requires fresh fingerprint confirmation after every ed
     .click()
   const login = page.getByRole('dialog', { name: 'Connect to OpenClaw' })
   // The desktop apps look for gateways on the network.
-  await expect(login.getByRole('button', { name: 'Find nearby' })).toBeVisible({ visible: ['darwin', 'win32'].includes(process.platform) })
+  await expect(login.getByRole('button', { name: 'Find nearby' })).toBeVisible({ visible: ['darwin', 'win32', 'linux'].includes(process.platform) })
   await button(page, 'Setup code').press('Enter')
   const address = 'wss://unit.invalid/'
   const code = login.getByLabel('OpenClaw setup code')

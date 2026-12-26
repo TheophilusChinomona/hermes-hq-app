@@ -59,6 +59,7 @@ export function mappedPreferences(upgraded: boolean): Preferences {
       'hqn.thinkingDrive': 'calm',
       'hqn.shortcutDefaultBot': 'jasper',
       'hqn.sendWhileBusy': 'queue',
+      'hqn.suggestNextMessage': true,
       'hqn.composerStyle': 'classic',
       'hq.models.waitForCatalog': true,
       'hqn.completionSoundOn': true,

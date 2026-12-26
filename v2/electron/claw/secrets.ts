@@ -231,7 +231,7 @@ export async function secrets(p: Page) {
             await guard()
             await p.host.reveal!(name,string(entry.value))
             return 'Environment value hidden.'
-          },{sensitive:true}),
+          },{sensitive:true,approval:'reveal'}),
         entry.kind === 'env' &&
           typeof entry.value === 'string' &&
           !hidden.test(entry.value) &&

@@ -320,6 +320,7 @@ export interface Thread extends Chat {
   attention?: { key: string; text: string; detail?: string; until?: number; level?: string }[]
   browserScope?: string
   suggestedPage?: { url: string; label: string }
+  suggestion?: import('./promptSuggestion').SuggestionTrack
   branch?: {
     parent: string
     row: number
@@ -1156,7 +1157,7 @@ export type Ops = import('./diagnostics').DiagnosticsOps &
         cursor?: string
       },
       /** `savedAt` marks the copy this Mac kept, shown while the gateway is away. */
-      W.CanonicalListResult & { savedAt?: number },
+      W.CanonicalListResult & { savedAt?: number; readReceipts?: { sid: string; at: number }[] },
     ]
     cancelUpload: [{ profile: string; id: string; attempt: string }, boolean]
     /** Tries a file of a draft again. */

@@ -17,6 +17,12 @@ export const deviceMessages = [
   'Unlock secure storage on this Mac and try again.',
   'Could not open this Mac’s SSH key.',
   'A sync record exceeds 60 KB. Changes are saved on this Mac.',
+  'Couldn’t verify the HTTPS gateway certificate because its hostname does not match this address. Check the address or certificate in macOS Keychain Access.',
+  'Couldn’t verify the HTTPS gateway certificate. Trust its certificate or CA in macOS Keychain Access, then try again.',
+  'Could not verify the OpenClaw TLS certificate. Use Check certificate to pin it, or trust its CA in macOS Keychain Access.',
+  ...['Couldn’t reach the HTTPS gateway.', 'Couldn’t reach the gateway.', 'Could not reach the OpenClaw gateway.', 'Could not reach the SSH service.'].map(
+    (problem) => problem + ' On Mac, allow HQ in System Settings → Privacy & Security → Local Network, and check your network or VPN.',
+  ),
 ]
 const system = typeof navigator === 'undefined' || /Mac/.test(navigator.platform) ? 'darwin' : 'other'
 
@@ -32,7 +38,8 @@ export const valueMessages = [
   'Close the quotes on line %@.',
   '%@ occurs more than once. Keep the intended value.',
   'The new key is saved, but could not be updated for %@. Review it in Vault & keys.',
-  'Some grants could not be confirmed for %@. Refresh before retrying.',
+  'Bot access failed or could not be confirmed. %@. Try again.',
+  'Bot access failed or could not be confirmed. %@. Try again in 30 seconds to finish.',
   'Hermes took too long to respond for %@. Check that Hermes Agent is running.',
   'Hermes didn’t start for %@. Run "hermes doctor" in Terminal and try again.',
   'Hermes isn’t running for %@. Click Start Hermes to launch it.',
@@ -75,6 +82,11 @@ export const chainedMessages = [
   'Imported %@ of %@. Review the rest and try again. %@',
   'Job created. Check the first run in Jobs. %@',
   'Stopped at step %@ · %@',
+  '%@. The gateway is limiting key checks. Try again in 30 seconds. The Composio key remains in Vault & keys.',
+  '%@. The gateway did not confirm the new Bot access. The Composio key remains in Vault & keys.',
+  '%@. The Composio key remains in Vault & keys.',
+  '%@. This Bot has a different project key. Review it in Vault & keys.',
+  '%@. The Composio key could not be checked. Check Vault & keys.',
 ]
 // These name a field of one of HQ’s own forms, so the name reads as it does on the form.
 // A form’s names start with a capital, which keeps a server’s sentence such as “Check your key.” out.
@@ -93,6 +105,28 @@ const shape = (key: string, value: string) => ({
   key,
   shape: RegExp('^' + key.split('%@').map(plain).join(value) + '$', 'su'),
 })
+function bulkValue(value: string, locale: typeof language, platform: string) {
+  const join = (parts: string[]) =>
+    parts.reduce((text, part) => (text ? text + (/[.!?。！？…]$/.test(text) ? ' ' : '; ') + part : part), '')
+  return join(
+    value.split(/(?<=; |[.!?。！？…] )(?=@\S+ )/u).map((part) => {
+      const clean = part.replace(/;\s*$/, '').trimEnd()
+      const more = / \(\+\d+ more\)$/.exec(clean)?.[0] ?? ''
+      const core = more ? clean.slice(0, -more.length) : clean
+      if (/^@\S+(?:, @\S+)* not attempted$/.test(core))
+        return core.replace(' not attempted', ' ' + uiText('not attempted', locale)) + more
+      const match = /^(@\S+) (failed|could not be confirmed)(?:: (.*))?$/.exec(core)
+      if (!match) return clean
+      const reason = match[3] ?? ''
+      let words = reason ? errorWords(reason, locale, platform) : ''
+      if (reason && words === reason && locale !== 'en') {
+        const dotted = errorWords(reason + '.', locale, platform)
+        if (dotted !== reason + '.') words = dotted
+      }
+      return match[1] + ' ' + uiText(match[2] === 'failed' ? 'Failed' : match[2], locale) + (reason ? ': ' + words : '') + more
+    }),
+  ).replace(/[.。]$/, '')
+}
 const shapes = [
   ...chainedMessages.map((key) => shape(key, '(.+?)')),
   ...valueMessages.map((key) => shape(key, '(.+)')),
@@ -104,7 +138,7 @@ const shapes = [
 export function errorWords(text: string | undefined, locale = language, platform = system): string {
   if (text && deviceMessages.includes(text)) text = onThisComputer(text, platform)
   if (!text) return ''
-  if (locale === 'en') return platform === system && text.includes('System Settings') && ownLabel(text) ? uiText(text, 'en') : text
+  if (locale === 'en') return platform === system && /System Settings|Keychain|Finder/.test(text) && ownLabel(text) ? uiText(text, 'en') : text
   const words = uiText(text, locale)
   // Away from a Mac the English line may already read "this computer". That is not a translation.
   if (words !== uiText(text, 'en')) return words
@@ -115,6 +149,7 @@ export function errorWords(text: string | undefined, locale = language, platform
       values.forEach((value, i) => {
         values[i] = uiText(value, locale)
       })
+    else if (values && key.startsWith('Bot access failed')) values[0] = bulkValue(values[0], locale, platform)
     if (values) return uiText(key, locale).replace(/%@/g, () => values.shift() ?? '')
   }
   return text

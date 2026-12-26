@@ -286,7 +286,7 @@ import { PerformanceLog, performanceRoute } from './performanceLog'
 import { logPath, logTag } from '../src/shared/logTags'
 import { isStreamDelta } from '../src/shared/messages'
 import { FirstRun } from './firstRun'
-import { AppDiagnostics, systemReports } from './diagnostics'
+import { AppDiagnostics, rejectionText, systemReports } from './diagnostics'
 import { SignInUpdates, signedInHttp } from './signInUpdate'
 import { HermesUpdates } from './hermesUpdates'
 import { AddOns } from './addOns'
@@ -329,9 +329,20 @@ import {
   resolveSystemProxy,
 } from './systemNetwork'
 import { setNetworkProxy } from './networkProxy'
+import { linuxKeyringSwitch } from './linuxKeyring'
 import { mkdirSync, rmSync } from 'node:fs'
 
 declare const HQ_MAC_BETA: boolean
+const linux = process.platform === 'linux'
+const linuxKeyring = linuxKeyringSwitch({
+  env: process.env,
+  hasPasswordStoreSwitch: app.commandLine.hasSwitch('password-store'),
+})
+if (linuxKeyring) {
+  if (process.env.HQ_BOT_TEST_KEYRING) app.commandLine.removeSwitch('password-store')
+  app.commandLine.appendSwitch('password-store', linuxKeyring)
+}
+if (linux) app.setDesktopName('com.hqbot.linux')
 protocol.registerSchemesAsPrivileged([{scheme:'hq-plugin',privileges:{standard:true,secure:true,supportFetchAPI:true,corsEnabled:true}},{scheme:'hq-media',privileges:{standard:true,secure:true,stream:true,corsEnabled:true}}])
 installSystemCACertificates()
 
@@ -361,6 +372,7 @@ const timings = new PerformanceLog(join(root, 'logs'), 'HQ Bot Mac ' + app.getVe
 // A line about one gateway only ever goes there. The rest follow the window in front.
 diagnostics.onLine = (category, message, gateway) => timings.note(gateway ?? last, category, message)
 process.on('uncaughtExceptionMonitor', error => diagnostics.crash('HQ error', error?.stack ?? String(error)))
+process.on('unhandledRejection', reason => diagnostics.error('unhandledRejection', rejectionText(reason)))
 app.on('child-process-gone', (_event, details) => {
   if (details.reason !== 'clean-exit' && details.reason !== 'killed')
     diagnostics.crash(details.type + ' process ended', details.reason, details.exitCode)
@@ -2890,7 +2902,7 @@ function desktop(id: string) {
           : 'HQ couldn’t reach that gateway. Check that it’s running, then try again.')
     },
     openClawFind:async()=>{
-      if(!desktopApp)throw Error('Finish the connection in progress first.')
+      if(!desktopApp && process.platform !== 'linux')throw Error('Finish the connection in progress first.')
       const flight=beginAttempt('probe','Finish the connection in progress first.')
       try{return await discoverOpenClaw(flight.attempt.signal)}
       finally{flight.finish()}
@@ -4157,6 +4169,10 @@ function desktop(id: string) {
     return result
   }
   const boundsFile = join(dataRoot, 'window.json')
+  const linuxIconPath = linux
+    ? (app.isPackaged ? join(process.resourcesPath, 'hq-bot.png') : join(__dirname, '../../packaging/linux/icons/hq-bot.png'))
+    : undefined
+  const linuxIcon = linuxIconPath && existsSync(linuxIconPath) ? linuxIconPath : undefined
   function createWindow() {
     let bounds:unknown
     try{bounds=JSON.parse(readFileSync(boundsFile,'utf8'))}catch{/* First launch */}
@@ -4169,6 +4185,7 @@ function desktop(id: string) {
       minHeight: 500,
       title: app.name,
       show: false,
+      ...(linuxIcon ? { icon: linuxIcon } : {}),
       ...(mac
         ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 } }
         : { autoHideMenuBar: true }),
@@ -4780,6 +4797,14 @@ else {
   startupReady = app.whenReady().then(async () => {
     diagnostics.mark('App ready')
     await hydrateMacLoginEnv({ isPackaged: app.isPackaged })
+    if (process.env.HQ_DIAGNOSTIC_STORAGE === '1')
+      console.log(
+        'HQ secure storage: ' +
+          (safeStorage.getSelectedStorageBackend?.() ?? 'unknown') +
+          ' (available: ' +
+          safeStorage.isEncryptionAvailable() +
+          ')',
+      )
     const proxySession = session.fromPartition('hq-net-proxy')
     installSystemNetwork({ app, session: proxySession, net })
     setNetworkProxy({ resolve: resolveSystemProxy, openTls: createProxyTlsSocket })

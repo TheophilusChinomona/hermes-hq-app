@@ -54,7 +54,9 @@ const stdinLoader =
   'import sys; n = int(sys.stdin.buffer.readline()); exec(compile(sys.stdin.buffer.read(n), "hq_helper", "exec"))'
 
 export function pythonHelper(code: string, args: string[], payload: string, platform = process.platform) {
-  if (platform !== 'win32') return { args: ['-I', '-c', code, ...args], input: payload }
+  // Linux rejects a single argument over 128 KiB, which the helper exceeds, and
+  // Windows limits the whole command line. macOS can still take it as one argument.
+  if (platform === 'darwin') return { args: ['-I', '-c', code, ...args], input: payload }
   return {
     args: ['-I', '-X', 'utf8', '-c', stdinLoader, ...args],
     input: Buffer.byteLength(code) + '\n' + code + payload,

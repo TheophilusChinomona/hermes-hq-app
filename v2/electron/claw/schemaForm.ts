@@ -84,6 +84,6 @@ export function environment(p: Page, env: unknown) {
           if ((at(current,'vars',key) ?? at(current,key)) !== value) throw Error('The value changed. Refresh first.')
           await p.host.reveal!(key,String(value))
           return 'Environment value hidden.'
-        },{sensitive:true}))
+        },{sensitive:true,approval:'reveal'}))
   }))
 }

@@ -5,33 +5,64 @@ import { base } from './support/studio'
 import type { Page } from '@playwright/test'
 const key = 'DEMO_KEY_ONLY_28'
 /** A gateway and a Composio project that only exist inside this test. */
-function composioStudio(hq: Parameters<typeof settingsGateway>[0], check: (page: Page, access: { active: boolean }) => Promise<void>) {
-  const access = { active: false }
+function composioStudio(
+  hq: Parameters<typeof settingsGateway>[0],
+  check: (
+    page: Page,
+    access: {
+      active: boolean
+      failed: boolean
+      refreshed: boolean
+      servers: Set<string>
+      addCalls: string[]
+    },
+  ) => Promise<void>,
+  options: { failAccess?: boolean; failOnce?: string } = {},
+) {
+  const access = { active: false, failed: false, refreshed: false, servers: new Set<string>(), addCalls: [] as string[] }
+  const failedOnce = new Set<string>()
   return settingsGateway(
     hq,
     async (app, studio) => {
+      await app.evaluate(({ safeStorage }) => {
+        for (const [name, value] of Object.entries({
+          isEncryptionAvailable: () => true,
+          getSelectedStorageBackend: () => 'gnome_libsecret',
+          encryptString: (text: string) => Buffer.from(text),
+          decryptString: (buffer: Buffer) => buffer.toString(),
+        }))
+          Object.defineProperty(safeStorage, name, { configurable: true, value })
+      })
       const original = studio.answer.bind(studio)
       studio.answer = (p, m, q) => {
         if (m === 'mcp.servers.list')
           return {
-            servers:
-              p === 'jasper' && access.active
-                ? [
-                    {
-                      name: 'composio',
-                      url: 'https://backend.composio.dev/tool_router/v3/trs_1/mcp',
-                      source: 'config',
-                      enabled: true,
-                    },
-                  ]
-                : [],
+            servers: access.servers.has(p)
+              ? [
+                  {
+                    name: 'composio',
+                    url: 'https://backend.composio.dev/tool_router/v3/trs_1/mcp',
+                    source: 'config',
+                    enabled: true,
+                  },
+                ]
+              : [],
           }
-        if (m === 'mcp.servers.add' && p === 'jasper') {
-          access.active = true
+        if (m === 'profiles.list' && access.failed) access.refreshed = true
+        if (m === 'mcp.servers.add') {
+          access.addCalls.push(p)
+          if ((options.failAccess && p === 'jasper') || (options.failOnce === p && !failedOnce.has(p))) {
+            access.failed = true
+            failedOnce.add(p)
+            throw Object.assign(new Error("server 'composio' already exists"), { code: 4090 })
+          }
+          access.servers.add(p)
+          if (p === 'jasper') access.active = true
           return { ok: true }
         }
-        if (m === 'mcp.servers.remove' && p === 'jasper') {
-          access.active = false
+        if (m === 'mcp.servers.remove') {
+          access.servers.delete(p)
+          if (p === 'jasper') access.active = false
           return { ok: true, removed: true }
         }
         if (m === 'reload.mcp') return { ok: true }
@@ -39,11 +70,11 @@ function composioStudio(hq: Parameters<typeof settingsGateway>[0], check: (page:
       }
       await app.evaluate(
         ({ shell }, { base, key }) => {
-          let saved = '',
-            alias = '',
+          let alias = '',
             connected = false,
             slug = '',
             retry = false
+          const saved = new Map<string, string>()
           const open = shell.openExternal,
             next = globalThis.fetch
           shell.openExternal = async (raw, opts) => {
@@ -60,22 +91,27 @@ function composioStudio(hq: Parameters<typeof settingsGateway>[0], check: (page:
           globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input)
             const path = url.pathname
-            if (
-              url.origin === base &&
-              path.startsWith('/api/env') &&
-              url.searchParams.get('profile') === 'jasper'
-            ) {
-              if (path.endsWith('/reveal')) return Response.json({ value: saved })
-              if (init?.method === 'PUT') saved = JSON.parse(String(init.body)).value
-              if (init?.method === 'DELETE') saved = ''
-              return Response.json({ ok: true, COMPOSIO_API_KEY: { is_set: saved !== '' } })
+            const profile = url.searchParams.get('profile') ?? ''
+            if (url.origin === base && path.startsWith('/api/env') && profile) {
+              if (path.endsWith('/reveal')) return Response.json({ value: saved.get(profile) ?? '' })
+              if (init?.method === 'PUT') saved.set(profile, JSON.parse(String(init.body)).value)
+              if (init?.method === 'DELETE') saved.delete(profile)
+              const value = saved.get(profile) ?? ''
+              const mask = value.length < 12 ? '***' : value.slice(0, 4) + '...' + value.slice(-4)
+              return Response.json({
+                ok: true,
+                COMPOSIO_API_KEY: {
+                  is_set: saved.has(profile),
+                  ...(saved.has(profile) ? { redacted_value: '«redacted:' + mask + '»' } : {}),
+                },
+              })
             }
             if (url.origin !== 'https://backend.composio.dev') return next(input, init)
             process.env.HQ_PROJECT_API_USED = 'yes'
             if (new Headers(init?.headers).get('x-api-key') !== key)
               return new Response(null, { status: 401 })
             const body = init?.body ? JSON.parse(String(init.body)) : {}
-            if (path.endsWith('/session'))
+            if (path.endsWith('/session') || /\/session\/trs_1$/.test(path))
               return Response.json({
                 session_id: 'trs_1',
                 mcp: { url: 'https://backend.composio.dev/tool_router/v3/trs_1/mcp' },
@@ -181,6 +217,58 @@ test('an app that needs Composio asks for the key once, then signs in and offers
       /DEMO_KEY_ONLY_28|private-demo-code/,
     )
   })
+})
+
+test('a failed Bot grant stays visible after setup refreshes the linked project', async ({ hq }) => {
+  await composioStudio(
+    hq,
+    async (page, access) => {
+      await settingsButton(page, 'More').first().click()
+      await settingsButton(page, 'Connect Apps').click()
+      const d = page.getByRole('dialog', { name: 'Connect Apps', exact: true })
+      const button = (name: string | RegExp) => d.getByRole('button', { name, exact: true })
+      await d.getByRole('searchbox', { name: 'Search all apps' }).fill('Zotero')
+      await button('Set up Zotero · Via Composio').click()
+      await d.getByLabel('Composio key').fill(key)
+      await button('Continue to Zotero').click()
+      await expect.poll(() => access.refreshed, { timeout: 15000 }).toBe(true)
+      await page.waitForTimeout(400)
+      await expect(d.getByRole('heading', { name: 'Set up Composio' })).toBeVisible()
+      await expect(d.getByRole('alert')).toContainText("server 'composio' already exists")
+      await expect(d.getByRole('alert')).not.toContainText(/GrantFailure|GrantError|Refresh/)
+      expect(access.active).toBe(false)
+    },
+    { failAccess: true },
+  )
+})
+
+test('a partial Setup failure keeps the failed Bot selected for retry', async ({ hq }) => {
+  await composioStudio(
+    hq,
+    async (page, access) => {
+      await settingsButton(page, 'More').first().click()
+      await settingsButton(page, 'Connect Apps').click()
+      const d = page.getByRole('dialog', { name: 'Connect Apps', exact: true })
+      const button = (name: string | RegExp) => d.getByRole('button', { name, exact: true })
+      await d.getByRole('searchbox', { name: 'Search all apps' }).fill('Zotero')
+      await button('Set up Zotero · Via Composio').click()
+      await expect(d.getByRole('switch', { name: 'Composio apps for Jasper' })).toBeChecked()
+      await d.getByRole('switch', { name: 'Composio apps for Atlas' }).click()
+      await d.getByLabel('Composio key').fill(key)
+      await button('Continue to Zotero').click()
+      await expect(d.getByRole('alert')).toContainText("server 'composio' already exists")
+      await expect(d.getByRole('alert')).not.toContainText(/GrantFailure|GrantError|Refresh/)
+      await expect.poll(() => access.refreshed, { timeout: 15000 }).toBe(true)
+      await expect(d.getByRole('switch', { name: 'Composio apps for Jasper' })).toBeChecked()
+      await expect(d.getByRole('switch', { name: 'Composio apps for Atlas' })).toBeChecked()
+      await expect(d.getByRole('switch', { name: 'Composio apps for Atlas' })).toBeDisabled()
+      await button('Continue to Zotero').click()
+      await expect(d.locator('.connected-text')).toContainText('Connected', { timeout: 20000 })
+      expect(access.servers.has('atlas')).toBe(true)
+      expect(access.servers.has('jasper')).toBe(true)
+    },
+    { failOnce: 'jasper' },
+  )
 })
 
 test('disconnecting Gmail from Composio leaves the Nous account connected', async ({ hq }) => {
