@@ -160,7 +160,7 @@ else:
             if not isinstance(address, tuple):
                 return
             address = address[0]
-        if address in (None, "", "localhost", b"localhost"):
+        if address in (None, "", "localhost", b"localhost", "127.1", b"127.1"):
             return
         try:
             if ipaddress.ip_address(address.decode() if isinstance(address, bytes) else address).is_loopback:

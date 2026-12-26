@@ -470,8 +470,9 @@ def assemble(src, mobile, *, profile=False):
         shutil.copy2(BASE / 'native/PhoneClawSessions.swift', src / 'App/Sessions/PhoneClawSessions.swift')
         # Sends matched by the id the server stored, blocked pages kept blocked offline, and the app's own source rules.
         run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-test-health.patch', cwd=BASE)
-        # The message box never suggests text. An earlier build's saved past messages are deleted at launch.
-        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-no-typing-suggestions.patch', cwd=BASE)
+        # Hermes' suggested next message is off until the person turns it on. Past messages are never suggested, and the
+        # ones an earlier build saved are deleted at launch.
+        run('git', 'apply', '--directory=' + str(src.relative_to(BASE)), BASE / 'native/phone-prompt-suggestions.patch', cwd=BASE)
     shutil.copy2(BASE / 'native/Localization.swift', src / 'App/Kit/HQCopy.swift')
     write_strings(src)
     run('env', 'HQ_APP_STORE=NO', 'HQ_ORIGINAL=' + ('YES' if mobile else 'NO'),

@@ -53,6 +53,7 @@ import type {
 } from '../vendor/hermes/gateway-contract.generated'
 import { roomAttachments } from '../src/shared/room-files'
 import type { DesktopEvent } from '../src/shared/types'
+import { asksForSuggestion, checkSuggestionEvent, checkSuggestionWindow, suggestedText, suggestionHost, suggestionUsage } from './check-suggestions'
 
 const registryOnly = process.argv[2] === '--registry'
 const providersOnly = process.argv[2] === '--providers'
@@ -83,6 +84,8 @@ const env = {
 const python = patchedProvider ? await dashboardPython() : bootstrapPython
 const decisions = process.argv[2] === '--decisions'
 const release = process.argv[2] === '--release'
+const suggestions = process.argv[2] === '--suggestions'
+let suggestionRequests = 0
 const answered: string[] = []
 const referenceTurns: string[] = []
 const attachmentTurns: string[] = []
@@ -133,10 +136,12 @@ const http = createServer(async (req, res) => {
   if (reply) answered.push(lastMessage.content)
   const deviceResult = release && lastMessage?.role === 'tool' && String(lastMessage.tool_call_id).startsWith('local-device-')
   if (deviceResult) deviceCalls.results.push(JSON.stringify(lastMessage.content))
-  const text = reply ? decisionReply : deviceResult ? deviceReply : userTurn.includes('second turn')
+  const guess = suggestions && asksForSuggestion(userTurn)
+  if (guess) suggestionRequests++
+  const text = guess ? suggestedText : reply ? decisionReply : deviceResult ? deviceReply : userTurn.includes('second turn')
     ? 'Second turn received.'
     : completedText
-  const usage = { prompt_tokens: 56, completion_tokens: 11, total_tokens: 67 }
+  const usage = { prompt_tokens: 56, completion_tokens: 11, total_tokens: 67, ...(suggestions ? suggestionUsage : {}) }
   if (payload.stream) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
     const send = (delta: object, finish_reason: string | null = null) =>
@@ -191,7 +196,7 @@ http.listen(0, '127.0.0.1')
 await once(http, 'listening')
 const address = http.address()
 assert(address && typeof address !== 'string')
-const base = 'http://127.0.0.1:' + address.port + '/v1'
+const base = 'http://' + (suggestions ? suggestionHost : '127.0.0.1') + ':' + address.port + '/v1'
 await mkdir(home, { recursive: true, mode: 0o700 })
 await writeFile(join(dir, '.hq-test'), '1')
 await writeFile(
@@ -1226,6 +1231,13 @@ async function verifyDesktop(installation: NonNullable<ReturnType<typeof bootstr
     'Created, streamed, resumed and continued a real Hermes chat using only the local test provider.',
   )
   if (decisions) return checkHermesDecisions(service, dir, first.sid, answered, () => heldRequests, releaseTurn)
+  if (suggestions) {
+    await checkSuggestionEvent(events)
+    return withWindow(undefined, async (page) => {
+      await page.getByText('Second turn received.', { exact: true }).waitFor()
+      await checkSuggestionWindow(page, () => suggestionRequests)
+    })
+  }
   if (process.argv[2] === '--backup') return checkHermesBackup(service, dir)
   if (process.argv[2] === '--sync') return checkHermesSync(service, dir)
   if (process.argv[2] === '--scheduler') return checkHermesScheduler(service, dir)

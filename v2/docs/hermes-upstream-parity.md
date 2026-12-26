@@ -114,7 +114,9 @@ Resolving a released turn takes two, **Review** then **End reply**. Pins, search
 ### Separate feature decisions
 
 - Keep prompt history and drafts local. HQ does not call `prompt.history.list` or `prompt.history.add`. HQ keeps no list of past messages.
-- HQ never suggests text in the message box: no completion from past messages and no `prompt.suggestion` (owner, 2026-12-25). Don’t add either again without asking the owner. Each Bot’s `display.prompt_suggestions` setting stops Hermes from making suggestions for its other apps.
+- HQ shows Hermes' `prompt.suggestion` in the empty message box only when **Suggest next message** is on (`hqn.suggestNextMessage`, off by default, synced; owner, 2026-12-26). It never completes a draft from past messages (owner, 2026-12-25). Don’t add that again without asking the owner.
+- Hermes decides when to make a suggestion and which models get one. Its client rule, `vendor/hermes/prompt-suggestion.ts`, is an exact copy of `apps/shared/src/prompt-suggestion.ts`. Copy it again at each Hermes update, then match any change in `HermesKit/Chat/PromptSuggestion.swift` (in `native/phone-prompt-suggestions.patch`). Keep HQ’s own code to showing it.
+- Each Bot’s `display.prompt_suggestions` setting (on by default in Hermes) controls the extra model request. The HQ switch only shows or hides the result. Hermes counts a suggestion as unused even when HQ hides it. After 20 unused in a row it makes one only every 10th eligible reply, until one is used or the agent reloads.
 - Evaluate `groups.list_all` and `projects.set_agents` when expanding cross-profile room discovery and project membership. Use the current profile for existing views.
 - Existing attachment flows still work. The additional `media.attach`, `media.attach_bytes` and web upload APIs can be evaluated separately for richer media.
 - Multiple OAuth accounts, paused cron drafts, report export and profile transfer have new REST interfaces. This review does not add those management screens.

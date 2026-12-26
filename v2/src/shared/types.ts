@@ -320,6 +320,7 @@ export interface Thread extends Chat {
   attention?: { key: string; text: string; detail?: string; until?: number; level?: string }[]
   browserScope?: string
   suggestedPage?: { url: string; label: string }
+  suggestion?: import('./promptSuggestion').SuggestionTrack
   branch?: {
     parent: string
     row: number

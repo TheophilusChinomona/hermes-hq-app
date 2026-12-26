@@ -125,6 +125,7 @@ const sections: Record<SettingsTab, Section> = {
       ['Share Menu','sharing extensions mac system settings share service'],
       ['Check spelling in messages', 'spellcheck spell check typing and sending'],
       ['Send with ⌘ Return', 'command cmd enter shortcut newline'],
+      ['Suggest next message', 'autocomplete autopredict predict prediction ghost text tab next prompt'],
     ],
   },
   Notifications: {
@@ -277,6 +278,7 @@ function settingsMatches(
             'Import from HQ',
             'Message reactions',
             'Suggest previews',
+            'Suggest next message',
             'Gateway settings backup',
             'Sync Hermes Desktop models',
             'Outside Chats',

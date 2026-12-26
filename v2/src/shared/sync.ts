@@ -116,7 +116,7 @@ export const hqSettingKeys=new Set((
   'hqn.theme.plainReplies hqn.workingRing hqn.usageBars hqn.head.style hqn.inAppTips hqn.introSplash hqn.fileBrowser '+
   'hqn.reactions hqn.reactions.touched hq.chat.toolCallStyle hq.chat.toolCallsAfterReply hq.chat.showFileChanges hq.chat.fileChanges '+
   'hqn.thinkingDrive hqn.newChatKeyBot hqn.newChatKeyMode hqn.newChatKeyProject hqn.shortcutDefaultBot hqn.newChatAsksProject '+
-  'hqn.sendWhileBusy hqn.composerStyle hq.models.waitForCatalog hqn.completionSoundOn hqn.completionSoundVariant hq.voice.sendOnRelease '+
+  'hqn.sendWhileBusy hqn.suggestNextMessage hqn.composerStyle hq.models.waitForCatalog hqn.completionSoundOn hqn.completionSoundVariant hq.voice.sendOnRelease '+
   'hq.voice.micButtonMode hq.voice.readRepliesAloud hq.voice.engine hq.voice.replyVoice hq.voice.memoSpeed hq.voice.liveWords '+
   'hq.artifactPins.view hq.artifactPins.gridNames pages.more.starmap.view capabilities.tools.sort '+teammateDismissalsKey
 ).split(' '))

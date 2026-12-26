@@ -1,5 +1,5 @@
 diff --git a/App/AppDelegate.swift b/App/AppDelegate.swift
-index 540f7481e..6696d1103 100644
+index 540f748..6696d11 100644
 --- a/App/AppDelegate.swift
 +++ b/App/AppDelegate.swift
 @@ -50,6 +50,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -11,7 +11,7 @@ index 540f7481e..6696d1103 100644
          // [notifications] Before launch finishes, or a tap (or Approve/Deny) that cold-launched the app is dropped.
          NotificationHub.shared.install()
 diff --git a/App/AppModel.swift b/App/AppModel.swift
-index 6a6386fcc..f294ce97e 100644
+index 6a6386f..f294ce9 100644
 --- a/App/AppModel.swift
 +++ b/App/AppModel.swift
 @@ -778,7 +778,6 @@ final class AppModel: AppServices {
@@ -23,10 +23,10 @@ index 6a6386fcc..f294ce97e 100644
              AttachmentCenter.signedOut(accountId: leaving.id)       // [attachments] drafts, phone copies, media cache
              MemoDisk.flush(); MemoPaths.purge(accountId: leaving.id)   // VOICE: recordings, drafts, played memos
 diff --git a/App/Chat/Attachments/ComposerTextView.swift b/App/Chat/Attachments/ComposerTextView.swift
-index 800a07ea0..e4e559069 100644
+index 800a07e..81a6f0b 100644
 --- a/App/Chat/Attachments/ComposerTextView.swift
 +++ b/App/Chat/Attachments/ComposerTextView.swift
-@@ -176,16 +176,6 @@ final class ComposerTextView: UITextView {
+@@ -176,15 +176,17 @@ final class ComposerTextView: UITextView {
          return command
      }()
  
@@ -35,45 +35,82 @@ index 800a07ea0..e4e559069 100644
 -    var onGhostTab: (() -> Void)?
 -    private lazy var ghostKey: UIKeyCommand = {
 -        let command = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(ghostTab))
--        command.wantsPriorityOverSystemBehavior = true
--        return command
++    /// [v1.1.0] Tab or → takes the suggested message, Escape puts it away (ComposerSuggestion.swift).
++    var suggestionShown: (() -> Bool)?
++    var onSuggestionKey: ((_ take: Bool) -> Void)?
++    private lazy var suggestionKeys: [UIKeyCommand] = [("\t", #selector(takeSuggestion)), (UIKeyCommand.inputRightArrow, #selector(takeSuggestion)),
++                                                       (UIKeyCommand.inputEscape, #selector(dismissSuggestion))].map { (input: String, action: Selector) in
++        let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+         command.wantsPriorityOverSystemBehavior = true
+         return command
 -    }()
 -    @objc private func ghostTab() { onGhostTab?() }
--
++    }
++    @objc private func takeSuggestion() { onSuggestionKey?(true) }
++    @objc private func dismissSuggestion() { onSuggestionKey?(false) }
+ 
      @objc private func drawerEscape() { onDrawerEscape?() }
      @objc private func drawerUp() { onDrawerKey?(.up) }
-     @objc private func drawerDown() { onDrawerKey?(.down) }
-@@ -232,7 +222,7 @@ final class ComposerTextView: UITextView {
+@@ -232,7 +234,7 @@ final class ComposerTextView: UITextView {
      /// Next / Previous Chat win over the caret's ⌘↑ / ⌘↓ only while the field is empty (D11).
      override var keyCommands: [UIKeyCommand]? {
          if drawerOpen?() == true { return drawerKeys + (onDrawerEscape == nil ? [] : [drawerEscapeKey]) + macKeys }
 -        let keys = (text.isEmpty ? KeyCommands.walkFromEmptyField : []) + (ghostReady?() == true && markedTextRange == nil ? [ghostKey] : []) + macKeys
-+        let keys = (text.isEmpty ? KeyCommands.walkFromEmptyField : []) + macKeys
++        let keys = (text.isEmpty ? KeyCommands.walkFromEmptyField : []) + (suggestionShown?() == true && markedTextRange == nil ? suggestionKeys : []) + macKeys
          return keys.isEmpty ? nil : keys
      }
  
 diff --git a/App/Chat/ChatViewController.swift b/App/Chat/ChatViewController.swift
-index ebfc95f1a..151d446c3 100644
+index ebfc95f..2284249 100644
 --- a/App/Chat/ChatViewController.swift
 +++ b/App/Chat/ChatViewController.swift
-@@ -1512,14 +1512,6 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+@@ -560,6 +560,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+     /// [goals step 3] This chat is that goal's own chat (Change It puts the cursor here).
+     var goalChatID: String?
+     private var previewSuggestionsWatch: NSObjectProtocol?
++    private var suggestMessageWatch: NSObjectProtocol?
+     private var introWatch: NSObjectProtocol?   // [settings] Intro Splash
+     private var glideStart: (clock: GlideClock, offset: CGFloat) = (GlideClock(), 0)
+     private var lastMomentum: CFTimeInterval = 0
+@@ -685,6 +686,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         if let taskCloseWatch { NotificationCenter.default.removeObserver(taskCloseWatch) }   // [chat-mark-done]
+         if let deckFrontWatch { NotificationCenter.default.removeObserver(deckFrontWatch) }   // [proactive-deck]
+         if let previewSuggestionsWatch { NotificationCenter.default.removeObserver(previewSuggestionsWatch) }
++        if let suggestMessageWatch { NotificationCenter.default.removeObserver(suggestMessageWatch) }
+         if let introWatch { NotificationCenter.default.removeObserver(introWatch) }   // [settings]
+         filesWatch.forEach { NotificationCenter.default.removeObserver($0) }   // [settings]
+         if attached {
+@@ -1512,14 +1514,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
          queueCard.onDelete = { [weak self] id in self?.deleteQueued(id) }
          queueCard.canEdit = { [weak self] item in (self?.session as? ChatQueueing)?.canEditQueued(item.id) ?? false }
          queueCard.onEdit = { [weak self] id in self?.beginQueueEdit(id) }
 -        composer.ghost.suggestion = { [weak self] in   // [v1.1.0]
 -            guard let self, self.roomChrome == nil, !self.gatewayLocked else { return nil }
--            return (self.session as? LiveChatSession)?.suggestedPrompt
--        }
++        composer.suggestion.current = { [weak self] in   // [v1.1.0]
++            guard SuggestMessagePreference.isEnabled, let self, self.roomChrome == nil, !self.gatewayLocked else { return nil }
+             return (self.session as? LiveChatSession)?.suggestedPrompt
+         }
 -        composer.ghost.completion = { [weak self] typed in
 -            guard let self, self.roomChrome == nil, let live = self.session as? LiveChatSession else { return nil }
 -            return live.pastPromptCompletion(of: typed)
 -        }
++        composer.suggestion.onDismiss = { [weak self] in (self?.session as? LiveChatSession)?.dismissSuggestion() }
          composer.onHardwareReturnEmpty = { [weak self] in self?.hardwareReturnInEmptyField() }
          // [m9/composer] Resume on a paused queue (docs/spec/3x-composer.md §16).
          queueCard.onResume = { [weak self] in (self?.session as? ChatQueueResuming)?.resumeQueue() }
+@@ -1759,6 +1758,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
+         previewSuggestionsWatch = NotificationCenter.default.addObserver(forName: PreviewSuggestionsPreference.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.updatePreviewSuggestions() }
+         }
++        suggestMessageWatch = NotificationCenter.default.addObserver(forName: SuggestMessagePreference.didChange, object: nil, queue: .main) { [weak self] _ in
++            MainActor.assumeIsolated { self?.composer.setNeedsLayout() }
++        }
+         introWatch = NotificationCenter.default.addObserver(forName: IntroSplash.didChange, object: nil, queue: .main) { [weak self] _ in
+             MainActor.assumeIsolated { self?.updatePlaceholder(animated: false) }
+         }
 diff --git a/App/Chat/ComposerGhost.swift b/App/Chat/ComposerGhost.swift
 deleted file mode 100644
-index 9817a0339..000000000
+index 9817a03..0000000
 --- a/App/Chat/ComposerGhost.swift
 +++ /dev/null
 @@ -1,106 +0,0 @@
@@ -183,35 +220,140 @@ index 9817a0339..000000000
 -        field.accessibilityCustomActions = actions.isEmpty ? nil : actions
 -    }
 -}
+diff --git a/App/Chat/ComposerSuggestion.swift b/App/Chat/ComposerSuggestion.swift
+new file mode 100644
+index 0000000..ac2dcf7
+--- /dev/null
++++ b/App/Chat/ComposerSuggestion.swift
+@@ -0,0 +1,78 @@
++// [v1.1.0] The bot's suggested next message, standing in the empty message box in the placeholder's place. The arrow
++// (or Tab or → on a keyboard) puts it in the box. Nothing is ever sent. Settings › Chat › Suggest Next Message, off by default.
++
++import UIKit
++
++final class ComposerSuggestion {
++    static let actionName = "Use Suggestion"
++    static let button: CGFloat = 44
++    /// A narrow box grows to this many lines, so the suggestion can be read before it is taken.
++    static let maxLines = 3
++
++    var current: (() -> String?)?
++    var onTake: ((String) -> Void)?
++    var onDismiss: (() -> Void)?
++
++    /// What the box shows and the arrow takes, as of the last layout.
++    private(set) var offered: String?
++
++    private let take = UIButton(type: .system).hqPad()
++    /// Measures the lines as the box's own label draws them.
++    private let ruler: UILabel = {
++        let label = UILabel()
++        label.numberOfLines = maxLines
++        return label
++    }()
++
++    init() {
++        take.setImage(UIImage(systemName: "arrow.up.left", withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .large)), for: .normal)
++        take.accessibilityLabel = hqText(Self.actionName)
++        take.accessibilityIdentifier = "composer.suggestion.take"
++        take.addAction(UIAction { [weak self] _ in self?.accept() }, for: .touchUpInside)
++    }
++
++    @discardableResult func accept() -> Bool {
++        guard let offered else { return false }
++        Haptics.play(.selection)
++        onTake?(offered)
++        return true
++    }
++
++    /// Reads the suggestion for an empty `field`. True when it changed, so the box needs measuring again.
++    func refresh(_ field: UITextView, allowed: Bool) -> Bool {
++        let before = offered
++        offered = allowed && field.text.isEmpty && field.markedTextRange == nil ? current?() : nil
++        return offered != before
++    }
++
++    /// The height its lines need in a field `width` wide; 0 with none.
++    func height(width: CGFloat, font: UIFont) -> CGFloat {
++        guard let offered, width > Self.button else { return 0 }
++        ruler.font = font
++        ruler.text = offered
++        return ceil(ruler.sizeThatFits(CGSize(width: width - Self.button, height: .greatestFiniteMagnitude)).height)
++    }
++
++    /// Puts the arrow at the end of the last line of `words` in `host`, and returns the width it takes from them.
++    func place(in host: UIView, field: UITextView, words: CGRect, lineHeight: CGFloat, ink: UIColor) -> CGFloat {
++        if take.superview !== host { host.addSubview(take) }
++        take.isHidden = offered == nil
++        take.tintColor = ink
++        take.accessibilityValue = offered
++        if offered != nil {
++            let leftward = field.effectiveUserInterfaceLayoutDirection == .rightToLeft
++            take.frame = CGRect(x: leftward ? words.minX : words.maxX - Self.button, y: words.maxY - (lineHeight + Self.button) / 2, width: Self.button, height: Self.button)
++        }
++        syncAction(field)
++        return offered == nil ? 0 : Self.button
++    }
++
++    private func syncAction(_ field: UITextView) {
++        let name = hqText(Self.actionName)
++        let had = field.accessibilityCustomActions?.contains { $0.name == name } == true
++        guard had != (offered != nil) else { return }
++        var actions = (field.accessibilityCustomActions ?? []).filter { $0.name != name }
++        if offered != nil { actions.insert(UIAccessibilityCustomAction(name: name) { [weak self] _ in self?.accept() ?? false }, at: 0) }
++        field.accessibilityCustomActions = actions.isEmpty ? nil : actions
++    }
++}
 diff --git a/App/Chat/ComposerView.swift b/App/Chat/ComposerView.swift
-index d5bf7578c..964b69f06 100644
+index d5bf757..a98bdc9 100644
 --- a/App/Chat/ComposerView.swift
 +++ b/App/Chat/ComposerView.swift
-@@ -337,8 +337,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+@@ -337,8 +337,8 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
          return view
      }()
      private let placeholderLabel = UILabel()
 -    /// [v1.1.0] The suggested next message, or the rest of an earlier one (ComposerGhost.swift).
 -    let ghost = ComposerGhost()
++    /// [v1.1.0] The suggested next message (ComposerSuggestion.swift).
++    let suggestion = ComposerSuggestion()
      private let primaryButton = PrimaryButton()
      private var fieldHeight: CGFloat = ChatMetrics.control
      private(set) var primary: Primary = .disabled
-@@ -924,14 +922,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+@@ -924,14 +924,15 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
              guard let self, !self.dictating, self.primary != .stopDictation, self.memoPrimary == .normal, self.memoChip == nil else { return }
              self.onHardwareReturnEmpty?()
          }
 -        ghost.onTake = { [weak self] words in   // [v1.1.0]
--            guard let self else { return }
++        suggestion.onTake = { [weak self] words in   // [v1.1.0] the keyboard stays as it is, so a tap can go straight to Send
+             guard let self else { return }
 -            text += words
 -            textView.becomeFirstResponder()
 -            textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
--        }
++            text = words
++            textView.selectedRange = NSRange(location: (words as NSString).length, length: 0)
++        }
++        (textView as? ComposerTextView)?.suggestionShown = { [weak self] in self?.suggestion.offered != nil }
++        (textView as? ComposerTextView)?.onSuggestionKey = { [weak self] take in
++            if take { self?.suggestion.accept() } else { self?.suggestion.onDismiss?() }
+         }
 -        (textView as? ComposerTextView)?.ghostReady = { [weak self] in self?.ghost.offered != nil }
 -        (textView as? ComposerTextView)?.onGhostTab = { [weak self] in _ = self?.ghost.accept() }
          (textView as? ComposerTextView)?.hasMoreToSend = { [weak self] in (self?.attachmentCount ?? 0) > 0 || self?.memoChip != nil }
          textView.keyboardDismissMode = .none
          // [keyboard] Tester 2026-11-09: "dismissing the keyboard is not very responsive. I have to swipe down quickly above
-@@ -1279,11 +1269,7 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+@@ -1216,7 +1217,10 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+         let wasMeasured = measuredWidth >= 0
+         let bubbleW = bubbleWidth(rowWidth: bounds.width, side: side, fieldW: fieldW)
+         let currentInlineTop = inlineTopHeight(forBubbleWidth: bubbleW)
+-        if abs(measureWidth(fieldW: fieldW, fieldX: lead) - measuredWidth) > 0.5 || abs(currentInlineTop - measuredInlineTop) > 0.5 {
++        let suggests = viewOnlyReason == nil && isEnabled && !dictating && !memoActive && recorderContent == nil && memoChip == nil
++            && editBanner == nil && replyBanner == nil && attachmentCount == 0
++        let suggestionMoved = suggestion.refresh(textView, allowed: suggests)   // [v1.1.0] a long one makes a narrow box taller
++        if suggestionMoved || abs(measureWidth(fieldW: fieldW, fieldX: lead) - measuredWidth) > 0.5 || abs(currentInlineTop - measuredInlineTop) > 0.5 {
+             recomputeHeight(notify: wasMeasured && window != nil && UIView.areAnimationsEnabled, fromLayout: true)
+             if !wasMeasured { superview?.setNeedsLayout() }
+         }
+@@ -1279,11 +1283,15 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
          // [portal] The placeholder stands 4 pt past the caret, as the desktop's (`PortalComposer.placeholderLead`).
          let hint = card ? ChatMetrics.portalPoints(PortalComposer.placeholderLead) : 0
          placeholderLabel.frame = CGRect(x: text.lead + hint, y: inlineTop + inset.top, width: max(0, text.width - hint), height: ceil(textView.font?.lineHeight ?? 20))
@@ -220,11 +362,31 @@ index d5bf7578c..964b69f06 100644
 -        placeholderLabel.frame.size.width -= ghost.place(in: field.contentView, field: textView, line: placeholderLabel.frame,
 -                                                         ink: placeholderInk, allowed: ghostAllowed)
 -        let shown = viewOnlyReason ?? ghost.placeholder ?? Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
-+        let shown = viewOnlyReason ?? Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
++        if suggestion.offered != nil {
++            placeholderLabel.frame.size.height = max(placeholderLabel.frame.height, suggestion.height(width: placeholderLabel.frame.width, font: textView.font ?? .preferredFont(forTextStyle: .body)))
++        }
++        placeholderLabel.frame.size.width -= suggestion.place(in: field.contentView, field: textView, words: placeholderLabel.frame,
++                                                              lineHeight: textView.font?.lineHeight ?? 20, ink: placeholderInk)   // [v1.1.0]
++        placeholderLabel.numberOfLines = suggestion.offered == nil ? 1 : ComposerSuggestion.maxLines
++        // A suggestion is there to be read: it is cut at the end, never shrunk.
++        placeholderLabel.adjustsFontSizeToFitWidth = suggestion.offered == nil
++        let shown = viewOnlyReason ?? suggestion.offered ?? Self.shownPlaceholder(placeholder, font: placeholderLabel.font, width: placeholderLabel.bounds.width)
          if placeholderLabel.text != shown { placeholderLabel.text = shown }
          if abs(textView.textContainerInset.top - inset.top) > 0.1 || abs(textView.textContainerInset.bottom - inset.bottom) > 0.1 {
              textView.textContainerInset = inset
-@@ -2275,7 +2261,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+@@ -1867,7 +1875,10 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+             setFieldHeight(h, notify: notify, fromLayout: fromLayout, style: style)
+             return
+         }
+-        let fitting = fittedDraftHeight(width: width)
++        var fitting = fittedDraftHeight(width: width)
++        if utf16Count == 0, let font = textView.font {
++            fitting = max(fitting, suggestion.height(width: width, font: font) + compactInset.top + compactInset.bottom)
++        }
+         if macBoxExpanded {
+             lastOverflowUTF16Count = .max
+             let heightBounds = macHeightBounds(compactMaxH: compactMaxH + inlineTop)
+@@ -2275,7 +2286,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
          if textView.isFirstResponder { ChatTextSelector.putAwayActive() }
          #endif
          onDrawerInput?()   // [composer-drawers]
@@ -232,16 +394,17 @@ index d5bf7578c..964b69f06 100644
      }
  
      /// Whether the chat's latest assistant message is asking for a one-time verification code: while the composer is
-@@ -2306,7 +2291,6 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
+@@ -2306,7 +2316,7 @@ class ComposerView: UIView, UITextViewDelegate, HoldsOwnGlass, KeepsKeyboardOnTa
          updatePrimary(animated: true)
          onTextChange?(textView.text)
          (editBanner as? ComposerFieldWatching)?.composerTextChanged(textView.text)   // [composer] Save off while blank
 -        if ghost.moves(with: textView) { setNeedsLayout() }   // [v1.1.0] the ghost follows the words
++        if textView.text.isEmpty != (suggestion.offered != nil) { setNeedsLayout() }   // [v1.1.0] shown only in an empty box
          onDrawerInput?()
          updateMic()   // VOICE: the desk keeps its mic beside Send; the phone follows its voice-mode rule
          refitForRows()   // [composer-expand] a draft set from outside (restored, cleared on send)
 diff --git a/App/Settings/AppModel+Settings.swift b/App/Settings/AppModel+Settings.swift
-index e9329a892..3c62be7d6 100644
+index e9329a8..3c62be7 100644
 --- a/App/Settings/AppModel+Settings.swift
 +++ b/App/Settings/AppModel+Settings.swift
 @@ -291,7 +291,6 @@ import UIKit
@@ -252,54 +415,91 @@ index e9329a892..3c62be7d6 100644
          SideResultStash.shared.purge(accountId: account.id)               // /btw and /bg results kept for the launch
          LogUploader.shared.forget(account: account.id)                   // [13-9] log lines that waited for it
          GatewayLaunchPrefs.forget(accountId: account.id)                  // [m7/settings] Reopen Last Chat on Launch
+diff --git a/App/Settings/AppPreferences.swift b/App/Settings/AppPreferences.swift
+index 450a8e7..d4fdc05 100644
+--- a/App/Settings/AppPreferences.swift
++++ b/App/Settings/AppPreferences.swift
+@@ -34,6 +34,22 @@ enum PreviewSuggestionsPreference {
+     }
+ }
+ 
++/// Settings › Chat. The bot's suggested next message in the empty message box (ComposerSuggestion.swift). Off until
++/// the person turns it on, and the same choice on every device.
++enum SuggestMessagePreference {
++    static let key = "hqn.suggestNextMessage"
++    static let didChange = Notification.Name("hqn.suggestNextMessage.changed")
++
++    static var isEnabled: Bool {
++        get { UserDefaults.standard.bool(forKey: key) }
++        set {
++            guard newValue != isEnabled else { return }
++            UserDefaults.standard.set(newValue, forKey: key)
++            NotificationCenter.default.post(name: didChange, object: nil)
++        }
++    }
++}
++
+ enum InAppTips {
+     static let key = "hqn.inAppTips"
+     static let didChange = Notification.Name("hqn.inAppTips.changed")
 diff --git a/App/Settings/ChatSettingsPage.swift b/App/Settings/ChatSettingsPage.swift
-index aa6f8ef03..9980681cb 100644
+index aa6f8ef..2d9b067 100644
 --- a/App/Settings/ChatSettingsPage.swift
 +++ b/App/Settings/ChatSettingsPage.swift
-@@ -21,7 +21,6 @@ enum ChatSettingsRows {
+@@ -21,7 +21,7 @@ enum ChatSettingsRows {
      static let attachmentLimit = "row:attachment-limit"
      static let sendWhileBusy = "row:send-while-busy"
      static let suggestPreviews = "row:suggest-previews"
 -    static let pastMessages = "row:past-messages"
++    static let suggestMessage = "row:suggest-next-message"
      static let openLinksIn = "row:open-links-in"
      static let newChatMode = "row:new-chat-mode"
      static let newChatKey = "row:new-chat-key"
-@@ -41,7 +40,7 @@ enum ChatSettingsRows {
+@@ -41,7 +41,7 @@ enum ChatSettingsRows {
               resumeLastChat, tips, messageReactions, swipeLeft,
               quickThinkingSwipe:
              true
 -        case suggestPreviews, pastMessages:
-+        case suggestPreviews:
++        case suggestPreviews, suggestMessage:
              true
          default:
              false
-@@ -111,8 +110,6 @@ struct ChatSections: View {
+@@ -111,8 +111,7 @@ struct ChatSections: View {
      @AppStorage(CameraPreferences.rememberFlashKey) private var rememberFlash = false
      @AppStorage(ChatProgressPreference.key) private var showTaskProgress = true
      @AppStorage(PreviewSuggestionsPreference.key) private var suggestPreviews = true
 -    @AppStorage(PastPromptsPreference.key) private var pastMessages = true
 -    @State private var clearsPastMessages = false
++    @AppStorage(SuggestMessagePreference.key) private var suggestMessage = false
      @AppStorage(SendWhileBusy.key) private var savedSendMode: SendWhileBusy?
  
      private var notes: Bool { DeviceWord.isMac }
-@@ -125,7 +122,6 @@ struct ChatSections: View {
+@@ -124,8 +123,10 @@ struct ChatSections: View {
+         if ChatSettingsPage.showsCameraSection(idiom: UIDevice.current.userInterfaceIdiom) {
              cameraSection
          }
-         if !model.isOpenClaw { previewSuggestionsSection }
+-        if !model.isOpenClaw { previewSuggestionsSection }
 -        pastMessagesSection
++        if !model.isOpenClaw {
++            previewSuggestionsSection
++            suggestMessageSection
++        }
          sendWhileReplyingSection
          sendingAndNewChatsSection
          startupAndModelsSection
-@@ -144,28 +140,6 @@ struct ChatSections: View {
+@@ -144,26 +145,17 @@ struct ChatSections: View {
          .hqFormGroup([("Suggest Previews", nil)])
      }
  
 -    /// [v1.1.0] Completing a draft from your own past messages (HermesKit/Chat/PastPrompts.swift).
 -    private var pastMessagesSection: some View {
--        Section {
++    private var suggestMessageSection: some View {
+         Section {
 -            Toggle(isOn: $pastMessages) {
 -                SettingsRowLabel(title: "Suggest from Past Messages", systemImage: "text.append")
--            }
++            Toggle(isOn: Binding(get: { suggestMessage }, set: { SuggestMessagePreference.isEnabled = $0 })) {
++                SettingsRowLabel(title: "Suggest Next Message", systemImage: "text.append")
+             }
 -            .accessibilityIdentifier("settings.past-messages")
 -            .revealRow(ChatSettingsRows.pastMessages, revealed)
 -            Button("Clear Past Messages", role: .destructive) { clearsPastMessages = true }
@@ -310,31 +510,47 @@ index aa6f8ef03..9980681cb 100644
 -                } message: {
 -                    Text("Your chats stay as they are.")
 -                }
--        } footer: {
++            .accessibilityIdentifier("settings.suggest-next-message")
++            .revealRow(ChatSettingsRows.suggestMessage, revealed)
+         } footer: {
 -            Text("After three letters, the message box can finish a message you sent this bot before. The list stays on this device and leaves out anything that looks like a password or key.")
--        }
++            Text("After a reply, the empty message box can show what you might say next. Tap the arrow to use it. Nothing is sent for you. Not every reply or model offers one.")
+         }
 -        .hqFormGroup([("Suggest from Past Messages", nil), ("Clear Past Messages", nil)])
--    }
--
-     // MARK: 1. Conversation Display
++        .hqFormGroup([("Suggest Next Message", nil)])
+     }
  
-     private var conversationDisplaySection: some View {
+     // MARK: 1. Conversation Display
+diff --git a/App/Sync/SyncHub.swift b/App/Sync/SyncHub.swift
+index b3f1b25..5a7e2fd 100644
+--- a/App/Sync/SyncHub.swift
++++ b/App/Sync/SyncHub.swift
+@@ -179,7 +179,7 @@ import UIKit
+         for name in [IntroSplash.didChange, FileBrowserPref.didChange, MessageReactionsPref.didChange, ToolCallSettings.didChange,
+                      KanbanTabOverride.didChange, AttachmentLimit.didChange, TalkController.readRepliesAloudChanged,
+                      TalkController.engineChanged, MicButtonMode.didChange, PhoneVoiceChoice.changed, WordFixes.changed, ArtifactPins.viewChanged,
+-                     WorkingRing.didChange, UsageBarDirection.didChange] {
++                     WorkingRing.didChange, UsageBarDirection.didChange, SuggestMessagePreference.didChange] {
+             center.post(name: name, object: nil)
+         }
+         // Notify model pickers and UiPreferencesSync when model preferences arrive from another HQ device.
 diff --git a/HermesKit/Chat/LiveChatSession+Events.swift b/HermesKit/Chat/LiveChatSession+Events.swift
-index ad3faac76..f499a4522 100644
+index ad3faac..223830d 100644
 --- a/HermesKit/Chat/LiveChatSession+Events.swift
 +++ b/HermesKit/Chat/LiveChatSession+Events.swift
-@@ -217,9 +217,6 @@ extension LiveChatSession {
+@@ -217,9 +217,7 @@ extension LiveChatSession {
  
      private func fold(_ event: GatewayEvent) {
          if consumeQueueEvent(event) { return }
 -        let offered = promptSuggestion.text   // [v1.1.0]
 -        promptSuggestion.track(event.type, event.payload)
 -        if promptSuggestion.text != offered { changes.markState(); scheduleFlush() }
++        trackSuggestion(event)   // [v1.1.0]
          let p = event.payload
          let type = event.type
          if type.hasPrefix("message.") || type.hasPrefix("tool.") || type.hasPrefix("reasoning.") || type == "error" {
 diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
-index 3a4ec332c..4b68a134e 100644
+index 3a4ec33..4b68a13 100644
 --- a/HermesKit/Chat/LiveChatSession+Sync.swift
 +++ b/HermesKit/Chat/LiveChatSession+Sync.swift
 @@ -45,7 +45,6 @@ extension LiveChatSession {
@@ -346,27 +562,21 @@ index 3a4ec332c..4b68a134e 100644
          AppLog.trace("history", "first page \(logIds): \(page.rows.count) rows (\(ids.first.map(String.init) ?? "-")…\(ids.last.map(String.init) ?? "-")), page id \(AppLog.tag(page.sessionId)), next offset \(page.nextOffset), more=\(page.possiblyTruncated), folded \(folded.messages.count) messages over \(messages.count) shown")
          if let id = page.sessionId, !id.isEmpty { pageSessionId = id }
 diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
-index ce38fc8eb..666aa7d4f 100644
+index ce38fc8..97bcf59 100644
 --- a/HermesKit/Chat/LiveChatSession.swift
 +++ b/HermesKit/Chat/LiveChatSession.swift
-@@ -1019,7 +1019,6 @@ final class LiveChatSession: ChatSessionModel {
-         "message.start", "message.delta", "reasoning.delta", "thinking.delta", "reasoning.available",
-         "message.interim", "tool.generating", "tool.start", "tool.complete", "tool.output_risk", "plugin.card",
-         "status.update", "message.complete", "session.usage", "session.info", "error", "session.resume_progress", "session.title",
--        "prompt.suggestion",   // [v1.1.0]
-     ]
- 
-     func subscribe() {
-@@ -1472,8 +1471,6 @@ final class LiveChatSession: ChatSessionModel {
+@@ -1472,8 +1472,9 @@ final class LiveChatSession: ChatSessionModel {
      /// [v1.1.0] Queued messages whose steer was in doubt, and what their receipt said (SteerReceipts.swift).
      var steerNotes: [String: SteerNote] = [:]
      var steerReceiptWaits = LiveChatSession.steerReceiptWaits
 -    /// [v1.1.0] The gateway's guess at the next message (PromptSuggestion.swift).
--    var promptSuggestion = PromptSuggestion()
++    /// [v1.1.0] The gateway's guess at the next message, and the newest message when it came (PromptSuggestion.swift).
+     var promptSuggestion = PromptSuggestion()
++    var suggestionFollows: ChatMessage?
  
      /// [tasks] Set by a task's page: what a typed send carries and shows instead (nil: as typed).
      var wrapsSend: ((String) -> (text: String, display: String)?)?
-@@ -2203,7 +2200,6 @@ final class LiveChatSession: ChatSessionModel {
+@@ -2203,7 +2204,6 @@ final class LiveChatSession: ChatSessionModel {
                  if self.liveVoiceHiddenIds.contains(localId) { self.liveVoiceHiddenRowIds.insert(row) }
              }
          }
@@ -376,7 +586,7 @@ index ce38fc8eb..666aa7d4f 100644
          }
 diff --git a/HermesKit/Chat/PastPrompts.swift b/HermesKit/Chat/PastPrompts.swift
 deleted file mode 100644
-index dbe5d860a..000000000
+index dbe5d86..0000000
 --- a/HermesKit/Chat/PastPrompts.swift
 +++ /dev/null
 @@ -1,166 +0,0 @@
@@ -547,70 +757,128 @@ index dbe5d860a..000000000
 -    }
 -}
 diff --git a/HermesKit/Chat/PromptSuggestion.swift b/HermesKit/Chat/PromptSuggestion.swift
-deleted file mode 100644
-index da1aeba3d..000000000
+index da1aeba..6d3b594 100644
 --- a/HermesKit/Chat/PromptSuggestion.swift
-+++ /dev/null
-@@ -1,31 +0,0 @@
++++ b/HermesKit/Chat/PromptSuggestion.swift
+@@ -1,10 +1,13 @@
 -// [v1.1.0] The gateway's guess at the next message (`prompt.suggestion {text, turn_id}`), with upstream's one client
 -// rule (H:apps/shared/src/prompt-suggestion.ts): it belongs to the turn that just finished and ends with the next
 -// `message.start`. It only ever fills the message box.
--
--import Foundation
--
--nonisolated struct PromptSuggestion: Equatable, Sendable {
--    private(set) var turnId: String?
--    private(set) var turnDone = false
--    private(set) var text: String?
--
--    mutating func track(_ type: String, _ payload: JSONValue) {
--        switch type {
--        case "message.start": self = PromptSuggestion(turnId: payload["turn_id"]?.nonEmptyString)
--        case "message.complete": turnDone = true
--        case "prompt.suggestion":
--            guard let turnId, turnDone, payload["turn_id"]?.string == turnId,
--                  let words = payload["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty else { return }
--            text = words
--        default: return
--        }
--    }
--}
--
--extension LiveChatSession {
++// [v1.1.0] The gateway's guess at the next message (`prompt.suggestion {text, turn_id}`). A line for line twin of
++// upstream's one client rule (H:apps/shared/src/prompt-suggestion.ts, `v2/vendor/hermes/prompt-suggestion.ts` here):
++// change it only when that file changes. It only ever fills the message box.
+ 
+ import Foundation
+ 
+ nonisolated struct PromptSuggestion: Equatable, Sendable {
++    /// Escape hid this turn's suggestion; the next turn's shows again.
++    private(set) var dismissed = false
++    /// The newest `message.start` turn id, or nil before any (or when it carried none).
+     private(set) var turnId: String?
+     private(set) var turnDone = false
+     private(set) var text: String?
+@@ -16,16 +19,46 @@ nonisolated struct PromptSuggestion: Equatable, Sendable {
+         case "prompt.suggestion":
+             guard let turnId, turnDone, payload["turn_id"]?.string == turnId,
+                   let words = payload["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty else { return }
++            dismissed = false
+             text = words
+         default: return
+         }
+     }
++
++    mutating func dismiss() { if text != nil { dismissed = true } }
++
++    var offered: String? { turnDone && !dismissed ? text : nil }
+ }
+ 
+ extension LiveChatSession {
 -    /// What the empty message box may offer now; nil while anything runs, waits or asks.
--    var suggestedPrompt: String? {
++    private var newestMessage: ChatMessage? { messages.last { $0.role != .system || $0.helperReport != nil } }
++
++    /// Still the message the suggestion followed. A reload gives it another id, so its stored row decides, or its words.
++    private var suggestionIsCurrent: Bool {
++        guard let then = suggestionFollows, let now = newestMessage, then.role == now.role else { return false }
++        if then.id == now.id { return true }
++        if let a = then.reactionTarget, let b = now.reactionTarget { return a == b }
++        return then.plainText == now.plainText
++    }
++
++    func trackSuggestion(_ event: GatewayEvent) {
++        let before = promptSuggestion
++        promptSuggestion.track(event.type, event.payload)
++        guard promptSuggestion != before else { return }
++        if event.type == "prompt.suggestion" { suggestionFollows = newestMessage }
++        if promptSuggestion.text != before.text { changes.markState(); scheduleFlush() }
++    }
++
++    /// What the empty message box may offer now; nil while anything runs, waits or asks, or once the chat has moved on.
+     var suggestedPrompt: String? {
 -        guard !turn.busy, queuedMessages.isEmpty, serverQueuedMessages.isEmpty, prompts.isEmpty, !chatGone else { return nil }
 -        return promptSuggestion.text
--    }
--}
++        guard let text = promptSuggestion.offered, !turn.busy, queuedMessages.isEmpty, serverQueuedMessages.isEmpty, prompts.isEmpty,
++              !chatGone, suggestionIsCurrent else { return nil }
++        return text
++    }
++
++    func dismissSuggestion() {
++        promptSuggestion.dismiss()
++        changes.markState()
++        scheduleFlush()
+     }
+ }
 diff --git a/HermesKit/Settings/ConfigCopy.swift b/HermesKit/Settings/ConfigCopy.swift
-index 1c3685629..6af42987d 100644
+index 1c36856..6633394 100644
 --- a/HermesKit/Settings/ConfigCopy.swift
 +++ b/HermesKit/Settings/ConfigCopy.swift
+@@ -19,7 +19,7 @@ nonisolated enum ConfigCopy {
+         "timezone": "Time Zone",
+         "display.personality": "Personality",
+         "display.show_reasoning": "Reasoning Blocks",
+-        "display.prompt_suggestions": "Suggest Next Message",   // [v1.1.0]
++        "display.prompt_suggestions": "Make Message Suggestions",   // [v1.1.0]
+         "display.resume_last_session": "Reopen Last Chat on Launch",
+         "desktop.repo_scan_enabled": "Automatic Repository Discovery",
+         "desktop.repo_scan_roots": "Repository Discovery Roots",
 @@ -101,7 +101,7 @@ nonisolated enum ConfigCopy {
          "fallback_providers": "Backup models to try, in order, if the default model fails.",
          "display.personality": "Default assistant style for new chats.",   // Mac polish #132: chats, not sessions
          "display.show_reasoning": "Show reasoning sections when the model provides them.",
 -        "display.prompt_suggestions": "After a reply, show what you might say next in the empty message box. Each suggestion is an extra model request.",
-+        "display.prompt_suggestions": "Other Hermes apps show this after a reply. HQ does not. Each suggestion uses an extra model request.",
++        "display.prompt_suggestions": "Hermes guesses what you might say next after a reply. HQ shows it when Suggest Next Message is on in Settings › Chat. Each guess uses an extra model request, even when HQ hides it.",
          "display.resume_last_session": "When on, HQ reopens your most recent chat when it starts. Turn it off to always start on the Bots list.",
          "desktop.repo_scan_enabled": "Scan folders on \(HostWord.phrase) for Git repositories to show in Projects.",
          "desktop.repo_scan_roots": "Folders to scan. Leave empty to scan the home folder.",
 diff --git a/HermesKit/Settings/SettingsSearch.swift b/HermesKit/Settings/SettingsSearch.swift
-index 4bba371a2..1d2d94647 100644
+index 4bba371..3294993 100644
 --- a/HermesKit/Settings/SettingsSearch.swift
 +++ b/HermesKit/Settings/SettingsSearch.swift
-@@ -230,7 +230,6 @@ nonisolated enum SettingsSearch {
+@@ -230,8 +230,8 @@ nonisolated enum SettingsSearch {
                target: .root("row:page-input")),
          .init(id: "app:quick-thinking-swipe", label: quickThinkingSwipeLabel, context: "Chat", keywords: ["swipe up", "thinking level", "reasoning", "gesture", "message box"], target: .root("row:quick-thinking-swipe")),
          .init(id: "app:open-links-in", label: openLinksInLabel, context: "Chat", keywords: ["browser", "links", "urls", "web", "safari", "chrome", "firefox", "edge", "brave", "external browser", "default browser", "in-app browser", ChatRowNotes.openLinksIn], target: .root("row:open-links-in")),   // [links-browser]
 -        .init(id: "app:past-messages", label: "Suggest from Past Messages", context: "Chat", keywords: ["autocomplete", "history", "ghost text", "clear", "composer"], target: .root("row:past-messages")),
          .init(id: "app:suggest-previews", label: "Suggest Previews", context: "Chat", keywords: ["preview suggestions", "links", "localhost", "composer", "message field", "hide"], target: .root("row:suggest-previews")),
++        .init(id: "app:suggest-next-message", label: "Suggest Next Message", context: "Chat", keywords: ["autocomplete", "predict", "prediction", "ghost text", "next prompt", "message box", "composer"], target: .root("row:suggest-next-message")),
          .init(id: "app:new-chat-mode", label: "⌘N Opens", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "bot chat", "new session", "persistent", "existing chat", "focus", ChatRowNotes.newChatMode(botChat: true), ChatRowNotes.newChatMode(botChat: false)], target: .root("row:new-chat-mode")),
          .init(id: "app:new-chat-key", label: "⌘N Bot", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "keyboard", "new chat", "new session", "default bot", "default profile", "new chat here"], target: .root("row:new-chat-key")),
+         .init(id: "app:new-chat-project", label: "⌘N Project", context: "Chat", keywords: ["command n", "cmd n", "shortcut", "default project", "folder", "workspace"], target: .root("row:new-chat-project")),   // [cmd-n] Mac only (filtered in `index`)
+diff --git a/HermesKit/Settings/SettingsSync.swift b/HermesKit/Settings/SettingsSync.swift
+index eff86fa..ca09817 100644
+--- a/HermesKit/Settings/SettingsSync.swift
++++ b/HermesKit/Settings/SettingsSync.swift
+@@ -23,7 +23,7 @@ nonisolated enum SyncedSettingKeys {
+         // Chat
+         "hqn.inAppTips", "hqn.introSplash", "hqn.fileBrowser", "hqn.reactions", "hqn.reactions.touched",
+         "hq.chat.toolCallStyle", "hq.chat.toolCallsAfterReply", "hq.chat.showFileChanges", "hq.chat.fileChanges", "hqn.thinkingDrive",
+-        "hqn.newChatKeyBot", "hqn.newChatKeyMode", "hqn.newChatKeyProject", "hqn.shortcutDefaultBot", "hqn.newChatAsksProject", "hqn.sendWhileBusy", "hqn.composerStyle", "hq.models.waitForCatalog",
++        "hqn.newChatKeyBot", "hqn.newChatKeyMode", "hqn.newChatKeyProject", "hqn.shortcutDefaultBot", "hqn.newChatAsksProject", "hqn.sendWhileBusy", "hqn.suggestNextMessage", "hqn.composerStyle", "hq.models.waitForCatalog",
+         "hermes.teammate-waits.dismissed.v2",
+         // Sounds
+         "hqn.completionSoundOn", "hqn.completionSoundVariant",
 diff --git a/HermesKit/Store/ForgottenFiles.swift b/HermesKit/Store/ForgottenFiles.swift
 new file mode 100644
-index 000000000..fcbeab305
+index 0000000..fcbeab3
 --- /dev/null
 +++ b/HermesKit/Store/ForgottenFiles.swift
 @@ -0,0 +1,20 @@

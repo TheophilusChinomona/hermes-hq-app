@@ -1,5 +1,6 @@
 import type { UserContext } from './userText'
 import { mixedQueue } from './mixedQueue'
+import { trackSuggestion } from './promptSuggestion'
 import type {
   CanonicalPendingPrompt,
   StoredTranscriptRow,
@@ -760,6 +761,9 @@ export function eventIn(
     )
       return chat
   }
+  const suggestion = trackSuggestion(chat.suggestion, type, p, chat.rows)
+  if (suggestion !== chat.suggestion) next.suggestion = suggestion
+  if (type === 'prompt.suggestion') return next
   if (type === 'reply.checked') {
     next.rows = next.rows.flatMap((m) =>
       m.replyCheck !== run
