@@ -1546,18 +1546,16 @@ index 342b148..6deedc9 100644
  
      /// [mac] Stress test 2026-10-28 #33: Chat › Attach Files… (⇧⌘A), the + menu's Files; false when the tray is full.
      @discardableResult
-@@ -142,8 +144,8 @@ private extension AttachmentPrepareError {
+@@ -142,8 +144,4 @@ private extension AttachmentPrepareError {
              return ComposerPlusMenu.paste(enabled: self.count < AttachmentStaging.maxPerMessage) { [weak self] in self?.pasteFromBoard() }
          }
-         plusMenu.register(.more) { [weak self] in
+-        plusMenu.register(.more) { [weak self] in
 -            guard let action = self?.screen?.menus?.askGBrainAction() else { return [] }
 -            return [action]
-+            guard let self else { return [] }
-+            return self.videoStarterItems() + (self.screen?.menus?.askGBrainAction().map { [$0] } ?? [])
-         }
+-        }
          plusMenu.register(.link) { [weak self] in
              let item = UIAction(title: "Link…", image: UIImage(systemName: "link")) { [weak self] _ in self?.presentLinkDialog() }
-@@ -333,6 +335,16 @@ private extension AttachmentPrepareError {
+@@ -333,6 +331,16 @@ private extension AttachmentPrepareError {
          screen?.focusComposer()
      }
  

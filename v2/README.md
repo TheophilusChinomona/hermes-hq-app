@@ -20,7 +20,7 @@ Moving from HQ 1? Open **More → HQ 2 guide** on Mac, iPhone or iPad. Start bef
 
 Open **More → GBrain** on a Hermes connection. Choose a Bot to browse recent pages, search by keyword, follow linked pages and read their history. **Facts** shows the information you saved. Search for **GBrain** directly or pin it for one-step access. Opening a page leaves the conversation and draft in place.
 
-- In a private chat, use **+ → Ask GBrain** to look up sources the Bot can read. On Mac, **Ask in chat** sends the question separately and keeps your draft intact. On iPhone and iPad, **Draft Question** puts the question in the composer for review. If you already have a draft, you can cancel or insert the question. Automatic recall is optional and starts off.
+- On Mac, in a private chat, use **+ → Ask GBrain** to look up sources the Bot can read. **Ask in chat** sends the question separately and keeps your draft intact. On iPhone and iPad, look things up in **More → GBrain**. Automatic recall is optional and starts off.
 - Open a message’s menu and choose **Save to GBrain**. Review the text before saving. **Private** excludes it from Bot recall. **Shared** lets agents connected to the same knowledge base recall it. People who can access the database can still read private facts.
 - Open **Facts** and choose **Correct fact** to replace the text while keeping its original audience. Corrections appear when the host can verify and replace that record.
 - The Hermes host needs an initialized GBrain database and the HQ GBrain plugin. Version `0.1.0-beta.3` adds verified source previews, faster initial page reads and support for corrections. Saving a fact yourself does not enable autonomous Bot writes.

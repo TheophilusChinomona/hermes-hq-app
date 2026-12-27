@@ -1,0 +1,279 @@
+diff --git a/HermesKit/Live/LiveActivityRules.swift b/HermesKit/Live/LiveActivityRules.swift
+index d17a3a99..cec22323 100644
+--- a/HermesKit/Live/LiveActivityRules.swift
++++ b/HermesKit/Live/LiveActivityRules.swift
+@@ -113,6 +113,11 @@ nonisolated struct LiveActivityPlanner: Sendable {
+     private(set) var live: [LiveActivitySubject: LiveActivityStart] = [:]
+     /// [live-grouped] Whether a grouped Live Activity is currently on show.
+     private(set) var groupShowing = false
++    /// [live-grouped] Single active turn kept on an individual `HQLiveAttributes` card in grouped mode so iOS issues a
++    /// push token (`pushType: .token`) and the gateway add-on can push live steps and Done while the app is suspended.
++    /// Promoted to `HQGroupedLiveAttributes` as soon as a second activity joins.
++    private(set) var singleTurnShowing: LiveActivitySubject?
++    private var lastSingleTurnContent: LiveActivityContent?
+     /// [live-grouped] Finished rows lingering underneath active rows in the currently-shown grouped card while away.
+     private(set) var groupFinished: [LiveActivitySubject: LiveGroupedItem] = [:]
+     private var lastGroupContent: LiveGroupedContent?
+@@ -151,7 +156,7 @@ nonisolated struct LiveActivityPlanner: Sendable {
+             live[subject]?.content = content
+             if !grouped { out.append(.update(subject, content)) }
+         }
+-        if grouped { return syncGroup(now: now, appActive: appActive) }
++        if grouped { return out + syncGroup(now: now, appActive: appActive) }
+         return out
+     }
+ 
+@@ -250,6 +255,12 @@ nonisolated struct LiveActivityPlanner: Sendable {
+         guard on != grouped else { return [] }
+         grouped = on
+         if on {
++            if live.count == 1, let sole = live.values.first, sole.subject.kind == .turn {
++                // Keep the already-running push-backed single turn card until a second activity joins.
++                singleTurnShowing = sole.subject
++                lastSingleTurnContent = sole.content
++                return []
++            }
+             let ends = live.keys.sorted { $0.id < $1.id }.map { LiveActivityCommand.end($0, nil, .immediate) }
+             guard !live.isEmpty else { return ends }
+             let content = buildGroupedContent(now: now)
+@@ -257,6 +268,12 @@ nonisolated struct LiveActivityPlanner: Sendable {
+             lastGroupContent = content
+             return ends + [.startGroup(content)]
+         } else {
++            if singleTurnShowing != nil {
++                // Already displayed on an individual HQLiveAttributes card — keep it and its push token.
++                singleTurnShowing = nil
++                lastSingleTurnContent = nil
++                return []
++            }
+             var out: [LiveActivityCommand] = []
+             if groupShowing {
+                 out.append(.endGroup(nil, .immediate))
+@@ -286,11 +303,17 @@ nonisolated struct LiveActivityPlanner: Sendable {
+     mutating func endAll() -> [LiveActivityCommand] {
+         if grouped {
+             let hadGroup = groupShowing
++            let single = singleTurnShowing
+             live = [:]
+             groupFinished = [:]
+             groupShowing = false
+             lastGroupContent = nil
+-            return hadGroup ? [.endGroup(nil, .immediate)] : []
++            singleTurnShowing = nil
++            lastSingleTurnContent = nil
++            var out: [LiveActivityCommand] = []
++            if let single { out.append(.end(single, nil, .immediate)) }
++            if hadGroup { out.append(.endGroup(nil, .immediate)) }
++            return out
+         }
+         let out = live.keys.sorted { $0.id < $1.id }.map { LiveActivityCommand.end($0, nil, .immediate) }
+         live = [:]
+@@ -298,7 +321,13 @@ nonisolated struct LiveActivityPlanner: Sendable {
+     }
+ 
+     /// iOS refused an individual start (Live Activities off for the app, too many): it is not on show.
+-    mutating func startFailed(_ subject: LiveActivitySubject) { live[subject] = nil }
++    mutating func startFailed(_ subject: LiveActivitySubject) {
++        live[subject] = nil
++        if singleTurnShowing == subject {
++            singleTurnShowing = nil
++            lastSingleTurnContent = nil
++        }
++    }
+ 
+     /// iOS refused the grouped activity start: drop tracked live items so nothing lingers.
+     mutating func groupStartFailed() {
+@@ -306,6 +335,8 @@ nonisolated struct LiveActivityPlanner: Sendable {
+         groupFinished = [:]
+         groupShowing = false
+         lastGroupContent = nil
++        singleTurnShowing = nil
++        lastSingleTurnContent = nil
+     }
+ 
+     private mutating func recordEnded(_ subject: LiveActivitySubject, phase: LiveActivityContent.Phase?) {
+@@ -320,13 +351,17 @@ nonisolated struct LiveActivityPlanner: Sendable {
+         content.phase = phase
+         content.endedAt = now
+         content.trail = content.trail.settled()     // [live-steps] the step it was on is done too
+-        if grouped {
++        if grouped && singleTurnShowing != subject {
+             if !appActive {
+                 groupFinished[subject] = LiveGroupedItem.from(subject: subject, botName: shown.botName, detail: shown.detail,
+                                                               link: shown.link, session: shown.session, content: content)
+             }
+             return nil
+         }
++        if singleTurnShowing == subject {
++            singleTurnShowing = nil
++            lastSingleTurnContent = nil
++        }
+         // In the app the person sees the result there: nothing lingers. Away, the Lock Screen keeps it a while: a
+         // minute after a quick reply (its alert says the rest), else `doneLinger`.
+         let linger = subject.kind == .turn ? LiveActivityTiming.linger(ran: now.timeIntervalSince(content.startedAt)) : Self.doneLinger
+@@ -357,32 +392,61 @@ nonisolated struct LiveActivityPlanner: Sendable {
+     }
+ 
+     private mutating func syncGroup(now: Date, appActive: Bool) -> [LiveActivityCommand] {
++        // A single active turn with no grouped card open yet stays on an individual `HQLiveAttributes` card so
++        // ActivityKit requests `pushType: .token` and `hermes-hq-push` can push live steps and Done while suspended.
++        if !groupShowing,
++           groupFinished.isEmpty,
++           live.count == 1,
++           let sole = live.values.first,
++           sole.subject.kind == .turn {
++            if singleTurnShowing == sole.subject {
++                guard lastSingleTurnContent != sole.content else { return [] }
++                lastSingleTurnContent = sole.content
++                return [.update(sole.subject, sole.content)]
++            }
++            var out: [LiveActivityCommand] = []
++            if let previous = singleTurnShowing {
++                out.append(.end(previous, nil, .immediate))
++            }
++            singleTurnShowing = sole.subject
++            lastSingleTurnContent = sole.content
++            out.append(.start(sole))
++            return out
++        }
++
++        var prefix: [LiveActivityCommand] = []
++        if let single = singleTurnShowing {
++            prefix.append(.end(single, nil, .immediate))
++            singleTurnShowing = nil
++            lastSingleTurnContent = nil
++        }
++
+         if !live.isEmpty {
+             let content = buildGroupedContent(now: now)
+             if !groupShowing {
+                 groupShowing = true
+                 lastGroupContent = content
+-                return [.startGroup(content)]
++                return prefix + [.startGroup(content)]
+             }
+-            guard content != lastGroupContent else { return [] }
++            guard content != lastGroupContent else { return prefix }
+             lastGroupContent = content
+-            return [.updateGroup(content)]
++            return prefix + [.updateGroup(content)]
+         }
+         guard groupShowing else {
+             groupFinished = [:]
+             lastGroupContent = nil
+-            return []
++            return prefix
+         }
+         groupShowing = false
+         lastGroupContent = nil
+         if appActive || groupFinished.isEmpty {
+             groupFinished = [:]
+-            return [.endGroup(nil, .immediate)]
++            return prefix + [.endGroup(nil, .immediate)]
+         }
+         let finalContent = buildGroupedContent(now: now)
+         let linger = finalContent.dismissalLinger(now: now)
+         groupFinished = [:]
+-        return [.endGroup(finalContent, .after(now.addingTimeInterval(linger)))]
++        return prefix + [.endGroup(finalContent, .after(now.addingTimeInterval(linger)))]
+     }
+ }
+ 
+diff --git a/Tests/Live/LiveActivityTests.swift b/Tests/Live/LiveActivityTests.swift
+index 523d7cd6..d2b9fbb4 100644
+--- a/Tests/Live/LiveActivityTests.swift
++++ b/Tests/Live/LiveActivityTests.swift
+@@ -911,9 +911,91 @@ nonisolated private func sideChat(_ profile: String, _ session: String, title: S
+ 
+         center.setGrouped(true)
+         #expect(LiveActivityCenter.isGrouped == true)
+-        #expect(driver.log.suffix(2) == ["end turn:otto removed now", "start-group 1/1 1 active"])
++        #expect(driver.log.last == "start turn:otto working OTTO", "single active turn stays on its push-backed card")
+ 
+         center.accountLeft()
+-        #expect(driver.log.last == "end-group removed now")
++        #expect(driver.log.last == "end turn:otto removed now")
++    }
++
++    @Test func singleTurnInGroupedModeUsesPushBackedCardAndPromotesWhenSecondActivityJoins() async {
++        let driver = RecordingDriver()
++        let relay = RecordingRelay()
++        let center = LiveActivityCenter(driver: driver, enabled: true, grouped: true, steps: relay)
++        var clock = t0
++        center.now = { clock }
++        center.appActive = { false }
++
++        // Single active turn while grouped mode is on: starts individual HQLiveAttributes card and hands over push token.
++        var otto = fixtureBot("otto", working: true)
++        otto.step = "reading package.json"
++        center.botsChanged([otto])
++        clock = t0.addingTimeInterval(15)
++        center.appLeaving()
++        #expect(driver.log == ["start turn:otto working OTTO"])
++        #expect(center.planner.singleTurnShowing == turn("otto"))
++        #expect(!center.planner.groupShowing)
++
++        driver.onPushToken?(turn("otto"), "act-1", "deadbeef")
++        await Task.yield(); await Task.yield()
++        #expect(relay.handedOver.map(\.activity) == ["act-1"])
++
++        // Step update updates the individual card directly.
++        clock = t0.addingTimeInterval(25)
++        otto.step = "running swift test"
++        center.botsChanged([otto])
++        #expect(driver.log.last == "update otto working")
++
++        // A second activity joining promotes cleanly: ends the single card (withdrawing token) and starts the grouped card.
++        clock = t0.addingTimeInterval(35)
++        center.sideChatsChanged([sideChat("ivy", "s-audit", title: "Landing page audit")])
++        center.appLeaving()
++        await Task.yield(); await Task.yield()
++        #expect(driver.log.suffix(2) == ["end turn:otto removed now", "start-group 2/2 2 active"])
++        #expect(relay.withdrawn == ["act-1"])
++        #expect(center.planner.singleTurnShowing == nil)
++        #expect(center.planner.groupShowing)
++    }
++
++    @Test func singleTurnInGroupedModeEndsDoneAndWithdrawsPushToken() async {
++        let driver = RecordingDriver()
++        let relay = RecordingRelay()
++        let center = LiveActivityCenter(driver: driver, enabled: true, grouped: true, steps: relay)
++        var clock = t0
++        center.now = { clock }
++        center.appActive = { false }
++
++        center.botsChanged([fixtureBot("otto", working: true)])
++        clock = t0.addingTimeInterval(10)
++        center.appLeaving()
++        driver.onPushToken?(turn("otto"), "act-solo", "cafebabe")
++        await Task.yield(); await Task.yield()
++
++        clock = t0.addingTimeInterval(90)
++        center.botsChanged([fixtureBot("otto", working: false)])
++        await Task.yield(); await Task.yield()
++        #expect(driver.log.last == "end turn:otto done later")
++        #expect(relay.withdrawn == ["act-solo"])
++        #expect(center.planner.singleTurnShowing == nil)
++        #expect(center.planner.live.isEmpty)
++    }
++
++    @Test func singleTurnInGroupedModeHandlesToggleOffAndStartFailureCleanly() {
++        var planner = LiveActivityPlanner(grouped: true)
++        _ = planner.bots([bot("otto", working: true)], now: t0, appActive: true)
++        let started = planner.leaving([bot("otto", working: true)], now: t0.addingTimeInterval(10))
++        #expect(started.count == 1)
++        #expect(planner.singleTurnShowing == turn("otto"))
++
++        // Toggling grouped OFF keeps the individual card without flicker.
++        #expect(planner.setGrouped(false, now: t0.addingTimeInterval(15)).isEmpty)
++        #expect(planner.singleTurnShowing == nil)
++        // Toggling grouped back ON with 1 turn keeps the individual card too.
++        #expect(planner.setGrouped(true, now: t0.addingTimeInterval(20)).isEmpty)
++        #expect(planner.singleTurnShowing == turn("otto"))
++
++        // Refused start clears singleTurnShowing cleanly.
++        planner.startFailed(turn("otto"))
++        #expect(planner.singleTurnShowing == nil)
++        #expect(planner.live.isEmpty)
+     }
+ }
