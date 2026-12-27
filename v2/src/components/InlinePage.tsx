@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Maximize2, Minimize2, Play, Square } from 'lucide-react'
 import type { PageSendResult } from '../shared/pageAsk'
 import { inlinePageURL } from '../shared/inlinePage'
+import { redraws, themedPage } from '../shared/pageTheme'
 import { linkTarget } from '../shared/linkTarget'
 import { openWebLink } from '../store'
 
@@ -46,8 +47,10 @@ export function FencedPage({ html, source }: { html: string; source: ReactNode }
 
 // Keep one frame in one place in the tree. Opening its containing dialog in
 // the top layer resizes the viewport without restarting the page or the game.
-export function InlinePage({ source, name, previewFallback, talk, dismissParentOnEscape = false }: {
+export function InlinePage({ source, look, name, previewFallback, talk, dismissParentOnEscape = false }: {
   source: string
+  /** The app's look for a tile. A change reaches the running page, which keeps its place. */
+  look?: { style: string; dark: boolean; card: string }
   name: string
   previewFallback?: ReactNode
   /** Gives the page hermes.send. Every prompt comes here to be checked and confirmed. */
@@ -84,8 +87,8 @@ export function InlinePage({ source, name, previewFallback, talk, dismissParentO
       // Only a click the reader made carries the proof. A script in the page cannot open an address.
       if (!preview && proof === links && typeof hqOpen === 'string' && linkTarget(hqOpen)?.kind === 'web') openWebLink(hqOpen)
       if (talking.current && Number.isSafeInteger(id)) {
-        const page = frame.current.contentWindow
-        void talking.current(prompt).then((result) => page?.postMessage({ hqSent: id, result }, '*'))
+        const target = frame.current.contentWindow
+        void talking.current(prompt).then((result) => target?.postMessage({ hqSent: id, result }, '*'))
       }
     }
     window.addEventListener('message', receive)
@@ -94,12 +97,23 @@ export function InlinePage({ source, name, previewFallback, talk, dismissParentO
       window.removeEventListener('message', receive)
     }
   }, [preview, links, dismissParentOnEscape])
+  // A drawing can't change its colors while it runs. It keeps the whole look it was drawn in until it starts again.
+  const [first, begin] = useState({ source, look })
+  if (first.source !== source) begin({ source, look })
+  const worn = look && redraws(source) ? first.look : look
+  const style = worn?.style
+  useLayoutEffect(() => {
+    if (style && sent.current && sent.current === frame.current)
+      frame.current.contentWindow?.postMessage({ hqTheme: style }, '*')
+  }, [style])
+  const page = style ? themedPage(source, style) : source
   const runner = (
     <iframe
       ref={frame}
       title={preview ? name : 'Interactive page · ' + name}
       tabIndex={preview ? -1 : undefined}
       allow={preview ? "autoplay 'none'" : undefined}
+      style={worn && { background: worn.card, colorScheme: worn.dark ? 'dark' : 'light' }}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       src={inlinePageURL}
@@ -115,7 +129,7 @@ export function InlinePage({ source, name, previewFallback, talk, dismissParentO
           return
         }
         sent.current = event.currentTarget
-        event.currentTarget.contentWindow?.postMessage(preview ? { tile: source } : talk ? { talks: source, links } : { page: source, links }, '*')
+        event.currentTarget.contentWindow?.postMessage(preview ? { tile: page } : talk ? { talks: page, links } : { page, links }, '*')
       }}
     />
   )

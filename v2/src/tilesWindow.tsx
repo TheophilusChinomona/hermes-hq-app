@@ -54,6 +54,7 @@ function WindowPage({ page }: { page: ReportPage | null }) {
 document.documentElement.lang = language
 const root = createRoot(document.getElementById('root')!)
 const feed = (window as unknown as { tileFeed: (show: (p: ReportPage | null) => void) => void }).tileFeed
+let painted: string[] = []
 feed((page) => {
   if (!page) {
     document.title = uiText('Tiles')
@@ -62,6 +63,10 @@ feed((page) => {
   }
   document.documentElement.dataset.theme = page.dark ? 'dark' : 'light'
   document.documentElement.dataset.contrast = page.contrast ? 'high' : 'standard'
+  const style = document.documentElement.style
+  for (const name of painted) style.removeProperty(name)
+  painted = Object.keys(page.tokens ?? {})
+  for (const name of painted) style.setProperty(name, page.tokens![name])
   document.title = page.name + ' · ' + uiText('Tiles')
   root.render(<WindowPage page={page} />)
 })

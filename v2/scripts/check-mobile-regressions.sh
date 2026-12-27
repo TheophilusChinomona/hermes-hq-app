@@ -48,7 +48,7 @@ if not systems:
 print(max(systems, key=lambda r: (r["version"] == "26.5", tuple(map(int, r["version"].split(".")))))["identifier"])')}
 if [[ $# == 0 ]]; then
   set -- ProofAccessJobsTests ProofClawAuditTests ProofClawConfigTests ProofClawLiveTests ProofClawCompatibilityTests OpenClawPolishTests ClawSessionsTests \
-    ProofChatTests CardDiscoveryTests Hermes108Tests ProofWorkTests InlinePageTests \
+    ProofChatTests CardDiscoveryTests Hermes108Tests ProofWorkTests InlinePageTests TileThemeTests \
     Hermes110AgentMachinesTests Hermes110ApprovalsTests Hermes110CatalogTests Hermes110ClipsTests \
     Hermes110ComposerTests Hermes110ComputerUseTests Hermes110ConnectorsTests Hermes110CopyBotsTests \
     Hermes110DictationLimitTests Hermes110GatewayListsTests Hermes110GeminiLiveTests Hermes110GeneratedVideoTests \

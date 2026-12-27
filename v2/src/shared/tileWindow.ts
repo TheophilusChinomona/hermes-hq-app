@@ -9,6 +9,8 @@ export type ReportPage = {
   name: string
   dark: boolean
   contrast: boolean
+  /** The design values of the theme chosen in the app, for HQ's own cards. */
+  tokens?: Record<string, string>
   items: ReportItem[]
   /** One of HQ's own cards alone, edge to edge, to be drawn for the desktop widget. */
   widget?: boolean
@@ -29,6 +31,7 @@ export function sameReport(previous: ReportPage | undefined, page: ReportPage) {
     previous?.name === page.name &&
     previous.dark === page.dark &&
     previous.contrast === page.contrast &&
+    JSON.stringify(previous.tokens) === JSON.stringify(page.tokens) &&
     previous.items.length === page.items.length &&
     page.items.every((item, index) => {
       const before = previous.items[index]

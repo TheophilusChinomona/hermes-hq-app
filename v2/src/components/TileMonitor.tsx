@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { get, set, toast, useHQ } from '../store'
 import { tileName, tileSource as identity, type Tile } from '../shared/tiles'
 import { reportPins, sameReport, type ReportItem, type ReportPage } from '../shared/tileWindow'
-import { staticPage } from './TilePreview'
+import { tileDocument } from './TilePreview'
+import { pageStyle, themedPage } from '../shared/pageTheme'
+import { usePageTheme } from '../pageTheme'
 import { useTileBoard, useTileData } from './tileData'
 
 export async function openTileWindow(page: string) {
@@ -34,7 +36,7 @@ function Item({
   }, [pin.id, reload])
   useEffect(() => {
     if (loading) return
-    const page = value?.type === 'text' && !data ? staticPage(value.data || '') : undefined
+    const page = value?.type === 'text' && !data ? tileDocument(value.data || '') : undefined
     update({ data, html: page?.text, error: !!error })
     const seconds = data?.seconds ?? (page?.seconds || (pin.jobId || error ? 30 : 0))
     if (!seconds) return
@@ -44,7 +46,7 @@ function Item({
   return null
 }
 
-type MonitorProps = { id: string; page: string; dark: boolean; contrast: boolean }
+type MonitorProps = { id: string; page: string }
 
 function closed(id: string) {
   if (get().tileMonitor?.id === id) set({ tileMonitor: undefined })
@@ -77,8 +79,10 @@ export default function TileMonitor(props: MonitorProps) {
   return generation === undefined ? null : <Report key={generation} {...props} generation={generation} />
 }
 
-function Report({ id, page, dark, contrast, generation }: MonitorProps & { generation: number }) {
+function Report({ id, page, generation }: MonitorProps & { generation: number }) {
   const last = useRef<ReportPage>(undefined)
+  const theme = usePageTheme()
+  const { dark, contrast, tokens } = theme
   const approvals = useHQ((s) => s.prefs.tilePreviews)
   const hidden = useHQ((s) => s.prefs.hiddenArtifacts)
   const bots = useHQ((s) => s.bots)
@@ -107,13 +111,17 @@ function Report({ id, page, dark, contrast, generation }: MonitorProps & { gener
   useEffect(() => {
     if (!value && !error) return
     const timer = setTimeout(() => {
-      const frames = pins.map((p) => ({
-        title: tileName(p),
-        owner: bots.find((b) => b.id === p.profile)?.name || p.profile,
-        ...items.get(identity(p)),
-        ...(error && { error: true }),
-      }))
-      const page = { name, dark, contrast, items: frames }
+      const frames = pins.map((p) => {
+        const item = items.get(identity(p))
+        return {
+          title: tileName(p),
+          owner: bots.find((b) => b.id === p.profile)?.name || p.profile,
+          ...item,
+          ...(item?.html && { html: themedPage(item.html, pageStyle(item.html, theme)) }),
+          ...(error && { error: true }),
+        }
+      })
+      const page = { name, dark, contrast, tokens, items: frames }
       if (sameReport(last.current, page)) return
       last.current = page
       void window.hq
@@ -124,7 +132,7 @@ function Report({ id, page, dark, contrast, generation }: MonitorProps & { gener
         .catch(() => closed(id))
     }, 80)
     return () => clearTimeout(timer)
-  }, [id, generation, value, items, approvals, hidden, bots, dark, contrast, error])
+  }, [id, generation, value, items, approvals, hidden, bots, theme, error])
   return (
     <>
       {pins.map((pin) => (

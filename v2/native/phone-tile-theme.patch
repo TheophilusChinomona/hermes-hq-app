@@ -1,0 +1,266 @@
+--- a/App/Chat/Cells/InlinePageWebView.swift
++++ b/App/Chat/Cells/InlinePageWebView.swift
+@@ -9,7 +9,8 @@
+ 
+     private var painted: (() -> Void)?
+ 
+-    init(html: String, drawingAllowed: (@MainActor () -> Bool)? = nil, painted: (() -> Void)? = nil,
++    /// `theme`: a script that hands a tile the app's look before the page draws itself.
++    init(html: String, theme: String? = nil, drawingAllowed: (@MainActor () -> Bool)? = nil, painted: (() -> Void)? = nil,
+          onFailure: @escaping () -> Void) {
+         self.painted = painted
+         self.onFailure = onFailure
+@@ -35,8 +36,18 @@
+                     }
+                 }, true);
+             """, injectionTime: .atDocumentStart, forMainFrameOnly: false))
++        if let theme {
++            config.userContentController.addUserScript(
++                WKUserScript(source: theme, injectionTime: .atDocumentStart, forMainFrameOnly: true))
++        }
+ 
+         super.init(frame: .zero, configuration: config)
++        if theme != nil {
++            // A tile that paints no background stands on the app's card.
++            isOpaque = false
++            backgroundColor = ChatPalette.elevated
++            scrollView.backgroundColor = .clear
++        }
+         navigationDelegate = self
+         uiDelegate = self
+         allowsLinkPreview = false
+--- a/App/Chat/Viewer/HTMLPageSheet.swift
++++ b/App/Chat/Viewer/HTMLPageSheet.swift
+@@ -67,6 +67,8 @@
+     private let tile: Tile?
+     private var webView: WKWebView?
+     private var runningTile: InlinePageWebView?
++    private var runningTileDraws = false
++    private var stillTileIsStale = false
+     private var tileItems: [UIBarButtonItem]?
+     private var tileLoad = 0
+     private var openedTile = false
+@@ -673,6 +675,19 @@
+         let key = Self.themeKey(traitCollection)
+         guard key != handedThemeKey else { return }
+         handedThemeKey = key
++        // [tile-theme] A running tile takes the new look where it stands: starting it again would lose its place. A
++        // drawing can't, so it stays as it is until Stop. The still page behind either one is brought up to date then.
++        if painted, let runningTile {
++            stillTileIsStale = true
++            if !runningTileDraws {
++                runningTile.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
++                runningTile.evaluateJavaScript(TileTheme.apply(traitCollection)) { [weak self, weak runningTile] _, _ in
++                    guard let self, let runningTile, self.runningTile === runningTile else { return }
++                    refreshBackdropColor(for: runningTile)
++                }
++            }
++            return
++        }
+         if traitCollection.userInterfaceStyle != .unspecified {
+             webView.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
+         }
+@@ -899,17 +914,28 @@
+         webLift.isHidden = false
+         navigationItem.rightBarButtonItems = tileItems
+         tileItems = nil
++        if stillTileIsStale {
++            stillTileIsStale = false
++            handedThemeKey = nil
++            handTheme()
++        }
+     }
+ 
+     // Keep the sheet and its Close button. Only the isolated viewer gets scripts.
+     private func runTile(_ html: String) {
+         guard runningTile == nil, !showsSource, !commenting, viewIfLoaded?.window != nil else { return }
+         guard html.utf8.count < 2_097_152 else { show("Choose a UTF-8 HTML tile smaller than 2 MB.", for: 5); return }
+-        let web = InlinePageWebView(html: html) { [weak self] in
++        let web = InlinePageWebView(html: html, theme: TileTheme.script(traitCollection)) { [weak self] in
+             self?.stopTile()
+             self?.show("Couldn’t run this tile offline.", for: 5)
+         }
+         runningTile = web
++        runningTileDraws = TileTheme.redraws(html)
++        // It changes sides when the sheet hands it the new look, never before.
++        web.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
++        if runningTileDraws {
++            web.backgroundColor = ChatPalette.elevated.resolvedColor(with: traitCollection)
++        }
+         webLift.isHidden = true
+         webBox.addSubview(web)
+         web.translatesAutoresizingMaskIntoConstraints = false
+@@ -1525,7 +1551,7 @@
+         }
+     }
+ 
+-    private static func cssColor(_ dynamic: UIColor, traits: UITraitCollection) -> String {
++    static func cssColor(_ dynamic: UIColor, traits: UITraitCollection) -> String {
+         let color = dynamic.resolvedColor(with: traits)
+         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+         color.getRed(&r, green: &g, blue: &b, alpha: &a)
+--- a/App/Chat/Viewer/PageSnapshots.swift
++++ b/App/Chat/Viewer/PageSnapshots.swift
+@@ -137,6 +137,7 @@
+         let dark: Bool
+         let themeKey: String
+         let prelude: String
++        let traits: UITraitCollection
+         let shape: Shape
+         var priority: Priority
+         var cancelOnModeChange: Bool
+@@ -564,7 +565,7 @@
+             }
+             self.enqueue(SnapshotJob(page: page, preview: preview, previewGeneration: previewGeneration,
+                                      key: k, contentKey: contentKey, url: url, dark: dark, themeKey: theme,
+-                                     prelude: prelude, shape: shape, priority: meta.priority, cancelOnModeChange: meta.cancelOnModeChange))
++                                     prelude: prelude, traits: traits, shape: shape, priority: meta.priority, cancelOnModeChange: meta.cancelOnModeChange))
+         }
+     }
+ 
+@@ -632,7 +633,7 @@
+             worker.runningPriority = job.priority
+             inFlightKeys.insert(job.key)
+             Task { [weak self] in
+-                let image = await worker.draw(job.url, shape: job.shape, preview: job.preview, generation: job.previewGeneration)
++                let image = await worker.draw(job.url, traits: job.traits, shape: job.shape, preview: job.preview, generation: job.previewGeneration)
+                 worker.busy = false
+                 guard let self else { return }
+                 self.inFlightKeys.remove(job.key)
+@@ -744,7 +745,7 @@
+             web.configuration.userContentController.removeAllScriptMessageHandlers()
+         }
+ 
+-        func draw(_ url: URL, shape: Shape, preview: DashboardReading?, generation: Int) async -> UIImage? {
++        func draw(_ url: URL, traits: UITraitCollection, shape: Shape, preview: DashboardReading?, generation: Int) async -> UIImage? {
+             usedFallback = false
+             // [tile-widgets] In the background a scene may have no key window: its first window still paints a web view.
+             guard let window = UIApplication.shared.connectedScenes.compactMap({ scene -> UIWindow? in
+@@ -805,7 +806,8 @@
+                     let allowed = { @MainActor [weak preview] in preview?.permitsDrawing(generation) == true }
+                     guard allowed() else { return nil }
+                     let renderer = InteractiveTile.Drawing()
+-                    let image = await renderer.render(raw, in: window, size: web.bounds.size, dark: dark, allowed: allowed)
++                    let image = await renderer.render(raw, in: window, size: web.bounds.size, dark: dark,
++                                                      theme: TileTheme.script(traits), allowed: allowed)
+                     guard allowed(), activeNavigation != nil, drawToken == thisDraw else { return nil }
+                     if let image { return image }
+                 }
+--- /dev/null
++++ b/App/Chat/Viewer/TileTheme.swift
+@@ -0,0 +1,90 @@
++import UIKit
++
++/// The app's look for a tile whose page draws itself: the theme's colors under the names every HQ page kit reads.
++/// Still pages get theirs from `HTMLPageSheet.prelude`. The rules are the desktop's (`v2/src/shared/pageTheme.ts`): a
++/// tile's own colors always win, a page on the other side of light and dark gets that side's whole set, and one
++/// written only for white, in ink of its own, stays on white. What a tile hides on purpose stays hidden: unlike a still
++/// page, no color of its own is changed.
++@MainActor enum TileTheme {
++    /// Runs before the page. Sets the look, and sets it right once the page's own styles are in.
++    static func script(_ traits: UITraitCollection) -> String {
++        "(function(){" + source + "})();window.__hqTileTheme(\(arguments(traits)));0"
++    }
++
++    /// Gives a running tile a new look where it stands.
++    static func apply(_ traits: UITraitCollection) -> String {
++        "typeof window.__hqTileTheme==='function'&&window.__hqTileTheme(\(arguments(traits)));0"
++    }
++
++    /// A page that reads its colors with a script can't change them while it runs. It keeps the look it started in.
++    static func redraws(_ html: String) -> Bool {
++        html.range(of: #"<canvas\b|createElement\(\s*["'`]canvas|getPropertyValue|matchMedia"#,
++                   options: [.regularExpression, .caseInsensitive]) != nil
++    }
++
++    private static func arguments(_ traits: UITraitCollection) -> String {
++        let desktop = ThemeTable.withSet(generation: traits[ThemeGenerationTrait.self]) { $0.state.desktopLook }
++        let radius = desktop ? Int(DesktopRows.radius) : 16
++        let own = [ChatPalette.label, ChatPalette.label2, ChatPalette.tint, ChatPalette.separator, ChatPalette.elevated]
++            .map { HTMLPageSheet.cssColor($0, traits: traits) }
++        // A theme with one look has it whichever side is asked for, as a widget asks for both.
++        var shade: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) = (0, 0, 0, 0)
++        ChatPalette.elevated.resolvedColor(with: traits).getRed(&shade.red, green: &shade.green, blue: &shade.blue, alpha: &shade.alpha)
++        let dark = 0.299 * shade.red + 0.587 * shade.green + 0.114 * shade.blue < 0.5
++        // The standard colors of the other side, as on the desktop.
++        let other = dark ? ["#1c1c1c", "#626262", "#1476dd", "#1c1c1c22", "#fff"]
++            : ["#f5f5f5", "#a6a6a6", "#419dff", "#f5f5f517", "#202020"]
++        let list = { (colors: [String]) in "[" + colors.map { "'\($0)'" }.joined(separator: ",") + "]" }
++        return "\(list(own)),\(list(other)),\(dark),\(radius)"
++    }
++
++    /// The style sits in the weakest layer, so any rule of the page beats it.
++    private static let source = #"""
++    var NAMES=['foreground','muted-foreground','accent','border','card'],own,other,dark=false,radius=16,white=null;
++    var s=document.createElement('style');s.id='__hq-theme';(document.head||document.documentElement).prepend(s);
++    function sheet(colors,isDark,ground,still){return '@layer hq-theme{html{'+NAMES.map(function(n,i){return '--'+n+':'+colors[i]+';'}).join('')
++      +'--hq-radius:'+radius+'px;color-scheme:'+(isDark?'dark':'light')+';color:var(--foreground);accent-color:var(--accent);'
++      +(ground?'background:'+colors[4]+';':'')+'}'+(still?'*,*::before,*::after{transition:none!important}':'')+'}'}
++    function shade(c){var m=c&&c.match(/[\d.]+/g);if(!m||m.length<3||(m.length>3&&+m[3]<0.5))return null;
++      return (0.299*m[0]+0.587*m[1]+0.114*m[2])*(/^color\(/.test(c)?255:1)/255}
++    function ground(){var found=null;[document.body,document.documentElement].forEach(function(el){if(found!==null)return;
++      var c=getComputedStyle(el),drawn=/gradient\(/.test(c.backgroundImage)&&c.backgroundImage.match(/(?:rgba?|color)\([^)]*\)/);
++      found=drawn?shade(drawn[0]):null;if(found===null)found=shade(c.backgroundColor)});return found}
++    // Words that won't read on the app's dark card: dark ones of the page's own, or the app's on a white panel.
++    function unread(){var walk=document.createTreeWalker(document.body,4),n,count=0,inks=new Map();
++      while((n=walk.nextNode())&&count<600){var el=n.parentElement;if(!n.data.trim()||!el||inks.has(el)||/^(?:SCRIPT|STYLE|TEMPLATE)$/.test(el.tagName))continue;
++        count++;inks.set(el,1);var c=getComputedStyle(el),ink=shade(el.namespaceURI==='http://www.w3.org/2000/svg'?c.fill:c.color),back=null;
++        for(var up=el;up&&back===null;up=up.parentElement)back=shade(getComputedStyle(up).backgroundColor);
++        if(ink!==null&&(back===null?ink<0.36:back>0.78&&ink>0.78))return true}
++      return false}
++    function onlyWhite(){var code=Array.prototype.map.call(document.querySelectorAll('style,script'),function(e){return e===s?'':e.textContent}).join('\n').slice(0,600000);
++      var asked=NAMES.concat('hq-radius').filter(function(n){return !new RegExp('--'+n+'\\s*:').test(code)&&new RegExp('(?:var\\(\\s*|["\'`])--'+n+'(?![\\w-])').test(code)});
++      if(/prefers-color-scheme\s*:\s*dark|light-dark\(/i.test(code))return false;
++      var says=getComputedStyle(document.documentElement).colorScheme;if(/light/.test(says)&&/dark/.test(says))return false;
++      var main=shade(getComputedStyle(document.body).color);if(main!==null&&main<0.36)return true;
++      if(asked.indexOf('foreground')>=0||asked.indexOf('card')>=0)return false;
++      if(unread())return true;
++      if(asked.length)return false;
++      if(document.querySelector('canvas,[fill]:not([fill=none]):not([fill=currentColor]),[stroke]:not([stroke=none]):not([stroke=currentColor])'))return true;
++      Array.prototype.slice.call(document.querySelectorAll('[style],[color],[bgcolor]'),0,2000).forEach(function(e){
++        code+='\n'+(e.getAttribute('style')||'')+(e.hasAttribute('color')||e.hasAttribute('bgcolor')?';color:red':'')});
++      return /createElement\(\s*["'`]canvas|(?:fill|stroke)Style\s*=|setAttribute\(\s*["'`](?:fill|stroke)|(?:^|[^&\w])#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch|oklab|lab|lch|color)a?\(|(?:^|[\s;{"'`-])(?:color|background|fill|stroke)\s*[:=]\s*["']?(?!none|inherit|initial|unset|currentcolor|transparent)[a-z]/im.test(code)}
++    function settle(){if(!own)return;
++      if(!document.body){s.textContent=sheet(own,dark,false,false);return}
++      s.textContent=sheet(own,dark,false,true);
++      var g=ground(),says=getComputedStyle(document.documentElement).colorScheme,side=dark;
++      if(g!==null)side=g<=0.5;
++      else if(/light/.test(says)!==/dark/.test(says)&&/dark/.test(says)!==dark)side=!dark;
++      else if(dark){if(white===null||document.readyState==='loading')white=onlyWhite();side=!white}
++      var last=side===dark?[own,dark,false]:[other,side,g===null];
++      s.textContent=sheet(last[0],last[1],last[2],true);void getComputedStyle(document.body).color;
++      s.textContent=sheet(last[0],last[1],last[2],false)}
++    // Once when the body starts, before its scripts read a color, and once when the page is whole.
++    var watch=new MutationObserver(function(){if(document.body){watch.disconnect();settle()}});
++    watch.observe(document.documentElement,{childList:true});
++    document.addEventListener('DOMContentLoaded',function(){watch.disconnect();white=null;settle()});
++    // The page's own dark rules can take hold after the app's look arrives.
++    matchMedia('(prefers-color-scheme: dark)').addEventListener('change',settle);
++    window.__hqTileTheme=function(a,b,isDark,r){own=a;other=b;dark=isDark;radius=r;settle()};
++    """#
++}
+--- a/App/Pages/Artifacts/DashboardViews.swift
++++ b/App/Pages/Artifacts/DashboardViews.swift
+@@ -60,19 +60,19 @@
+         return /^(?:loading(?:\s+(?:tile|data))?[. …]*)?$/i.test(body.innerText.trim())
+         """#
+ 
+-    // A fresh opaque offline document per draw. No file URL, page prelude,
++    // A fresh opaque offline document per draw, in the app's look. No file URL,
+     // message handlers or interaction. The shared snapshot queue bounds concurrency.
+     @MainActor final class Drawing {
+         private var web: InlinePageWebView?
+         private var completion: CheckedContinuation<UIImage?, Never>?
+         private var timeout: Task<Void, Never>?
+ 
+-        func render(_ html: String, in window: UIWindow, size: CGSize, dark: Bool,
++        func render(_ html: String, in window: UIWindow, size: CGSize, dark: Bool, theme: String? = nil,
+                     allowed: @escaping @MainActor () -> Bool) async -> UIImage? {
+             guard html.utf8.count < 2_097_152, allowed(), !Task.isCancelled else { return nil }
+             return await withCheckedContinuation { continuation in
+                 completion = continuation
+-                let page = InlinePageWebView(html: html, drawingAllowed: allowed, painted: { [weak self] in
++                let page = InlinePageWebView(html: html, theme: theme, drawingAllowed: allowed, painted: { [weak self] in
+                     self?.capture(allowed)
+                 }) { [weak self] in self?.finish(nil) }
+                 page.overrideUserInterfaceStyle = dark ? .dark : .light

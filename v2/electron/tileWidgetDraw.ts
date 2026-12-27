@@ -1,9 +1,10 @@
-import { BrowserWindow, session } from 'electron'
+import { BrowserWindow, nativeImage, session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { allowedTileRequest } from './tileWindow'
 import type { DrawTile } from './tileWidgets'
+import { pageSide, pageStyle, themedPage } from '../src/shared/pageTheme'
 import type { ReportPage } from '../src/shared/tileWindow'
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -18,6 +19,24 @@ type Kind = 'card' | 'page' | 'run'
 const sealedPage = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'">
 <script>for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport', 'open']) Object.defineProperty(window, name, { value: undefined, configurable: false, writable: false })</script>`
 const somethingShown = `!!document.querySelector('canvas,svg > *,img,video') || !/^(?:loading(?: (?:tile|data))?[. …]*)?$/i.test(document.body?.innerText.trim() ?? '')`
+
+/** The page's picture laid on a plain color. Chromium would put its own grey behind a dark page. */
+function onColor(png: string, hex: string) {
+  const image = nativeImage.createFromBuffer(Buffer.from(png, 'base64')),
+    pixels = image.toBitmap()
+  const [r, g, b] = (hex.length === 4 ? [...hex.slice(1)].map((c) => c + c) : hex.slice(1).match(/../g)!).map(
+    (c) => parseInt(c, 16),
+  )
+  // Four bytes a pixel: blue, green, red and how solid it is, already multiplied in.
+  const under = [b, g, r, 255]
+  for (let at = 0; at < pixels.length; at += 4) {
+    const clear = 255 - pixels[at + 3]
+    if (clear)
+      for (let i = 0; i < 4; i++)
+        pixels[at + i] = Math.min(255, pixels[at + i] + Math.round((under[i] * clear) / 255))
+  }
+  return nativeImage.createFromBitmap(pixels, image.getSize()).toJPEG(85)
+}
 
 /**
  * Draws one tile off screen. HQ's own cards use the dashboard window's page. A Bot's page is drawn alone in a window
@@ -90,12 +109,16 @@ export function tileDrawer() {
       throw error
     }
   }
-  const draw: DrawTile = async (item, name, { width, height, dark }) => {
+  const draw: DrawTile = async (item, name, { width, height, dark: desktop }) => {
     clearTimeout(idle)
+    const theme = item.themes?.[desktop ? 1 : 0]
+    // A theme that is always dark stays dark on a light desktop, as it does in the app.
+    const dark = theme?.dark ?? desktop
     const work = async (kind: Kind): Promise<Buffer | undefined> => {
       let made = open.get(kind)
       if (!made) open.set(kind, (made = create(kind)))
       const web = (await made).webContents
+      let card: string | undefined
       const send = (method: string, params: object = {}) => web.debugger.sendCommand(method, params)
       await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: false })
       await send('Emulation.setEmulatedMedia', {
@@ -108,7 +131,8 @@ export function tileDrawer() {
         const page: ReportPage = {
           name,
           dark,
-          contrast: false,
+          contrast: theme?.contrast ?? false,
+          tokens: theme?.tokens,
           widget: true,
           items: [{ title: name, owner: '', data: item.data }],
         }
@@ -116,10 +140,22 @@ export function tileDrawer() {
         web.send('hq:tile-page', page)
         if (!(await web.executeJavaScript(settled))) return
       } else {
+        const html = item.html ?? ''
+        // A page that paints no background stands on the theme's card, as it does in Tiles.
+        if (theme && (pageSide(html, theme, kind === 'run') === 'dark') === theme.dark)
+          card = theme.colors.card
+        await send(
+          'Emulation.setDefaultBackgroundColorOverride',
+          card ? { color: { r: 0, g: 0, b: 0, a: 0 } } : {},
+        )
+        // A new document. The last page's scripts left their names behind, and a second run would trip over them.
+        if (kind === 'run') await web.loadURL('about:blank')
         const { frameTree } = (await send('Page.getFrameTree')) as { frameTree: { frame: { id: string } } }
         await send('Page.setDocumentContent', {
           frameId: frameTree.frame.id,
-          html: (kind === 'run' ? sealedPage : '') + (item.html ?? ''),
+          html:
+            (kind === 'run' ? sealedPage : '') +
+            (theme ? themedPage(html, pageStyle(html, theme, kind === 'run')) : html),
         })
         // Pictures inside the page are part of its text, and still need a moment to decode. Scripts need longer.
         await wait(kind === 'run' ? 900 : 250)
@@ -132,11 +168,10 @@ export function tileDrawer() {
         }
       }
       const { data } = (await send('Page.captureScreenshot', {
-        format: 'jpeg',
-        quality: 85,
+        ...(card ? { format: 'png' } : { format: 'jpeg', quality: 85 }),
         clip: { x: 0, y: 0, width, height, scale: 1 },
       })) as { data: string }
-      return Buffer.from(data, 'base64')
+      return card ? onColor(data, card) : Buffer.from(data, 'base64')
     }
     try {
       return await Promise.race([

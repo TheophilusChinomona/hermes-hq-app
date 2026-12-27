@@ -1,0 +1,22 @@
+{
+  "build": "1763",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-26",
+  "summary": "Tiles now match the theme you pick in the app.",
+  "new": [
+    {
+      "title": "Tiles match your theme",
+      "detail": "Tiles take their background, text, lines and accent color from your app theme, on the board and when opened. Tiles you already have change too."
+    },
+    {
+      "title": "What stays the same",
+      "detail": "Tiles with their own look keep it. Pictures saved with Use as Preview keep the theme they were saved in."
+    }
+  ],
+  "test": [
+    "Open Tiles, then pick a different theme in Settings › Appearance › Theme. Check that the tiles change to match.",
+    "Open a tile from the board. Check that it matches the theme and that its text is easy to read.",
+    "If a tile has its own look, check that it did not change."
+  ]
+}

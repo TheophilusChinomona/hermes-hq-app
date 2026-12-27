@@ -67,6 +67,7 @@ test('identical presentation frames coalesce without swallowing revoked items, e
     { items: [...report.items].reverse() },
     { dark: true },
     { contrast: true },
+    { tokens: { '--surface': '#fdf6e3' } },
     { name: 'Work' },
   ])
     assert.ok(!sameReport(report, { ...report, ...change }))

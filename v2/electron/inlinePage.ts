@@ -84,6 +84,18 @@ export const inlinePageShell = `<!doctype html><meta charset="utf-8"><script>
         if (sourceOf(e) === host && dataOf(e) === 'hq-page-check') postParent(host, 'hq-page-running', '*')
       } catch {}
     })
+    // The app's theme changed. Only its style changes, so the page keeps its place.
+    const byId = typeof Document !== 'undefined' ? Document.prototype.getElementById : undefined
+    const styled = byId ? uncurry(byId) : ((d, id) => d.getElementById(id))
+    const contentSet = typeof Node !== 'undefined' ? getDesc(Node.prototype, 'textContent')?.set : undefined
+    const restyle = contentSet ? uncurry(contentSet) : ((el, css) => { el.textContent = css })
+    addEventListener('message', e => {
+      try {
+        const css = sourceOf(e) === host && dataOf(e)?.hqTheme
+        const el = typeof css === 'string' && styled(document, 'hq-theme')
+        if (el && matches(el, 'style')) restyle(el, css)
+      } catch {}
+    })
     addEventListener('click', e => {
       try {
         let href = ''

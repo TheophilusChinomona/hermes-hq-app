@@ -9,7 +9,9 @@ import { useAction } from './agent/Workspace'
 import { NativeTile } from './NativeTile'
 import { embeddedData } from './tileData'
 import type { Dashboard } from '../shared/dashboard'
-import { staticPage } from './TilePreview'
+import { tileDocument } from './TilePreview'
+import { pageStyle, themedPage } from '../shared/pageTheme'
+import { usePageTheme } from '../pageTheme'
 
 export function TileVersions({ pin, close, refresh }: {
   pin: Tile
@@ -34,6 +36,7 @@ export function TileVersions({ pin, close, refresh }: {
   const result = saved ?? list.value
   const [preview, show] = useState<{ number: number; page: string; digest: string; data?:Dashboard }>()
   const action = useAction()
+  const theme = usePageTheme()
   function apply(req: VersionRequest) {
     void action.run(async () => {
       const response = await window.hq.call('tileVersions', req)
@@ -45,7 +48,7 @@ export function TileVersions({ pin, close, refresh }: {
         if(template.content.querySelector('script#hq-tile')){
           try{data=embeddedData(template.content,pin.label)}catch{/* Keep the static fallback available. */}
         }
-        show({ number: req.number, page: staticPage(response.html).text, digest: response.digest,data })
+        show({ number: req.number, page: tileDocument(response.html).text, digest: response.digest,data })
       } else {
         update(response)
         show(undefined)
@@ -106,7 +109,7 @@ export function TileVersions({ pin, close, refresh }: {
                     title={'Version ' + preview.number + ' preview'}
                     sandbox=""
                     referrerPolicy="no-referrer"
-                    srcDoc={preview.page}
+                    srcDoc={themedPage(preview.page, pageStyle(preview.page, theme))}
                   />}
                 </div>
                 <div className="tile-meta">

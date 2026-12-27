@@ -8,6 +8,7 @@ import { promisify } from 'node:util'
 import test, { type TestContext } from 'node:test'
 import { TileWidgets, widgetTileId } from '../electron/tileWidgets'
 import { appLink } from '../src/shared/appLinks'
+import { pageTheme } from '../src/shared/pageTheme'
 import { widgetKey, widgetTiles, type WidgetTile } from '../src/shared/tileWidgets'
 import type { TileBoard } from '../src/shared/tiles'
 import type { Bot } from '../src/shared/types'
@@ -158,6 +159,28 @@ test('nothing is drawn until a widget is placed, and then only what it shows', m
   // Its preview was turned off: the picture goes at once.
   await widgets.run('studio', 'Studio', { action: 'tiles', tiles: [tile('one'), tile('two', 'work', false)] })
   assert.deepEqual(await pictures(), [])
+})
+test('a new theme draws a widget again, and only the side it changes', async (t) => {
+  const { widgets, drawn } = await fixture(t)
+  const theme = (skin: string, dark: boolean) =>
+    pageTheme({ appearance: { 'hqn.theme.skin': skin }, claw: false, dark, contrast: false })
+  const draw = async (themes: unknown) => {
+    drawn.length = 0
+    await widgets.run('studio', 'Studio', {
+      action: 'draw',
+      pin: 'one',
+      item: { html: 'v1', themes } as never,
+    })
+    return drawn.length
+  }
+  await widgets.run('studio', 'Studio', { action: 'add', pin: 'one' })
+  await widgets.run('studio', 'Studio', { action: 'tiles', tiles: [tile('one')] })
+  const plain = [theme('', false), theme('', true)]
+  assert.equal(await draw(plain), 6)
+  assert.equal(await draw(plain), 0)
+  assert.equal(await draw([plain[0], theme('nous', true)]), 3)
+  // A look that isn't one of HQ's is left out, never written into a page.
+  assert.equal(await draw([plain[0], { ...plain[1], colors: { card: '}</style>' } }]), 6)
 })
 test('Add to Desktop draws the usual sizes before a widget exists', async (t) => {
   const { widgets, drawn } = await fixture(t)

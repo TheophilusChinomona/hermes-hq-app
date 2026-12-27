@@ -1,6 +1,7 @@
 import { tileName, tileOwner, tilePage, type TileBoard } from './tiles'
 import type { Bot } from './types'
 import type { ReportItem } from './tileWindow'
+import type { PageTheme } from './pageTheme'
 
 export const widgetSizes = {
   small: [170, 170],
@@ -20,7 +21,11 @@ export type WidgetTile = {
   shown: boolean
 }
 /** A tile as it is drawn: HQ's own cards, or a Bot's page. A page that needs its scripts runs sealed and offline, as in Tiles. */
-export type WidgetItem = Pick<ReportItem, 'data' | 'html'> & { run?: boolean }
+export type WidgetItem = Pick<ReportItem, 'data' | 'html'> & {
+  run?: boolean
+  /** The app's theme on a light desktop and on a dark one. */
+  themes?: [PageTheme, PageTheme]
+}
 export type TileWidgetInput =
   /** The tiles as they are now. The answer names those to draw. */
   | { action: 'tiles'; tiles: WidgetTile[] }

@@ -624,7 +624,7 @@ function App() {
               <WorkPage route={workspace} active={bot} t={t} showSearch={docked} />
             </Suspense>
           )}
-          {monitor&&<Suspense fallback={null}><TileMonitor key={monitor.id} {...monitor} dark={dark} contrast={contrast}/></Suspense>}
+          {monitor&&<Suspense fallback={null}><TileMonitor key={monitor.id} {...monitor}/></Suspense>}
           <ConfirmWorkspaceExit />
           {linkedInfo && <Suspense fallback={null}><LinkedProfile /></Suspense>}
           <AppLinkDialog />

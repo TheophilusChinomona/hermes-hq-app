@@ -1,10 +1,11 @@
 import { readTile } from './components/tileData'
-import { staticPage } from './components/TilePreview'
+import { tileDocument } from './components/TilePreview'
 import { canOpenWork } from './shared/availability'
 import { widgetTiles } from './shared/tileWidgets'
 import { legacyTileFace } from './shared/dashboard'
 import { fitsPage } from './shared/inlinePage'
 import { tileName, type Tile } from './shared/tiles'
+import { widgetThemes } from './pageTheme'
 import { get, useHQ } from './store'
 
 const soon = 1500,
@@ -63,7 +64,7 @@ export function startTileWidgets() {
         if (!pin || !current()) continue
         try {
           const { file, data: card } = await readTile(pin, current, true)
-          const page = !card && file.type === 'text' ? staticPage(file.data || '') : undefined
+          const page = !card && file.type === 'text' ? tileDocument(file.data || '') : undefined
           // A page that draws itself runs as it does in the grid, with the same summary when it shows nothing.
           const run = !!page?.needsRun && !!file.data && fitsPage(file.data)
           const face = run ? legacyTileFace(file.data!, tileName(pin)) : undefined
@@ -71,7 +72,11 @@ export function startTileWidgets() {
           const html = run ? file.data : page?.needsRun ? undefined : page?.text
           // A preview turned off meanwhile stays off the desktop.
           if ((data || html) && current() && get().prefs.tilePreviews.includes(board.previewKeys[id]))
-            await window.hq.call('tileWidget', { action: 'draw', pin: id, item: { data, html, run } })
+            await window.hq.call('tileWidget', {
+              action: 'draw',
+              pin: id,
+              item: { data, html, run, themes: widgetThemes() },
+            })
         } catch {
           /* The widget keeps this tile's last picture until its page can be read again. */
         }
@@ -94,6 +99,9 @@ export function startTileWidgets() {
         state.artifactRevision !== old.artifactRevision ||
         state.prefs.tilePreviews !== old.prefs.tilePreviews ||
         state.prefs.hiddenArtifacts !== old.prefs.hiddenArtifacts ||
+        state.prefs.appearance !== old.prefs.appearance ||
+        state.prefs.interfaceStyle !== old.prefs.interfaceStyle ||
+        state.prefs.chatStyle !== old.prefs.chatStyle ||
         (state.bots !== old.bots && names(state.bots) !== names(old.bots))
       )
         later()

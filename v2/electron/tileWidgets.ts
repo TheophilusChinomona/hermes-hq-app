@@ -10,6 +10,7 @@ import {
   type WidgetItem,
   type WidgetTile,
 } from '../src/shared/tileWidgets'
+import { validTheme } from '../src/shared/pageTheme'
 import type { ReportItem } from '../src/shared/tileWindow'
 
 type Want = { tile?: string; family: WidgetFamily; width: number; height: number; at: number }
@@ -248,7 +249,9 @@ export class TileWidgets {
       }
       if (input.action !== 'draw') throw Error('Choose a tile.')
       const tile = accounts.get(key)?.tiles.find((row) => row.id === id)
-      const { html, data, run } = record(input.item)
+      const { html, data, run, themes } = record(input.item)
+      const looks =
+        Array.isArray(themes) && themes.length === 2 && themes.every(validTheme) ? themes : undefined
       const source = JSON.stringify([html, data, run === true])
       if (
         !tile ||
@@ -263,11 +266,16 @@ export class TileWidgets {
         for (const dark of [false, true]) {
           const file = [id, family, dark ? 'd' : 'l', 'jpg'].join('.')
           const stamp = createHash('sha256')
-            .update(JSON.stringify([source, width, height]))
+            .update(JSON.stringify([source, looks?.[dark ? 1 : 0], width, height]))
             .digest('hex')
           if (this.drawn.get(file) === stamp) continue
           const picture = await this.host.draw(
-            { html: html as string | undefined, data: data as ReportItem['data'], run: run === true },
+            {
+              html: html as string | undefined,
+              data: data as ReportItem['data'],
+              run: run === true,
+              ...(looks && { themes: [looks[0], looks[1]] }),
+            },
             tile.name,
             { width, height, dark },
           )

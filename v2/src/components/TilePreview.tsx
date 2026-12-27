@@ -2,6 +2,8 @@ import { uiText } from '../shared/localization'
 import { errorWords } from '../shared/errorWords'
 import { InlinePage } from './InlinePage'
 import { fitsPage } from '../shared/inlinePage'
+import { pageStyle, redraws, rootStyle, schemeStyle, stillStyle, themeLayer, themedPage } from '../shared/pageTheme'
+import { usePageThemes } from '../pageTheme'
 import { windowHidden } from '../windowVisibility'
 import {ProtectedReport} from './ProtectedReport'
 import {NativeTile,describeCard} from './NativeTile'
@@ -83,7 +85,7 @@ export function staticPage(source: string, links = false) {
     '<!doctype html><meta http-equiv="Content-Security-Policy" content="' +
     csp +
     '">' +
-    '<style>html{color-scheme:light dark}body{margin:0;font:14px system-ui;overflow-wrap:anywhere}*{animation:none!important;transition:none!important}</style>' +
+    '<style>@layer ' + themeLayer + '{:where(html){color-scheme:light dark}}body{margin:0;font:14px system-ui;overflow-wrap:anywhere}*{animation:none!important;transition:none!important}</style>' +
     template.innerHTML
   return {
     text,
@@ -94,6 +96,13 @@ export function staticPage(source: string, links = false) {
   }
 }
 
+/** A tile's page without its scripts, with what its own html, body and color-scheme tags say, which doesn't survive the reading. */
+export function tileDocument(source: string) {
+  const page = staticPage(source),
+    root = schemeStyle(source) + rootStyle(source)
+  return root ? { ...page, text: page.text + '<style>' + root + '</style>' } : page
+}
+
 export type TileReading={checked?:number;error?:string;summary?:string;live?:boolean;asOf?:string;seconds?:number}
 export function TilePreview({ pin, full = false,protect,reportState,menu }: { pin: Tile; full?: boolean;protect?:(kind?:string)=>void;reportState?:(s:TileReading)=>void
   /** The tile's own menu, for the opened tile. */
@@ -102,7 +111,7 @@ export function TilePreview({ pin, full = false,protect,reportState,menu }: { pi
   const [finding,find]=useState(false)
   const [loaded,drew]=useState(0)
   const [sourceView,viewSource]=useState(false)
-  const still=useRef<HTMLIFrameElement>(null)
+  const stillFrame=useRef<HTMLIFrameElement>(null)
   const sourceText=useRef<HTMLPreElement>(null)
   const runner=useRef<HTMLDivElement>(null)
   const {talk,dialog}=useTileTalk(pin)
@@ -140,10 +149,21 @@ export function TilePreview({ pin, full = false,protect,reportState,menu }: { pi
   const page = useMemo(
     () =>
       !data && preview?.type === 'text' && preview.data && /\.html?$/i.test(preview.name)
-        ? staticPage(preview.data)
+        ? tileDocument(preview.data)
         : undefined,
     [preview,data],
   )
+  // The theme chosen in the app, for every page that leaves its colors to it.
+  const { now: theme, sides } = usePageThemes()
+  const file = page ? preview?.data : undefined
+  const look = useMemo(
+    () =>
+      file
+        ? { style: pageStyle(file, theme, page!.needsRun), dark: theme.dark, card: theme.colors.card }
+        : undefined,
+    [file, page, theme],
+  )
+  const still = useMemo(() => (page ? themedPage(page.text, stillStyle(page.text, sides)) : undefined), [page, sides])
   const raw = full && preview?.type === 'text' && /\.html?$/i.test(preview.name) ? preview.data : undefined
   const picture = useTilePicture(pin.id, page && preview?.data ? preview.data : undefined)
   const face = useMemo(() => !full && page?.needsRun && preview?.data && fitsPage(preview.data)
@@ -328,18 +348,18 @@ export function TilePreview({ pin, full = false,protect,reportState,menu }: { pi
       }
     />
   )
-  else if (interactive) view = <div className="tile-runner" ref={runner}><InlinePage source={source} name={tileName(pin)} talk={writable && bot && protect ? talk : undefined} dismissParentOnEscape /></div>
+  else if (interactive) view = <div className="tile-runner" ref={runner}><InlinePage source={source} look={look} name={tileName(pin)} talk={writable && bot && protect ? talk : undefined} dismissParentOnEscape /></div>
   else if (!full && picture) view = <img className="tile-picture" draggable={false} src={picture} alt={tileName(pin)} />
   else if (page?.needsRun && preview.data && fitsPage(preview.data))
     view = full ? <small>{uiText("Interactive tile stopped.")}</small> : (
-      <InlinePage key={preview.data} source={preview.data} name={tileName(pin)}
+      <InlinePage key={redraws(preview.data) ? preview.data + look?.style : preview.data} source={preview.data} look={look} name={tileName(pin)}
         previewFallback={face ? <NativeTile data={{ cards: [face], seconds: 0 }} full={false} /> :
           <small>{tileName(pin)} · Open to run</small>} />
     )
   else if (page)
     view = (
       <iframe
-        ref={still}
+        ref={stillFrame}
         key={feedback?'comment':active?'interactive':finding?'find':'static'}
         sandbox={active||feedback||finding?'allow-same-origin':''}
         referrerPolicy="no-referrer"
@@ -356,7 +376,7 @@ export function TilePreview({ pin, full = false,protect,reportState,menu }: { pi
         }}
         tabIndex={active?0:-1}
         title={tileName(pin)}
-        srcDoc={page.text}
+        srcDoc={still}
       />
     )
   else if (full && preview.type === 'other' && (/\.pdf$/i.test(preview.name) || drawnDocument(preview.name)))
@@ -370,7 +390,7 @@ export function TilePreview({ pin, full = false,protect,reportState,menu }: { pi
   return (
     <>
       {finding&&sourceView&&<SourceFind text={sourceText} close={()=>find(false)}/>}
-      {finding&&page&&!interactive&&!sourceView&&<FrameFind loaded={loaded} frame={still} close={()=>find(false)}/>}
+      {finding&&page&&!interactive&&!sourceView&&<FrameFind loaded={loaded} frame={stillFrame} close={()=>find(false)}/>}
       <div className="tile-document" ref={area}>
         {view}
       </div>
