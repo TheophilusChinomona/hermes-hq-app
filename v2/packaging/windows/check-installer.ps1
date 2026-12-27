@@ -1,5 +1,6 @@
 # On a throwaway test machine only: it trusts a made-up certificate and points gethqapp.com at this PC.
 # Installs a signed build, lets it update itself to the next version, then uninstalls it.
+param([ValidateSet('x64','arm64')][string]$Arch = 'x64')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 Add-Type -Namespace HQ -Name Mouse -MemberDefinition @'
@@ -59,19 +60,19 @@ $parts = $first.Split('.')
 $second = "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)"
 foreach ($version in $first, $second) {
   Set-Content scripts/beta.json "{`"version`":`"$version`"}"
-  node scripts/package-windows.mjs --arch=x64 --installer
+  node scripts/package-windows.mjs --arch=$Arch --installer
   if ($LASTEXITCODE) { throw "Could not package $version." }
 }
 Set-Content scripts/beta.json "{`"version`":`"$first`"}"
 
-Run-Setup "release\HQ-2-Preview-$first-x64-setup.exe"
+Run-Setup "release\HQ-2-Preview-$first-$Arch-setup.exe"
 if ((Installed-Version) -ne $first) { throw "Installed $(Installed-Version), expected $first." }
 if (!(Test-Path $link)) { throw 'There is no Start menu shortcut.' }
 Write-Output "Installed $first."
 
 Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 gethqapp.com"
 $node = (Get-Command node).Source
-$feed = Start-Process $node "packaging/windows/feed.mjs release/HQ-2-Preview-$second-x64-setup.exe $temp\site.pfx" -PassThru `
+$feed = Start-Process $node "packaging/windows/feed.mjs release/HQ-2-Preview-$second-$Arch-setup.exe $temp\site.pfx" -PassThru `
   -RedirectStandardOutput "$shots\feed.log" -RedirectStandardError "$shots\feed-errors.log"
 try {
   Start-Process $app
@@ -97,7 +98,7 @@ try {
   Start-Sleep 5
   if (!(Running)) { throw 'HQ 2 quit when its window closed.' }
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  Run-Setup "release\HQ-2-Preview-$second-x64-setup.exe"
+  Run-Setup "release\HQ-2-Preview-$second-$Arch-setup.exe"
   Write-Output "Installed over a running copy in $([int]$clock.Elapsed.TotalSeconds) seconds."
   if (Running) { throw 'The old copy is still running after installing over it.' }
 

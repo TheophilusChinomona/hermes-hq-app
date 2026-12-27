@@ -1,4 +1,5 @@
-"""Stage a local, Developer ID signed Apple silicon ZIP. Never install, submit or publish it."""
+"""Stage a local, Developer ID signed Mac ZIP. Never install, submit or publish it."""
+import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -9,22 +10,33 @@ import plistlib
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 
+from desktop_source import source_digest
 from localization import write_strings
+from mac_arch import APPLE_ARCH, catalyst_settings, mac_arch, verify_architecture
 from workspace import BASE, assemble, run
 
-BETA = '--beta' in sys.argv or (__name__ == 'mac-preview' and os.getenv('HQ_RELEASE_CHANNEL') == 'beta')
-PRIVATE = '--private' in sys.argv
+parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False, add_help=__name__ == '__main__')
+parser.add_argument('--arch', choices=APPLE_ARCH)
+parser.add_argument('--beta', action='store_true')
+parser.add_argument('--private', action='store_true')
+options = parser.parse_args() if __name__ == '__main__' else parser.parse_known_args()[0]
+ARCH = mac_arch(options.arch)
+TARGET = APPLE_ARCH[ARCH]
+BETA = options.beta or (__name__ == 'mac-preview' and os.getenv('HQ_RELEASE_CHANNEL') == 'beta')
+PRIVATE = options.private
 if PRIVATE and BETA:
     raise ValueError('The private preview must not use the beta update channel.')
 PREVIEW = BASE / 'release/mac-preview'
 OUT = BASE / 'release/beta' if BETA else BASE / 'release/private-preview' if PRIVATE else PREVIEW
+if ARCH == 'x64':
+    OUT = OUT / ARCH
 NAME = 'HQ 2 Preview'
 VERSION = json.loads((BASE / 'scripts/beta.json').read_text())['version'] if BETA or PRIVATE else '2.0.4'
 if not re.fullmatch(r'2\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})', VERSION):
     raise ValueError('Expected an HQ 2 version')
+ARCHIVE_NAME = f'HQ-2-Preview-{VERSION}-{ARCH}.zip'
 APP_ID = 'com.hqbot.preview2.mac'
 HELPER = NAME + ' Workspace ' + VERSION
 SCHEME = 'hqbot-preview2-workspace'
@@ -202,7 +214,7 @@ def build_workspace(src, dest, identity):
     run('git', 'apply', '--directory=' + str(src.relative_to(BASE)),
         BASE / 'native/preview-browser.patch', cwd=BASE)
     compile_workspace(src, project, dest, identity)
-    run('python3', '-B', BASE / 'scripts/check-preview-browser.py', src, cwd=BASE)
+    run('python3', '-B', BASE / 'scripts/check-preview-browser.py', src, TARGET, cwd=BASE)
 
 
 def compile_workspace(src, project, dest, identity):
@@ -218,14 +230,14 @@ def compile_workspace(src, project, dest, identity):
     write_strings(src)
     strings = src / 'App/Resources/en.lproj/InfoPlist.strings'
     strings.write_text(strings.read_text().replace('= "HQ";', f'= "{HELPER}";'))
-    dd = PREVIEW / 'derived'
+    dd = PREVIEW / ('derived-' + ARCH)
     identifier = APP_ID + '.workspace'
     run('nice', '-n', '10', 'xcodebuild', '-project', project, '-scheme', 'HermesHQNative',
-        '-destination', 'platform=macOS,variant=Mac Catalyst', '-configuration', 'Release',
+        *catalyst_settings(ARCH), '-configuration', 'Release',
         '-derivedDataPath', dd, '-onlyUsePackageVersionsFromResolvedFile',
         '-jobs', '12', '-quiet', 'CODE_SIGNING_ALLOWED=NO', 'COMPILER_INDEX_STORE_ENABLE=NO',
         'SWIFT_COMPILATION_MODE=incremental', 'DEBUG_INFORMATION_FORMAT=dwarf',
-        'ARCHS=arm64', 'MARKETING_VERSION=' + VERSION, 'HQ_APP_BUNDLE_ID=' + identifier,
+        'MARKETING_VERSION=' + VERSION, 'HQ_APP_BUNDLE_ID=' + identifier,
         'HQ_KEYCHAIN_SERVICE=' + identifier, 'HQ_URL_SCHEME=' + SCHEME, 'HQ_URL_NAME=' + identifier,
         'HQ_BUNDLE_DISPLAY_NAME=' + HELPER, 'build', cwd=src)
     run('/usr/bin/ditto', dd / 'Build/Products/Release-maccatalyst/HQ.app', dest)
@@ -255,7 +267,7 @@ def sign_workspace(template, dest, identity):
     run('codesign', '--verify', '--deep', '--strict', dest)
 
 
-def prepare_desktop(stage, identity):
+def prepare_desktop(stage, identity, *, beta_input=False):
     # Build in a fresh copy. In particular never package a local dist, .env,
     # gateway data, or an existing release/workspace app.
     for name in ('assets', 'src', 'vendor', 'native', 'electron', 'scripts', 'tests', 'release-notes'):
@@ -274,19 +286,19 @@ def prepare_desktop(stage, identity):
         javascript = entry.read_text()
         if BETA and entry.name == 'main.cjs':
             # The Mac and Windows channels share one feed address and add their own path, which the unit tests check.
-            if any(part not in javascript for part in ('"https://gethqapp.com"', '"mac/arm64"', 'setFeedURL')):
+            if any(part not in javascript for part in ('"https://gethqapp.com"', f'"mac/{ARCH}"', 'setFeedURL')):
                 raise ValueError('Missing beta update channel')
             continue
         if any(api in javascript for api in ('autoUpdater', 'setFeedURL', 'electron-updater', 'update-electron-app')):
             raise ValueError('The standalone preview cannot use an Electron updater')
     if identity is None:
-        if not PRIVATE:
-            raise ValueError('Only a private preview can be staged on a build machine without the key.')
-        run('node', 'scripts/package.mjs', '--private-input', cwd=stage)
+        if not PRIVATE and not (BETA and beta_input):
+            raise ValueError('Select a private preview or an explicit beta signing input.')
+        run('node', 'scripts/package.mjs', '--beta-input' if beta_input else '--private-input', '--arch', ARCH, cwd=stage)
     else:
-        subprocess.run(['node', 'scripts/package.mjs', '--mac-preview'], cwd=stage, check=True,
+        subprocess.run(['node', 'scripts/package.mjs', '--mac-preview', '--arch', ARCH], cwd=stage, check=True,
                        env={**os.environ, 'HQ_PREVIEW_SIGNING_SHA1': identity})
-    product = stage / 'release' / (NAME + '-darwin-arm64') / (NAME + '.app')
+    product = stage / 'release' / (NAME + '-darwin-' + ARCH) / (NAME + '.app')
     scratch = stage / 'release/mac-preview'
     scratch.mkdir()
     return product.rename(scratch / product.name)
@@ -300,6 +312,7 @@ def verify_signature_hardened(target, label):
 
 def verify(bundle):
     run('codesign', '--verify', '--deep', '--strict', bundle)
+    verify_architecture(bundle, ARCH)
     verify_electron_fuses(bundle)
     helper = bundle / 'Contents/Helpers' / (HELPER + '.app')
     for app, identifier in ((bundle, APP_ID), (helper, APP_ID + '.workspace')):
@@ -370,7 +383,7 @@ def run_smoke_on_copy(stage, app):
         smoke_stage = Path(tmp)
         for name in ('scripts', 'native', 'node_modules'):
             (smoke_stage / name).symlink_to(stage / name, target_is_directory=True)
-        smoke_release = smoke_stage / 'release/mac-preview'
+        smoke_release = smoke_stage / 'release/mac-preview' / ('x64' if ARCH == 'x64' else '')
         smoke_release.mkdir(parents=True)
         smoke_app = smoke_release / app.name
         run('/usr/bin/ditto', app, smoke_app)
@@ -393,11 +406,11 @@ def run_smoke_on_copy(stage, app):
                 '--preserve-metadata=entitlements', helper)
         run('codesign', '--force', '--sign', '-', '--timestamp=none',
             '--preserve-metadata=entitlements', smoke_app)
-        run('node', 'scripts/workspace-smoke.mjs', '--mac-preview',
+        run('node', 'scripts/workspace-smoke.mjs', '--mac-preview', '--arch', ARCH,
             *(['--beta'] if BETA else ['--private'] if PRIVATE else []), cwd=smoke_stage)
 
 
-def package(stage, app, identity):
+def package(stage, app, identity, *, worker_probe=None):
     # Seal only the outer bundle, keeping the signed Catalyst app sandbox intact.
     signing = ['--preserve-metadata=entitlements']
     if os.getenv('HQ_MAC_PUSH_PROFILE'):
@@ -411,10 +424,13 @@ def package(stage, app, identity):
     run('codesign', '--force', '--sign', identity, '--options', 'runtime', '--timestamp',
         *signing, app)
     verify(app)
-    run_smoke_on_copy(stage, app)
-    run('bash', 'scripts/check-preview-vault.sh', app, cwd=stage)
+    if worker_probe is None:
+        run_smoke_on_copy(stage, app)
+        run('bash', 'scripts/check-preview-vault.sh', app, cwd=stage)
+    else:
+        run('bash', BASE / 'scripts/check-preview-vault.sh', app, worker_probe, cwd=BASE)
     verify(app)
-    archive = app.parent / f'HQ-2-Preview-{VERSION}-arm64.zip'
+    archive = app.parent / ARCHIVE_NAME
     run('/usr/bin/ditto', '-c', '-k', '--keepParent', app, archive)
     dest = OUT / app.name
     if dest.exists():
@@ -425,9 +441,10 @@ def package(stage, app, identity):
 
 
 def main():
-    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
-        raise SystemExit('Run this package job on Apple silicon.')
+    if platform.system() != 'Darwin':
+        raise SystemExit('Run this package job on a Mac.')
     OUT.mkdir(parents=True, exist_ok=True)
+    source = source_digest() if BETA else None
     identity = developer_id()
     vault_permissions(PROFILE, identity)
     if os.getenv('HQ_MAC_PUSH_PROFILE'):
@@ -439,6 +456,10 @@ def main():
         helper.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=OUT) as src:
             build_workspace(Path(src), helper, identity)
+        if BETA:
+            if source != source_digest():
+                raise SystemExit('Desktop release sources changed while building.')
+            (app / 'Contents/Resources/hq-source.sha256').write_text(source + '\n')
         package(stage, app, identity)
 
 

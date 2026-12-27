@@ -9,10 +9,10 @@ import { beta } from '../../website/beta.mjs'
 
 const [setup, pfx] = process.argv.slice(2)
 const [, version, arch] = /-(2\.\d+\.\d+)-(x64|arm64)-setup\.exe$/.exec(setup)
-const release = {
-  version,
-  [arch]: { sha256: createHash('sha256').update(readFileSync(setup)).digest('hex'), size: statSync(setup).size },
-}
+// The disposable server only serves the installer under test.
+const file = { sha256: createHash('sha256').update(readFileSync(setup)).digest('hex'), size: statSync(setup).size }
+const other = { size: 1, sha256: '0'.repeat(64) }
+const release = { version, mac: { x64: other, arm64: other }, windows: { x64: other, arm64: other, [arch]: file } }
 createServer({ pfx: readFileSync(pfx), passphrase: 'test' }, async (request, response) => {
   let file = false
   const answer = await beta(new Request('https://gethqapp.com' + request.url),

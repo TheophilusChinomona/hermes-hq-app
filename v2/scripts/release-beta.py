@@ -1,4 +1,4 @@
-"""Notarize the signed HQ 2 beta or publish the verified ZIP to the beta channel."""
+"""Build and notarize Mac betas, then promote one verified desktop release."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -12,14 +12,18 @@ import re
 import shlex
 import ssl
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote, urlsplit
+
+from desktop_source import source_digest
 
 os.environ['HQ_RELEASE_CHANNEL'] = 'beta'
 mac = import_module('mac-preview')
 out = mac.OUT
 bundle = out / (mac.NAME + '.app')
-archive = out / f'HQ-2-Preview-{mac.VERSION}-arm64.zip'
+archive = out / mac.ARCHIVE_NAME
+manifest_name = 'desktop.json'
 origin = 'https://gethqapp.com/beta'
 BUCKET_NAME = 'hermes-hq-downloads'
 BUCKET_PREFIX = 'beta/'
@@ -205,11 +209,13 @@ def credentials():
             '--issuer', config[fields[2]]]
 
 
-def verify_zip(path):
+def verify_zip(path, *, check_source=False):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         run('ditto', '-x', '-k', path, tmp)
         app = Path(tmp) / bundle.name
         mac.verify(app)
+        if check_source and (app / 'Contents/Resources/hq-source.sha256').read_text().strip() != source_digest():
+            raise SystemExit('The signed Mac app was built from different desktop sources.')
         run('xcrun', 'stapler', 'validate', app)
         run('spctl', '--assess', '--type', 'execute', '-vv', app)
         run('spctl', '--assess', '--type', 'execute', '-vv',
@@ -245,11 +251,14 @@ def notarize():
 
 def digest(path):
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        result = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            result.update(chunk)
+        return result.hexdigest()
 
 
 def read_release(path, initial, *, config=None):
-    found = r2_get(BUCKET_PREFIX + 'latest.json', path, config=config)
+    found = r2_get(BUCKET_PREFIX + manifest_name, path, config=config)
     if found:
         if initial:
             raise SystemExit('There is already a published beta. Omit --initial.')
@@ -259,55 +268,134 @@ def read_release(path, initial, *, config=None):
     raise SystemExit('Could not read the live beta release. Verify the Cloudflare account and bucket.')
 
 
-def publish(initial=False):
-    verify_zip(archive)
+def metadata(path):
+    size = path.stat().st_size
+    if not 0 < size <= 512 * 1024 * 1024:
+        raise SystemExit(f'{path.name} is outside the updater size limit.')
+    return dict(size=size, sha256=digest(path))
+
+
+def candidates(pending_windows=False):
+    """Only accept the outputs of a single reviewed build on both signing hosts."""
+    root = mac.BASE / 'release'
+    receipt = root / 'windows-release.json'
+    if pending_windows:
+        if receipt.exists():
+            raise SystemExit('A Windows release exists. Verify and publish all targets together.')
+        receipt = root / 'windows-check.json'
+    if not receipt.is_file():
+        command = 'check:beta:windows' if pending_windows else 'package:beta:windows'
+        raise SystemExit(f'Missing Windows release inputs. Run npm run {command} on the builder.')
+    contents = receipt.read_bytes()
+    if not pending_windows:
+        expected = os.environ.get('HQ_WINDOWS_RECEIPT_SHA256', '').lower()
+        if hashlib.sha256(contents).hexdigest() != expected:
+            raise SystemExit('Set HQ_WINDOWS_RECEIPT_SHA256 from the authenticated Windows signing log.')
+    signed = json.loads(contents)
+    if pending_windows and signed.get('checked') != ['x64', 'arm64']:
+        raise SystemExit('Both Windows architectures must build before a Mac release.')
+    source = source_digest()
+    if signed.get('version') != mac.VERSION or signed.get('source') != source:
+        raise SystemExit('Windows must use the current desktop version and sources.')
+    files = {}
+    for arch in mac.APPLE_ARCH:
+        name = f'HQ-2-Preview-{mac.VERSION}-{arch}'
+        if not pending_windows:
+            setup = root / (name + '-setup.exe')
+            info = metadata(setup)
+            if signed.get('windows', {}).get(arch) != info:
+                raise SystemExit(f'Windows {arch} installer differs from the verified signing output.')
+            files['windows', arch] = (setup, info)
+        path = root / 'beta' / ('x64' if arch == 'x64' else '') / (name + '.zip')
+        files['mac', arch] = (path, metadata(path))
+    for arch in mac.APPLE_ARCH:
+        run(sys.executable, '-B', Path(__file__), 'verify', '--arch', arch)
+    if source != source_digest() or any(metadata(path) != info for path, info in files.values()):
+        raise SystemExit('Desktop sources or release artifacts changed during verification.')
+    return files
+
+
+def upload_verified(path, info, tmp, cfg):
+    url = origin + '/' + path.name
+    status = subprocess.check_output(
+        ['curl', '--proto', '=https', '--tlsv1.2', '-sS', '-I', '-o', '/dev/null', '-w', '%{http_code}', url])
+    if status == b'404':
+        if metadata(path) != info:
+            raise SystemExit(f'{path.name} changed after verification.')
+        mime = 'application/zip' if path.suffix == '.zip' else 'application/vnd.microsoft.portable-executable'
+        r2_put(BUCKET_PREFIX + path.name, path, mime, config=cfg)
+    elif status != b'200':
+        raise SystemExit('Unexpected download status. Check the beta Worker.')
+    # Retrying after an interrupted upload must never replace a published binary.
+    downloaded = tmp / path.name
+    run('curl', '--proto', '=https', '--tlsv1.2', '--fail', '--silent', '--show-error',
+        '--retry', '2', url, '-o', downloaded)
+    if metadata(downloaded) != info:
+        raise SystemExit(f'Remote {path.name} mismatch. The desktop release has not been changed.')
+
+
+def verify_live(release, previous):
+    version = release['version']
+    html = subprocess.check_output(['curl', '--proto', '=https', '-fsS', origin], text=True)
+    for platform, suffix in [('mac', '.zip'), ('windows', '-setup.exe')]:
+        for arch, info in release.get(platform, {}).items():
+            feed = f'{origin}/{platform}/{arch}/'
+            filename = f'HQ-2-Preview-{version}-{arch}{suffix}'
+            offered = json.loads(subprocess.check_output(['curl', '--proto', '=https', '-fsS', feed + previous]))
+            if offered != dict(name=version, url=origin + '/' + filename, **info) or f'href="/beta/{filename}"' not in html:
+                raise SystemExit(f'Check the live download and {platform}/{arch} feed.')
+            if subprocess.check_output(
+                    ['curl', '--proto', '=https', '-fsS', '-o', '/dev/null', '-w', '%{http_code}',
+                     feed + version]) != b'204':
+                raise SystemExit(f'{platform}/{arch} should return HTTP 204 for the new release.')
+
+
+def publish(initial=False, *, pending_windows=False):
     cfg = r2_config()
-    release = dict(version=mac.VERSION, sha256=digest(archive), size=archive.stat().st_size)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        latest = Path(tmp) / 'latest.json'
+        tmp = Path(tmp)
+        latest = tmp / manifest_name
         current = read_release(latest, initial, config=cfg)
         previous = current['version'] if current else '2.0.0'
         if tuple(map(int, previous.split('.'))) >= tuple(map(int, mac.VERSION.split('.'))):
             raise SystemExit('Increment scripts/beta.json before publishing another build.')
-        url = origin + '/' + archive.name
-        status = subprocess.check_output(
-            ['curl', '--proto', '=https', '--tlsv1.2', '-sS', '-I', '-o', '/dev/null', '-w', '%{http_code}', url])
-        if status == b'404':
-            r2_put(BUCKET_PREFIX + archive.name, archive, 'application/zip', config=cfg)
-        elif status != b'200':
-            raise SystemExit('Unexpected archive status. Check the beta Worker.')
-        # Also makes retry after an interrupted publication safe. Never reuse a
-        # released version for a different binary.
-        downloaded = Path(tmp) / archive.name
-        run('curl', '--proto', '=https', '--tlsv1.2', '--fail', '--silent', '--show-error',
-            '--retry', '2', url, '-o', downloaded)
-        if digest(downloaded) != release['sha256']:
-            raise SystemExit('Remote ZIP mismatch. The beta channel has not been changed.')
-        if current != read_release(Path(tmp) / 'recheck.json', initial, config=cfg):
+        if pending_windows and (not current or 'windows' in current):
+            raise SystemExit('Cannot omit Windows from an active desktop release.')
+        files = candidates(pending_windows)
+        release = {'version': mac.VERSION}
+        for platform in (('mac',) if pending_windows else ('mac', 'windows')):
+            release[platform] = {}
+            for arch in mac.APPLE_ARCH:
+                release[platform][arch] = files[platform, arch][1]
+        for path, info in files.values():
+            upload_verified(path, info, tmp, cfg)
+        if current != read_release(tmp / 'recheck.json', initial, config=cfg):
             raise SystemExit('The live beta changed. Review it before publishing.')
         latest.write_text(json.dumps(release))
-        r2_put(BUCKET_PREFIX + latest.name, latest, 'application/json', config=cfg)
-        feed = origin + '/mac/arm64/'
-        offered = json.loads(subprocess.check_output(
-            ['curl', '--proto', '=https', '--tlsv1.2', '-fsS', feed + previous]))
-        if offered != dict(name=mac.VERSION, url=url, sha256=release['sha256'], size=release['size']):
-            raise SystemExit('Check the live feed. Expected the new beta.')
-        if subprocess.check_output(
-                ['curl', '--proto', '=https', '--tlsv1.2', '-fsS', '-o', '/dev/null', '-w', '%{http_code}',
-                 feed + mac.VERSION]) != b'204':
-            raise SystemExit('The current beta must receive HTTP 204.')
+        r2_put(BUCKET_PREFIX + manifest_name, latest, 'application/json', config=cfg)
+        verify_live(release, previous)
         print('Published and verified', release)
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['notarize', 'publish', 'verify'])
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    parser.add_argument('--arch', choices=mac.APPLE_ARCH)
+    parser.add_argument('action', choices=['package', 'notarize', 'publish', 'verify'])
     parser.add_argument('--initial', action='store_true', help='Only for the first release in an empty channel')
+    parser.add_argument('--pending-windows-signing', action='store_true',
+                        help='Before the first Windows release only. Requires both Windows builds.')
     args = parser.parse_args()
-    action = args.action
-    if action == 'notarize':
+    if args.action == 'publish':
+        if args.arch:
+            parser.error('Publishing a single architecture would split the desktop release.')
+        publish(args.initial, pending_windows=args.pending_windows_signing)
+    elif args.action == 'package':
+        for arch in ([args.arch] if args.arch else mac.APPLE_ARCH):
+            run(sys.executable, '-B', mac.BASE / 'scripts/mac-preview.py', '--beta', '--arch', arch)
+    elif not args.arch:
+        for arch in mac.APPLE_ARCH:
+            run(sys.executable, '-B', Path(__file__), args.action, '--arch', arch)
+    elif args.action == 'notarize':
         notarize()
-    elif action == 'publish':
-        publish(args.initial)
     else:
-        verify_zip(archive)
+        verify_zip(archive, check_source=True)

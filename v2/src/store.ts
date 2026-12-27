@@ -174,6 +174,7 @@ import {
   streamDelta,
   streamEvents,
   mergeMessages,
+  noticeForSilence,
   queueCancellation,
   short,
   updateQuestion,
@@ -6006,6 +6007,8 @@ export function receive(ev: DesktopEvent) {
     )
       return recoverGap(ev, [ev])
   }
+  // An answer in words that was never streamed still comes from the saved reply.
+  if (noticeForSilence(t, ev)) return revalidate(key)
   if (ev.type === 'message.complete' || ev.type === 'approval.request' || ev.type === 'clarify.request') {
     const last = next.rows.findLast(
       (r) =>

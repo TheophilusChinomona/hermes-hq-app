@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stringFlags, writeStrings } from './native-strings.mjs'
+import { macTarget } from './mac-arch.mjs'
 
 export function shareDocument(bundleID) {
   const type = bundleID + '.share-document'
@@ -37,12 +38,12 @@ export const shareSources = ['mac/SharePayload.swift', 'share/Items.swift', 'sha
 
 // Embed only after Electron's signing pass. Re-sign the parent without
 // recursing so neither its entitlements nor the extension's are replaced.
-export function installShare({ bundle, bundleID, productName, version, icon, temp, signer }) {
+export function installShare({ bundle, bundleID, productName, version, icon, temp, signer, arch = process.arch }) {
   const source = fileURLToPath(new URL('../electron/', import.meta.url))
   const extension = join(bundle, 'Contents', 'PlugIns', 'HQBotShare.appex')
   const contents = join(extension, 'Contents')
   const executable = join(contents, 'MacOS', 'HQBotShare')
-  const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx13.0'
+  const target = macTarget(arch)
   const rights = join(temp, 'share.entitlements')
   const run = (program, ...args) => execFileSync(program, args, { stdio: 'inherit' })
   const signature = signer

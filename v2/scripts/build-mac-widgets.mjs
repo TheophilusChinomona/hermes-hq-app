@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { intentMetadata, intentSources } from './build-mac-access.mjs'
 import { stringFlags, writeStrings } from './native-strings.mjs'
+import { macTarget } from './mac-arch.mjs'
 
 const minimum = '14.0'
 const plist = (path, data) =>
@@ -47,7 +48,7 @@ export function compileWidgets(extension, info) {
   const files = widgetSources.map((name) => join(source, name))
   const contents = join(extension, 'Contents')
   const executable = join(contents, 'MacOS', 'HQBotWidgets')
-  const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx' + minimum
+  const target = macTarget(info.arch ?? process.arch, minimum)
   const scratch = mkdtempSync(join(tmpdir(), 'hq-widgets-'))
   mkdirSync(join(contents, 'MacOS'), { recursive: true })
   mkdirSync(join(contents, 'Resources'), { recursive: true })
@@ -100,9 +101,9 @@ export function compileWidgets(extension, info) {
 }
 
 // Embedded after Electron's signing pass and before the share extension, which signs the parent again.
-export function installWidgets({ bundle, bundleID, productName, version, temp, signer }) {
+export function installWidgets({ bundle, bundleID, productName, version, temp, signer, arch }) {
   const extension = join(bundle, 'Contents', 'PlugIns', 'HQBotWidgets.appex')
-  compileWidgets(extension, { bundleID, productName, version })
+  compileWidgets(extension, { bundleID, productName, version, arch })
   const rights = join(temp, 'widgets.entitlements')
   plist(rights, {
     'com.apple.security.app-sandbox': true,

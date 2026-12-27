@@ -38,7 +38,13 @@ jobs:
           path: v2/test-results
           retention-days: 7
   app:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
       run:
@@ -70,28 +76,34 @@ jobs:
       - name: Package
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: node scripts/package-windows.mjs --arch=x64
+        run: node scripts/package-windows.mjs --arch=${{ matrix.arch }}
       - name: The packaged speech engine loads
         if: ${{ !cancelled() }}
         timeout-minutes: 2
         shell: pwsh
-        run: node -e "process.dlopen({exports:{}},require('path').resolve('release/HQ 2 Preview-win32-x64/resources/speech/sherpa-onnx.node'));console.log('loaded')"
+        run: node -e "process.dlopen({exports:{}},require('path').resolve('release/HQ 2 Preview-win32-${{ matrix.arch }}/resources/speech/sherpa-onnx.node'));console.log('loaded')"
       - name: The packaged app keeps running when its window closes
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         shell: pwsh
-        run: ./packaging/windows/check-running.ps1
+        run: ./packaging/windows/check-running.ps1 -App "release/HQ 2 Preview-win32-${{ matrix.arch }}/HQ 2 Preview.exe"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hq2-windows
+          name: hq2-windows-${{ matrix.arch }}
           path: |
             v2/test-results
-            v2/release/HQ 2 Preview-win32-x64
+            v2/release/HQ 2 Preview-win32-${{ matrix.arch }}
           retention-days: 7
   # Installs, updates and uninstalls the app, signed by a made-up publisher that only this machine trusts.
   installer:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
       run:
@@ -120,11 +132,11 @@ jobs:
       - name: Install, update and uninstall
         timeout-minutes: 30
         shell: pwsh
-        run: ./packaging/windows/check-installer.ps1
+        run: ./packaging/windows/check-installer.ps1 -Arch ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: hq2-windows-installer
+          name: hq2-windows-installer-${{ matrix.arch }}
           path: v2/test-results
           retention-days: 7
   # The desktop tests a commit message names, as in [specs layout terminal], for a quick look at a few of them.

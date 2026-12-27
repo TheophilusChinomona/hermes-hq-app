@@ -1,6 +1,6 @@
 # HQ 2 Preview for Windows
 
-Not released yet. Builds go to testers only once they are signed.
+The website lists Windows x64 and ARM64 together once both installers are signed by a trusted publisher. The shared desktop version comes from `scripts/beta.json`.
 
 ## Build
 
@@ -18,20 +18,18 @@ The speech engine in `resources/speech` comes from the npm package locked in `pa
 
 ## Sign
 
-Set `HQ_WINDOWS_SIGN` to a complete signing command with `$f` where the file goes, for example `"C:\…\signtool.exe" sign /fd sha256 … $f`. It signs the app, its libraries, the installer and the uninstaller. Keep the same publisher for every release: an installed copy refuses an update from any other.
+Use an organization [Azure Artifact Signing](https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart) Basic account with a **Public Trust** certificate profile. A representative must complete Microsoft’s identity validation. Grant only the certificate profile signer role to the release identity at profile scope. Keep the approved subject stable across renewals. The app compares the verified publisher name of its own executable and each update.
+
+Run `npm ci` and `npm run package:beta:windows` on a trusted, authenticated Windows runner with PowerShell 7.4+, Python, Node, NuGet, the Windows SDK SignTool, the .NET SDK and Inno Setup 6. Configure `HQ_SIGNING_ENDPOINT` for the account’s region, `HQ_SIGNING_ACCOUNT`, `HQ_SIGNING_PROFILE` and `HQ_WINDOWS_PUBLISHER` (the exact approved certificate subject). The [release workflow](../packaging/windows/release.yml) is a manual template for the private builder. Use a protected `windows-release` environment and federated Azure login with the client, tenant and subscription ID variables shown there. Keep all account-specific values outside the source tree.
+
+[The signing script](../packaging/windows/release.ps1) supplies the existing `HQ_WINDOWS_SIGN` command to the packager and Inno Setup. It timestamps the app, libraries, installer and uninstaller, verifies signatures, checks the publisher, app architecture and installer version, then writes `release/windows-release.json`. Transfer the two setup files and that receipt together from the reviewed run over an authenticated connection. Set `HQ_WINDOWS_RECEIPT_SHA256` on the publishing Mac from the authenticated signing log, independently of the downloaded files. An unsigned build or test-certificate run cannot produce a production release through this script.
 
 ## Updates
 
 Only signed builds look for updates, 30 seconds after launch, every six hours, and from **Help → Check for Updates…**. The app asks `/beta/windows/<arch>/<installed-version>`, downloads the installer, and checks its size, SHA-256, publisher and version before offering **Restart and Install** or **Later**. Later installs when HQ quits.
 
-The feed in [website](../website) reads `beta/latest-windows.json`:
-
-```json
-{ "version": "2.1.0", "x64": { "sha256": "…", "size": 1 }, "arm64": { "sha256": "…", "size": 1 } }
-```
-
-Upload both installers under `beta/` before changing that file, and never change an installer that is already published. The live site does not have these routes yet.
+The [coordinated publisher](mac-beta.md#ship-a-desktop-beta) advances both Windows installers and both Mac ZIPs in the same `beta/desktop.json` release. The website uses the same record. Keep the existing publisher, Inno Setup AppId and immutable filenames for in-place upgrades.
 
 ## Check
 
-`packaging/windows/ci.yml` runs on a Windows test machine. Its installer job signs two versions with a made-up publisher, installs the first, lets it update itself to the second, installs over a running copy, and uninstalls. `check-installer.ps1` trusts that publisher and redirects gethqapp.com on the machine it runs on, so never run it on a PC someone uses.
+The [test workflow](../packaging/windows/ci.yml) exercises app packaging and installer updates on x64 and ARM64. Each installer job signs two versions with a disposable test identity, installs the first, lets it update itself to the second, installs over a running copy and uninstalls. Only run `check-installer.ps1` on an isolated disposable runner because it trusts a test publisher and redirects gethqapp.com on that machine.

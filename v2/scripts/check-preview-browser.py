@@ -1,11 +1,13 @@
 """Run the Mac preview's real Nous relay with a deterministic browser and no external connections."""
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 import sys
 
 base = Path(__file__).resolve().parent.parent
 source = Path(sys.argv[1])  # the disposable, patched Workspace archive
+target = sys.argv[2] if len(sys.argv) > 2 else platform.machine()
 net = source / 'HermesKit/Net'
 auth = (net / 'NousSignIn.swift').read_text()
 protocol = (net / 'NousProtocol.swift').read_text()
@@ -37,7 +39,7 @@ with tempfile.TemporaryDirectory() as temp:
     binary = root / 'PreviewBrowserTests'
     sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
     subprocess.run(['xcrun', 'swiftc', '-parse-as-library', '-swift-version', '6', '-default-isolation', 'MainActor',
-                    '-target', 'arm64-apple-ios26.0-macabi', '-sdk', sdk,
+                    '-target', target + '-apple-ios26.0-macabi', '-sdk', sdk,
                     '-F', sdk + '/System/iOSSupport/System/Library/Frameworks',
                     '-I', sdk + '/System/iOSSupport/usr/include',
                     '-L', sdk + '/System/iOSSupport/usr/lib', root / 'Auth.swift',

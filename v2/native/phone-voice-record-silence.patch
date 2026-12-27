@@ -1,0 +1,41 @@
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -748,7 +748,7 @@
+     // MARK: Turn end (04 §4.5)
+ 
+     private func onComplete(_ p: JSONValue) {
+-        let text = LiveChatSession.coerceText(p["text"])
++        var text = LiveChatSession.coerceText(p["text"])
+         let status = p["status"]?.string
+         let isError = status == "error"
+         let persisted = p["persisted_turn"]
+@@ -825,6 +825,15 @@
+             }
+         }
+ 
++        // [voice record] Its note asks for silence. Hermes puts its own notice, in the person's language, where the bot
++        // wrote only a silence marker. With no answer streamed and no step run, those words aren't the bot's: the turn
++        // ends silent, and the turn-end read brings a stored answer that was never streamed.
++        if !heldBehindStop, isAnsweringVoiceRecord, !isError, status != "interrupted", p["error"]?.nonEmptyString == nil,
++           p["unsaved"]?.nonEmptyString == nil, !ChatText.trimmed(text).isEmpty,
++           messages[(anchorIndex + 1)..<scopeEnd].allSatisfy({ $0.role != .assistant || LiveChatSession.saidNothing($0) }) {
++            text = "[SILENT]"
++        }
++
+         func inScope(_ id: String?) -> String? {
+             guard let id, let i = indexById[id], i > anchorIndex, i < scopeEnd else { return nil }
+             return id
+@@ -985,6 +994,13 @@
+         }
+     }
+ 
++    /// Thoughts or a silence marker at most: no words, no step, no error.
++    private static func saidNothing(_ m: ChatMessage) -> Bool {
++        let words = TranscriptMerge.texts(m.parts)
++        return m.error == nil && !m.parts.contains(where: TranscriptMerge.isTool)
++            && (ChatText.trimmed(words).isEmpty || Hydration.isSilentWords(words))
++    }
++
+     /// Posted on main when a chat turn finishes normally so listeners (such as the Mac sidebar's plan usage) can
+     /// refresh from the gateway's post-turn cache without background polling.
+     static let turnCompleted = Notification.Name("hqn.chat.turn.completed")

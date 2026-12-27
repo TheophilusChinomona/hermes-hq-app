@@ -36,14 +36,15 @@ export function isNewerBetaVersion(candidate: unknown, current: unknown): boolea
   return next[1] > base[1] || (next[1] === base[1] && next[2] > base[2])
 }
 
-const macFile = (version: string) => 'HQ-2-Preview-' + version + '-arm64.zip'
+const macFile = (version: string, arch = process.arch) => 'HQ-2-Preview-' + version + '-' + arch + '.zip'
 
 // Squirrel verifies the replacement against the running app's signing requirement.
-export function macChannel(updater: Pick<AutoUpdater, 'setFeedURL' | 'checkForUpdates'>): UpdateChannel {
+export function macChannel(updater: Pick<AutoUpdater, 'setFeedURL' | 'checkForUpdates'>, arch = process.arch): UpdateChannel {
+  if (arch !== 'arm64' && arch !== 'x64') throw Error('Unsupported Mac architecture.')
   let configured = false
   return {
-    path: 'mac/arm64',
-    file: macFile,
+    path: arch === 'x64' ? 'mac/x64' : 'mac/arm64',
+    file: (version) => macFile(version, arch),
     failed: 'Check your connection and make sure HQ 2 Preview is in Applications. Try again or download the latest beta from gethqapp.com/beta.',
     restart: 'Finish any work and quit the separate Workspace app before restarting. If you choose Later, the update installs when you quit HQ 2 Preview.',
     download(_manifest, url) {
@@ -128,16 +129,17 @@ async function readBoundedText(response: Response, limit: number) {
   return Buffer.concat(chunks, total).toString('utf8')
 }
 
-// Only the signed beta build includes this code. The renderer cannot choose a feed.
+// Only the signed Mac beta wires up Squirrel. Keep the channel explicit so
+// standalone builds can omit its code while sharing the Windows update logic.
 export function betaUpdates(
   updater: Pick<AutoUpdater, 'on' | 'quitAndInstall'>,
+  channel: UpdateChannel,
   dialog: Pick<Dialog, 'showMessageBox'>,
   version: string,
   item: (id: string) => Pick<MenuItem, 'label' | 'enabled'> | null | undefined,
   notify?: (phase: HostInfo['appUpdate']) => void,
   load: typeof fetch = fetch,
   record?: (failure: UpdaterFailure) => void,
-  channel: UpdateChannel = macChannel(updater as AutoUpdater),
 ) {
   // Focus, pins and active gateways can all replace the native application menu.
   // Keep the state here so a new item starts in the same phase as the old one.

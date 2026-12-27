@@ -10,7 +10,7 @@ import type { AutoUpdater, Dialog, MessageBoxOptions } from 'electron'
 import type { GatewayClient } from '../vendor/hermes/node/gateway-client'
 import { ArtifactGrants } from '../electron/artifactGrants'
 import { planConfig } from '../electron/backupRecords'
-import { betaUpdates, isNewerBetaVersion, parseBetaVersion, validateBetaManifest } from '../electron/betaUpdates'
+import { betaUpdates, isNewerBetaVersion, macChannel, parseBetaVersion, validateBetaManifest } from '../electron/betaUpdates'
 import { remoteEnvironment } from '../electron/environment'
 import { Files } from '../electron/files'
 import { Hermes } from '../electron/gateway'
@@ -515,6 +515,7 @@ test('betaUpdates validates manifest version monotonicity, exact URL, download n
   }
   const updates = betaUpdates(
     updater as unknown as AutoUpdater,
+    macChannel(updater),
     dialog as unknown as Dialog,
     '2.0.5',
     () => ({ label: '', enabled: true }),
@@ -544,11 +545,11 @@ test('betaUpdates validates manifest version monotonicity, exact URL, download n
   // Valid manifest followed by mismatched update-downloaded name -> rejected.
   makeResponse = () =>
     new Response(
-      JSON.stringify({ name: '2.0.6', url: 'https://gethqapp.com/beta/HQ-2-Preview-2.0.6-arm64.zip' }),
+      JSON.stringify({ name: '2.0.6', url: `https://gethqapp.com/beta/HQ-2-Preview-2.0.6-${process.arch}.zip` }),
       { status: 200 },
     )
   await updates.check(false)
-  assert.deepEqual(calls, ['feed:https://gethqapp.com/beta/mac/arm64/2.0.5', 'check'])
+  assert.deepEqual(calls, [`feed:https://gethqapp.com/beta/mac/${process.arch}/2.0.5`, 'check'])
   updater.emit('update-downloaded', {}, '', '2.0.7')
   assert.equal(updates.phase, undefined)
 

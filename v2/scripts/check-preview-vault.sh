@@ -50,8 +50,17 @@ probe = dict(CFBundleIdentifier=bundle, CFBundleExecutable='Probe', CFBundlePack
 print(hashlib.sha1(cert).hexdigest().upper())
 PY
 )
-xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-ios26.0-macabi \
-  -module-cache-path "$work/modules" "$source_file" -o "$probe/Contents/MacOS/Probe"
+executable=$(plutil -extract CFBundleExecutable raw "$helper/Contents/Info.plist")
+arch=$(lipo -archs "$helper/Contents/MacOS/$executable")
+[[ "$arch" == arm64 || "$arch" == x86_64 ]] || exit 1
+if [[ -n "${2:-}" ]]; then
+  # The signing host can use the probe compiled alongside this app on its trusted builder.
+  [[ $(lipo -archs "$2") == "$arch" ]] || exit 1
+  cp "$2" "$probe/Contents/MacOS/Probe"
+else
+  xcrun swiftc -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target "$arch-apple-ios26.0-macabi" \
+    -module-cache-path "$work/modules" "$source_file" -o "$probe/Contents/MacOS/Probe"
+fi
 codesign --force --sign "$identity" --timestamp=none --options runtime --entitlements "$work/entitlements.plist" "$probe"
 codesign --verify --strict "$probe"
 

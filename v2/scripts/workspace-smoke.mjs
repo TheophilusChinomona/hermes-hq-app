@@ -5,13 +5,15 @@ import { strict as assert } from 'node:assert'
 import { mkdir, mkdtemp, realpath, rm, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
+import { macArch } from './mac-arch.mjs'
 
+const arch = macArch()
 const preview = process.argv.includes('--mac-preview')
 const localV2 = process.argv.includes('--local-v2')
 const name = preview ? 'HQ 2 Preview' : localV2 ? 'HQ Bot 2 Local' : 'HQ Bot'
 const bundle = preview
-  ? resolve('release/mac-preview', name + '.app')
-  : resolve('release', name + '-darwin-' + process.arch, name + '.app')
+  ? resolve('release/mac-preview', arch === 'x64' ? 'x64' : '', name + '.app')
+  : resolve('release', name + '-darwin-' + arch, name + '.app')
 const routes = JSON.parse(await readFile('native/places.json', 'utf8'))
 // Mirrors localRoutes in electron/workspace.ts: routes handled in-window are omitted from the helper menu.
 const localRoutes = new Set(['home', 'workspace-gateways', 'usage', 'command-center', 'settings', 'config:voice', 'connectors', 'composio'])
@@ -56,8 +58,9 @@ try {
       group.submenu.items.map((i) => i.label.replaceAll('&&', '&')),
     ])
     const check = Menu.getApplicationMenu()?.getMenuItemById('beta-updates')?.label
-    return { check, name: app.name, version: app.getVersion(), userData: app.getPath('userData'), groups }
+    return { check, arch: process.arch, name: app.name, version: app.getVersion(), userData: app.getPath('userData'), groups }
   })
+  assert.equal(state.arch, arch)
   assert.equal(state.name, name)
   if (localV2) assert.equal(state.version, JSON.parse(await readFile('scripts/beta.json', 'utf8')).version)
   const beta = process.argv.includes('--beta')

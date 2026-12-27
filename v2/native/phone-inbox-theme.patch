@@ -1,0 +1,68 @@
+diff --git a/App/Pages/Jobs/CronInboxViewController.swift b/App/Pages/Jobs/CronInboxViewController.swift
+index f7881817..4b7adf4e 100644
+--- a/App/Pages/Jobs/CronInboxViewController.swift
++++ b/App/Pages/Jobs/CronInboxViewController.swift
+@@ -24,7 +24,7 @@ extension MorePages {
+     }
+ }
+ 
+-final class CronInboxViewController: UIHostingController<CronInboxView>, KeyRefreshing {
++final class CronInboxViewController: UIHostingController<MorePageRoot<CronInboxView>>, KeyRefreshing {
+     private let store: CronInboxStore
+     private let profile: String?
+     private let profilesProvider: (() -> [String])?
+@@ -62,12 +62,15 @@ final class CronInboxViewController: UIHostingController<CronInboxView>, KeyRefr
+         self.store = store
+         self.profile = profile
+         self.profilesProvider = profilesProvider
+-        super.init(rootView: CronInboxView(
+-            store: store,
+-            profile: profile,
+-            profilesProvider: profilesProvider,
+-            botName: botName,
+-            onOpen: onOpen
++        super.init(rootView: MorePageRoot(
++            content: HQScaledRoot(CronInboxView(
++                store: store,
++                profile: profile,
++                profilesProvider: profilesProvider,
++                botName: botName,
++                onOpen: onOpen
++            )),
++            openClaw: false
+         ))
+         title = hqText("Inbox")
+         navigationItem.largeTitleDisplayMode = .never
+@@ -77,6 +80,12 @@ final class CronInboxViewController: UIHostingController<CronInboxView>, KeyRefr
+         fatalError("init(coder:) is not used")
+     }
+ 
++    override func viewDidLoad() {
++        super.viewDidLoad()
++        view.backgroundColor = HQPalette.groupedPage
++        ListBarAppearance.pinTitle(in: self, grouped: true)
++    }
++
+     override func willMove(toParent parent: UIViewController?) {
+         super.willMove(toParent: parent)
+         if let nav = parent as? UINavigationController {
+diff --git a/Tests/Hermes0236ParityTests.swift b/Tests/Hermes0236ParityTests.swift
+index 943ad6c6..a70f49a0 100644
+--- a/Tests/Hermes0236ParityTests.swift
++++ b/Tests/Hermes0236ParityTests.swift
+@@ -240,6 +240,15 @@ struct Hermes0236CronInboxTests {
+         #expect(parentNav.tabBarItem.badgeValue == "7")
+     }
+ 
++    @Test @MainActor func inboxControllerAppliesThemedGroupedBackgroundAndBarAppearance() {
++        let store = CronInboxStore(client: OfflineCapableFakeClient())
++        let vc = CronInboxViewController.makeForTab(store: store) { _ in }
++        vc.loadViewIfNeeded()
++        #expect(vc.view.backgroundColor == HQPalette.groupedPage)
++        #expect(ListBarAppearance.owns(vc.navigationItem))
++        #expect(vc.navigationItem.scrollEdgeAppearance?.backgroundColor != nil || Theme.isDesktop)
++    }
++
+     @Test @MainActor func multiBotFanOutMergesByDeliveredAtDeduplicatesAndPreservesProfiles() async {
+         nonisolated final class Capture: @unchecked Sendable {
+             nonisolated(unsafe) var readProfiles: [String: String?] = [:]

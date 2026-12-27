@@ -12,6 +12,10 @@ This repository contains HQ Bot’s Electron app and native iPhone and iPad inte
 
 ## Desktop and iOS parity
 
+Desktop includes Apple silicon and Intel Macs and Windows x64 and ARM64. Apply each desktop change to the shared Electron implementation and test the corresponding behavior on every supported target. Keep native adapters behind the same user-facing behavior wherever the OS permits. Document and test OS-specific exceptions. A Mac-only implementation does not complete a shared desktop change.
+
+Release all desktop targets from the same source and `scripts/beta.json` version through [the coordinated publisher](docs/mac-beta.md). Run `npm run test:beta` and check both Windows architectures even during publisher enrollment. Preserve the existing bundle IDs, installer identity and architecture-specific feeds. Never publish a single architecture, the unsigned signing inputs, or test-certificate installers.
+
 Treat every user-facing feature or behavior change as a desktop, iPhone and iPad change unless the user limits the scope. Inspect both implementations, keep synced formats compatible in both directions, and use the platform’s native controls. Implement and test the corresponding workflow on both before handing off. State any platform limitation explicitly. Keep each device’s approvals and drafts local. For Tiles, include the shared dashboard tests in `npm run check` and run `npm run test:ios-tiles` on a Mac with the simulator toolchain.
 
 ## Release notes

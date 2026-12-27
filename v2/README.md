@@ -329,7 +329,7 @@ npm run package
 - To exercise the page inputs with Reduce Transparency, set `HQ_SIM_APP` to the Debug simulator app and run `HQ_SIM_REDUCE_TRANSPARENCY=1 HQ_SIM_PAGE_INPUTS=1 npm run test:ios-native`. The runner requires a Debug app because the accessibility override is compiled out of Release.
 - `npm run test:isolated -- --registry` checks handle changes on an isolated Hermes gateway serving multiple profiles. It uses a disposable Bot, an inactive job fixture and a loopback chat provider. It verifies the original session, pin and job, then removes only the test Bot.
 - `npm run test:live` and `npm run test:desktop` are optional read-only smoke tests against the installed gateway. The latter uses a temporary desktop data directory and accepts an app bundle path after `--`.
-- `npm run package:workspace` produces the combined Mac build. `npm run build:ios` builds the native Swift simulator preview. See the [build prerequisites and limits](docs/hq-0.5.md#reproduce-the-builds).
+- `npm run package:workspace` produces the combined Mac build. On Apple silicon, use `npm run package:workspace -- --arch=x64` for Intel. `npm run build:ios` builds the native Swift simulator preview. See the [build prerequisites and limits](docs/hq-0.5.md#reproduce-the-builds).
 - On iPhone, open **More → Settings → Appearance → App Icon** or search More for an icon name. Choose HQ Bot, Lagoon, Mint, Ember, Rose, Slate or a previous design such as Halo. **System** follows the Home Screen. **Light** and **Dark** keep a fixed look. Run `HQ_SIM_ICONS=1 npm run test:ios-native` to check the picker and switching on a fresh simulator.
 - The native iPhone preview has a [bottom tab bar](DESIGN.md#native-iphone-navigation) under the composer. Tap the chat title to open [Bot Info and model controls](docs/hq-0.5.md#bot-info-and-model-controls). Tap a destination or hold the selected tab, slide and release. Hold an unselected pin and drag it to reorder, or hold and choose **Unpin from tab bar**. Use **More → Settings → Edit Tabs** to change the full layout. Run `npm run test:ios-tabs` for the saved layout tests and `npm run test:ios-native` for the simulator flow. Use `HQ_SIM_PAGE_INPUTS=1 npm run test:ios-native` to check the [page composers](DESIGN.md#iphone-and-ipad-work).
 - With **Show Quick Action Field** on and the default actions selected, search from the bottom of Sessions, More and Artifacts. On Tiles, use the toolbar to search. Return opens the highlighted result. Type or dictate “Summarize my emails every morning at 8” in Jobs, “Call Alex tomorrow at 3” in Tasks, or “Fix login, assign to Ivy, high priority” in Kanban if Ivy is on the board. Tap a suggestion to edit it, or tap **+** for more options. Review jobs and cards before saving. The Tasks checkmark saves immediately and keeps the keyboard open.
@@ -337,7 +337,9 @@ npm run package
 
 ### Private HQ 2 builds
 
-On Apple silicon, `npm run package:mac-preview` builds and signs **HQ 2 Preview** in `release/mac-preview/`. Use Xcode, XcodeGen, the pinned HQ source and a Developer ID Application certificate. Set `HQ_PREVIEW_SIGNING_SHA1` when more than one identity is available. The native Workspace companion requires macOS 26 or newer.
+`npm run package:mac-preview` builds and signs **HQ 2 Preview** for the host Mac. Use `--arch=arm64` for Apple silicon or `--arch=x64` for Intel after the npm argument separator, for example `npm run package:mac-preview -- --arch=x64`. Apple silicon output stays in `release/mac-preview/`. Intel output goes in `release/mac-preview/x64/`. The same options work with `package`, `package:local-v2` and `test:workspace`. Building for Intel on Apple silicon requires Rosetta to run the packaged app and native checks.
+
+Use Xcode, XcodeGen, the pinned HQ source and a Developer ID Application certificate. Set `HQ_PREVIEW_SIGNING_SHA1` when more than one identity is available. The native Workspace companion requires macOS 26 or newer on both architectures.
 
 For a private build at the current preview version, run `npm run package:mac-preview -- --private`. It signs an app and ZIP in `release/private-preview/` with automatic updates disabled. The command does not install, notarize or publish the app. This build uses the same identity and storage as earlier HQ 2 Preview builds. Use a separate macOS test account for isolated checks.
 
@@ -349,7 +351,7 @@ Use **More → Gateways** for an existing HTTPS gateway. For SSH or cloud provis
 
 If Keychain refuses a verified first sign-in, **Connect Once** keeps the login in memory until you sign out or quit Workspace. **Cancel** stays on the sign-in form. If you report an error, share just the version, operation and numeric status.
 
-The standalone preview command creates a signed ZIP for local use. It has no update feed. For the downloadable HQ 2 build, follow the [Mac beta release instructions](docs/mac-beta.md).
+The standalone preview command creates a signed ZIP for local use. It has no update feed. For downloadable HQ 2 builds, follow the [coordinated desktop release instructions](docs/mac-beta.md). Both Mac processors and [Windows x64 and ARM64](docs/windows-beta.md) share the same desktop source and beta version.
 
 For manual native builds, apply [project-icons.patch](native/project-icons.patch) and run `node --import tsx scripts/project-icons.mjs <archive-directory>` once before XcodeGen. This gives the native picker the same [project icons](src/icons/projects.ts) as desktop. The workspace build script does both steps automatically.
 

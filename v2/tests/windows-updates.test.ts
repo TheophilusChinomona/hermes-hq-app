@@ -86,13 +86,12 @@ test('Windows asks its own feed, needs a digest and uses wording for a PC', asyn
   const updater = new WindowsUpdater({ folder: '', exe: '', load: fetch, quit() {} })
   const updates = betaUpdates(
     updater as unknown as AutoUpdater,
+    windowsChannel('x64', (found) => started.push(found)),
     { showMessageBox: async (box: MessageBoxOptions) => (prompts.push(box), { response: 1 }) } as unknown as Dialog,
     '2.0.5',
     () => undefined,
     undefined,
     async (url) => (asked.push(String(url)), Response.json(manifest)),
-    undefined,
-    windowsChannel('x64', (found) => started.push(found)),
   )
   await updates.check(false)
   assert.deepEqual(asked, ['https://gethqapp.com/beta/windows/x64/2.0.5'])

@@ -1,0 +1,102 @@
+diff --git a/HermesKit/Chat/LiveChatSession+Events.swift b/HermesKit/Chat/LiveChatSession+Events.swift
+--- a/HermesKit/Chat/LiveChatSession+Events.swift
++++ b/HermesKit/Chat/LiveChatSession+Events.swift
+@@ -1041,11 +1041,11 @@
+               turn.preparingSendId == nil else { return }
+         let generation = handoffGeneration, epoch = heldEpoch, revision = terminalRevision
+         let applied = tailReadApplied
+-        let client = self.client, timeout = activeListTimeout, features = perfFeatures
++        let client = self.client, timeout = activeListTimeout, params = activeListParams, features = perfFeatures
+         let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
+         idleProbe = Task { [weak self] in
+             defer { if self?.handoffGeneration == generation { self?.idleProbe = nil } }
+-            let result = try? await client.call("session.active_list", .object([:]), timeout: timeout)
++            let result = try? await client.call("session.active_list", params, timeout: timeout)
+             guard !Task.isCancelled, let entry = result?["sessions"]?.array?.first(where: {
+                 ($0["id"]?.string ?? $0["session_id"]?.string) == rid
+             }), entry["running"]?.bool != true else { return }
+diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -1549,7 +1549,7 @@
+             }
+             guard let rid = runtimeSessionId else { turn.lastEventAt = Date(); continue }
+             AppLog.trace("turn", "watchdog \(logIds): \(Int(limitSeconds)) s silent, asking active_list")
+-            guard let result = try? await client.call("session.active_list", .object([:]), timeout: activeListTimeout) else {
++            guard let result = try? await client.call("session.active_list", activeListParams, timeout: activeListTimeout) else {
+                 AppLog.trace("turn", "watchdog \(logIds): active_list didn't answer, keep waiting")
+                 turn.lastEventAt = Date()        // no answer: keep waiting
+                 continue
+@@ -1564,6 +1564,15 @@
+                 turn.lastEventAt = Date()
+                 continue
+             }
++            // Missing from the list is no proof that the turn ended, and Try Again would send it a second time.
++            if entry == nil {
++                if await runsUnlisted() {
++                    AppLog.trace("turn", "watchdog \(logIds): not listed, but the chat doesn't say it ended; keep waiting")
++                    turn.lastEventAt = Date()
++                    continue
++                }
++                guard !Task.isCancelled, turn.busy, turn.preparingSendId == nil else { continue }
++            }
+             AppLog.note("turn", "watchdog \(logIds): turn ended without a terminal frame (runtime \(entry == nil ? "not listed" : "status \(status)")); settling, forced tail read")
+             // Ended without a terminal frame: settle like running:false, re-read, and say so if there's no reply.
+             watchdogTask = nil            // settleFlags() below must not cancel this very task
+@@ -1606,4 +1615,17 @@
+         }
+         if !Task.isCancelled { watchdogTask = nil }
+     }
++
++    /// Asks a chat that `session.active_list` doesn't name whether its turn still runs. No answer keeps the turn, as it
++    /// does for the list. A refusal (the chat is gone) doesn't.
++    private func runsUnlisted() async -> Bool {
++        guard let stored = readSessionId else { return false }
++        do {
++            let chat = try await client.call("session.resume", resumeParams(stored), timeout: activeListTimeout)
++            return chat["running"]?.bool == true
++        } catch {
++            guard let error = error as? RPCError else { return true }
++            return error.isTimeout || error.isConnectionLost || error.isNotConnected
++        }
++    }
+ }
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -759,6 +759,8 @@
+ 
+     /// `profile` param for RPCs / REST (04 §1.4): always named, except a nameless (`custom`) launch home → "".
+     var profileParam: String? { profile.isEmpty ? nil : profile }
++    /// `session.active_list` answers for one bot, and for the default one when none is named.
++    var activeListParams: JSONValue { .object(profileParam.map { ["profile": .string($0)] } ?? [:]) }
+ 
+     // MARK: Init (synchronous cached paint)
+ 
+@@ -2365,12 +2367,12 @@
+         // An earlier submit still in flight could be admitted *after* an idle snapshot.
+         if stopping, let id = turn.stoppedAnchorId, let i = indexById[id], messages[i].isPending { return }
+         let interrupt = stopping ? interruptTask : nil
+-        let client = self.client, timeout = activeListTimeout
++        let client = self.client, timeout = activeListTimeout, params = activeListParams
+         idleProbe = Task { [weak self] in
+             await interrupt?.value
+             guard !Task.isCancelled, self?.runtimeSessionId == rid else { return }
+             if stopping && self?.turn.stopTerminalPending != true { return }
+-            let result = try? await client.call("session.active_list", .object([:]), timeout: timeout)
++            let result = try? await client.call("session.active_list", params, timeout: timeout)
+             guard let self, !Task.isCancelled, self.handoffGeneration == generation,
+                   self.runtimeSessionId == rid, self.heldEpoch == epoch, self.turn.userAnchorId == anchor,
+                   let entry = result?["sessions"]?.array?.first(where: { ($0["id"]?.string ?? $0["session_id"]?.string) == rid }) else { return }
+diff --git a/HermesKit/Chat/Threads/LiveChatSession+Threads.swift b/HermesKit/Chat/Threads/LiveChatSession+Threads.swift
+--- a/HermesKit/Chat/Threads/LiveChatSession+Threads.swift
++++ b/HermesKit/Chat/Threads/LiveChatSession+Threads.swift
+@@ -114,7 +114,7 @@
+         guard let resumed = try? await client.call("session.resume", .object(params), timeout: .seconds(10)) else { return false }
+         if resumed["running"]?.bool == true { return false }
+         if let inflight = resumed["inflight"], !inflight.isNull, inflight["status"]?.string != "error" { return false }
+-        if let active = try? await client.call("session.active_list", .object([:]), timeout: .seconds(10)) {
++        if let active = try? await client.call("session.active_list", activeListParams, timeout: .seconds(10)) {
+             let ids = Set([sid, runtimeSessionId, storedSessionId, resolvedStoredId].compactMap { $0 })
+             let busy = (active["sessions"]?.array ?? []).contains { row in
+                 let matches = [row["id"]?.string, row["session_id"]?.string, row["session_key"]?.string]

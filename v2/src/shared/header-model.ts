@@ -50,30 +50,115 @@ export function modelBadgeName(id: string) {
 // Prefer the actual serving provider (for example, OpenRouter serving Claude).
 const aliases = new Map([
   ['claude', 'anthropic'],
+  ['claude-code', 'anthropic'],
+  ['claude-subscription', 'anthropic'],
   ['codex', 'openai'],
   ['chatgpt', 'openai'],
+  ['openai-api', 'openai'],
+  ['openai-codex', 'openai'],
   ['gemini', 'google'],
   ['vertex', 'google'],
+  ['vertex-ai', 'google'],
   ['solstice', 'google'],
+  ['google-ai-studio', 'google'],
   ['grok', 'xai'],
+  ['x-ai', 'xai'],
   ['github-copilot', 'copilot'],
+  ['copilot-acp', 'copilot'],
   ['alibaba', 'qwen'],
   ['dashscope', 'qwen'],
+  ['qwen-oauth', 'qwen'],
   ['moonshot', 'kimi'],
+  ['moonshotai', 'kimi'],
+  ['kimi-coding', 'kimi'],
+  ['kimi-coding-cn', 'kimi'],
   ['aws-bedrock', 'bedrock'],
+  ['azure-foundry', 'azure'],
+  ['azure-openai', 'azure'],
   ['ai-gateway', 'vercel'],
+  ['vercel-ai-gateway', 'vercel'],
   ['hugging-face', 'huggingface'],
   ['lm-studio', 'lmstudio'],
   ['zhipu', 'zai'],
+  ['z-ai', 'zai'],
   ['glm', 'zai'],
+  ['deepseek-ai', 'deepseek'],
+  ['minimax-oauth', 'minimax'],
+  ['minimax-cn', 'minimax'],
+  ['fireworks-ai', 'fireworks'],
+  ['nvidia-nim', 'nvidia'],
+  ['novita-ai', 'novita'],
+  ['tencent-tokenhub', 'tencent'],
+  ['tencent-tokenplan', 'tencent'],
+  ['opencode-zen', 'opencode'],
+  ['opencode-go', 'opencode'],
   ['kilo-code', 'kilocode'],
+  ['mistralai', 'mistral'],
+  ['mistral-ai', 'mistral'],
+  ['meta-ai', 'meta'],
+  ['meta-models', 'meta'],
+  ['meta-llama', 'meta'],
+  ['llama', 'meta'],
 ])
+
+// Must match the SVGs in v2/assets/providers so unknown/custom slugs can be
+// told apart from real brands without bundling the assets into shared code.
+const brands = new Set([
+  'anthropic', 'arcee', 'azure', 'bedrock', 'copilot', 'deepseek', 'fireworks',
+  'gmi', 'google', 'huggingface', 'kilocode', 'kimi', 'lmstudio', 'meta',
+  'minimax', 'mistral', 'nous', 'novita', 'nvidia', 'ollama', 'openai',
+  'opencode', 'openrouter', 'qwen', 'stepfun', 'tencent', 'vercel', 'xai', 'zai',
+])
+
+function brandOf(value: string) {
+  const slug = value.trim().toLowerCase().replaceAll('_', '-')
+  if (!slug) return ''
+  const key = slug.split('-')[0]
+  return aliases.get(slug) ?? aliases.get(key) ?? key
+}
+
+// Official mobile ProviderBrand.resolve fallback for custom endpoints: use
+// the vendor segment of a slash-separated model id, then familiar model names.
+function modelBrand(id: string) {
+  const value = id.trim().toLowerCase()
+  if (!value) return ''
+  const segments = value.split('/').filter(Boolean)
+  if (segments.length > 1) {
+    const vendor = brandOf(segments.at(-2)!)
+    if (brands.has(vendor)) return vendor
+  }
+  if (/claude|opus|sonnet|haiku/.test(value)) return 'anthropic'
+  if (/gpt|codex|(?:^|[\/_.-])o[134](?:$|[_.-])/.test(value)) return 'openai'
+  if (/gemini|gemma|palm/.test(value)) return 'google'
+  if (/grok/.test(value)) return 'xai'
+  if (/deepseek/.test(value)) return 'deepseek'
+  if (/glm|zhipu|chatglm/.test(value)) return 'zai'
+  if (/qwen|qwq|tongyi/.test(value)) return 'qwen'
+  if (/kimi|moonshot/.test(value)) return 'kimi'
+  if (/minimax/.test(value)) return 'minimax'
+  if (/mistral|mixtral|codestral|devstral|magistral|voxtral|ministral|pixtral/.test(value)) return 'mistral'
+  if (/llama|muse|glimmer/.test(value)) return 'meta'
+  if (/hermes|nous/.test(value)) return 'nous'
+  if (/nemotron|nvidia/.test(value)) return 'nvidia'
+  if (/hunyuan|tencent/.test(value)) return 'tencent'
+  if (/stepfun|step[-_]\d/.test(value)) return 'stepfun'
+  if (/arcee/.test(value)) return 'arcee'
+  return ''
+}
+
 export function providerMark(provider: string, id = '') {
   const slug = provider.toLowerCase().replaceAll('_', '-')
   const key = (slug || id.split('/').at(-1)!.toLowerCase()).split('-')[0]
-  if (!slug && /^(gpt|o[134])$/.test(key)) return 'openai'
-  if (!slug && /^qwen/.test(key)) return 'qwen'
-  return aliases.get(slug) ?? aliases.get(key) ?? key
+  // A provider HQ knows keeps its mark, as on iPhone. A private or local gateway's
+  // name means nothing outside it, so the model's maker is shown instead.
+  const known = slug ? brandOf(slug) : ''
+  if (brands.has(known)) return known
+  const maker = modelBrand(id)
+  if (maker) return maker
+  if (slug) return known
+  if (/^(gpt|o[134])$/.test(key)) return 'openai'
+  if (/^qwen/.test(key)) return 'qwen'
+  return aliases.get(key) ?? key
 }
 
 export function headerModel(

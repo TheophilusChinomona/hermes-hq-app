@@ -15,7 +15,8 @@ npm run install:linux
 This builds the app and installs it for you alone, without root:
 
 - the app in `~/.local/share/hq-bot`
-- the `hq-bot` command in `~/.local/bin`
+- the `hq-bot` command in `~/.local/bin`, a launcher that starts HQ Bot in a systemd scope of its own, so closing the
+  terminal or session that started it does not take its helper processes with it
 - the icons and the launcher entry `com.hqbot.linux.desktop` under `~/.local/share`
 
 To only build it, run `npm run package:linux`. The result is `v2/release/HQ Bot-linux-x64` or `HQ Bot-linux-arm64`, and
@@ -55,3 +56,13 @@ Other approvals use a confirmation box. Terminal has no device unlock on Linux.
 - speech recognition on the computer itself; recording uses the gateway's transcription
 
 If the window misbehaves under Wayland, start it with `--ozone-platform=x11`.
+
+## Graphics recovery
+
+If the GPU process cannot start, Chromium would normally abort the whole app. HQ Bot restarts itself instead. If that
+restart fails within a minute too, it saves the software-rendering choice and restarts once more. The **Hardware
+acceleration** switch under Settings → Troubleshooting then shows off; turn it back on there and restart HQ Bot when the
+graphics driver is sorted.
+
+A common cause is that HQ Bot's helper processes were killed from outside, for example by stopping the systemd scope of
+the terminal that started the binary directly. Start it with the `hq-bot` command or the app launcher.

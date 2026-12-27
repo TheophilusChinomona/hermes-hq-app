@@ -174,6 +174,9 @@ test('install.sh --uninstall keeps HQ Bot data unless --purge is explicit', () =
     const desktop = readFileSync(join(data, 'applications', 'com.hqbot.linux.desktop'), 'utf8')
     assert.ok(desktop.includes(`Exec=${quotedExec(join(home, '.local', 'bin', 'hq-bot'))}\n`))
     assert.doesNotMatch(desktop, /sed -i/)
+    const command = join(home, '.local', 'bin', 'hq-bot')
+    assert.equal(lstatSync(command).isSymbolicLink(), false)
+    assert.match(readFileSync(command, 'utf8'), /systemd-run --user --scope/)
 
     copyFileSync(script, join(data, 'hq-bot', 'install.sh'))
     chmodSync(join(data, 'hq-bot', 'install.sh'), 0o755)

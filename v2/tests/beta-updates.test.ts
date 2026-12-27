@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import type { AutoUpdater, Dialog, MessageBoxOptions } from 'electron'
-import { betaUpdates } from '../electron/betaUpdates'
+import { betaUpdates, macChannel } from '../electron/betaUpdates'
 
 function fixture() {
   let menu = { label: '', enabled: true }
@@ -22,6 +22,7 @@ function fixture() {
   }
   const updates = betaUpdates(
     updater as unknown as AutoUpdater,
+    macChannel(updater),
     dialog as unknown as Dialog,
     '2.0.5',
     () => menu,
@@ -30,7 +31,7 @@ function fixture() {
       new Response(
         JSON.stringify({
           name: '2.0.6',
-          url: 'https://gethqapp.com/beta/HQ-2-Preview-2.0.6-arm64.zip',
+          url: `https://gethqapp.com/beta/HQ-2-Preview-2.0.6-${process.arch}.zip`,
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       ),
@@ -42,6 +43,30 @@ function fixture() {
   }
   return { menu: rebuild(), calls, prompts, updater, check: updates.check, rebuild, updates, phases }
 }
+
+test('Mac updates only hand the running architecture’s feed and ZIP to Squirrel', async () => {
+  for (const arch of ['x64', 'arm64'] as const) {
+    const calls: string[] = []
+    const updater = Object.assign(new EventEmitter(), {
+      setFeedURL: ({ url }: { url: string }) => calls.push(url),
+      checkForUpdates: () => calls.push('check'),
+      quitAndInstall() {},
+    })
+    const feed = `https://gethqapp.com/beta/mac/${arch}/2.0.5`
+    let offered = arch === 'x64' ? 'arm64' : 'x64'
+    const updates = betaUpdates(updater as unknown as AutoUpdater, macChannel(updater, arch), {} as Dialog, '2.0.5', () => null,
+      undefined, async (url) => {
+        calls.push(String(url))
+        return Response.json({ name: '2.0.6', url: `https://gethqapp.com/beta/HQ-2-Preview-2.0.6-${offered}.zip` })
+      })
+    await updates.check(false)
+    assert.deepEqual(calls, [feed])
+    offered = arch
+    await updates.check(false)
+    assert.deepEqual(calls, [feed, feed, feed, 'check'])
+    assert.throws(() => macChannel(updater, 'ia32'), /Unsupported/)
+  }
+})
 
 test('More reflects a download, clears failures and can reopen only the ready restart prompt', async () => {
   const { calls, prompts, updater, updates, phases } = fixture()
@@ -107,7 +132,7 @@ test('beta checks coalesce and a background failure stays quiet', async () => {
   await check()
   await pending
   assert.equal(menu.enabled, false)
-  assert.deepEqual(calls, ['https://gethqapp.com/beta/mac/arm64/2.0.5', 'check'])
+  assert.deepEqual(calls, [`https://gethqapp.com/beta/mac/${process.arch}/2.0.5`, 'check'])
   updater.emit('error', new Error())
   assert.equal(menu.enabled, true)
   await check(false)
@@ -148,7 +173,7 @@ test('every failure leaves its cause for the log, including a silent background 
   for (const [load, message] of cases) {
     const records: { phase: string; error: { message: string | null } }[] = []
     const updater = Object.assign(new EventEmitter(), { setFeedURL() {}, checkForUpdates() {} })
-    const updates = betaUpdates(updater as unknown as AutoUpdater, {} as Dialog, '2.0.5', () => null,
+    const updates = betaUpdates(updater as unknown as AutoUpdater, macChannel(updater), {} as Dialog, '2.0.5', () => null,
       undefined, load as typeof fetch, record => records.push(record))
     await updates.check(false)
     assert.equal(records.length, 1)
@@ -156,9 +181,9 @@ test('every failure leaves its cause for the log, including a silent background 
   }
   const records: { phase: string; error: { domain: string | null; code: unknown } }[] = []
   const updater = Object.assign(new EventEmitter(), { setFeedURL() {}, checkForUpdates() {} })
-  const updates = betaUpdates(updater as unknown as AutoUpdater, {} as Dialog, '2.0.5', () => null, undefined,
+  const updates = betaUpdates(updater as unknown as AutoUpdater, macChannel(updater), {} as Dialog, '2.0.5', () => null, undefined,
     (async () => new Response(JSON.stringify({ name: '2.0.6',
-      url: 'https://gethqapp.com/beta/HQ-2-Preview-2.0.6-arm64.zip' }))) as typeof fetch,
+      url: `https://gethqapp.com/beta/HQ-2-Preview-2.0.6-${process.arch}.zip` }))) as typeof fetch,
     record => records.push(record))
   await updates.check(false)
   updater.emit('update-available')

@@ -17,7 +17,7 @@ const helper = preview ? `HQ 2 Preview Workspace ${app.getVersion()}.app`
   : localV2 ? 'HQ Bot 2 Local Workspace.app' : 'HQ Workspace.app'
 const workspace = app.isPackaged
   ? join(process.resourcesPath, '../Helpers', helper)
-  : join(app.getAppPath(), 'release/workspace/HQ Workspace.app')
+  : join(app.getAppPath(), 'release/workspace', process.arch === 'x64' ? 'x64' : '', 'HQ Workspace.app')
 
 const fixture = !app.isPackaged && !!process.env.HQ_BOT_TEST_HOME
 export function hasWorkspace() {

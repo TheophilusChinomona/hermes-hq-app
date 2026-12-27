@@ -371,6 +371,11 @@ export function toMessages(
       const args = inner ? toolInput(inner.args, '') : input
       const meta = resultMetadata(row)
       const clipped = incomplete(row, result)
+      const code = record(row).compact_exit_code
+      const compactExit = (name === 'terminal' || name === 'execute_code') && !result && !clipped &&
+        !Object.hasOwn(row, 'display_content') && !row.display_payload_ref &&
+        typeof code === 'number' && Number.isSafeInteger(code) && row.is_error === (code !== 0)
+        ? code : undefined
       const unknown = connectorOutcomeUnknown({ name, args }, row, result, row.result ?? row.content)
       const unverifiedOrder =
         name === 'order_card' &&
@@ -392,7 +397,7 @@ export function toMessages(
         ...(capture ? { screenCapture: capture(row) } : {}),
         ...(output ? { outputToken: output(row, plain(text || rawResult)) } : {}),
         ...(clipped ? { partialOutput: true } : {}),
-        ...exitOf(name, row, rawResult),
+        ...(compactExit === undefined ? exitOf(name, row, rawResult) : { exit: { code: compactExit } }),
         ...(string(row.admission_id) ? { run: string(row.admission_id) } : {}),
         ...(questionSource && (name === 'clarify' || name === 'ask_to_act') ? { questionSource } : {}),
         callId: string(row.tool_call_id) || undefined,
@@ -576,6 +581,29 @@ export function queueCancellation(chat: Thread, event: Extract<DesktopEvent, { k
     chat.rows.some((m) => m.run === id && m.delivery === 'queued')
   )
     return id
+}
+
+// A voice record asks its Bot for silence. Hermes can put its own notice, in the person's language, where the
+// Bot wrote only a silence marker. With no answer streamed and no tool used, those words are not the Bot's.
+export function noticeForSilence(chat: Thread, event: Extract<DesktopEvent, { kind: 'chat' }>) {
+  const { type, payload: p, run } = event
+  if (
+    type !== 'message.complete' ||
+    p.error ||
+    p.unsaved ||
+    ['error', 'interrupted'].includes(string(p.status))
+  )
+    return false
+  const asked = chat.rows.findLastIndex((m) => m.role === 'user' && m.delivery !== 'queued')
+  const prompt = chat.rows[asked]
+  if (!prompt?.voiceTitle) return false
+  // A record read back from the saved chat can have only its row to say which turn it began.
+  const own = prompt.run ? prompt.run === run : prompt.id === 'row:' + record(p.persisted_turn).user_row_id
+  return (
+    own &&
+    !!responseText(displayText(p)).trim() &&
+    !chat.rows.slice(asked + 1).some((m) => m.role === 'assistant' || m.role === 'tool')
+  )
 }
 
 export function canCancelQueuedMessage(
@@ -1117,6 +1145,9 @@ export function eventIn(
           meta.is_error === true,
         pending: active,
       })
+      // Late receipts may fill a stopped step after the final answer. They
+      // do not start a second turn or displace its streaming bubble.
+      if (!active && old && !chat.running && !chat.turn) break
       // A parallel call can finish after text has begun. Preserve the
       // streaming bubble and leave the typing row off in that case.
       if (next.segmentBuffer && !active && old) break
@@ -1132,7 +1163,7 @@ export function eventIn(
     case 'message.complete':
     case 'error': {
       const raw = displayText(p, p.text == null ? next.segmentBuffer?.source : '')
-      const visible = visibleRow({ ...p, role: 'assistant' }, raw)
+      const visible = noticeForSilence(chat, event) ? undefined : visibleRow({ ...p, role: 'assistant' }, raw)
       const body = visible?.text ?? ''
       // OpenClaw text cannot grant access to a path on this Mac or in Hermes.
       const parts =

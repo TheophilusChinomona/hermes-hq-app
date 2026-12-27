@@ -1,0 +1,30 @@
+{
+  "build": "1764",
+  "platform": "ios",
+  "version": "2.0.1",
+  "date": "2026-12-27",
+  "summary": "A shorter Add menu in chats, and Lock Screen cards that keep up while HQ is closed.",
+  "improved": [
+    {
+      "title": "Add menu",
+      "detail": "Set Up Video and Ask GBrain are gone from the menu behind the + button in a chat. Paste Image still shows there when you have copied a picture."
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Lock Screen card for one Bot",
+      "detail": "With grouped cards on, a single working Bot now gets its own card, so its steps and Done can arrive while HQ is in the background. The group card returns when more starts.",
+      "prs": [
+        {
+          "number": 1512,
+          "by": "eddwithers"
+        }
+      ]
+    }
+  ],
+  "test": [
+    "Tap + in a chat and check that the menu is shorter and everything left in it works.",
+    "With grouped cards on, send one Bot a longer task and lock your iPhone. Check that the card keeps moving and ends with Done.",
+    "Start a second Bot while the first is working. Check that both show in one card."
+  ]
+}

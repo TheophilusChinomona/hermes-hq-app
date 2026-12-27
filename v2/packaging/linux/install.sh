@@ -61,6 +61,7 @@ LOCK="$DATA_ROOT/hq-bot.lock"
 STAGE=""
 BACKUP=""
 DESKTOP_TMP=""
+LAUNCHER_TMP=""
 COMMITTED=0
 DEST_PLACED=0
 LOCK_OWNED=0
@@ -118,6 +119,9 @@ cleanup() {
   fi
   if [[ -n "$DESKTOP_TMP" && ( -e "$DESKTOP_TMP" || -L "$DESKTOP_TMP" ) ]]; then
     rm -f -- "$DESKTOP_TMP" || true
+  fi
+  if [[ -n "$LAUNCHER_TMP" && -e "$LAUNCHER_TMP" ]]; then
+    rm -f -- "$LAUNCHER_TMP" || true
   fi
   if [[ -n "$STAGE" && -d "$STAGE" && ! -L "$STAGE" ]]; then
     rm -rf -- "$STAGE" || true
@@ -272,7 +276,25 @@ if [[ "$same_tree" -eq 0 ]]; then
   STAGE=""
   DEST_PLACED=1
 fi
-ln -sfn "$DEST/hq-bot" "$BIN/hq-bot"
+# The command is a launcher, not a link. Chromium moves only its main process
+# to a scope of its own, so the zygote and GPU processes would stay in the
+# caller's scope and die with it (a terminal, an agent session), after which
+# HQ Bot aborts with "GPU process isn't usable". Start all of it in one scope.
+# Replace by rename: writing through an older link would overwrite the binary.
+LAUNCHER_TMP="$(mktemp "$BIN/hq-bot.XXXXXX")"
+{
+  printf '#!/usr/bin/env bash\napp=%q\n' "$DEST/hq-bot"
+  cat <<'EOF'
+scope=(systemd-run --user --scope --quiet --collect --slice=app.slice --expand-environment=no)
+if "${scope[@]}" -- true >/dev/null 2>&1; then
+  exec "${scope[@]}" --unit="app-hqbot-$$-$RANDOM.scope" -- "$app" "$@"
+fi
+exec "$app" "$@"
+EOF
+} > "$LAUNCHER_TMP"
+chmod 755 "$LAUNCHER_TMP"
+mv -f "$LAUNCHER_TMP" "$BIN/hq-bot"
+LAUNCHER_TMP=""
 
 ICON_ROOT="$DEST/share/icons/hicolor"
 if [[ ! -d "$ICON_ROOT" ]]; then

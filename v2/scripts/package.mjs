@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { installShare, shareDocument } from './build-mac-share.mjs'
 import { installWidgets } from './build-mac-widgets.mjs'
 import { buildAccess } from './build-mac-access.mjs'
+import { macArch, macTarget } from './mac-arch.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
@@ -76,15 +77,19 @@ export function entitlementsForFile(filePath, rootDir = root) {
 }
 
 async function main() {
+  const arch = macArch()
+  const target = macTarget(arch)
   registerPlistCompatHook()
   const { packager } = await import('@electron/packager')
   const json = async (file) => JSON.parse(await readFile(join(root, file), 'utf8'))
   const pkg = await json('package.json')
   const privateInput = process.argv.includes('--private-input')
-  if (privateInput && (process.argv.includes('--mac-preview') || pkg.hqMacBeta !== false ||
+  const betaInput = process.argv.includes('--beta-input')
+  const signingInput = privateInput || betaInput
+  if (signingInput && (process.argv.includes('--mac-preview') || (privateInput && betaInput) || pkg.hqMacBeta !== betaInput ||
       pkg.previewBundleId !== 'com.hqbot.preview2.mac' || pkg.productName !== 'HQ 2 Preview'))
-    throw Error('A private preview input requires a clean, staged preview without updates.')
-  const preview = process.argv.includes('--mac-preview') || privateInput
+    throw Error('The signing input must match the staged preview channel.')
+  const preview = process.argv.includes('--mac-preview') || signingInput
   const allowInspect = process.argv.includes('--allow-inspect')
   const localV2 = process.argv.includes('--local-v2')
   if (localV2) {
@@ -93,15 +98,19 @@ async function main() {
     pkg.productName = 'HQ Bot 2 Local'
     pkg.version = (await json('scripts/beta.json')).version
   }
-  const signer = privateInput ? undefined : process.env.HQ_PREVIEW_SIGNING_SHA1
+  const signer = signingInput ? undefined : process.env.HQ_PREVIEW_SIGNING_SHA1
   if (allowInspect && (preview || signer || pkg.hqMacBeta === true || process.env.HQ_RELEASE_CHANNEL === 'beta')) {
     throw new Error('--allow-inspect is only allowed on unsigned local non-preview builds.')
   }
-  if (preview && !privateInput && (!signer || pkg.productName !== 'HQ 2 Preview' || !pkg.previewBundleId)) {
+  if (preview && !signingInput && (!signer || pkg.productName !== 'HQ 2 Preview' || !pkg.previewBundleId)) {
     throw new Error('Use scripts/mac-preview.py to stage an isolated, signed Mac preview.')
   }
   const { version: electronVersion } = await json('node_modules/electron/package.json')
   if (process.platform !== 'darwin') throw new Error('Create the macOS app bundle on a Mac.')
+  if (process.argv.includes('--build-workspace')) {
+    execFileSync('python3', ['scripts/workspace.py', '--arch', arch, ...(localV2 ? ['--local-v2'] : [])],
+      { cwd: root, stdio: 'inherit' })
+  }
   const temp = await mkdtemp(join(tmpdir(), 'hq-bot-pack-'))
   const appDir = join(temp, 'app')
   const bundleID = preview ? pkg.previewBundleId : localV2 ? 'com.hqbot.local2.mac' : 'com.hqbot.desktop'
@@ -158,15 +167,15 @@ async function main() {
     // Keep the executable outside the ASAR so the system can verify and launch
     // it without a temporary extraction. The bundle signing pass signs it too.
     const unlock = join(temp, 'HQTerminalUnlock')
-    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/TerminalUnlock.swift'), '-o', unlock])
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-target', target, '-O', join(root, 'electron/TerminalUnlock.swift'), '-o', unlock])
     const words = join(temp, 'HQLiveWords')
-    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/LiveWords.swift'), '-o', words])
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-target', target, '-O', join(root, 'electron/LiveWords.swift'), '-o', words])
     const maps = join(temp, 'HQMapPicture')
-    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', join(root, 'electron/MapPicture.swift'), '-o', maps])
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-target', target, '-O', join(root, 'electron/MapPicture.swift'), '-o', maps])
     const access = join(temp, 'HQMacAccess.node')
-    const actions = buildAccess(access, bundleID)
+    const actions = buildAccess(access, bundleID, arch)
     const reminders = join(temp, 'HQReminders.node')
-    execFileSync('/usr/bin/xcrun', ['clang', '-O2', '-fobjc-arc', '-fblocks', '-bundle', '-undefined', 'dynamic_lookup',
+    execFileSync('/usr/bin/xcrun', ['clang', '-target', target, '-O2', '-fobjc-arc', '-fblocks', '-bundle', '-undefined', 'dynamic_lookup',
       '-I' + resolve(process.execPath, '../../include/node'), '-framework', 'Foundation', '-framework', 'UserNotifications',
       '-framework', 'AppKit', '-framework', 'Security', join(root, 'electron/MacReminders.m'), '-o', reminders])
     const [folder] = await packager({
@@ -175,7 +184,7 @@ async function main() {
       out,
       overwrite: true,
       platform: 'darwin',
-      arch: process.arch,
+      arch,
       electronVersion,
       name: productName,
       executableName: productName,
@@ -186,7 +195,7 @@ async function main() {
           await flipFuses(join(buildPath, productName + '.app'), fuseConfig({ allowInspect }))
         },
       ],
-      osxSign: preview && !privateInput
+      osxSign: preview && !signingInput
         ? {
             identity: signer,
             continueOnError: false,
@@ -227,17 +236,17 @@ async function main() {
       },
     })
     const bundle = join(folder, productName + '.app')
-    if (!preview || privateInput) {
+    if (!preview || signingInput) {
       execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', '--timestamp=none', bundle], {
         stdio: 'inherit',
       })
     }
-    installWidgets({ bundle, bundleID, productName, version, temp, signer: preview ? signer : undefined })
-    installShare({ bundle, bundleID, productName, version, icon, temp, signer: preview ? signer : undefined })
+    installWidgets({ bundle, bundleID, productName, version, temp, arch, signer: preview ? signer : undefined })
+    installShare({ bundle, bundleID, productName, version, icon, temp, arch, signer: preview ? signer : undefined })
     if (!preview && process.argv.includes('--workspace')) {
       const helper = localV2 ? 'HQ Bot 2 Local Workspace.app' : 'HQ Workspace.app'
       const nested = join(bundle, 'Contents/Helpers', helper)
-      const source = join(root, 'release/workspace', helper)
+      const source = join(root, 'release/workspace', arch === 'x64' ? 'x64' : '', helper)
       const places = await json('native/places.json')
       const installed = JSON.parse(
         await readFile(join(source, 'Contents/Resources/workspace-routes.json'), 'utf8'),
@@ -251,8 +260,9 @@ async function main() {
       })
     }
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' })
+    execFileSync('python3', ['-B', join(root, 'scripts/mac_arch.py'), bundle, arch], { stdio: 'inherit' })
     const verifyShortcuts = join(temp, 'verify-shortcuts')
-    execFileSync('/usr/bin/xcrun', ['swiftc', join(root, 'scripts/check-mac-shortcuts.swift'), '-o', verifyShortcuts])
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-target', macTarget(arch, '14.0'), join(root, 'scripts/check-mac-shortcuts.swift'), '-o', verifyShortcuts])
     execFileSync(verifyShortcuts, [join(bundle, 'Contents/Resources')], { stdio: 'inherit' })
     console.log('Built and verified', bundle)
   } finally {

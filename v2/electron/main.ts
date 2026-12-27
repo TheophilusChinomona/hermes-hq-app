@@ -71,7 +71,7 @@ import { CardCapabilities } from './cardCapabilities'
 import {dialogLanguage,say} from './dialogText'
 import {chatCommands,dockCommands,goCommands,menuState,restoreWindow} from './desktopMenu'
 import type {DesktopMenu} from '../src/shared/desktop'
-import { betaUpdates, windowsChannel } from './betaUpdates'
+import { betaUpdates, macChannel, windowsChannel } from './betaUpdates'
 import { writeUpdaterFailure, type UpdaterFailure } from './updaterFailures'
 import { MediaWindows } from './mediaWindows'
 import { bindInlinePage } from './inlinePage'
@@ -330,6 +330,13 @@ import {
 } from './systemNetwork'
 import { setNetworkProxy } from './networkProxy'
 import { linuxKeyringSwitch } from './linuxKeyring'
+import {
+  chooseSoftwareRendering,
+  gpuRecovery,
+  gpuRetrySwitch,
+  hardwareAccelerationEnabled,
+  softwareRenderingPath,
+} from './gpuFallback'
 import { mkdirSync, rmSync } from 'node:fs'
 
 declare const HQ_MAC_BETA: boolean
@@ -364,6 +371,9 @@ if (privatePreview && !app.commandLine.hasSwitch('user-data-dir')) {
   app.setPath('sessionData', dir)
 }
 const root = app.getPath('userData')
+const hardwarePath = softwareRenderingPath(root)
+const startupHardware = hardwareAccelerationEnabled(root)
+if (!startupHardware) app.disableHardwareAcceleration()
 const diagnostics = new AppDiagnostics(join(root, 'logs'), app.getVersion(), Math.round(performance.timeOrigin))
 // Saved gateways are named by their own addresses, which nothing in a report should show.
 diagnostics.hosts = () => accounts.list().gateways.flatMap(row => URL.parse(row.base)?.hostname ?? [])
@@ -373,9 +383,41 @@ const timings = new PerformanceLog(join(root, 'logs'), 'HQ Bot Mac ' + app.getVe
 diagnostics.onLine = (category, message, gateway) => timings.note(gateway ?? last, category, message)
 process.on('uncaughtExceptionMonitor', error => diagnostics.crash('HQ error', error?.stack ?? String(error)))
 process.on('unhandledRejection', reason => diagnostics.error('unhandledRejection', rejectionText(reason)))
+let gpuRestarting = false
 app.on('child-process-gone', (_event, details) => {
-  if (details.reason !== 'clean-exit' && details.reason !== 'killed')
-    diagnostics.crash(details.type + ' process ended', details.reason, details.exitCode)
+  if (details.reason === 'clean-exit' || details.reason === 'killed') return
+  diagnostics.crash(details.type + ' process ended', details.reason, details.exitCode)
+  const recovery = gpuRecovery(details, {
+    platform: process.platform,
+    hardwareEnabled: startupHardware,
+    retried: app.commandLine.hasSwitch(gpuRetrySwitch),
+    uptimeMs: process.uptime() * 1000,
+    handled: gpuRestarting,
+  })
+  if (recovery === 'none') return
+  gpuRestarting = true
+  if (recovery === 'software') {
+    try {
+      chooseSoftwareRendering(root)
+    } catch {
+      // Without the saved choice a restart would meet the same launch failure.
+      return
+    }
+  }
+  // Chromium aborts the process once every GPU fallback mode fails, so hand over
+  // to the relauncher before this launch reaches that fatal path.
+  const how = recovery === 'software' ? ' with software rendering' : ''
+  diagnostics.note('launch', 'GPU process could not start · restarting' + how)
+  try {
+    const flag = '--' + gpuRetrySwitch
+    app.relaunch({ args: [...process.argv.slice(1).filter(arg => arg !== flag), flag] })
+  } catch {
+    diagnostics.error('launch', 'The restart after the GPU failure did not start.')
+  }
+  diagnostics.closed()
+  // app.exit and process.exit only ask for a shutdown, and Chromium reaches its
+  // fatal abort a few milliseconds later, before that shutdown happens.
+  process.kill(process.pid, 'SIGKILL')
 })
 app.on('web-contents-created', (_event, web) => {
   web.on('render-process-gone', (_gone, details) => {
@@ -738,9 +780,6 @@ try {
 } catch {
   // First launch or unavailable local storage.
 }
-const hardwarePath = join(root, 'software-rendering')
-const startupHardware = !existsSync(hardwarePath)
-if (!startupHardware) app.disableHardwareAcceleration()
 const index = join(__dirname, '../renderer/index.html')
 const entry = pathToFileURL(index).href
 
@@ -3218,7 +3257,7 @@ function desktop(id: string) {
         appUpdate: updates?.phase,
         readOnly:readOnly || deviceReadOnly,forcedReadOnly,deviceReadOnly,
         attachmentLimitMB: attachmentLimit.read(),
-        hardware: !existsSync(hardwarePath),
+        hardware: hardwareAccelerationEnabled(root),
         startupHardware,
         name: process.env.HQ_BOT_NAME || userInfo().username,
         machine: hostname().replace(/\.local$/, ''),
@@ -4030,8 +4069,8 @@ function desktop(id: string) {
     },
     hardware: async ({ enabled }) => {
       if (enabled) await import('node:fs/promises').then((fs) => fs.rm(hardwarePath, { force: true }))
-      else await writeFile(hardwarePath, '1')
-      const current = !existsSync(hardwarePath)
+      else chooseSoftwareRendering(root)
+      const current = hardwareAccelerationEnabled(root)
       for (const window of windows.values()) window.emit({ kind: 'hardware', enabled: current })
     },
     relaunch: () => {
@@ -4603,15 +4642,16 @@ function setup() {
     for (const window of windows.values()) window.emit({ kind: 'appUpdate', phase })
   }
   if (HQ_MAC_BETA) {
-    if (privatePreview && process.arch === 'arm64') {
-      updates = betaUpdates(autoUpdater, dialog, app.getVersion(), updateItem, updatePhase, undefined, recordFailure)
+    if (mac && privatePreview && (process.arch === 'arm64' || process.arch === 'x64')) {
+      updates = betaUpdates(autoUpdater, macChannel(autoUpdater), dialog, app.getVersion(), updateItem, updatePhase,
+        undefined, recordFailure)
     }
   }
   if (windowsUpdater) {
     windowsUpdater.tidy()
-    updates = betaUpdates(windowsUpdater as unknown as Electron.AutoUpdater, dialog, app.getVersion(), updateItem, updatePhase,
-      (url, init) => net.fetch(url as string, init), recordFailure,
-      windowsChannel(process.arch, (manifest) => void windowsUpdater.download(manifest)))
+    const channel = windowsChannel(process.arch, (manifest) => void windowsUpdater.download(manifest))
+    updates = betaUpdates(windowsUpdater as unknown as Electron.AutoUpdater, channel, dialog, app.getVersion(),
+      updateItem, updatePhase, (url, init) => net.fetch(url as string, init), recordFailure)
   }
   if (storeVersion) updates = storeUpdates(url => shell.openExternal(url), error => diagnostics.error('store updates', error))
   let priorMenu=''

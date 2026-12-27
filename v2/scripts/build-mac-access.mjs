@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, readdirSync, writeFileSync, readFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { join, resolve, dirname } from 'node:path'
+import { macTarget } from './mac-arch.mjs'
 
 const sdkInfo = (...args) => execFileSync('/usr/bin/xcrun', args, { encoding: 'utf8' }).trim()
 
@@ -84,11 +85,11 @@ export function intentMetadata({ product, name, target, minimum, bundleID, binar
 
 // Extract the module's intent definitions during compilation. Metadata lives
 // in the containing app's Resources, alongside the in-process native module.
-export function buildAccess(output, bundleID) {
+export function buildAccess(output, bundleID, arch = process.arch) {
   const root = fileURLToPath(new URL('../electron/mac/', import.meta.url))
   const scratch = mkdtempSync(join(tmpdir(), 'hq-device-'))
   const object = join(scratch, 'Bridge.o')
-  const target = (process.arch === 'arm64' ? 'arm64' : 'x86_64') + '-apple-macosx13.0'
+  const target = macTarget(arch)
   const build = (...args) => execFileSync('/usr/bin/xcrun', args, { stdio: 'inherit' })
   try {
     build(
