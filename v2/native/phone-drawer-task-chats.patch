@@ -1,0 +1,62 @@
+--- a/App/Chat/PhoneBotChatsDrawer.swift
++++ b/App/Chat/PhoneBotChatsDrawer.swift
+@@ -176,6 +176,14 @@
+         }
+     }
+ 
++    /// A task's chat opens from its task. The plain list leaves it out; Unread and a search still find it.
++    static func taskChats(_ linked: [SessionSummary], filter: DrawerChatFilter?, query: String) -> [SessionSummary] {
++        guard filter == .unread || (filter == nil && !query.isEmpty) else { return [] }
++        return linked.filter { chat in
++            (filter == nil || chat.unread) && (query.isEmpty || chat.title.localizedStandardContains(query))
++        }
++    }
++
+     /// Subtitle shown under the bot's name in the drawer header.
+     static func subtitle(otherChatCount: Int, projectCount: Int = 0) -> String {
+         if projectCount > 0 {
+@@ -2287,10 +2295,7 @@
+         let query = toolbar.query
+         let hidden = SessionStrip.phoneHiddenChats(app: app)
+         let linked = projectKey == nil ? TasksHub.chats(for: app).filter { profile == nil || $0.profile == profile } : []
+-        let tasks = linked.filter { chat in
+-            (filter == nil || (filter == .unread && chat.unread))
+-                && (query.isEmpty || chat.title.localizedStandardContains(query))
+-        }
++        let tasks = BotChatsDrawerRules.taskChats(linked, filter: filter, query: query)
+         let projects = BotChatProject.list(for: profile, store: store, sessions: app.sessions, hidden: hidden,
+                                            order: app.bots.map(\.id), showArchived: true)
+         let selected = projects.first { $0.entry.key == projectKey }
+--- a/App/Chat/SessionStrip.swift
++++ b/App/Chat/SessionStrip.swift
+@@ -387,19 +387,14 @@
+ 
+     /// How many chats the bot has besides its own ("All N", and whether the Mac draws the strip at all).
+     static func count(app: AppModel, model: any ChatSessionModel) -> Int {
+-        if !DeviceWord.isMac { return phoneChats(app: app, model: model).count + taskCount(app: app, model: model) }
++        if !DeviceWord.isMac { return phoneChats(app: app, model: model).count }
+         let profile = model.profile.isEmpty ? "default" : model.profile
+         let current = (model as? LiveChatSession).flatMap { $0.storedSessionId ?? $0.resolvedStoredId }
+         return SessionStripRules.chats(bot: app.botStore?.bot(named: profile), sessions: app.sessionsOutsideKeptProjects(keeping: current),
+                                        profile: profile).count
+     }
+ 
+-    /// Task links count toward All but never become ordinary session tabs.
+-    private static func taskCount(app: AppModel, model: any ChatSessionModel) -> Int {
+-        let profile = model.profile.isEmpty ? "default" : model.profile
+-        return TasksHub.chats(for: app).filter { $0.profile == profile }.count
+-    }
+-
++    /// All opens the drawer, whose plain list leaves task chats out, so they do not count here.
+     static func phoneChats(app: AppModel, model: any ChatSessionModel, hidden: Set<String>? = nil) -> [SessionSummary] {
+         let profile = model.profile.isEmpty ? "default" : model.profile
+         let current = (model as? LiveChatSession)?.storedSessionId
+@@ -438,7 +433,7 @@
+             let key = (app.account?.id ?? "") + "\u{1F}" + (model.profile.isEmpty ? "default" : model.profile)
+             let result = SessionStripRules.phoneEntries(chats, order: phoneOrder[key] ?? [])
+             phoneOrder[key] = result.map(\.id)
+-            return (result, chats.count + taskCount(app: app, model: model))
++            return (result, chats.count)
+         }
+         let live = model as? LiveChatSession
+         let profile = model.profile.isEmpty ? "default" : model.profile

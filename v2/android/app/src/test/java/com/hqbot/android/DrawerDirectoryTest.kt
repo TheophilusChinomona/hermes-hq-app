@@ -53,6 +53,13 @@ class DrawerDirectoryTest {
         assertEquals(listOf(floor), find("Pinned").conversations)
     }
 
+    @Test fun taskChatsStayOutOfThePlainListButNotFiltersOrSearch() {
+        assertFalse(drawerListsTasks("All", ""))
+        assertFalse(drawerListsTasks("All", "  "))
+        assertTrue(drawerListsTasks("All", "lamps"))
+        for (filter in listOf("Unread", "Working", "Needs You")) assertTrue(drawerListsTasks(filter, ""))
+    }
+
     @Test fun searchMatchesOwnerAndDraftAndNeverIncludesDeletedRows() {
         assertEquals(2, find(query = "  Ivy ").count)
         assertEquals(listOf(floor), find(query = "measure").conversations)

@@ -94,6 +94,23 @@ struct PhoneTaskChatsTests {
         #expect(search.pick(profile, shortcutsOnly: true).shown.map(\.id) == ["recent", "chat-7"])
     }
 
+    @Test func drawerListsTaskChatsOnlyForSearchAndUnread() throws {
+        let tasks = (1...3).map { index in
+            TodoTask(id: "task-\(index)", title: "Proof \(index)", chat: .init(profile: "ivy", sessionId: "chat-\(index)"))
+        }
+        var linked = TaskChatLinks.rows(tasks, account: account())
+        let first = try #require(linked.firstIndex { $0.id == "chat-1" })
+        linked[first].unread = true
+        func ids(_ filter: DrawerChatFilter?, _ query: String) -> [String] {
+            BotChatsDrawerRules.taskChats(linked, filter: filter, query: query).map(\.id)
+        }
+        #expect(ids(nil, "").isEmpty)
+        #expect(ids(nil, "proof 2") == ["chat-2"])
+        #expect(ids(.unread, "") == ["chat-1"])
+        #expect(ids(.unread, "proof 2").isEmpty)
+        #expect(ids(.working, "").isEmpty && ids(.archived, "proof").isEmpty)
+    }
+
     @Test func unreadSurvivesSelectionRefreshAndRelaunch() throws {
         var state = SessionUnreadState()
         let oldData = try JSONEncoder().encode(state)

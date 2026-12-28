@@ -1,0 +1,56 @@
+{
+  "build": "2.0.52",
+  "platform": "mac",
+  "version": "2.0.52",
+  "date": "2026-12-28",
+  "summary": "Finished replies stay finished, and tool results stay in view after a refresh.",
+  "improved": [
+    {
+      "title": "Model marks",
+      "detail": "A model behind a private or local gateway shows its maker’s mark, with new marks for Mistral and Meta.",
+      "prs": [
+        {
+          "number": 1508,
+          "by": "0xVirlx"
+        }
+      ]
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Finished replies",
+      "detail": "A tool result that arrives after the answer fills in its step and no longer brings back Working.",
+      "prs": [
+        {
+          "number": 1520,
+          "by": "dmkjr"
+        }
+      ]
+    },
+    {
+      "title": "Tool results",
+      "detail": "Results from commands and files you can already see stay in the chat after it refreshes.",
+      "prs": [
+        {
+          "number": 1520,
+          "by": "dmkjr"
+        }
+      ]
+    },
+    {
+      "title": "Voice chats",
+      "detail": "After a voice chat, HQ no longer shows a warning about a silent answer as if the reply had failed.",
+      "prs": [
+        {
+          "number": 1518,
+          "by": "PHDFumanchu"
+        }
+      ]
+    }
+  ],
+  "test": [
+    "Ask a Bot to run a few commands. When it is done, check that the chat does not go back to Working.",
+    "Open the steps of that reply and check that the command results are still there a minute later.",
+    "Have a short voice chat and hang up. Check that no failed reply or warning shows in the chat."
+  ]
+}

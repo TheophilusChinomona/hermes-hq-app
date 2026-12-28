@@ -48,6 +48,9 @@ internal fun drawerMatch(row: ThreadRef, filter: String, term: String, pins: Set
     }
 }
 
+/** A task's chat opens from its task. The plain list leaves it out; a filter or a search still finds it. */
+internal fun drawerListsTasks(filter: String, query: String) = filter != "All" || query.isNotBlank()
+
 internal fun drawerDirectory(
     roster: List<Bot>, rows: List<ThreadRef>, filter: String, query: String, pins: Set<String>,
     chats: Map<String, ChatSnapshot>, drafts: Map<String, Draft>, deleting: Set<String>,

@@ -150,7 +150,7 @@ internal fun drawerItems(ref: ThreadRef, threads: List<ThreadRef>, main: String,
     val tasks = if (onlyThreads) emptyList() else m.taskLinks.rows.filter { row ->
         row.profile in owners && !row.archived && row.key !in m.deletingKeys
     }
-    val linked = tasks.filter { row ->
+    val linked = if (!drawerListsTasks(filter, query)) emptyList() else tasks.filter { row ->
         val owner = owners.getValue(row.profile)
         val term = query.trim().takeUnless { owner.name.contains(it, true) || row.profile.contains(it, true) }.orEmpty()
         drawerMatch(row, filter, term, emptySet(), m.chats[row.key], m.drafts[row.key])
@@ -171,7 +171,8 @@ internal fun drawerItems(ref: ThreadRef, threads: List<ThreadRef>, main: String,
     } else {
         directory(filter, query, linked)
     }
-    val complete = if (onlyThreads || (filter == "All" && query.isBlank())) data else directory("All", "", tasks)
+    // The chips count task chats even while the plain list leaves them out.
+    val complete = if (onlyThreads) data else directory("All", "", tasks)
     val projectsEnabled = !onlyThreads && m.engine != Engine.OPENCLAW
     val projectCatalogs = rememberDrawerIndex(m, profile, projectsEnabled && !all && ordinary.any {
         it.profile == profile && !it.hidden && !it.archived && it.drawerProject() != null

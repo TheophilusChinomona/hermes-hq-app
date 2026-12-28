@@ -47,6 +47,16 @@ export type TaskInfo = {
   result?: string | null
   blockKind?: string
   startedAt?: number | null
+  createdAt?: number
+  completedAt?: number
+  /** Failed runs in a row. */
+  failures?: number
+  /** Hermes put the card back because its model had no credits left or reached a limit. */
+  limited?: boolean
+  /** When the Bot working on it last showed a sign of life. */
+  heartbeatAt?: number
+  /** The pull request this card must deliver. */
+  pull?: import('./factory').CardPull
 }
 export type TaskDetail = TaskInfo & {
   problems?: import('./kanbanCare').CardProblem[]
@@ -64,11 +74,7 @@ export type TaskDetail = TaskInfo & {
   events: { id: number; kind: string; at: number; detail: string }[]
   files: { id: number; name: string; size: number; at: number }[]
   log: string
-  createdAt?: number
   createdBy?: string
-  completedAt?: number
-  /** Failed runs in a row. */
-  failures?: number
   model?: string
   effort?: string
   /** The folder it works in, on the gateway's computer. */
@@ -99,12 +105,22 @@ export type BoardCreate = {
   goalMode?: boolean
   skills?: string[]
   parents?: string[]
+  /** A Hermes project. Its worker gets a worktree and branch of its own. */
+  project?: string
+  hours?: number
+  /** OWNER/REPO. The card finishes only when its pull request passes. */
+  repository?: string
+  /** Adds a second card for this Bot that waits for the first. */
+  reviewer?: string
 }
 export type BoardEdit = { revision: string } & (
   { action: 'rename'; name: string } | { action: 'archive' | 'remove'; confirm: string }
 )
 export type BoardInfo = {
   instance: string
+  projects?: { id: string; name: string }[]
+  /** This Hermes can hold a card until its pull request passes. */
+  contracts?: boolean
   saved?: { id: string; status: string; replayed: boolean } | null
   board: string
   revision: string
@@ -285,6 +301,8 @@ export type AgentOps = import('./tasks').TaskOps & {
       manage?: BoardEdit
       archived?: boolean
       offset?: number
+      /** Also read what a new card can choose. */
+      choices?: boolean
     },
     BoardInfo & { savedAt?: number },
   ]

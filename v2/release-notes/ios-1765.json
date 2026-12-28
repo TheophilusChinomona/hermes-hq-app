@@ -1,0 +1,67 @@
+{
+  "build": "1765",
+  "platform": "ios",
+  "version": "2.0.2",
+  "date": "2026-12-28",
+  "summary": "A chat stays open and working while its Bot is quiet, and several smaller fixes.",
+  "new": [
+    {
+      "title": "Add a card from Shopping",
+      "detail": "Shopping has an Add Card or Address row that opens the form right away.",
+      "prs": [
+        {
+          "number": 1527,
+          "by": "eddwithers"
+        }
+      ]
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Quiet Bots",
+      "detail": "A chat with a Bot other than your default one no longer looks finished after 45 seconds without news while the Bot still works.",
+      "prs": [
+        {
+          "number": 1519,
+          "by": "PHDFumanchu"
+        }
+      ]
+    },
+    {
+      "title": "Voice chats",
+      "detail": "After a voice chat, HQ no longer shows a warning about a silent answer as if the reply had failed.",
+      "prs": [
+        {
+          "number": 1518,
+          "by": "PHDFumanchu"
+        }
+      ]
+    },
+    {
+      "title": "Shopping and cards",
+      "detail": "Going between Shopping and Cards & Addresses no longer stacks the same pages. One tap on Back returns to Settings.",
+      "prs": [
+        {
+          "number": 1527,
+          "by": "eddwithers"
+        }
+      ]
+    },
+    {
+      "title": "Inbox",
+      "detail": "The page behind Inbox and its top bar match your theme.",
+      "prs": [
+        {
+          "number": 1513,
+          "by": "eddwithers"
+        }
+      ]
+    }
+  ],
+  "test": [
+    "Give a Bot that is not your default one a task with a long quiet step. Check that the chat keeps showing it at work until the reply comes.",
+    "Have a short voice chat and hang up. Check that no failed reply or warning shows in the chat.",
+    "Go from Shopping to Cards & Addresses and back a few times, then tap Back once. You should be in Settings.",
+    "Pick a theme other than the default and open Inbox. Check that the whole page matches."
+  ]
+}

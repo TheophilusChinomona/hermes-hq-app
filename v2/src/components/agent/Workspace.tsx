@@ -44,7 +44,8 @@ import { KanbanHelp } from './KanbanMenu'
 import { AgentSearch } from './Config'
 import { BoardManager, KanbanRouting, useBoardUpdates } from './KanbanTools'
 import { cardDraft, type CardRequest } from '../../shared/workCapture'
-import { KanbanColumns } from './KanbanColumns'
+import { buildProblem } from '../../shared/buildCard'
+import { KanbanColumns, type BoardLayout } from './KanbanColumns'
 
 export function useAction() {
   const [error, fail] = useState('')
@@ -339,7 +340,7 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
   const restoreCard = useRef('')
   const detail = useRef<HTMLDivElement>(null)
   const [task, edit] = useState<BoardCreate>()
-  const [list, showList] = useState(false)
+  const [layout, arrange] = useState<BoardLayout>('board')
   const [drop, reviewDrop] = useState<CardRequest>()
   const [help, showHelp] = useState(false)
   const bots = useHQ(s => s.bots.length ? s.bots : s.localBots)
@@ -367,7 +368,11 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
           task.goalMode ||
           task.skills?.length ||
           task.priority ||
-          task.parents?.length)) ||
+          task.parents?.length ||
+          task.project ||
+          task.hours ||
+          task.repository ||
+          task.reviewer)) ||
       (newBoard && (newBoard.slug || newBoard.name))
     )
       protect('task')
@@ -590,7 +595,8 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
       edit(undefined)
       resetFilters()
       data.reload()
-      if (!saved.replayed && ['blocked', 'triage'].includes(saved.status)) {
+      // Undo archives one card. A build card would leave its review waiting for it.
+      if (!saved.replayed && !task.reviewer && ['blocked', 'triage'].includes(saved.status)) {
         // The card as it was added. Undo compares against this and nothing older.
         const made = await window.hq.call('agentTask', { profile, board: current.board, id: saved.id }).catch(() => undefined)
         if (made?.status === saved.status && !made.runs.length && !made.comments.length)
@@ -736,13 +742,13 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
               />
               {fromQuick && quick && task.title !== quick && <button className="secondary"
                 onClick={() => edit({ ...task, title: quick, assignee: undefined, priority: undefined })}>{uiText("Keep as typed")}</button>}
-              <KanbanRouting task={task} info={current} edit={edit} />
+              <KanbanRouting task={task} info={current} edit={edit} profile={profile} />
               <div className="agent-actions">
                 <button disabled={action.busy} className="secondary" onClick={() => edit(undefined)}>
                   {uiText("Cancel")}
                 </button>
                 <button
-                  disabled={action.busy || !current.writable || !task.title.trim() || !Number.isSafeInteger(task.priority ?? 0)}
+                  disabled={action.busy || !current.writable || !task.title.trim() || !Number.isSafeInteger(task.priority ?? 0) || !!buildProblem(task)}
                   className="primary"
                   onClick={create}
                 >
@@ -760,8 +766,9 @@ export function TaskBoard({ bot, go, protect, workspace = false }: FeatureProps 
             </form>}
             <KanbanColumns
               key={current.instance}
-              list={list}
-              toggle={() => showList(!list)}
+              layout={layout}
+              arrange={arrange}
+              partial={current.more || offset > 0}
               drop={!current.writable || archived || readOnly ? undefined : (card, lane) => {
                 reviewDrop({ status: card.status, lane })
                 view(card.id)

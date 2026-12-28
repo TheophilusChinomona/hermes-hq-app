@@ -1,0 +1,34 @@
+{
+  "build": "2.0.53",
+  "platform": "mac",
+  "version": "2.0.53",
+  "date": "2026-12-28",
+  "summary": "A new way to look at your Kanban board, and more choices for a new card.",
+  "new": [
+    {
+      "title": "Factory view in Kanban",
+      "detail": "See your cards as Find, Build, Check and Ship, with the ones that need you first. Cards say when a worker goes quiet or its runs fail.",
+      "prs": [
+        {
+          "number": 1525,
+          "by": "dmkjr"
+        }
+      ]
+    },
+    {
+      "title": "Build options for a new card",
+      "detail": "Give a card a project, a time limit and a Bot to review it. With Hermes on the same Mac, it can also wait until its pull request passes its required checks.",
+      "prs": [
+        {
+          "number": 1526,
+          "by": "dmkjr"
+        }
+      ]
+    }
+  ],
+  "test": [
+    "Open Kanban and choose Factory next to Board and List. Check that each card is where you expect it.",
+    "Add a card, open Build options, and pick a time limit and a Bot under Review by. Check that a second card for the review appears.",
+    "Add a card without opening Build options and check that it works as before."
+  ]
+}

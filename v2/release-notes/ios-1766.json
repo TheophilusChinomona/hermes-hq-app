@@ -1,0 +1,40 @@
+{
+  "build": "1766",
+  "platform": "ios",
+  "version": "2.0.2",
+  "date": "2026-12-28",
+  "summary": "A new way to look at your Kanban board, and a shorter list of chats for each Bot.",
+  "new": [
+    {
+      "title": "Factory view in Kanban",
+      "detail": "See your cards as Find, Build, Check and Ship, with the ones that need you first. Cards say when a worker goes quiet or its runs fail.",
+      "prs": [
+        {
+          "number": 1525,
+          "by": "dmkjr"
+        }
+      ]
+    },
+    {
+      "title": "More choices for a new card",
+      "detail": "A new Kanban card can have a project, a time limit and a Bot to review the work. The review is a second card that starts when the first is done.",
+      "prs": [
+        {
+          "number": 1526,
+          "by": "dmkjr"
+        }
+      ]
+    }
+  ],
+  "improved": [
+    {
+      "title": "Task chats",
+      "detail": "The list of a Bot’s chats no longer shows a Task chats section. Open those chats from their tasks. Search and Unread in the list still find them."
+    }
+  ],
+  "test": [
+    "Open Kanban, tap the board’s name and choose Factory. Check that each card is where you expect it, then use the layout button to go back to the lanes.",
+    "Add a Kanban card with a time limit and a Bot under Review by. Check that a second card for the review appears.",
+    "Open the list of a Bot’s chats and check that task chats are gone from it. Search for one by its title and check that it shows."
+  ]
+}

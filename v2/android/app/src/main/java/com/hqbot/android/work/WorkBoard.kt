@@ -15,7 +15,12 @@ internal val laneHelp = mapOf(
     "ready" to "A Bot can pick this up immediately.",
     "running" to "A Bot is working on this task.",
     "review" to "A Bot is checking the work.",
-    "done" to "Open a card to see its result."
+    "done" to "Open a card to see its result.",
+    "needs_you" to "These cards wait for your answer, a tool or an assignee.",
+    "find" to "Ideas and tasks that can’t start yet.",
+    "build" to "Bots are working on these or will pick them up next.",
+    "check" to "A Bot is checking the work.",
+    "ship" to "Finished in the last seven days."
 )
 
 internal fun boardPath(tail: String, board: String): String {
@@ -45,7 +50,9 @@ internal fun JSONObject.cardSummary(): String = when {
 
 internal class BoardSnapshot(
     val choices: List<JSONObject>, val slug: String, val raw: JSONObject,
-    val people: List<String>, val fallback: String, val canWrite: Boolean
+    val people: List<String>, val fallback: String, val canWrite: Boolean,
+    /** Hermes said no default Bot takes unassigned cards. */
+    val unattended: Boolean = false
 ) {
     val selected = choices.single { it.str("slug") == slug }
     val cards = raw.rows("columns").flatMap { lane -> lane.rows("tasks").map {
@@ -63,12 +70,14 @@ internal class BoardSnapshot(
 
 internal data class CardForm(
     val title: String = "", val body: String = "", val priority: String = "0", val assignee: String = "",
-    val start: String = "blocked", val skills: String = "", val goalMode: Boolean = false
+    val start: String = "blocked", val skills: String = "", val goalMode: Boolean = false,
+    val project: String = "", val hours: String = "", val reviewer: String = ""
 ) {
     fun validate(): String? = when {
         title.isBlank() -> "Enter a title."
         priority.toIntOrNull()?.let { it >= 0 } != true -> "Enter a whole priority number of zero or more."
         start !in setOf("blocked", "triage", "ready") -> "Choose a starting lane."
+        hours.isNotBlank() && hours.trim().toIntOrNull() !in 1..72 -> "Choose a time limit from 1 to 72 hours."
         else -> null
     }
 
@@ -79,6 +88,18 @@ internal data class CardForm(
         put("goal_mode", goalMode)
         if (assignee.isNotBlank()) put("assignee", assignee)
         if (skills.isNotBlank()) put("skills", array(skills.commaList()))
+        putBuild(this)
+    }
+
+    /** The second card of a build. Hermes holds it until the first is done. */
+    fun reviewBody(parent: String) = obj("title" to "Review: ${title.trim()}".take(240),
+        "body" to "Review the finished work from “${title.trim()}”. Say what you checked. " +
+            "Complete this card when the work is ready, or block it with what needs to change.",
+        "assignee" to reviewer, "priority" to priority.toInt(), "parents" to array(listOf(parent))).also(::putBuild)
+
+    private fun putBuild(card: JSONObject) {
+        if (project.isNotBlank()) card.put("project_id", project)
+        hours.trim().toIntOrNull()?.let { card.put("max_runtime_seconds", it * 3600) }
     }
 
     companion object {
@@ -149,10 +170,17 @@ internal class BoardRepository(private val client: WorkClient) {
         val raw = client.request(boardPath("board", current))
         require(raw.optJSONArray("columns") != null) { "HQ didn’t return this board. Refresh Kanban." }
         val roster = people.await().orEmpty().filter { it.isNotBlank() }.ifEmpty { client.profiles }
-        val fallback = defaults.await()?.str("resolved_default_assignee").orEmpty().takeIf { it in roster }
+        val settings = defaults.await()
+        val fallback = settings?.str("resolved_default_assignee").orEmpty().takeIf { it in roster }
             ?: client.primary.takeIf { it in roster } ?: roster.firstOrNull().orEmpty()
-        BoardSnapshot(choices, current, raw, roster.distinct(), fallback, !client.readOnly && !catalog.readOnly() && !raw.readOnly())
+        BoardSnapshot(choices, current, raw, roster.distinct(), fallback, !client.readOnly && !catalog.readOnly() && !raw.readOnly(),
+            unattended = settings?.has("default_assignee") == true && settings.str("default_assignee").isBlank())
     }
+
+    /** Hermes projects a card can work in. An older gateway has none to offer. */
+    suspend fun projects(): List<Pair<String, String>> =
+        optionalRead { client.request("$KANBAN/projects").rows("projects").map { it.id to it.str("name") } }
+            .orEmpty().filter { (id, name) -> id.isNotBlank() && name.isNotBlank() }
 
     suspend fun detail(board: String, id: String): JSONObject {
         val answer = client.request(boardPath("tasks/${segment(id)}", board))
@@ -167,6 +195,17 @@ internal class BoardRepository(private val client: WorkClient) {
         var task = reply.optJSONObject("task")?.takeIf { it.id.isNotBlank() }
         val warnings = mutableListOf<String>()
         reply.str("warning").orNull()?.let { warnings += masked(it) }
+        if (form.reviewer.isNotBlank()) {
+            val parent = task?.id
+            val review = try {
+                parent?.let { client.request(boardPath("tasks", board), "POST", form.reviewBody(it)).optJSONObject("task") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (review?.id.isNullOrBlank()) warnings += "HQ couldn’t confirm the review card. Check the board before adding one."
+        }
         // A missing receipt or failed second step can never lead to another POST.
         if (form.start == "blocked" && task?.status == "triage") {
             val made = task
