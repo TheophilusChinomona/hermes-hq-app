@@ -1,0 +1,516 @@
+diff --git a/HermesKit/Chat/LiveChatSession+Offline.swift b/HermesKit/Chat/LiveChatSession+Offline.swift
+index cd81d05..6d51d25 100644
+--- a/HermesKit/Chat/LiveChatSession+Offline.swift
++++ b/HermesKit/Chat/LiveChatSession+Offline.swift
+@@ -18,6 +18,9 @@ import UIKit
+     /// Re-tries of a `session.activate` that timed out on a socket that stayed up (`reconnectEnded`).
+     var activateTimeoutRetries = 0
+     nonisolated static let activateTimeoutRetryLimit = 2
++    /// [return-read] The tail read made on the way back, and whether it put rows on screen that a replay would draw again.
++    var returnRead: ReturnRead?
++    var returnReadDrew = false
+     /// Counters for tests: reconnects joined, and changed passes a running reconnect stood down.
+     var joins = 0
+     var stoodDown = 0
+diff --git a/HermesKit/Chat/LiveChatSession+ReturnRead.swift b/HermesKit/Chat/LiveChatSession+ReturnRead.swift
+new file mode 100644
+index 0000000..eafce75
+--- /dev/null
++++ b/HermesKit/Chat/LiveChatSession+ReturnRead.swift
+@@ -0,0 +1,119 @@
++// [return-read] Back in the app with a chat already on screen (a tapped alert, the app switcher): its newest rows are
++// read by plain REST as soon as the link starts coming back, and shown as soon as they land. They used to wait for the
++// socket, its `session.activate` and, after a turn, the replay cursor. On a slow link that was seconds of the old
++// transcript, while closing the chat and opening it again showed the reply at once.
++
++import Foundation
++
++@MainActor final class ReturnRead {
++    /// A reconnect takes over a read begun this recently instead of making its own.
++    nonisolated static let takeOver: TimeInterval = 2
++
++    let stored: String
++    let seed: LiveChatSession.TailSeed
++    let startedAt = ProcessInfo.processInfo.systemUptime
++    /// The gateway hasn't said yet what this chat is doing. Once it has, the reconnect's own steps take over.
++    var open = true
++    /// The tail read this became, and the turn count it was applied under: nothing newer has been read since while both hold.
++    var applied: (serial: Int, terminal: Int)?
++
++    init(stored: String, seed: LiveChatSession.TailSeed) {
++        self.stored = stored
++        self.seed = seed
++    }
++}
++
++extension LiveChatSession {
++    /// Starts the read, or hands back the one just begun. nil when another read owns the tail.
++    @discardableResult
++    func startReturnRead() -> ReturnRead? {
++        guard observing, openSettled, !firstPageOwed, !chatGone, !menus.wholeReloadOwed, let stored = readSessionId else { return nil }
++        let state = ChatReconnectState.of(self)
++        if let read = state.returnRead, read.open, read.stored == stored,
++           ProcessInfo.processInfo.systemUptime - read.startedAt < ReturnRead.takeOver { return read }
++        endReturnRead()
++        let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
++        let client = client, features = perfFeatures
++        let read = ReturnRead(stored: stored, seed: Task {
++            try? await HistoryAPI.fetchAndFold(client: client, request: request, features: features, cut: false)
++        })
++        state.returnRead = read
++        AppLog.trace("history", "return read \(logIds): 24-row tail read started, busy=\(turn.busy)")
++        Task { [weak self] in
++            guard let (page, _, _) = await read.seed.value else { return }
++            await self?.applyReturnRead(read, page)
++        }
++        return read
++    }
++
++    func endReturnRead() {
++        guard let state = ChatReconnectState.existing(self), let read = state.returnRead else { return }
++        read.open = false
++        read.seed.cancel()
++        state.returnRead = nil
++    }
++
++    private func applyReturnRead(_ read: ReturnRead, _ page: HistoryPage) async {
++        let state = ChatReconnectState.of(self)
++        func current() -> Bool { read.open && observing && state.returnRead === read }
++        guard current() else { return }
++        // A turn we left running keeps its live bubble unless the page holds its end.
++        guard !(turn.busy || turn.streamId != nil) || Self.endsWithReply(page.rows) else { return }
++        let appliedBefore = tailReadApplied, newest = OpenJoint.savedThrough(messages, meta: metaById) ?? 0
++        await refreshTail(force: false, isCurrent: current, seed: read.seed, early: true)
++        guard current(), tailReadApplied != appliedBefore else { return }
++        read.applied = (tailReadApplied, terminalRevision)
++        guard (OpenJoint.savedThrough(messages, meta: metaById) ?? 0) > newest else { return }
++        state.returnReadDrew = true
++        AppLog.trace("history", "return read \(logIds): new rows shown before the gateway answered")
++    }
++
++    /// The newest stored row is a finished reply. Rows written during a turn carry tool calls, and a gateway that names
++    /// no finish reason proves nothing.
++    static func endsWithReply(_ rows: [JSONValue]) -> Bool {
++        guard let row = rows.last, row["role"]?.string == "assistant", row["finish_reason"]?.string == "stop",
++              (row["tool_calls"]?.array ?? []).isEmpty else { return false }
++        return !ChatText.trimmed(coerceText(row["content"])).isEmpty
++    }
++
++    /// The turn we left running is over when the page ends with a reply below that turn's own prompt: settled as
++    /// `graftInflight` settles a turn that ended while away. False leaves it to the reconnect.
++    func settleFromReturnRead(_ page: HistoryPage, _ folded: HydratedPage) -> Bool {
++        guard turn.busy || turn.streamId != nil else { return true }
++        guard Self.endsWithReply(page.rows), !turn.interrupted, !turn.stopPending, !turn.stopTerminalPending, !turn.submitHeld,
++              !turn.forwarded, !turnNotOnGateway, turn.preparingSendId == nil, !voiceHold, !threadHold, !liveVoiceTurnActive
++        else { return false }
++        if let anchor = turn.userAnchorId, let i = indexById[anchor], messages[i].isPending { return false }
++        let fresh = LiveChatSession.sentTitles.applied(to: projectThreadPage(folded).messages)
++        let live = turn.streamId
++        guard fresh.last?.role == .assistant,
++              let prompt = liveTurnUserIndex(in: fresh, previous: messages.filter { $0.id != live }), prompt < fresh.count - 1
++        else { return false }
++        AppLog.trace("turn", "return read \(logIds): the turn left running has its stored reply; live row \(AppLog.tag(live)) sealed, settled")
++        flushDeltas()
++        if let live, indexById[live] != nil {
++            updateMessage(live) { m in m.isStreaming = false; LiveChatSession.sealTools(&m, summary: "Result unavailable") }
++        }
++        terminalRevision += 1
++        settleFlags()
++        noteCatchUp("return read settled")
++        changes.markState()
++        return true
++    }
++
++    /// The stored rows on screen already hold what a replay is about to tell again. The cursor moves past it, so those
++    /// frames are stale; frames that came live after the gateway's answer (`answered` were held by then) still count.
++    func skipReplayAfterReturnRead(_ rid: String, answered: Int) async {
++        await Task.yield()               // the replay's last frames reach `parked`, as the reconnect waits for them
++        let told = parked.enumerated().filter { $1.sessionId == rid && $1.seq != nil && ($0 < answered || $1.replayed) }.map(\.element)
++        // A replay held up to the turn's end says itself how far it goes. Anything less may still be on its way: ask.
++        if let end = told.last(where: { Self.isTurnFrame($0.type) }), end.type == "message.complete" {
++            lastSeq = max(lastSeq ?? 0, told.compactMap(\.seq).max() ?? 0)
++            return
++        }
++        lastSeq = nil
++        await adoptLatestSeq(rid)
++        let live = parked.dropFirst(answered).first { $0.sessionId == rid && !$0.replayed && $0.seq != nil }?.seq
++        if let live, let cursor = lastSeq, cursor >= live { lastSeq = live - 1 }
++    }
++}
+diff --git a/HermesKit/Chat/LiveChatSession+Sync.swift b/HermesKit/Chat/LiveChatSession+Sync.swift
+index 936addc..1e03a9d 100644
+--- a/HermesKit/Chat/LiveChatSession+Sync.swift
++++ b/HermesKit/Chat/LiveChatSession+Sync.swift
+@@ -611,8 +611,9 @@ extension LiveChatSession {
+ 
+     /// `readChangedTail`: limit=1 probe → 24 rows → 120 rows when the 24 don't overlap what is held. `isCurrent` lets a
+     /// caller that may have been superseded (an older reconnect) drop the result instead of applying it. `seed`: the
+-    /// 24-row read already made, used in place of the probe and the 24-row read while no turn runs.
+-    func refreshTail(force: Bool, isCurrent: () -> Bool = { true }, seed: TailSeed? = nil) async {
++    /// 24-row read already made, used in place of the probe and the 24-row read while no turn runs. `early`: made before
++    /// the gateway answered (`startReturnRead`), so its ready may land meanwhile and a turn may have to be settled here.
++    func refreshTail(force: Bool, isCurrent: () -> Bool = { true }, seed: TailSeed? = nil, early: Bool = false) async {
+         await prepareThreadProjection()
+         guard let stored = readSessionId else { return }
+         // MENUS: after a rewind the stored rows were rewritten under new ids: read the newest page whole instead.
+@@ -627,7 +628,7 @@ extension LiveChatSession {
+         let version = seed == nil && observedChange?.stored == stored ? observedChange?.version : nil
+         func fresh() -> Bool {
+             !Task.isCancelled && isCurrent() && readSessionId == stored && terminal == terminalRevision &&
+-                epoch == heldEpoch && serial > tailReadApplied
++                (early || epoch == heldEpoch) && serial > tailReadApplied
+         }
+         func unchanged(_ page: HistoryPage) {
+             tailReadApplied = serial
+@@ -640,7 +641,7 @@ extension LiveChatSession {
+         let shownMatchesSync = lastSyncIds == messages.map(\.id)
+         let probeServes = shownMatchesSync || (lastSyncAt.map { Date().timeIntervalSince($0) < 5 } ?? false)
+         var seeded: (HistoryPage, HydratedPage, usedPlugin: Bool)?
+-        if let seed, !turn.busy, turn.streamId == nil { seeded = await seed.value }
++        if let seed, early || (!turn.busy && turn.streamId == nil) { seeded = await seed.value }
+         guard fresh() else { return }
+         if !force, let signature = newestSignature, probeServes, let (page, _, _) = seeded {
+             // The seed's newest row answers what the limit-1 probe would.
+@@ -706,6 +707,7 @@ extension LiveChatSession {
+         }
+         if grew || trimmed > 0 { folded = await LiveChatSession.foldOffMain(page.rows, accountId: account.id) }
+         guard fresh() else { return }
++        if early, !settleFromReturnRead(page, folded) { return }      // [return-read]
+         tailReadFailures = 0
+         tailReadApplied = serial
+         let tailIds = page.rows.compactMap(HistoryPage.rowId)
+@@ -1243,15 +1245,26 @@ extension LiveChatSession {
+         // socket needed) starts now and runs beside the activate round trip. Applied only on fresh state (`refreshTail`).
+         var prefetch: TailSeed?
+         let prefetchStored = readSessionId, prefetchTerminal = terminalRevision, prefetchApplied = tailReadApplied
++        // [return-read] On screen the read is shown as soon as it lands, whatever the chat was doing.
++        let early = startReturnRead()
+         if lastSeq == nil, !firstPageOwed, let stored = prefetchStored, !turn.busy, turn.streamId == nil, !menus.wholeReloadOwed {
+             let request = HistoryRequest(storedSessionId: stored, profile: profileParam, limit: 24)
+             let client = client, features = perfFeatures
+-            prefetch = Task { try? await HistoryAPI.fetchAndFold(client: client, request: request, features: features, cut: false) }
++            prefetch = early?.seed ?? Task { try? await HistoryAPI.fetchAndFold(client: client, request: request, features: features, cut: false) }
+             AppLog.trace("history", "reconnect \(AppLog.tag(stored)): idle with no cursor, 24-row tail read started beside the activate")
+         }
+         defer {
+-            prefetch?.cancel()
++            if early == nil { prefetch?.cancel() }
+             if generation == reconnectGeneration {
++                let state = ChatReconnectState.of(self)
++                if caughtUp {
++                    endReturnRead()
++                    state.returnReadDrew = false
++                } else if state.returnReadDrew {
++                    // [return-read] Not caught up: the held frames tell again what the stored rows already show.
++                    parked.removeAll { $0.sessionId == runtimeSessionId && Self.isTurnFrame($0.type) }
++                    lastSeq = nil
++                }
+                 AppLog.trace("chat", "reconnect \(logIds) gen \(generation) ended: caught up=\(caughtUp), tail read=\(readTail), settled away=\(settledAway), activate timed out=\(activateTimedOut), parked \(parked.count), cursor \(lastSeq.map(String.init) ?? "-"), rows=\(messages.count), \(AppLog.ms(since: reconnectStart)) ms")
+                 reconnectEnded(caughtUp: caughtUp, snapshot: snapshot, activateTimedOut: activateTimedOut)   // [offline] §6.3, §6.5
+                 parking = false
+@@ -1333,6 +1346,8 @@ extension LiveChatSession {
+             }
+         }
+         guard current() else { AppLog.trace("chat", "reconnect gen \(generation) superseded by gen \(reconnectGeneration)"); return }
++        early?.open = false              // [return-read] what the chat is doing is known: the steps below own it
++        let answered = parked.count
+         // [questions] The runtime is confirmed: replay its approvals (a newly bound one already did in `promptRuntimeBound`).
+         if let rid = runtimeSessionId, activated || linkedBefore.contains(rid) { approvalsConfirmed(rid) }
+         // A Stop that never reached the turn (timeout, dropped link): the turn still runs, so interrupt it now.
+@@ -1341,7 +1356,12 @@ extension LiveChatSession {
+         // first, so the catch-up below never races them.
+         if let rid = runtimeSessionId { await client.replayDone(session: rid) }
+         guard current() else { return }
+-        var needRest = lastSeq == nil
++        let drew = ChatReconnectState.of(self).returnReadDrew
++        if drew, let rid = runtimeSessionId {
++            await skipReplayAfterReturnRead(rid, answered: answered)
++            guard current() else { return }
++        }
++        var needRest = lastSeq == nil || drew
+         // The connection's own replay (spec 01 §13.3) already handed this session's missed frames over: they sit in
+         // `parked` (held while this reconnect runs). When they start right after our cursor they cover the gap, and
+         // asking `session.events.since` again would only fetch the same events a second time.
+@@ -1452,8 +1472,12 @@ extension LiveChatSession {
+                 let seedFits = prefetchTerminal == terminalRevision && prefetchApplied == tailReadApplied &&
+                     readSessionId == prefetchStored && snapshot?["running"]?.bool != true
+                     && (snapshot?["inflight"]?["assistant"]?.string ?? "").isEmpty
+-                AppLog.trace("history", "reconnect \(logIds): REST tail read (force=\(!idleUnchanged), seed \(prefetch == nil ? "none" : seedFits ? "used" : "unfit"), ended=\(ended))")
+-                await refreshTail(force: !idleUnchanged, isCurrent: current, seed: seedFits ? prefetch : nil)
++                // [return-read] Already on screen, with nothing read, run or ended since: that was this read.
++                let landed = early?.stored == readSessionId && early?.applied.map { $0 == (tailReadApplied, terminalRevision) } == true
++                    && !turn.busy && !settledAway && snapshot?["running"]?.bool != true
++                    && (snapshot?["inflight"]?["assistant"]?.string ?? "").isEmpty
++                AppLog.trace("history", "reconnect \(logIds): REST tail read (force=\(!idleUnchanged), seed \(landed ? "on screen" : prefetch == nil ? "none" : seedFits ? "used" : "unfit"), ended=\(ended))")
++                if !landed { await refreshTail(force: !idleUnchanged, isCurrent: current, seed: seedFits ? prefetch : nil) }
+                 guard current() else { return }
+                 readTail = true
+             }
+diff --git a/HermesKit/Chat/LiveChatSession.swift b/HermesKit/Chat/LiveChatSession.swift
+index 99e596a..7cbfda3 100644
+--- a/HermesKit/Chat/LiveChatSession.swift
++++ b/HermesKit/Chat/LiveChatSession.swift
+@@ -1012,6 +1012,7 @@ final class LiveChatSession: ChatSessionModel {
+         connectionTask?.cancel(); connectionTask = nil
+         watchdogTask?.cancel(); watchdogTask = nil
+         reconnectTask?.cancel(); reconnectTask = nil
++        endReturnRead()
+         queueDrainTask?.cancel(); queueDrainTask = nil
+         invalidateIdleProbe()
+     }
+@@ -1044,7 +1045,13 @@ final class LiveChatSession: ChatSessionModel {
+     private func connectionChanged(_ state: ConnectionState) {
+         guard state != connection else { return }
+         AppLog.trace("chat", "connection \(logIds): \(connection) → \(state)")
++        let previous = connection
+         connection = state
++        // [return-read] The link is on its way back (the app came forward, or the network did).
++        switch (previous, state) {
++        case (_, .connecting), (.offline, .reconnecting): startReturnRead()
++        default: break
++        }
+         if case .ready = state {
+             everReady = true
+             warmDeferredModel()
+diff --git a/Tests/Chat/ReturnReadTests.swift b/Tests/Chat/ReturnReadTests.swift
+new file mode 100644
+index 0000000..0cad4ab
+--- /dev/null
++++ b/Tests/Chat/ReturnReadTests.swift
+@@ -0,0 +1,236 @@
++// [return-read] A reply that finished while the app was away shows on the chat still on screen as soon as its rows are
++// read, not once the gateway has answered the reconnect. Before, only closing the chat and opening it again showed it.
++
++import Foundation
++import Synchronization
++import Testing
++@testable import HermesHQNative
++
++@Suite("A chat on screen shows a missed reply before the gateway answers", .serialized)
++@MainActor
++struct ReturnReadTests {
++    private static let ready: JSONValue = ["heartbeat": true, "change_events": true, "replay_epoch": "fixture-epoch"]
++    private static let reply = "All six lamps are on and the porch light is off."
++
++    /// The gateway's answer to `session.activate`, held until the test lets it go.
++    nonisolated private final class Gate: Sendable {
++        let answer = Mutex<Result<JSONValue, RPCError>?>(nil)
++        func open(_ result: Result<JSONValue, RPCError>) { answer.withLock { $0 = result } }
++    }
++
++    private func opened() async throws -> ChatHarness {
++        let h = try ChatHarness(ready: Self.ready)
++        try h.setPage("24", "perf-page-latest-24.json")
++        try h.setPage("1", "perf-page-probe-1.json")
++        let s = h.make()
++        #expect(await h.open())
++        _ = await waitUntil { s.olderTask == nil }
++        return h
++    }
++
++    private func setRows(_ h: ChatHarness, _ rows: [JSONValue]) throws {
++        let base = Array((try ChatFixtures.json("perf-page-latest-24.json")["messages"]?.array ?? []).suffix(14))
++        h.setPage("24", rows: base + rows, hasMore: true)
++        h.setPage("120", rows: base + rows, hasMore: true)
++        h.setPage("1", rows: [rows.last!], hasMore: true)
++    }
++
++    private func turn(_ prompt: String, ended: Bool = true) -> [JSONValue] {
++        let now = Date().timeIntervalSince1970
++        let rows: [JSONValue] = [
++            ["role": "user", "content": .string(prompt), "row_id": 8000, "timestamp": .number(now)],
++            ["role": "assistant", "content": "Checking the lamps", "row_id": 8001, "timestamp": .number(now + 1), "finish_reason": "tool_calls",
++             "tool_calls": [["id": "c0", "type": "function", "function": ["name": "terminal", "arguments": "{\"command\":\"lamps\"}"]]]],
++            ["role": "tool", "content": "{\"output\":\"ok\",\"exit_code\":0}", "tool_call_id": "c0", "row_id": 8002, "timestamp": .number(now + 2)],
++            ["role": "assistant", "content": .string(Self.reply), "row_id": 8003, "timestamp": .number(now + 3), "finish_reason": "stop"],
++        ]
++        return ended ? rows : Array(rows.dropLast())
++    }
++
++    private func hold(_ h: ChatHarness, _ gate: Gate, latest: Int = 40, events: [JSONValue] = []) {
++        h.client.onCall { method, _ in
++            switch method {
++            case "session.activate":
++                while true {
++                    if let result = gate.answer.withLock({ $0 }) { return try result.get() }
++                    try await Task.sleep(for: .milliseconds(5))
++                }
++            case "session.events.since": return ["events": .array(events), "latest_seq": .number(Double(latest)), "truncated": false, "epoch": "fixture-epoch"]
++            case "session.active_list": return ["sessions": []]
++            default: return [:]
++            }
++        }
++    }
++
++    /// Sends, and hears the turn begin.
++    private func leaveMidTurn(_ h: ChatHarness, _ prompt: String) async throws -> String {
++        let s = h.session!
++        h.client.onCall { method, _ in method == "prompt.submit" ? ["status": "streaming", "user_row_id": 8000] : [:] }
++        s.send(prompt)
++        #expect(await waitUntil { h.lastUser?.isPending == false })
++        let rid = try #require(s.runtimeSessionId)
++        await h.emit([h.event("message.start", seq: 8, sid: rid),
++                      h.event("message.delta", ["text": "Checking the lamps"], seq: 9, sid: rid)])
++        #expect(s.isRunning)
++        return rid
++    }
++
++    private func back(_ h: ChatHarness) {
++        h.client.setConnection(.connecting)
++        h.client.setConnection(.ready)
++        h.client.setReady(Self.ready)
++    }
++
++    private func count(_ h: ChatHarness) -> Int { h.session.messages.filter { $0.plainText.contains(Self.reply) }.count }
++
++    /// The most copies on screen at any moment of the next `ms`.
++    private func most(_ h: ChatHarness, ms: Int = 1500) async -> Int {
++        var worst = 0
++        for _ in 0..<(ms / 20) {
++            try? await Task.sleep(for: .milliseconds(20))
++            h.session.flushChanges()
++            worst = max(worst, count(h))
++        }
++        return worst
++    }
++
++    private func replayedEnd(_ rid: String) -> [GatewayEvent] {
++        var frames = [
++            GatewayEvent(type: "message.delta", sessionId: rid, seq: 10, payload: ["text": .string("\n\n" + Self.reply)]),
++            GatewayEvent(type: "message.complete", sessionId: rid, seq: 11,
++                         payload: ["text": .string(Self.reply), "status": "complete", "final_assistant_row_id": 8003]),
++        ]
++        for i in frames.indices { frames[i].replayed = true }
++        return frames
++    }
++
++    // MARK: Nothing was running
++
++    @Test(arguments: [nil, 7] as [Int?]) func anIdleChatShowsItBeforeTheGatewayAnswers(cursor: Int?) async throws {
++        let h = try await opened()
++        let gate = Gate()
++        hold(h, gate)
++        h.session.lastSeq = cursor
++        let rid = try #require(h.session.runtimeSessionId)
++        try setRows(h, turn("Asked from the laptop"))
++        back(h)
++        #expect(await waitUntil { count(h) == 1 })
++        #expect(gate.answer.withLock { $0 } == nil)
++        gate.open(.success(["session_id": .string(rid), "running": false]))
++        #expect(await most(h) == 1)
++        #expect(!h.session.isRunning && !h.session.parking)
++    }
++
++    @Test func itShowsWhileTheSocketIsStillConnecting() async throws {
++        let h = try await opened()
++        try setRows(h, turn("Asked from the laptop"))
++        h.client.setConnection(.offline(reason: "paused"))
++        try? await Task.sleep(for: .milliseconds(50))
++        h.client.setConnection(.connecting)
++        #expect(await waitUntil { count(h) == 1 })
++        #expect(h.client.calls("session.activate").isEmpty)
++    }
++
++    @Test func anAnswerThatNeverComesLeavesItOnScreenOnce() async throws {
++        let h = try await opened()
++        let gate = Gate()
++        hold(h, gate)
++        let rid = try #require(h.session.runtimeSessionId)
++        try setRows(h, turn("Asked from the laptop"))
++        back(h)
++        #expect(await waitUntil { count(h) == 1 })
++        replayedEnd(rid).forEach { h.client.emit($0) }
++        try? await Task.sleep(for: .milliseconds(50))
++        gate.open(.failure(.timedOut("session.activate", after: .seconds(30))))
++        #expect(await most(h) == 1)
++    }
++
++    // MARK: Left while the bot was working
++
++    @Test func aTurnThatEndedAwayShowsItsReplyBeforeTheGatewayAnswers() async throws {
++        let h = try await opened()
++        let rid = try await leaveMidTurn(h, "Check the lamps")
++        let gate = Gate()
++        hold(h, gate)
++        try setRows(h, turn("Check the lamps"))
++        back(h)
++        #expect(await waitUntil { count(h) == 1 })
++        #expect(!h.session.isRunning)
++        #expect(h.session.messages.filter { $0.role == .user && $0.plainText == "Check the lamps" }.count == 1)
++        // The connection replays the turn's end, held until the answer: it is on screen already.
++        replayedEnd(rid).forEach { h.client.emit($0) }
++        gate.open(.success(["session_id": .string(rid), "running": false]))
++        #expect(await most(h) == 1)
++        #expect(!h.session.isRunning)
++    }
++
++    @Test func aTurnThatEndedAwaySurvivesALostAnswer() async throws {
++        let h = try await opened()
++        let rid = try await leaveMidTurn(h, "Check the lamps")
++        let gate = Gate()
++        hold(h, gate)
++        try setRows(h, turn("Check the lamps"))
++        back(h)
++        #expect(await waitUntil { count(h) == 1 })
++        replayedEnd(rid).forEach { h.client.emit($0) }
++        try? await Task.sleep(for: .milliseconds(50))
++        gate.open(.failure(RPCError(code: RPCError.connectionLostCode, message: "closed", data: nil)))
++        #expect(await waitUntil { !h.session.parking })
++        #expect(await most(h, ms: 300) == 1)
++        gate.open(.success(["session_id": .string(rid), "running": false]))
++        back(h)
++        #expect(await most(h) == 1)
++        #expect(!h.session.isRunning)
++    }
++
++    /// The next turn began while we were away: its live frames, after the gateway's answer, still draw it and end it.
++    @Test func theNextTurnStillStreams() async throws {
++        let h = try await opened()
++        let rid = try await leaveMidTurn(h, "Check the lamps")
++        let gate = Gate()
++        hold(h, gate, latest: 14)
++        try setRows(h, turn("Check the lamps"))
++        back(h)
++        #expect(await waitUntil { count(h) == 1 })
++        gate.open(.success(["session_id": .string(rid), "running": true,
++                            "inflight": ["user": "And the garage?", "assistant": "The garage", "streaming": true]]))
++        #expect(await waitUntil { h.session.isRunning && !h.session.parking })
++        await h.emit([h.event("message.delta", ["text": " is dark."], seq: 15, sid: rid)])
++        #expect(await waitUntil { h.session.messages.last?.plainText == "The garage is dark." })
++        await h.emit([h.event("message.complete", ["text": "The garage is dark.", "status": "complete"], seq: 16, sid: rid)])
++        #expect(await waitUntil { !h.session.isRunning })
++        #expect(count(h) == 1)
++    }
++
++    @Test func aTurnStillRunningIsLeftAlone() async throws {
++        let h = try await opened()
++        let rid = try await leaveMidTurn(h, "Check the lamps")
++        let gate = Gate()
++        hold(h, gate)
++        try setRows(h, turn("Check the lamps", ended: false))
++        let reads = h.client.restLog.count
++        back(h)
++        #expect(await waitUntil { h.client.restLog.count > reads })
++        try? await Task.sleep(for: .milliseconds(300))
++        h.session.flushChanges()
++        #expect(h.session.isRunning)
++        #expect(h.session.messages.filter { $0.plainText.contains("Checking the lamps") }.count == 1)
++        gate.open(.success(["session_id": .string(rid), "running": true]))
++        #expect(await waitUntil { !h.session.parking })
++        #expect(h.session.isRunning)
++    }
++
++    /// The newest stored reply belongs to the turn before ours: ours still runs.
++    @Test func anOlderReplyDoesNotEndTheTurn() async throws {
++        let h = try await opened()
++        _ = try await leaveMidTurn(h, "Check the lamps")
++        let gate = Gate()
++        hold(h, gate)
++        let reads = h.client.restLog.count
++        back(h)
++        #expect(await waitUntil { h.client.restLog.count > reads })
++        try? await Task.sleep(for: .milliseconds(300))
++        #expect(h.session.isRunning)
++        #expect(h.lastUser?.plainText == "Check the lamps")
++    }
++}

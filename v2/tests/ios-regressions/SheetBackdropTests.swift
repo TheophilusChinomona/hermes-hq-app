@@ -45,12 +45,22 @@ struct SheetBackdropTests {
         SheetBackdrop.layout(sheet)
         #expect(container.subviews.filter { $0 is SheetBackdrop }.count == 1)
         backdrop.apply(reduceTransparency: false, highContrast: false)
-        #expect(backdrop.effect is UIBlurEffect)
+        // Part of the blur and no tint, or a dark chat behind a sheet turns solid black.
+        let held = try #require(backdrop.partial)
+        #expect(held.state == .active && !held.isRunning)
+        #expect(abs(held.fractionComplete - SheetBackdrop.strength) < 0.01)
+        #expect(backdrop.contentView.backgroundColor == nil)
+        UIView.performWithoutAnimation { backdrop.apply(reduceTransparency: false, highContrast: true) }
+        #expect(abs((backdrop.partial?.fractionComplete ?? 1) - SheetBackdrop.strength) < 0.01)
+        #expect((backdrop.contentView.backgroundColor?.cgColor.alpha ?? 0) > 0.2)
         backdrop.apply(reduceTransparency: true, highContrast: true)
+        #expect(backdrop.partial == nil && held.state == .inactive)
         #expect(backdrop.effect == nil)
         #expect((backdrop.contentView.backgroundColor?.cgColor.alpha ?? 0) > 0.9)
+        backdrop.apply(reduceTransparency: false, highContrast: false)
         await dismiss()
         #expect(backdrop.window == nil)
+        #expect(backdrop.partial == nil)
 
         let preview = UIViewController()
         let interactive = try #require(preview.sheetPresentationController)

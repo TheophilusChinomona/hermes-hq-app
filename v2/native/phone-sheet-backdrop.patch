@@ -18,3 +18,59 @@
          SheetGlass.layout(self)
          #if targetEnvironment(macCatalyst)
          MacSheetEdges.apply(self)
+--- a/App/Chat/Menus/ModelPanel.swift
++++ b/App/Chat/Menus/ModelPanel.swift
+@@ -112,7 +112,7 @@
+     private let floorY: CGFloat
+ 
+     private let dim = UIView()
+-    private let blur = UIVisualEffectView(effect: nil)
++    private let blur = SheetBackdrop()
+     private let card = BackedGlassCard(effect: UIGlassEffect(style: .regular))
+     private let scroll = PanelScrollView()
+     /// Holds the list; its mask fades the bottom edge while more is below (a row never just stops at the card's edge).
+@@ -283,7 +283,8 @@
+                 : UIColor.black.withAlphaComponent(mac ? 0.1 : 0.22)
+         }
+         dim.alpha = 0
+-        addSubview(blur)
++        blur.alpha = 0
++        if !mac { addSubview(blur) }
+         addSubview(dim)
+         if thinking.drive != .calm, !Theme.isDesktop {
+             let backdrop = ThinkingBackdrop(drive: thinking.drive)
+@@ -1019,6 +1020,7 @@
+             HQMotion.animate(HQMotion.fade) { [self] in
+                 card.alpha = 1
+                 dim.alpha = 1
++                blur.alpha = 1
+             }
+             UIAccessibility.post(notification: .screenChanged, argument: switchButton)
+             loadApprovalsIfUnknown()
+@@ -1043,7 +1045,7 @@
+         }, completion: { [weak self] _ in self?.updateFade() })
+         HQMotion.animate(HQMotion.move) { [self] in
+             dim.alpha = 1
+-            if !DeviceWord.isMac { blur.effect = UIBlurEffect(style: .systemUltraThinMaterial) }   // [Mac UI check 2026-11-13] L10
++            blur.alpha = 1
+         }
+         for (i, block) in blocks.enumerated() {
+             HQMotion.spring(duration: 0.55, damping: 0.86, delay: 0.08 + Double(i) * 0.045) {
+@@ -1151,7 +1153,7 @@
+             HQMotion.animate(HQMotion.fade, changes: { [self] in
+                 card.alpha = 0
+                 dim.alpha = 0
+-                blur.effect = nil
++                blur.alpha = 0
+                 backdrop?.alpha = 0
+             }, completion: { _ in finish() })
+             return
+@@ -1165,7 +1167,7 @@
+             card.frame = end
+             scroll.frame = CGRect(origin: CGPoint(x: (end.width - size.width) / 2, y: end.height - size.height), size: size)
+             dim.alpha = 0
+-            blur.effect = nil
++            blur.alpha = 0
+             backdrop?.alpha = 0
+         }, completion: { _ in finish() })
+     }

@@ -1,0 +1,47 @@
+{
+  "build": "1767",
+  "platform": "ios",
+  "version": "2.0.2",
+  "date": "2026-12-28",
+  "summary": "Hold Space to talk, new replies show sooner when you come back, and softer pop-ups.",
+  "new": [
+    {
+      "title": "Hold Space to talk",
+      "detail": "With a keyboard connected and a chat open, hold Space to record or dictate, like holding the microphone button. It works when you are not typing in the message box.",
+      "prs": [
+        {
+          "number": 1537,
+          "by": "eddwithers"
+        }
+      ]
+    }
+  ],
+  "improved": [
+    {
+      "title": "Usage rings",
+      "detail": "A provider with daily, weekly and monthly limits now shows all three rings. The month is on the outside and the day on the inside.",
+      "prs": [
+        {
+          "number": 1546,
+          "by": "eddwithers"
+        }
+      ]
+    },
+    {
+      "title": "Pop-ups",
+      "detail": "The screen behind a pop-up stays in view with a soft blur. In dark mode it no longer turns solid black."
+    }
+  ],
+  "fixed": [
+    {
+      "title": "Missing messages",
+      "detail": "When you come back to HQ with a chat open, replies that arrived while you were away show as soon as they load. Before, they waited for the gateway to answer."
+    }
+  ],
+  "test": [
+    "Ask a Bot something, leave HQ before it answers, and come back a minute later. Check that the reply is there and shows only once.",
+    "With a keyboard connected, open a chat, tap outside the message box and hold Space. Check that it records, and stops when you let go.",
+    "Open a few pop-ups in light and dark mode. Check that you can still make out the screen behind them.",
+    "If your provider has daily, weekly and monthly limits, check that the usage button shows three rings."
+  ]
+}
